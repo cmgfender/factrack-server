@@ -39,7 +39,7 @@ In any Plex app, pick one of those from the subtitles menu while playing.
 | `GET /api/v1/tracks/{imdb_id}.srt` | Subtitle rendering per the spec |
 
 Every endpoint except `/bundle` takes `?level=light|medium|heavy`, `?set=official|all` and `?lang=en`, so an app can
-just show the master or let its users choose. Every endpoint also takes `?source=server|community|both`: only this
+just show the master or let its users choose. Every endpoint also takes `?categories=` (kinds of notes, e.g. `goofs` or `trivia,details`) and `?source=server|community|both`: only this
 server's notes, only the community's, or this server's plus every community note it doesn't have yet, fitted to this
 copy. Without it, the server uses its own setting (Settings › How many notes › Where notes come from; default `both`).
 

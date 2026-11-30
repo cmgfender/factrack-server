@@ -98,6 +98,30 @@
             "medium",
             "heavy"
           ]
+        },
+        "categories": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "production",
+              "cast",
+              "music",
+              "location",
+              "adaptation",
+              "history",
+              "reception",
+              "continuity",
+              "factual-error",
+              "crew-visible",
+              "anachronism",
+              "revealing-mistake",
+              "easter-egg",
+              "reference",
+              "quote",
+              "other"
+            ]
+          },
+          "description": "Only notes of these categories were picked (absent: every category)"
         }
       }
     },
@@ -181,8 +205,17 @@
               "cast",
               "music",
               "location",
-              "reception",
+              "adaptation",
               "history",
+              "reception",
+              "continuity",
+              "factual-error",
+              "crew-visible",
+              "anachronism",
+              "revealing-mistake",
+              "easter-egg",
+              "reference",
+              "quote",
               "other"
             ]
           },

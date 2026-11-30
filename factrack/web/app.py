@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import threading
 import time
 from datetime import datetime, timedelta
@@ -20,7 +21,7 @@ from fastapi.templating import Jinja2Templates
 from .. import plex as plexmod
 from ..config import Store
 from ..service import Service
-from ..client import COMMUNITY_REPO, SOURCES, contribute_url
+from ..client import CATEGORIES, CATEGORY_GROUPS, COMMUNITY_REPO, SOURCES, contribute_url, expand_categories
 from ..compile import LEVELS, SETS, languages
 from ..render import to_srt
 from ..sync import sync_track
@@ -29,7 +30,7 @@ from ..validate import validate_track
 HERE = Path(__file__).parent
 LEVELS_DEFAULT = "medium"
 # settings that change what's in the subtitle files: changing one rewrites them for every title
-RENDER_KEYS = ("notes_source", "notes_set", "notes_level", "notes_lang", "sub_prefix", "sub_lang", "sub_combined", "sub_combined_lang")
+RENDER_KEYS = ("notes_source", "notes_categories", "notes_set", "notes_level", "notes_lang", "sub_prefix", "sub_lang", "sub_combined", "sub_combined_lang")
 log = logging.getLogger("factrack")
 
 
@@ -91,6 +92,11 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if (changes.get("notes_level", LEVELS_DEFAULT) not in LEVELS or changes.get("notes_set", "official") not in SETS
                 or changes.get("notes_source", "both") not in SOURCES):
             raise HTTPException(400, "Unknown level, set or source")
+        if "notes_categories" in changes:
+            try:
+                expand_categories(list(changes["notes_categories"] or []))
+            except (TypeError, ValueError) as e:
+                raise HTTPException(400, f"notes_categories: {e}")
         if changes.get("ai_when", "new") not in ("new", "play", "ask"):
             raise HTTPException(400, "ai_when must be new, play or ask")
         for k in ("ai_daily_limit", "ai_monthly_limit"):
@@ -99,6 +105,19 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                     changes[k] = max(0, int(changes[k] or 0))
                 except (TypeError, ValueError):
                     raise HTTPException(400, f"{k} must be a whole number")
+        if "community_repo" in changes:  # a different community: its files and its note form move together
+            repo = (changes["community_repo"] or "").strip().strip("/") or COMMUNITY_REPO
+            if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+                raise HTTPException(400, "Community repository should look like owner/name")
+            changes["community_repo"] = repo
+            changes.setdefault("community_url", f"https://raw.githubusercontent.com/{repo}/dist")
+        if "community_url" in changes:
+            url = (changes["community_url"] or "").strip().rstrip("/")
+            if url and not re.match(r"^https?://", url):
+                raise HTTPException(400, "Community tracks URL should start with https://")
+            changes["community_url"] = url or f"https://raw.githubusercontent.com/{store.settings.community_repo}/dist"
+        if any(k.startswith("community_") for k in changes):
+            service._community.clear()  # forget bundles fetched from the old place
         before = {k: getattr(store.settings, k) for k in RENDER_KEYS}
         store.update_settings(**changes)
         if any(getattr(store.settings, k) != v for k, v in before.items()):
@@ -182,6 +201,21 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         return {"items": count}
 
     # ---------------- UI API: AI ----------------
+    @app.post("/api/ui/community/test")
+    def community_test():
+        url = store.settings.community_url.rstrip("/") + "/index.json"
+        try:
+            with httpx.Client(transport=service.http_transport, timeout=20, follow_redirects=True) as c:
+                r = c.get(url)
+            if r.status_code == 404:
+                raise HTTPException(502, f"Nothing published at {url} yet. On GitHub, the dist branch appears "
+                                         "after the first merge to main.")
+            r.raise_for_status()
+            titles = len(r.json().get("titles", []))
+        except (httpx.HTTPError, ValueError) as e:
+            raise HTTPException(502, f"Couldn't read {url}: {e}")
+        return {"ok": True, "message": f"Connected. {titles} titles have community notes."}
+
     @app.post("/api/ui/ai/test")
     def ai_test():
         model = service.llm_factory()
@@ -327,12 +361,19 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 return c, t
         raise HTTPException(404, "No track for that ID")
 
-    def _pick(which: str | None, level: str | None, lang: str | None) -> tuple[str | None, str | None, str | None]:
+    def _pick(which: str | None, level: str | None, lang: str | None, categories: str | None = None) -> tuple:
         if which and which not in SETS:
             raise HTTPException(400, f"set must be one of {', '.join(SETS)}")
         if level and level not in LEVELS:
             raise HTTPException(400, f"level must be one of {', '.join(LEVELS)}")
-        return which, level, lang
+        cats = None
+        if categories is not None:  # ?categories=goofs,music ; an empty value means every category
+            cats = [c.strip() for c in categories.split(",") if c.strip()]
+            try:
+                expand_categories(cats)
+            except ValueError as e:
+                raise HTTPException(400, str(e))
+        return which, level, lang, cats
 
     @app.get("/api/v1/tracks")
     def list_tracks():
@@ -343,7 +384,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 out.append({"id": key, "title": b.get("title"), "ids": b.get("ids"), "languages": languages(b),
                             "notes": len(b.get("notes", [])), "official": len(b.get("official", []))})
         return {"tracks": out, "levels": list(LEVELS), "sets": list(SETS),
-                "sources": list(SOURCES), "default": {"source": store.settings.notes_source, "set": store.settings.notes_set, "level": store.settings.notes_level,
+                "sources": list(SOURCES), "category_groups": CATEGORY_GROUPS, "categories": CATEGORIES,
+                "default": {"categories": store.settings.notes_categories, "source": store.settings.notes_source, "set": store.settings.notes_set, "level": store.settings.notes_level,
                             "lang": store.settings.notes_lang}}
 
     @app.get("/api/v1/tracks/{track_id:path}/bundle")
@@ -355,29 +397,30 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     @app.get("/api/v1/tracks/{track_id:path}/notes")
     def track_notes(track_id: str, from_ms: int = 0, to_ms: int | None = None, set: str | None = None,
-                    level: str | None = None, lang: str | None = None, source: str | None = None):
+                    level: str | None = None, lang: str | None = None, source: str | None = None,
+                    categories: str | None = None):
         _, t = _find_track(track_id, source)
-        notes = [n for n in service.playable(t, *_pick(set, level, lang))["notes"]
+        notes = [n for n in service.playable(t, *_pick(set, level, lang, categories))["notes"]
                  if n["start_ms"] + n["duration_ms"] >= from_ms and (to_ms is None or n["start_ms"] <= to_ms)]
         return {"notes": notes}
 
     @app.get("/api/v1/tracks/{track_id:path}.srt", response_class=PlainTextResponse)
     def track_srt(track_id: str, top: bool = False, set: str | None = None, level: str | None = None,
-                  lang: str | None = None, source: str | None = None):
+                  lang: str | None = None, source: str | None = None, categories: str | None = None):
         _, t = _find_track(track_id, source)
-        return to_srt(service.playable(t, *_pick(set, level, lang)), store.settings.sub_prefix, position_top=top)
+        return to_srt(service.playable(t, *_pick(set, level, lang, categories)), store.settings.sub_prefix, position_top=top)
 
     @app.get("/api/v1/tracks/{track_id:path}")
     def get_track(track_id: str, set: str | None = None, level: str | None = None, lang: str | None = None,
-                  source: str | None = None):
-        """The ready-to-play track: the server's chosen set/level/language/source unless you pass
-        ?set=&level=&lang=&source= (source: server, community or both)."""
+                  source: str | None = None, categories: str | None = None):
+        """The ready-to-play track: the server's chosen set/level/language/source/categories unless you pass
+        ?set=&level=&lang=&source=&categories= (source: server, community or both; categories: e.g. goofs,music)."""
         _, t = _find_track(track_id, source)
-        return service.playable(t, *_pick(set, level, lang))
+        return service.playable(t, *_pick(set, level, lang, categories))
 
     @app.get("/api/v1/plex/{rating_key}/notes")
     def plex_item_notes(rating_key: str, set: str | None = None, level: str | None = None, lang: str | None = None,
-                        source: str | None = None):
+                        source: str | None = None, categories: str | None = None):
         """Notes for one Plex item, already picked and timed to that exact file. The easiest way for a player
         app to show Factrack: it knows the ratingKey of what's playing; the server does the matching."""
         ensure_scanned()
@@ -389,7 +432,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         bundle = service.bundle_for(it.track_key, source)
         if bundle is None:
             raise HTTPException(404, "No track for this title yet")
-        track = service.playable(bundle, *_pick(set, level, lang))
+        track = service.playable(bundle, *_pick(set, level, lang, categories))
         video = service.local_video(it)
         cues = []
         if video:

@@ -23,7 +23,7 @@ import urllib.parse
 import urllib.request
 
 __all__ = [
-    "DIST", "LEVELS", "SETS", "SOURCES", "COMMUNITY_REPO", "title_path", "contribute_url", "fetch_index", "fetch_bundle", "fetch_track", "compile_track",
+    "DIST", "LEVELS", "SETS", "CATEGORIES", "CATEGORY_GROUPS", "expand_categories", "SOURCES", "COMMUNITY_REPO", "title_path", "contribute_url", "fetch_index", "fetch_bundle", "fetch_track", "compile_track",
     "languages", "note_text", "sync", "merge_bundles", "notes_at", "to_srt", "to_combined_srt", "parse_srt", "normalize",
     "similar",
 ]
@@ -36,6 +36,21 @@ SETS = ("official", "all")
 # both: your server, which adds the community notes fitted to its copy; the community if the server has none.
 SOURCES = ("community", "server", "both")
 DEFAULT_SET, DEFAULT_LEVEL, DEFAULT_LANG = "official", "medium", "en"
+# What kind of fact a note is, in groups an app can offer as switches. A note without one counts as "other".
+CATEGORY_GROUPS = {
+    "trivia": ["production", "cast", "music", "location", "adaptation", "history", "reception"],
+    "goofs": ["continuity", "factual-error", "crew-visible", "anachronism", "revealing-mistake"],
+    "details": ["easter-egg", "reference", "quote"],
+    "other": ["other"],
+}
+CATEGORIES = {  # names to show people
+    "production": "Behind the scenes", "cast": "Cast and casting", "music": "Music and sound",
+    "location": "Filming locations", "adaptation": "Changes from the source material", "history": "The real history",
+    "reception": "Box office and awards", "continuity": "Continuity errors", "factual-error": "Factual errors",
+    "crew-visible": "Crew or equipment in shot", "anachronism": "Anachronisms",
+    "revealing-mistake": "Revealing mistakes", "easter-egg": "Easter eggs and hidden details",
+    "reference": "References and homages", "quote": "About this line", "other": "Other",
+}
 TITLE_FIELDS = ("title", "ids", "episode", "reference", "license")
 
 # ---------------------------------------------------------------- where things live
@@ -153,18 +168,35 @@ def ranked(bundle: dict, which: str) -> list[dict]:
     return official + rest
 
 
+def expand_categories(names) -> list[str]:
+    """Categories and group names (e.g. ["goofs", "music"]) to the sorted list of categories they cover."""
+    out: set[str] = set()
+    for name in names:
+        if name in CATEGORY_GROUPS:
+            out.update(CATEGORY_GROUPS[name])
+        elif name in CATEGORIES:
+            out.add(name)
+        else:
+            raise ValueError(f"unknown category {name!r}; use one of {', '.join([*CATEGORY_GROUPS, *CATEGORIES])}")
+    return sorted(out)
+
+
 def compile_track(bundle: dict, set: str = DEFAULT_SET, level: str = DEFAULT_LEVEL,
-                  lang: str = DEFAULT_LANG) -> dict:
-    """Pick the notes for one set, level and language. Returns a ready-to-play track (factrack/0.2)."""
+                  lang: str = DEFAULT_LANG, categories=None) -> dict:
+    """Pick the notes for one set, level and language, optionally only some categories or groups
+    (e.g. ["goofs"]). Returns a ready-to-play track (factrack/0.2)."""
     if set not in SETS:
         raise ValueError(f"set must be one of {SETS}")
     if level not in LEVELS:
         raise ValueError(f"level must be one of {tuple(LEVELS)}")
+    wanted = expand_categories(categories) if categories else None
     if set == "official" and not ranked(bundle, "official"):
         set = "all"  # nobody has checked and ranked this title's notes yet: show them all rather than none
     gap = LEVELS[level]
     chosen: list[dict] = []
     for note in ranked(bundle, set):
+        if wanted is not None and (note.get("category") or "other") not in wanted:
+            continue
         words = note_text(note, lang)
         if words is None:
             continue
@@ -178,7 +210,10 @@ def compile_track(bundle: dict, set: str = DEFAULT_SET, level: str = DEFAULT_LEV
     chosen.sort(key=lambda n: (n["start_ms"], n["id"]))
     track = {"format": "factrack/0.2"}
     track.update({k: bundle[k] for k in TITLE_FIELDS if k in bundle})
-    track.update(language=lang, selection={"set": set, "level": level}, notes=chosen)
+    selection = {"set": set, "level": level}
+    if wanted is not None:
+        selection["categories"] = wanted
+    track.update(language=lang, selection=selection, notes=chosen)
     return track
 
 

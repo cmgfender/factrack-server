@@ -20,6 +20,14 @@
         <option value="both">This server and the community (new community notes are added as they appear)</option>
         <option value="server">This server only</option>
         <option value="community">The community only</option></select></div>
+      <div><label>Kinds of notes</label>
+        <div class="row" id="cats" style="flex-wrap:wrap;gap:14px">
+          <label class="row" style="margin:0"><input type="checkbox" value="trivia"> Trivia</label>
+          <label class="row" style="margin:0"><input type="checkbox" value="goofs"> Goofs</label>
+          <label class="row" style="margin:0"><input type="checkbox" value="details"> Details</label>
+          <label class="row" style="margin:0"><input type="checkbox" value="other"> Other</label></div>
+        <div class="hint">Trivia: behind the scenes, cast, music, locations, history. Goofs: continuity errors, crew in
+          shot, anachronisms. Details: easter eggs, references.</div></div>
       <div><label>Note language</label><input type="text" data-k="notes_lang" list="langs" style="max-width:200px">
         <datalist id="langs"><option value="en"><option value="es"><option value="fr"><option value="de"><option value="pt-BR"><option value="it"><option value="ja"></datalist>
         <div class="hint">Notes without a translation in this language are skipped.</div></div>
@@ -29,10 +37,13 @@
   <section class="card stack"><h2>Trivia sources</h2>
     <label class="choice"><input type="checkbox" data-k="community_enabled"><div><b>Use community tracks</b><span>Checked first for every title.</span></div></label>
     <div class="grid2">
-      <div><label>Community tracks URL</label><input type="url" data-k="community_url"></div>
-      <div><label>Share notes to (GitHub repo)</label><input type="text" data-k="community_repo">
-        <div class="hint">The Share button on a title's page opens a ready-filled form here.</div></div>
+      <div><label>Community repository (GitHub owner/name)</label><input type="text" data-k="community_repo" placeholder="cmgfender/factrack">
+        <div class="hint">Use a fork or your own group's repository instead of the main one. Changing it also points the
+          tracks URL at that repository. Leave it empty to go back to the default.</div></div>
+      <div><label>Community tracks URL</label><input type="url" data-k="community_url" placeholder="https://raw.githubusercontent.com/cmgfender/factrack/dist">
+        <div class="hint">Where the ready-made files are read from. Only change this for a mirror or your own host.</div></div>
     </div>
+    <div class="row"><button class="btn" id="ctest">Test community connection</button><div class="msg grow" id="cmsg" hidden></div></div>
     <div class="grid2">
       <div><label>AI provider</label><select data-k="ai_provider"><option value="none">None (community only)</option><option value="anthropic">Claude (Anthropic)</option><option value="openai">OpenAI-compatible</option><option value="ollama">Ollama</option></select></div>
       <div><label>Model</label><input type="text" data-k="ai_model"></div>
@@ -95,10 +106,19 @@
     if (el.type === "checkbox") el.checked = !!S[k]; else if (k !== "ai_api_key") el.value = S[k] ?? "";
     el.onchange = async () => {
       let v = el.type === "checkbox" ? el.checked : el.type === "number" ? +el.value : el.value;
-      try { await api("/api/ui/settings", { method: "POST", body: { [k]: v } }); show($("#msg"), "Saved.", "ok"); setTimeout(() => show($("#msg"), ""), 1500); if (k.startsWith("ai_")) showUsage(); }
+      try { const S2 = await api("/api/ui/settings", { method: "POST", body: { [k]: v } }); show($("#msg"), "Saved.", "ok");
+        if (k.startsWith("community_")) { $('[data-k="community_url"]').value = S2.community_url; $('[data-k="community_repo"]').value = S2.community_repo; } setTimeout(() => show($("#msg"), ""), 1500); if (k.startsWith("ai_")) showUsage(); }
       catch (e) { show($("#msg"), e.message, "bad"); }
     };
   });
+  const cats = $all("#cats input"), want = S.notes_categories || [];
+  cats.forEach(c => { c.checked = !want.length || want.includes(c.value); c.onchange = async () => {
+    const on = [...cats].filter(x => x.checked).map(x => x.value);
+    if (!on.length) { c.checked = true; show($("#msg"), "Keep at least one kind of note.", "bad"); return; }
+    await api("/api/ui/settings", { method: "POST", body: { notes_categories: on.length === cats.length ? [] : on } });
+    show($("#msg"), "Saved. Rewriting subtitles…", "ok"); }; });
+  $("#ctest").onclick = async () => { show($("#cmsg"), "Checking…");
+    try { const r = await api("/api/ui/community/test", { method: "POST" }); show($("#cmsg"), r.message, "ok"); } catch (e) { show($("#cmsg"), e.message, "bad"); } };
   $("#test").onclick = async () => { show($("#tmsg"), "Testing…");
     try { const r = await api("/api/ui/ai/test", { method: "POST" }); show($("#tmsg"), r.message, "ok"); } catch (e) { show($("#tmsg"), e.message, "bad"); } };
 })();

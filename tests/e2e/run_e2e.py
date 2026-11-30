@@ -258,6 +258,24 @@ def main(root: Path) -> None:
     assert bundle["format"] == "factrack-bundle/0.2" and len(bundle["official"]) == 5
     ok("switching to Light rewrote the subtitles from the ranked master; apps can still ask for any level or the full bundle")
 
+    # Kinds of notes, and a different community
+    every = httpx.get(BASE + "/api/v1/tracks/tt9000001", params={"level": "heavy"}).json()["notes"]
+    kinds = {n.get("category", "other") for n in every}
+    pick = sorted(kinds)[0]
+    only = httpx.get(BASE + "/api/v1/tracks/tt9000001", params={"level": "heavy", "categories": pick}).json()
+    assert only["notes"] and all(n.get("category", "other") == pick for n in only["notes"]), only
+    assert only["selection"]["categories"] == [pick]
+    assert httpx.get(BASE + "/api/v1/tracks/tt9000001", params={"categories": "bloopers"}).status_code == 400
+    goofs = httpx.get(BASE + "/api/v1/tracks/tt9000001", params={"level": "heavy", "categories": "goofs"}).json()
+    assert all(n["category"] in ("continuity", "factual-error", "crew-visible", "anachronism", "revealing-mistake")
+               for n in goofs["notes"])
+    s1 = httpx.post(BASE + "/api/ui/settings", json={"community_repo": "someone/factrack-fork"}).json()
+    assert s1["community_url"] == "https://raw.githubusercontent.com/someone/factrack-fork/dist", s1
+    assert httpx.post(BASE + "/api/ui/settings", json={"community_repo": "not a repo"}).status_code == 400
+    s2 = httpx.post(BASE + "/api/ui/settings", json={"community_repo": ""}).json()
+    assert s2["community_repo"] == "cmgfender/factrack" and s2["community_url"].endswith("/cmgfender/factrack/dist"), s2
+    ok("kinds of notes (?categories=goofs) and a different community repository are the user's choice")
+
     states = {k: store.get_state(k)["status"] for k in ("101", "102", "103")}
     assert states == {"101": "ready", "102": "ready", "103": "no-subs"}, states
     (root / "e2e-result.json").write_text(json.dumps({"checks": checks, "states": states}, indent=2))

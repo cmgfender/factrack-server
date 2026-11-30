@@ -89,8 +89,17 @@
         "cast",
         "music",
         "location",
-        "reception",
+        "adaptation",
         "history",
+        "reception",
+        "continuity",
+        "factual-error",
+        "crew-visible",
+        "anachronism",
+        "revealing-mistake",
+        "easter-egg",
+        "reference",
+        "quote",
         "other"
       ]
     },

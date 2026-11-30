@@ -250,10 +250,11 @@ class Service:
                   subtitles=where, sidecar=str(srt), sync=sync, message=msg, finished=time.time())
 
     def playable(self, bundle: dict, which: str | None = None, level: str | None = None,
-                 lang: str | None = None) -> dict:
-        """What a player shows: the server's chosen set, level and language unless the caller picks."""
+                 lang: str | None = None, categories: list | None = None) -> dict:
+        """What a player shows: the server's chosen set, level, language and categories unless the caller picks."""
         s = self.store.settings
-        return playable(bundle, which or s.notes_set, level or s.notes_level, lang or s.notes_lang)
+        return playable(bundle, which or s.notes_set, level or s.notes_level, lang or s.notes_lang,
+                        s.notes_categories if categories is None else categories)
 
     def write_sidecar(self, video: Path, bundle: dict, cues=None) -> tuple[Path, dict]:
         """Pick the notes for the chosen level, fit them to this copy using its dialogue, then write the

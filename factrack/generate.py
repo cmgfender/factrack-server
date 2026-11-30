@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .client import CATEGORIES
+
 import difflib
 import re
 import unicodedata
@@ -32,7 +34,13 @@ few notes see the top of your list, so the order matters.
 
 Reply with JSON only, in this shape:
 {"notes": [{"cue": 12, "quote": "words from that cue", "text": "the note", "source": "S1", \
-"evidence": "exact sentence from the source", "category": "production|cast|music|location|reception|history|other"}]}
+"evidence": "exact sentence from the source", "category": "one of the categories below"}]}
+
+Categories: production (behind the scenes), cast, music, location, adaptation (changes from the book or source), \
+history (the real events), reception (box office, awards), continuity (a continuity error visible at that moment), \
+factual-error, crew-visible (crew or equipment in shot), anachronism, revealing-mistake, easter-egg (a hidden \
+detail), reference (a nod to another work), quote (about the line just spoken), other. A goof needs a source that \
+describes the mistake, like any other note.
 """
 
 VERIFY_SYSTEM = """\
@@ -128,7 +136,7 @@ def generate_notes(
             text=str(item.get("text", "")).strip(),
             source=src or Source("?", "unknown", None, ""),
             evidence=str(item.get("evidence", "")),
-            category=str(item.get("category", "other")),
+            category=str(item.get("category", "other")) if str(item.get("category")) in CATEGORIES else "other",
         )
         if not note.text:
             note.rejected = "empty note"
