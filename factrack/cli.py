@@ -119,7 +119,7 @@ def cmd_sync(a: argparse.Namespace) -> int:
     else:
         subs = Path(a.subs)
     synced, stats = sync_track(track, read_srt(subs))
-    speed = "" if stats["scale"] == 1 else f", speed ratio {stats['scale']}"
+    speed = "" if stats["speed"] == 1 else f", playback speed {stats['speed']}"
     print(f"Matched {stats['anchored']} of {stats['notes']} notes by their dialogue line{speed}.")
     track_to_srt(synced, a.out)
     print(f"Wrote {a.out}")

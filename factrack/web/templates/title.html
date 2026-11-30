@@ -25,6 +25,7 @@
 <script>
 const KEY = "{{ key }}";
 let D, T, SUBS = [];
+const SETTINGS = {{ settings | tojson }};
 async function load() {
   D = await api(`/api/ui/items/${KEY}`); T = D.track;
   $("#t").textContent = D.label;
@@ -35,6 +36,15 @@ async function load() {
   show($("#msg"), "");
   try { SUBS = await api(`/api/ui/items/${KEY}/subtitles`); } catch (e) {}
   render();
+}
+function shareUrl(n) {
+  const ms = n.start_ms, t = `${Math.floor(ms / 3600000)}:${String(Math.floor(ms / 60000) % 60).padStart(2, "0")}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`;
+  const src = (n.sources || [])[0] || {};
+  const ep = D.kind === "episode" ? `S${String(D.season).padStart(2, "0")}E${String(D.episode).padStart(2, "0")}` : "";
+  const q = new URLSearchParams({ template: "note.yml", labels: "note", title: "Note: " + n.text.slice(0, 60),
+    imdb: (T.ids || {}).imdb || "", film: T.title || "", episode: ep, time: t, line: (n.anchor || {}).text || "", text: n.text,
+    source: src.name || "", url: src.url || "", quote: src.quote || "", category: n.category || "other", lang: n.lang || "en" });
+  return `https://github.com/${SETTINGS.community_repo || "cmgfender/factrack"}/issues/new?${q}`;
 }
 function nearestLine(ms) { let best = null; for (const c of SUBS) { if (c.start_ms <= ms + 500) best = c; else break; } return best; }
 function render() {
@@ -66,6 +76,7 @@ function render() {
       <div class="actions">
         <label class="row" style="margin:0;font-weight:500"><input type="checkbox" data-rev="${i}" ${n.reviewed ? "checked" : ""}> Checked</label>
         <button class="btn small" data-up="${i}" title="Rank higher, so lighter levels show it" ${T.official.indexOf(n.id) ? "" : "disabled"}>Rank up</button>
+        <a class="btn small" href="${shareUrl(n)}" target="_blank" rel="noopener" title="Opens a ready-filled form on GitHub. Submitting it makes a pull request for you.">Share</a>
         <button class="btn small danger" data-del="${i}">Delete</button></div></div>`;
   }).join("") || `<div class="empty">No notes. Add one, or regenerate.</div>`;
   $all("[data-text]").forEach(el => el.oninput = () => { T.notes[+el.dataset.text].text = el.value; dirty(); });

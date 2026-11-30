@@ -24,6 +24,7 @@ class Settings:
     media_roots: list[str] = field(default_factory=lambda: ["/media"])
     community_enabled: bool = True
     community_url: str = DEFAULT_COMMUNITY
+    community_repo: str = "cmgfender/factrack"  # where "Share with the community" sends notes
     ai_provider: str = "none"  # none | anthropic | openai | ollama
     ai_model: str = ""
     ai_base_url: str = ""

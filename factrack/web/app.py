@@ -372,7 +372,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 cues = read_srt(find_subtitles(video, store.root / "cache")[0])
             except NoSubtitles:
                 pass
-        fitted, stats = sync_track(track, cues) if cues else (track, {"anchored": 0, "hidden": [], "scale": 1})
+        fitted, stats = sync_track(track, cues) if cues else (track, {"anchored": 0, "hidden": [], "speed": 1})
         return {"title": it.label, "ids": track.get("ids"), "language": track["language"],
                 "selection": track["selection"], "fitted_to_file": bool(cues), "sync": stats,
                 "notes": [{k: v for k, v in n.items() if k != "sync"} for n in fitted["notes"]]}

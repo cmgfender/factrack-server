@@ -24,7 +24,11 @@
   </section>
   <section class="card stack"><h2>Trivia sources</h2>
     <label class="choice"><input type="checkbox" data-k="community_enabled"><div><b>Use community tracks</b><span>Checked first for every title.</span></div></label>
-    <div><label>Community tracks URL</label><input type="url" data-k="community_url"></div>
+    <div class="grid2">
+      <div><label>Community tracks URL</label><input type="url" data-k="community_url"></div>
+      <div><label>Share notes to (GitHub repo)</label><input type="text" data-k="community_repo">
+        <div class="hint">The Share button on a title's page opens a ready-filled form here.</div></div>
+    </div>
     <div class="grid2">
       <div><label>AI provider</label><select data-k="ai_provider"><option value="none">None (community only)</option><option value="anthropic">Claude (Anthropic)</option><option value="openai">OpenAI-compatible</option><option value="ollama">Ollama</option></select></div>
       <div><label>Model</label><input type="text" data-k="ai_model"></div>

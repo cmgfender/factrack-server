@@ -1,0 +1,401 @@
+"""Factrack for Python apps: fetch, pick (Light / Medium / Heavy), fit to your copy, render as subtitles.
+
+Standard library only, one file, so it can also be copied into a project. This is the reference
+implementation: the JavaScript and Dart libraries must give identical results on tests/vectors.
+
+    import factrack_client as fk
+    bundle = fk.fetch_bundle("tt0111161")                       # every note + the official master
+    track = fk.compile_track(bundle, level="light")              # what to show
+    track, stats = fk.sync(track, fk.parse_srt(open("movie.en.srt").read()))  # fit it to this copy
+    fk.notes_at(track, position_ms)                              # notes on screen right now
+    open("movie.zxx.srt", "w").write(fk.to_srt(track))           # or as a subtitle file
+
+Or skip all of that: fk.fetch_track("tt0111161", level="light") is one GET of a prebuilt file.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import re
+import urllib.error
+import urllib.request
+
+__all__ = [
+    "DIST", "LEVELS", "SETS", "title_path", "fetch_index", "fetch_bundle", "fetch_track", "compile_track",
+    "languages", "note_text", "sync", "notes_at", "to_srt", "to_combined_srt", "parse_srt", "normalize",
+    "similar",
+]
+
+DIST = "https://raw.githubusercontent.com/cmgfender/factrack/dist"
+LEVELS = {"light": 12 * 60_000, "medium": 5 * 60_000, "heavy": 20_000}  # least time between two notes' starts
+SETS = ("official", "all")
+DEFAULT_SET, DEFAULT_LEVEL, DEFAULT_LANG = "official", "medium", "en"
+TITLE_FIELDS = ("title", "ids", "episode", "reference", "license")
+
+# ---------------------------------------------------------------- where things live
+
+
+def title_path(imdb: str, season: int | None = None, episode: int | None = None) -> str:
+    """movies/tt0111161, or tv/tt0903747/s01e02."""
+    if season is not None and episode is not None:
+        return f"tv/{imdb}/s{season:02}e{episode:02}"
+    return f"movies/{imdb}"
+
+
+def _get_json(url: str, timeout: float = 20):
+    req = urllib.request.Request(url, headers={"User-Agent": "factrack-client"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise
+
+
+def fetch_index(base: str = DIST) -> dict:
+    """Every title with notes, its languages and how many notes each level shows."""
+    return _get_json(f"{base}/index.json") or {"titles": []}
+
+
+def fetch_bundle(imdb: str, season: int | None = None, episode: int | None = None, base: str = DIST) -> dict | None:
+    """The title, its official master and every note, or None if nobody has written notes for it yet."""
+    return _get_json(f"{base}/{title_path(imdb, season, episode)}/bundle.json")
+
+
+def fetch_track(imdb: str, season: int | None = None, episode: int | None = None, set: str = DEFAULT_SET,
+                level: str = DEFAULT_LEVEL, lang: str = DEFAULT_LANG, base: str = DIST) -> dict | None:
+    """A prebuilt, ready-to-play track: one GET, nothing to compute."""
+    return _get_json(f"{base}/{title_path(imdb, season, episode)}/{set}-{level}.{lang}.json")
+
+
+# ---------------------------------------------------------------- picking notes
+
+
+def note_text(note: dict, lang: str) -> dict | None:
+    """The note's wording in `lang` as {text, origin, reviewed[, translated_from]}, or None."""
+    if note.get("lang", DEFAULT_LANG) == lang:
+        return {"text": note["text"], "origin": note["origin"], "reviewed": note["reviewed"]}
+    tr = (note.get("translations") or {}).get(lang)
+    if tr and tr.get("text"):
+        return {"text": tr["text"], "origin": tr.get("origin", "ai"), "reviewed": bool(tr.get("reviewed")),
+                "translated_from": note.get("lang", DEFAULT_LANG)}
+    return None
+
+
+def ranked(bundle: dict, which: str) -> list[dict]:
+    """Candidates, best first. official: the master's order. all: the master, then every other note."""
+    by_id = {n["id"]: n for n in bundle.get("notes", [])}
+    official = [by_id[i] for i in bundle.get("official", []) if i in by_id]
+    if which == "official":
+        return official
+    seen = {n["id"] for n in official}
+    rest = sorted((n for n in by_id.values() if n["id"] not in seen),
+                  key=lambda n: (not n.get("reviewed"), n.get("origin") != "human", n["start_ms"], n["id"]))
+    return official + rest
+
+
+def compile_track(bundle: dict, set: str = DEFAULT_SET, level: str = DEFAULT_LEVEL,
+                  lang: str = DEFAULT_LANG) -> dict:
+    """Pick the notes for one set, level and language. Returns a ready-to-play track (factrack/0.2)."""
+    if set not in SETS:
+        raise ValueError(f"set must be one of {SETS}")
+    if level not in LEVELS:
+        raise ValueError(f"level must be one of {tuple(LEVELS)}")
+    gap = LEVELS[level]
+    chosen: list[dict] = []
+    for note in ranked(bundle, set):
+        words = note_text(note, lang)
+        if words is None:
+            continue
+        s, e = note["start_ms"], note["start_ms"] + note["duration_ms"]
+        if any(abs(s - c["start_ms"]) < gap or (s < c["start_ms"] + c["duration_ms"] and c["start_ms"] < e)
+               for c in chosen):
+            continue
+        out = {k: v for k, v in note.items() if k not in ("lang", "translations", "author", "format")}
+        out.update(words)
+        chosen.append(out)
+    chosen.sort(key=lambda n: (n["start_ms"], n["id"]))
+    track = {"format": "factrack/0.2"}
+    track.update({k: bundle[k] for k in TITLE_FIELDS if k in bundle})
+    track.update(language=lang, selection={"set": set, "level": level}, notes=chosen)
+    return track
+
+
+def languages(bundle: dict) -> list[str]:
+    langs = set()
+    for n in bundle.get("notes", []):
+        langs.add(n.get("lang", DEFAULT_LANG))
+        langs.update(k for k, v in (n.get("translations") or {}).items() if v.get("text"))
+    return sorted(langs)
+
+
+def notes_at(track: dict, ms: int) -> list[dict]:
+    """Notes on screen at `ms` (zero or one in a compiled track)."""
+    return [n for n in track["notes"] if n["start_ms"] <= ms < n["start_ms"] + n["duration_ms"]]
+
+
+# ---------------------------------------------------------------- matching dialogue lines
+
+FOLD_FROM = ("àáâãäåçèéêëìíîïñòóôõöùúûüýÿāăąćĉċčďēĕėęěĝğġģĥĩīĭįĵķĺļľŀńņňŉōŏőŕŗřśŝşšţťũūŭůűųŵŷźżžſơưǎǐǒǔǖǘǚǜǟǡǧǩǫǭǰǵǹǻ"
+             "ȁȃȅȇȉȋȍȏȑȓȕȗșțȟȧȩȫȭȯȱȳ")
+FOLD_TO = "aaaaaaceeeeiiiinooooouuuuyyaaaccccdeeeeegggghiiiijkllllnnnnooorrrssssttuuuuuuwyzzzsouaiouuuuuaagkoojgnaaaeeiioorruusthaeooooy"
+_FOLD = str.maketrans(FOLD_FROM, FOLD_TO)
+
+
+def normalize(text: str) -> list[str]:
+    """Words of a line for matching: lowercase, accents folded, anything but letters and digits is a space."""
+    s = text.lower().translate(_FOLD)
+    return "".join(ch if ch.isalnum() else " " for ch in s).split()
+
+
+def similar(a: str, b: str) -> bool:
+    """Do two subtitle lines say the same thing? Tolerates splits, small rewordings and punctuation."""
+    wa, wb = normalize(a), normalize(b)
+    if not wa or not wb:
+        return False
+    if wa == wb:
+        return True
+    short, long_ = (wa, wb) if len(wa) <= len(wb) else (wb, wa)
+    if len(short) < 3:
+        return False
+    if f" {' '.join(short)} " in f" {' '.join(long_)} ":
+        return True
+    pool: dict[str, int] = {}
+    for w in long_:
+        pool[w] = pool.get(w, 0) + 1
+    common = 0
+    for w in short:
+        if pool.get(w):
+            pool[w] -= 1
+            common += 1
+    if len(short) >= 4 and common * 10 >= 9 * len(short):
+        return True
+    return common * 2 * 10 >= 8 * (len(short) + len(long_))
+
+
+# ---------------------------------------------------------------- fitting to a copy
+
+AGREE_MS = 1500  # neighbouring shifts this close count as the same shift
+WINDOW_MS = 15 * 60_000  # look for an anchor line this far either side of where it's expected
+JOIN_GAP_MS = 1500  # two back-to-back cues this close may be one line split in two
+
+
+def _candidates(cues: list[dict]) -> list[list[tuple[int, str]]]:
+    singles = [(c["start_ms"], c["text"]) for c in cues]
+    pairs = [(a["start_ms"], a["text"] + " " + b["text"]) for a, b in zip(cues, cues[1:])
+             if b["start_ms"] - a["end_ms"] <= JOIN_GAP_MS]
+    return [singles, pairs]
+
+
+def _match(text: str, expected: int, groups) -> int | None:
+    """Start of the line nearest `expected` that says `text`: single cues first, then joined pairs."""
+    for group in groups:
+        best = None
+        for start, line in group:
+            if abs(start - expected) <= WINDOW_MS and (best is None or abs(start - expected) < abs(best - expected)) \
+                    and similar(text, line):
+                best = start
+        if best is not None:
+            return best
+    return None
+
+
+def _anchors(note: dict) -> list[tuple[str, int]]:
+    a = note.get("anchor") or {}
+    out = [(a.get("text", ""), a.get("cue_start_ms", note["start_ms"]))]
+    out += [(x.get("text", ""), x["cue_start_ms"]) for x in a.get("near", []) if "cue_start_ms" in x]
+    return [(t, ms) for t, ms in out if t]
+
+
+SPEEDS = (1.0, 24000 / 25025, 25025 / 24000)  # same speed; film shown at PAL 25 fps; PAL slowed to film
+
+
+def sync(track: dict, cues: list[dict]) -> tuple[dict, dict]:
+    """Fit a compiled track to this copy using its own dialogue subtitles (from parse_srt).
+
+    Returns (fitted track, stats). Notes whose scene may be missing from this copy are hidden, never
+    shown on the wrong scene. The input is not modified.
+    """
+    out = copy.deepcopy(track)
+    notes = sorted(out["notes"], key=lambda n: (n["start_ms"], n["id"]))
+    groups = _candidates(cues)
+    found: dict[int, tuple[int, int]] = {}  # note index -> (anchor time in the reference, time in this copy)
+    for i, n in enumerate(notes):
+        for text, ref_ms in _anchors(n):
+            at = _match(text, ref_ms, groups)
+            if at is not None:
+                found[i] = (ref_ms, at)
+                break
+
+    # Speed: the candidate under which neighbouring matched lines jump least often (a jump is an added or
+    # cut scene), then with the smallest overall spread. Without matches, the runtimes decide.
+    def fit(speed):
+        offs = [found[i][1] - int(found[i][0] * speed) for i in sorted(found)]
+        jumps = sum(abs(a - b) > AGREE_MS for a, b in zip(offs, offs[1:]))
+        return (jumps, max(offs) - min(offs), SPEEDS.index(speed))
+    if found:
+        speed = min(SPEEDS, key=fit)
+    else:
+        ref = (track.get("reference") or {}).get("runtime_ms") or track.get("reference_runtime_ms")
+        ratio = cues[-1]["end_ms"] / ref if (ref and cues) else 1.0
+        speed = next((sp for sp in SPEEDS if abs(ratio - sp) <= 0.01), 1.0)
+
+    offsets = {i: at - int(ref * speed) for i, (ref, at) in found.items()}
+    matched = sorted(offsets)
+    uniform = bool(matched) and max(offsets.values()) - min(offsets.values()) <= AGREE_MS
+    kept, hidden = [], []
+    for i, n in enumerate(notes):
+        if i in offsets:
+            shift, method = offsets[i], "anchor"
+        elif matched:
+            before = max((j for j in matched if j < i), default=None)
+            after = min((j for j in matched if j > i), default=None)
+            sides = [offsets[j] for j in (before, after) if j is not None]
+            if len(sides) == 2 and abs(sides[0] - sides[1]) <= AGREE_MS:
+                shift = (sides[0] + sides[1]) // 2
+            elif len(sides) == 1 and uniform:
+                shift = sides[0]
+            else:  # the shift changes around this note: a scene was added or cut here
+                hidden.append(n["id"])
+                continue
+            method = "neighbour"
+        else:
+            shift, method = 0, "scaled"
+        n["start_ms"] = max(0, int(n["start_ms"] * speed) + shift)
+        n["sync"] = {"method": method}
+        kept.append(n)
+    out["notes"] = kept
+    if cues:
+        out["reference"] = dict(out.get("reference") or {}, runtime_ms=cues[-1]["end_ms"])
+    return out, {"notes": len(kept), "anchored": len(offsets), "hidden": hidden, "speed": round(speed, 4)}
+
+
+# ---------------------------------------------------------------- subtitles in and out
+
+_TIME = re.compile(r"(\d+):(\d{2}):(\d{2})[,.](\d{1,3})")
+_TAGS = re.compile(r"<[^>]+>|\{\\[^}]*\}")
+
+
+def parse_srt(text: str) -> list[dict]:
+    """A copy's dialogue subtitles as [{start_ms, end_ms, text, lines}], tags removed."""
+    cues = []
+    for block in re.split(r"\r?\n\s*\r?\n", text.lstrip("﻿").strip()):
+        lines = [ln for ln in block.splitlines() if ln.strip()]
+        t = next((i for i, ln in enumerate(lines) if "-->" in ln), None)
+        if t is None:
+            continue
+        times = [_TIME.search(x) for x in lines[t].split("-->", 1)]
+        if not all(times):
+            continue
+        start, end = (((int(m[1]) * 60 + int(m[2])) * 60 + int(m[3])) * 1000 + int(m[4].ljust(3, "0")) for m in times)
+        body = [x for x in (_TAGS.sub("", ln).strip() for ln in lines[t + 1:]) if x]
+        if body:
+            cues.append({"start_ms": start, "end_ms": end, "text": " ".join(body), "lines": body})
+    return cues
+
+
+DEFAULT_PREFIX = "ⓘ "
+LINE_WIDTH = 42
+LINES_PER_PAGE = 2
+
+
+def fmt(ms: int) -> str:
+    ms = max(0, int(ms))
+    h, rem = divmod(ms, 3_600_000)
+    m, rem = divmod(rem, 60_000)
+    s, ms = divmod(rem, 1000)
+    return f"{h:02}:{m:02}:{s:02},{ms:03}"
+
+
+def clean(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def wrap(text: str, width: int = LINE_WIDTH) -> list[str]:
+    lines: list[str] = []
+    line = ""
+    for word in text.split(" "):
+        if not line:
+            line = word
+        elif len(line) + 1 + len(word) <= width:
+            line += " " + word
+        else:
+            lines.append(line)
+            line = word
+    if line:
+        lines.append(line)
+    return lines
+
+
+def pages(text: str) -> list[list[str]]:
+    lines = wrap(text)
+    if len(lines) <= 1:
+        return [lines] if lines else [[""]]
+    target = 2 * -(-len(lines) // LINES_PER_PAGE)
+    best = lines
+    for width in range(LINE_WIDTH, 0, -1):
+        cand = wrap(text, width)
+        if len(cand) == target:
+            best = cand
+            break
+        if len(cand) > target:
+            break
+    return [best[i: i + LINES_PER_PAGE] for i in range(0, len(best), LINES_PER_PAGE)]
+
+
+def split_duration(start: int, duration: int, page_list: list[list[str]]) -> list[tuple[int, int]]:
+    sizes = [sum(len(x) for x in p) for p in page_list]
+    total = sum(sizes) or 1
+    spans, acc = [], 0
+    for i, size in enumerate(sizes):
+        s = start + (duration * acc) // total
+        acc += size
+        e = start + duration if i == len(sizes) - 1 else start + (duration * acc) // total
+        spans.append((s, e))
+    return spans
+
+
+def _note_pages(track: dict, prefix: str) -> list[tuple[int, int, list[str]]]:
+    out = []
+    for note in sorted(track.get("notes", []), key=lambda n: (n["start_ms"], n["id"])):
+        text = clean(prefix + clean(note["text"])) if prefix.strip() else clean(note["text"])
+        pl = pages(text)
+        for (s, e), page in zip(split_duration(note["start_ms"], note["duration_ms"], pl), pl):
+            out.append((s, e, page))
+    return out
+
+
+def to_srt(track: dict, prefix: str = DEFAULT_PREFIX, position_top: bool = False) -> str:
+    """The track as an .srt file, exactly per the spec."""
+    out = []
+    for i, (s, e, page) in enumerate(_note_pages(track, prefix), 1):
+        body = "\n".join(page)
+        if position_top:
+            body = "{\\an8}" + body
+        out.append(f"{i}\n{fmt(s)} --> {fmt(e)}\n{body}\n")
+    return "\n".join(out)
+
+
+def to_combined_srt(track: dict, dialogue: list[dict], prefix: str = DEFAULT_PREFIX, italic: bool = True) -> str:
+    """One track with the copy's dialogue (from parse_srt) and the trivia together, never overlapping."""
+    events = [(s, e, "t", lines) for s, e, lines in _note_pages(track, prefix)]
+    events += [(c["start_ms"], c["end_ms"], "d", c.get("lines") or [c["text"]]) for c in dialogue
+               if c["end_ms"] > c["start_ms"]]
+    cuts = sorted({t for s, e, _, _ in events for t in (s, e)})
+    slices: list[list] = []
+    for a, b in zip(cuts, cuts[1:]):
+        active = [ev for ev in events if ev[0] <= a and ev[1] >= b]
+        if not active:
+            continue
+        t_lines = [x for ev in active if ev[2] == "t" for x in ev[3]]
+        d_lines = [x for ev in active if ev[2] == "d" for x in ev[3]]
+        if italic:
+            t_lines = [f"<i>{x}</i>" for x in t_lines]
+        body = "\n".join(t_lines + d_lines)
+        if slices and slices[-1][1] == a and slices[-1][2] == body:
+            slices[-1][1] = b
+        else:
+            slices.append([a, b, body])
+    return "\n".join(f"{i}\n{fmt(a)} --> {fmt(b)}\n{body}\n" for i, (a, b, body) in enumerate(slices, 1))

@@ -153,6 +153,13 @@ def main(root: Path) -> None:
         expect(page.locator("#rej")).to_contain_text("cult following")
         shot("08-review", full=True)
         ok("review page shows proof for each note and why rejected notes were dropped")
+        from urllib.parse import parse_qs, urlparse
+        share = page.get_by_role("link", name="Share").first.get_attribute("href")
+        q = {k: v[0] for k, v in parse_qs(urlparse(share).query).items()}
+        assert share.startswith("https://github.com/cmgfender/factrack/issues/new?"), share
+        assert q["template"] == "note.yml" and q["imdb"] == "tt9000001" and q["time"] == "0:00:08", q
+        assert q["line"] == "Welcome to Gull Rock, Mr. Hale." and q["quote"].startswith("Principal photography"), q
+        ok("Share opens the community's note form already filled in with the note, its moment and its proof")
 
         # 9. Edit a note and save
         first = page.locator("[data-text='0']")

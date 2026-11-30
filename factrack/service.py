@@ -192,7 +192,7 @@ class Service:
             except NoSubtitles:
                 cues = []
         fitted, stats = sync_track(track, cues) if cues else (
-            track, {"notes": len(track["notes"]), "anchored": 0, "hidden": [], "scale": 1})
+            track, {"notes": len(track["notes"]), "anchored": 0, "hidden": [], "speed": 1})
         dest = video.with_name(f"{video.stem}.{s.sub_lang}.srt")
         track_to_srt(fitted, dest, prefix=s.sub_prefix)
         combined = video.with_name(f"{video.stem}.{s.sub_combined_lang}.srt")
