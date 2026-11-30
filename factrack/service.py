@@ -21,7 +21,7 @@ from .sources import fetch_wikipedia, number_sources
 from .srt import read_srt
 from .sync import sync_track
 from .render import to_combined_srt
-from .track import build_track, track_to_srt
+from .track import build_track, playable, track_to_srt
 from .validate import validate_track
 
 log = logging.getLogger("factrack")
@@ -93,7 +93,7 @@ class Service:
         s = self.store.settings
         if not s.community_enabled or not s.community_url:
             return None
-        url = f"{s.community_url.rstrip('/')}/tracks/{track_key}.json"
+        url = f"{s.community_url.rstrip('/')}/{track_key}/bundle.json"
         try:
             with httpx.Client(transport=self.http_transport, timeout=20) as c:
                 r = c.get(url)
@@ -157,7 +157,7 @@ class Service:
             ]
             origin = "generated"
 
-        # Keep the track exactly as written (the shared reference); only the subtitle file is fitted to this copy.
+        # Keep the bundle exactly as written (the shared reference); only the subtitle file is fitted to this copy.
         self.store.save_track(item.track_key, track)
         srt, sync = self.write_sidecar(video, track, cues)
         for other in videos[1:]:  # other versions of the same title (4K, 1080p...) each get their own fit
@@ -166,22 +166,33 @@ class Service:
             self.plex().refresh(rating_key)
         except httpx.HTTPError:
             pass
-        n = len(track.get("notes", []))
+        total = len(track.get("notes", []))
+        shown = sync["notes"]
         hidden = len(sync["hidden"])
-        msg = f"{n} notes ({origin})" + (f", {hidden} hidden: their scenes aren't in this copy" if hidden else "")
-        return st(rating_key, status="ready" if n else "empty", origin=origin, notes=n, subtitles=where,
-                  sidecar=str(srt), sync=sync, message=msg, finished=time.time())
+        msg = f"{shown} notes at {s.notes_level.title()} ({total} available, {origin})" + (
+            f", {hidden} hidden: their scenes aren't in this copy" if hidden else "")
+        return st(rating_key, status="ready" if shown else "empty", origin=origin, notes=shown, available=total,
+                  subtitles=where, sidecar=str(srt), sync=sync, message=msg, finished=time.time())
 
-    def write_sidecar(self, video: Path, track: dict, cues=None) -> tuple[Path, dict]:
-        """Fit the track to this copy using its dialogue, then write the trivia .srt next to the video."""
+    def playable(self, bundle: dict, which: str | None = None, level: str | None = None,
+                 lang: str | None = None) -> dict:
+        """What a player shows: the server's chosen set, level and language unless the caller picks."""
         s = self.store.settings
+        return playable(bundle, which or s.notes_set, level or s.notes_level, lang or s.notes_lang)
+
+    def write_sidecar(self, video: Path, bundle: dict, cues=None) -> tuple[Path, dict]:
+        """Pick the notes for the chosen level, fit them to this copy using its dialogue, then write the
+        trivia .srt (and the dialogue + trivia .srt) next to the video."""
+        s = self.store.settings
+        track = self.playable(bundle)
         if cues is None:
             try:
                 subs, _ = find_subtitles(video, self.store.root / "cache")
                 cues = read_srt(subs)
             except NoSubtitles:
                 cues = []
-        fitted, stats = sync_track(track, cues) if cues else (track, {"anchored": 0, "hidden": [], "scale": 1})
+        fitted, stats = sync_track(track, cues) if cues else (
+            track, {"notes": len(track["notes"]), "anchored": 0, "hidden": [], "scale": 1})
         dest = video.with_name(f"{video.stem}.{s.sub_lang}.srt")
         track_to_srt(fitted, dest, prefix=s.sub_prefix)
         combined = video.with_name(f"{video.stem}.{s.sub_combined_lang}.srt")
@@ -191,6 +202,26 @@ class Service:
         elif combined.exists() and combined != dest and combined.read_text(encoding="utf-8", errors="ignore").count("\u24d8"):
             combined.unlink()  # setting turned off: remove the combined file we wrote earlier
         return dest, stats
+
+    def rerender_all(self) -> int:
+        """Rewrite every title's subtitle files after a display setting changed. No AI, no network."""
+        done = 0
+        for key, item in list(self.items.items()):
+            bundle = self.store.load_track(item.track_key) if item.track_key else None
+            videos = self.local_videos(item) if bundle else []
+            if not videos:
+                continue
+            try:
+                stats = [self.write_sidecar(v, bundle)[1] for v in videos][0]
+            except Exception:  # one bad title shouldn't stop the rest
+                log.error("re-rendering %s failed: %s", key, traceback.format_exc())
+                continue
+            s = self.store.settings
+            shown, total = stats["notes"], len(bundle.get("notes", []))
+            self.store.set_state(key, status="ready" if shown else "empty", notes=shown, available=total, sync=stats,
+                                 message=f"{shown} notes at {s.notes_level.title()} ({total} available)")
+            done += 1
+        return done
 
     def _http_client(self) -> httpx.Client:
         from .sources import USER_AGENT

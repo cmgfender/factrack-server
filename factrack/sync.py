@@ -10,6 +10,7 @@ on the wrong scene.
 from __future__ import annotations
 
 import copy
+import difflib
 from bisect import bisect_left
 
 from .generate import contains_fuzzy, normalize
@@ -25,37 +26,60 @@ def _similar(a: str, b: str) -> bool:
     if na == nb:
         return True
     shorter, longer = (a, b) if len(na) <= len(nb) else (b, a)
-    return len(normalize(shorter)) >= 12 and contains_fuzzy(longer, shorter, 0.9)
+    if len(normalize(shorter)) >= 12 and contains_fuzzy(longer, shorter, 0.9):
+        return True
+    # Same line, transcribed a little differently ("tarred the roof" / "tarred the plate-factory roof").
+    return min(len(na), len(nb)) >= 12 and difflib.SequenceMatcher(None, na, nb, autojunk=False).ratio() >= 0.85
 
 
-def match_anchor(anchor_text: str, expected_ms: int, cues: list[Cue], window_ms: int = 15 * 60_000) -> Cue | None:
-    """The cue closest to where we expect it that says the anchor line."""
-    best = None
-    for c in cues:
-        if abs(c.start_ms - expected_ms) > window_ms:
-            continue
-        if _similar(anchor_text, c.text):
-            if best is None or abs(c.start_ms - expected_ms) < abs(best.start_ms - expected_ms):
-                best = c
-    return best
+def _candidates(cues: list[Cue]) -> list[list[tuple[int, str]]]:
+    """Every cue; then, as a fallback, every pair of back-to-back cues (one release splits a line that another
+    keeps whole). Single lines are tried first so a pair never wins over the exact line."""
+    singles = [(c.start_ms, c.text) for c in cues]
+    pairs = [(a.start_ms, f"{a.text} {b.text}") for a, b in zip(cues, cues[1:]) if b.start_ms - a.end_ms <= 1500]
+    return [singles, pairs]
+
+
+def match_anchor(anchor_text: str, expected_ms: int, cues: list[Cue], window_ms: int = 15 * 60_000,
+                 candidates: list[list[tuple[int, str]]] | None = None) -> int | None:
+    """Start time of the line closest to where we expect it that says the anchor line."""
+    for group in candidates if candidates is not None else _candidates(cues):
+        best = None
+        for start, text in group:
+            if abs(start - expected_ms) > window_ms:
+                continue
+            if _similar(anchor_text, text) and (best is None or abs(start - expected_ms) < abs(best - expected_ms)):
+                best = start
+        if best is not None:
+            return best
+    return None
+
+
+def _anchors(note: dict) -> list[tuple[str, int]]:
+    """The note's anchor line, then the nearby lines it also records, as (text, start in the reference)."""
+    a = note.get("anchor", {})
+    out = [(a.get("text", ""), a.get("cue_start_ms", note["start_ms"]))]
+    out += [(x.get("text", ""), x["cue_start_ms"]) for x in a.get("near", []) if "cue_start_ms" in x]
+    return [(t, ms) for t, ms in out if t]
 
 
 def sync_track(track: dict, cues: list[Cue]) -> tuple[dict, dict]:
     """Return (retimed track, stats). The input track is not modified."""
     out = copy.deepcopy(track)
     notes = sorted(out["notes"], key=lambda n: n["start_ms"])
-    ref_runtime = track.get("reference_runtime_ms")
+    ref_runtime = track.get("reference_runtime_ms") or (track.get("reference") or {}).get("runtime_ms")
     scale = (cues[-1].end_ms / ref_runtime) if (ref_runtime and cues) else 1.0
     if not 0.9 < scale < 1.1:  # big difference: different cut, not a speed change
         scale = 1.0
 
     offsets: dict[int, int] = {}
+    cands = _candidates(cues)
     for i, n in enumerate(notes):
-        anchor = n.get("anchor", {})
-        ref_ms = anchor.get("cue_start_ms", n["start_ms"])
-        cue = match_anchor(anchor.get("text", ""), int(ref_ms * scale), cues)
-        if cue:
-            offsets[i] = cue.start_ms - ref_ms
+        for text, ref_ms in _anchors(n):
+            found = match_anchor(text, int(ref_ms * scale), cues, candidates=cands)
+            if found is not None:
+                offsets[i] = found - ref_ms
+                break
 
     matched = sorted(offsets)
     uniform = bool(matched) and max(offsets.values()) - min(offsets.values()) <= AGREE_MS
@@ -83,6 +107,10 @@ def sync_track(track: dict, cues: list[Cue]) -> tuple[dict, dict]:
         kept.append(n)
     notes = kept
     out["notes"] = notes
-    out["reference_runtime_ms"] = cues[-1].end_ms if cues else ref_runtime
+    fitted_runtime = cues[-1].end_ms if cues else ref_runtime
+    if "reference" in out:
+        out["reference"] = dict(out["reference"] or {}, runtime_ms=fitted_runtime)
+    else:
+        out["reference_runtime_ms"] = fitted_runtime
     stats = {"notes": len(notes), "anchored": len(offsets), "hidden": hidden, "scale": round(scale, 4)}
     return out, stats

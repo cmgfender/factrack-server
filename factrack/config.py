@@ -8,7 +8,7 @@ import threading
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-DEFAULT_COMMUNITY = "https://raw.githubusercontent.com/cmgfender/factrack/main"
+DEFAULT_COMMUNITY = "https://raw.githubusercontent.com/cmgfender/factrack/dist"  # built from main by CI
 
 
 @dataclass
@@ -28,8 +28,11 @@ class Settings:
     ai_model: str = ""
     ai_base_url: str = ""
     ai_api_key: str = ""
-    max_notes: int = 20
-    min_gap_s: int = 60
+    notes_set: str = "official"  # official (the ranked master) | all (every community note)
+    notes_level: str = "medium"  # light | medium | heavy
+    notes_lang: str = "en"
+    max_notes: int = 40  # how many notes the AI may write per title; levels then pick from them
+    min_gap_s: int = 30
     verify_notes: bool = True
     sub_lang: str = "zxx"  # trivia-only track
     sub_combined: bool = True  # also write a dialogue + trivia track
@@ -88,8 +91,11 @@ class Store:
         return self.root / "tracks" / f"{track_key}.json"
 
     def load_track(self, track_key: str) -> dict | None:
+        """The title's bundle (older single-file tracks are upgraded as they're read)."""
+        from .track import as_bundle
         p = self.track_path(track_key)
-        return self._read_json(p, None) if p.exists() else None
+        t = self._read_json(p, None) if p.exists() else None
+        return as_bundle(t) if t else None
 
     def save_track(self, track_key: str, track: dict) -> Path:
         p = self.track_path(track_key)

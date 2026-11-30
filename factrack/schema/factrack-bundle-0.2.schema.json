@@ -1,18 +1,19 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/cmgfender/factrack/schema/factrack-0.1.schema.json",
-  "title": "Factrack 0.1",
+  "$id": "https://github.com/cmgfender/factrack/schema/factrack-bundle-0.2.schema.json",
+  "title": "Factrack bundle 0.2 (a title and all of its notes in one file)",
   "type": "object",
   "required": [
     "format",
     "title",
     "ids",
     "license",
+    "official",
     "notes"
   ],
   "properties": {
     "format": {
-      "const": "factrack/0.1"
+      "const": "factrack-bundle/0.2"
     },
     "title": {
       "type": "string",
@@ -55,24 +56,38 @@
         }
       }
     },
-    "edition": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "reference_runtime_ms": {
-      "type": [
-        "integer",
-        "null"
-      ],
-      "minimum": 0
+    "reference": {
+      "type": "object",
+      "properties": {
+        "runtime_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "edition": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "release": {
+          "type": "string",
+          "description": "Which release the times were made on, e.g. 'Blu-ray 1080p'"
+        }
+      },
+      "additionalProperties": false
     },
     "license": {
       "type": "string"
     },
-    "generated": {
-      "type": "object"
+    "official": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9-]{0,47}$",
+        "description": "Short slug, unique within the title; also the file name"
+      },
+      "uniqueItems": true,
+      "description": "The official master: note ids, best first"
     },
     "notes": {
       "type": "array",
@@ -83,6 +98,7 @@
           "start_ms",
           "duration_ms",
           "anchor",
+          "lang",
           "text",
           "sources",
           "origin",
@@ -91,7 +107,8 @@
         "properties": {
           "id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,32}$"
+            "pattern": "^[a-z0-9][a-z0-9-]{0,47}$",
+            "description": "Short slug, unique within the title; also the file name"
           },
           "start_ms": {
             "type": "integer",
@@ -114,8 +131,36 @@
               },
               "cue_start_ms": {
                 "type": "integer"
+              },
+              "near": {
+                "type": "array",
+                "maxItems": 4,
+                "description": "Nearby subtitle lines, used when another release words the anchor line differently",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "text",
+                    "cue_start_ms"
+                  ],
+                  "properties": {
+                    "text": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "cue_start_ms": {
+                      "type": "integer"
+                    }
+                  },
+                  "additionalProperties": false
+                }
               }
-            }
+            },
+            "additionalProperties": false
+          },
+          "lang": {
+            "type": "string",
+            "pattern": "^[a-z]{2,3}(-[A-Z]{2})?$",
+            "description": "ISO 639 language code, e.g. en, es, pt-BR"
           },
           "text": {
             "type": "string",
@@ -177,6 +222,46 @@
           "reviewed": {
             "type": "boolean"
           },
+          "author": {
+            "type": "string",
+            "description": "Who wrote it (e.g. a GitHub username). Optional."
+          },
+          "translations": {
+            "type": "object",
+            "propertyNames": {
+              "pattern": "^[a-z]{2,3}(-[A-Z]{2})?$"
+            },
+            "additionalProperties": {
+              "type": "object",
+              "required": [
+                "text",
+                "origin",
+                "reviewed"
+              ],
+              "properties": {
+                "text": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200,
+                  "pattern": "^[^<>{}\\n\\r\\t]+$",
+                  "description": "One line of plain text in the author's own words. No markup, braces or line breaks."
+                },
+                "origin": {
+                  "enum": [
+                    "ai",
+                    "human"
+                  ]
+                },
+                "reviewed": {
+                  "type": "boolean"
+                },
+                "author": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
           "sync": {
             "type": "object"
           }
@@ -184,8 +269,12 @@
         "additionalProperties": false
       }
     },
+    "generated": {
+      "type": "object"
+    },
     "rejected": {
       "type": "array"
     }
-  }
+  },
+  "additionalProperties": false
 }

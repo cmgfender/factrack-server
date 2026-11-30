@@ -1,4 +1,8 @@
-"""Read and write Factrack files and render them as subtitles."""
+"""Read and write Factrack data and render it as subtitles.
+
+The server stores one bundle per title (factrack-bundle/0.2): the title, its ranked master (`official`) and
+every note. What a player shows is compiled from it for one set, level and language (see compile.py).
+"""
 
 from __future__ import annotations
 
@@ -6,11 +10,17 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .compile import DEFAULT_LANG, compile_track
 from .generate import Note
 from .render import DEFAULT_PREFIX, to_srt
 from .srt import Cue
 
-FORMAT = "factrack/0.1"
+FORMAT = "factrack-bundle/0.2"
+
+
+def near_lines(cue: Cue, cues: list[Cue]) -> list[dict]:
+    """The lines just before and after the anchor, so other releases that word the anchor differently still match."""
+    return [{"text": c.text, "cue_start_ms": c.start_ms} for c in cues if c.index in (cue.index - 1, cue.index + 1)]
 
 
 def build_track(
@@ -22,15 +32,18 @@ def build_track(
     model: str,
     edition: str | None = None,
     episode: dict | None = None,
+    lang: str = DEFAULT_LANG,
 ) -> dict:
+    """A bundle from generated notes. `notes` arrive best first; that order becomes the master's ranking."""
+    ranked = sorted(notes, key=lambda n: n.id)  # ids were given in the model's best-first order
     return {
         "format": FORMAT,
         "title": title,
         "ids": {k: v for k, v in {"imdb": imdb, "tmdb": tmdb}.items() if v},
         "episode": episode,
-        "edition": edition,
-        "reference_runtime_ms": cues[-1].end_ms if cues else None,
+        "reference": {"runtime_ms": cues[-1].end_ms if cues else 0, "edition": edition},
         "license": "CC-BY-SA-4.0",
+        "official": [n.id for n in ranked],
         "generated": {
             "by": "factrack-server",
             "model": model,
@@ -41,16 +54,48 @@ def build_track(
                 "id": n.id,
                 "start_ms": n.start_ms,
                 "duration_ms": n.duration_ms,
-                "anchor": {"text": n.cue.text, "cue_start_ms": n.cue.start_ms},
+                "anchor": {"text": n.cue.text, "cue_start_ms": n.cue.start_ms, "near": near_lines(n.cue, cues)},
+                "lang": lang,
                 "text": n.text,
                 "category": n.category,
                 "sources": [n.source.proof(n.evidence)],
                 "origin": "ai",
                 "reviewed": False,
             }
-            for n in notes
+            for n in sorted(notes, key=lambda n: n.start_ms)
         ],
     }
+
+
+def as_bundle(track: dict) -> dict:
+    """Upgrade an older factrack/0.1 track (or a compiled 0.2 track) to a bundle. Bundles pass through."""
+    if track.get("format") == FORMAT:
+        return track
+    lang = track.get("language", DEFAULT_LANG)
+    notes = []
+    for n in track.get("notes", []):
+        n = {k: v for k, v in n.items() if k not in ("sync", "translated_from")}
+        n.setdefault("lang", lang)
+        notes.append(n)
+    out = {
+        "format": FORMAT,
+        "title": track.get("title", ""),
+        "ids": track.get("ids", {}),
+        "episode": track.get("episode"),
+        "reference": track.get("reference") or {"runtime_ms": track.get("reference_runtime_ms") or 0,
+                                                 "edition": track.get("edition")},
+        "license": track.get("license", "CC-BY-SA-4.0"),
+        "official": [n["id"] for n in notes],
+        "notes": notes,
+    }
+    for k in ("generated", "rejected"):
+        if k in track:
+            out[k] = track[k]
+    return out
+
+
+def playable(bundle: dict, which: str, level: str, lang: str) -> dict:
+    return compile_track(as_bundle(bundle), which, level, lang)
 
 
 def write_track(track: dict, path: str | Path) -> None:

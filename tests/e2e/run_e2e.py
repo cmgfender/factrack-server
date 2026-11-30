@@ -20,6 +20,7 @@ from playwright.sync_api import expect, sync_playwright
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from factrack.compile import compile_track  # noqa: E402
 from factrack.config import Store  # noqa: E402
 from factrack.render import to_srt  # noqa: E402
 from factrack.service import Service  # noqa: E402
@@ -119,7 +120,7 @@ def main(root: Path) -> None:
 
         # 5. Display
         expect(page.get_by_role("heading", name="How it shows up")).to_be_visible()
-        page.locator("#min-gap").fill("45")
+        page.locator("#level").select_option("heavy")
         shot("05-display")
         page.locator("section[data-s='3']").get_by_role("button", name="Continue").click()
 
@@ -203,7 +204,7 @@ def main(root: Path) -> None:
     assert validate_track({k: v for k, v in track.items() if k != "rejected"}) == []
     assert track["notes"][0]["reviewed"] is True
     assert track["notes"][0]["sources"][0]["url"] == "https://en.wikipedia.org/w/index.php?oldid=1188000123"
-    assert a_srt.read_text(encoding="utf-8") == to_srt(track, store.settings.sub_prefix)
+    assert a_srt.read_text(encoding="utf-8") == to_srt(compile_track(track, "official", "heavy", "en"), store.settings.sub_prefix)
     ok("saved track passes validation, proof links the exact Wikipedia revision, .srt matches the spec renderer")
     assert set(world.refreshed) >= {"101", "102"}
     ok("asked Plex to refresh both titles")
@@ -219,6 +220,24 @@ def main(root: Path) -> None:
     fitted = httpx.get(BASE + "/api/v1/plex/102/notes").json()
     assert fitted["fitted_to_file"] and [n["start_ms"] for n in fitted["notes"]] == [47000, 302000], fitted
     ok("player-app endpoint returns notes already timed to the user's exact file")
+
+    # Light / Medium / Heavy: switching rewrites every subtitle file from the saved notes, no AI involved
+    calls_before = ai.calls
+    httpx.post(BASE + "/api/ui/settings", json={"notes_level": "light"}).raise_for_status()
+    for _ in range(50):
+        if sum("\u24d8" in c.text for c in read_srt(a_srt)) == 1:
+            break
+        time.sleep(0.1)
+    light = read_srt(a_srt)
+    starts = [c for c in light if "\u24d8" in c.text]  # each note's first page carries the prefix
+    assert len(starts) == 1 and "Gull Rock" in starts[0].text, light  # 12 min spacing: one note in a 9.5 min film
+    assert [c.start_ms for c in read_srt(b_srt)] == [302000]  # the master ranks c2 first
+    assert ai.calls == calls_before
+    heavy = httpx.get(BASE + "/api/v1/tracks/tt9000001", params={"level": "heavy"}).json()
+    assert len(heavy["notes"]) == 5 and heavy["selection"] == {"set": "official", "level": "heavy"}
+    bundle = httpx.get(BASE + "/api/v1/tracks/tt9000001/bundle").json()
+    assert bundle["format"] == "factrack-bundle/0.2" and len(bundle["official"]) == 5
+    ok("switching to Light rewrote the subtitles from the ranked master; apps can still ask for any level or the full bundle")
 
     states = {k: store.get_state(k)["status"] for k in ("101", "102", "103")}
     assert states == {"101": "ready", "102": "ready", "103": "no-subs"}, states

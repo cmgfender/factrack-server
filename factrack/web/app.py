@@ -20,11 +20,15 @@ from fastapi.templating import Jinja2Templates
 from .. import plex as plexmod
 from ..config import Store
 from ..service import Service
+from ..compile import LEVELS, SETS, languages
 from ..render import to_srt
 from ..sync import sync_track
 from ..validate import validate_track
 
 HERE = Path(__file__).parent
+LEVELS_DEFAULT = "medium"
+# settings that change what's in the subtitle files: changing one rewrites them for every title
+RENDER_KEYS = ("notes_set", "notes_level", "notes_lang", "sub_prefix", "sub_lang", "sub_combined", "sub_combined_lang")
 log = logging.getLogger("factrack")
 
 
@@ -83,7 +87,12 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         for secret in ("plex_token", "ai_api_key"):
             if secret in changes and not changes[secret]:
                 changes.pop(secret)  # blank means "keep what's saved"
+        if changes.get("notes_level", LEVELS_DEFAULT) not in LEVELS or changes.get("notes_set", "official") not in SETS:
+            raise HTTPException(400, "Unknown level or set")
+        before = {k: getattr(store.settings, k) for k in RENDER_KEYS}
         store.update_settings(**changes)
+        if any(getattr(store.settings, k) != v for k, v in before.items()):
+            threading.Thread(target=service.rerender_all, daemon=True).start()
         return store.settings.public()
 
     # ---------------- UI API: Plex ----------------
@@ -228,7 +237,12 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if it is None:
             raise HTTPException(404)
         d = service.item_dict(it)
-        d["track"] = store.load_track(it.track_key) if it.track_key else None
+        bundle = store.load_track(it.track_key) if it.track_key else None
+        d["track"] = bundle
+        if bundle:
+            s = store.settings
+            d["levels"] = {lv: [n["id"] for n in service.playable(bundle, level=lv)["notes"]] for lv in LEVELS}
+            d["choice"] = {"set": s.notes_set, "level": s.notes_level, "lang": s.notes_lang}
         video = service.local_video(it)
         d["video"] = str(video) if video else None
         return d
@@ -238,7 +252,12 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         it = service.items.get(key)
         if it is None or not it.track_key:
             raise HTTPException(404)
+        from ..track import as_bundle
+        track = as_bundle(track)
         track["notes"] = sorted(track.get("notes", []), key=lambda n: n["start_ms"])
+        ids = {n["id"] for n in track["notes"]}
+        official = [i for i in track.get("official", []) if i in ids]
+        track["official"] = official + sorted(ids - set(official))  # new notes join the end of the ranking
         problems = validate_track({k: v for k, v in track.items() if k != "rejected"})
         if problems:
             raise HTTPException(400, "; ".join(problems[:5]))
@@ -250,8 +269,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 service.plex().refresh(key)
             except httpx.HTTPError:
                 pass
-        store.set_state(key, status="ready" if track["notes"] else "empty", notes=len(track["notes"]),
-                        message=f"{len(track['notes'])} notes (edited)")
+        shown = len(service.playable(track)["notes"])
+        store.set_state(key, status="ready" if shown else "empty", notes=shown, available=len(track["notes"]),
+                        message=f"{shown} notes at {store.settings.notes_level.title()} "
+                                f"({len(track['notes'])} available, edited)")
         return {"ok": True}
 
     @app.get("/api/ui/items/{key}/subtitles")
@@ -284,39 +305,64 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 return c, t
         raise HTTPException(404, "No track for that ID")
 
+    def _pick(which: str | None, level: str | None, lang: str | None) -> tuple[str | None, str | None, str | None]:
+        if which and which not in SETS:
+            raise HTTPException(400, f"set must be one of {', '.join(SETS)}")
+        if level and level not in LEVELS:
+            raise HTTPException(400, f"level must be one of {', '.join(LEVELS)}")
+        return which, level, lang
+
     @app.get("/api/v1/tracks")
     def list_tracks():
-        return {"tracks": sorted(store.all_tracks())}
+        out = []
+        for key in sorted(store.all_tracks()):
+            b = store.load_track(key)
+            if b:
+                out.append({"id": key, "title": b.get("title"), "ids": b.get("ids"), "languages": languages(b),
+                            "notes": len(b.get("notes", [])), "official": len(b.get("official", []))})
+        return {"tracks": out, "levels": list(LEVELS), "sets": list(SETS),
+                "default": {"set": store.settings.notes_set, "level": store.settings.notes_level,
+                            "lang": store.settings.notes_lang}}
 
-    @app.get("/api/v1/tracks/{track_id:path}/notes")
-    def track_notes(track_id: str, from_ms: int = 0, to_ms: int | None = None):
-        _, t = _find_track(track_id)
-        notes = [n for n in t["notes"] if n["start_ms"] + n["duration_ms"] >= from_ms
-                 and (to_ms is None or n["start_ms"] <= to_ms)]
-        return {"notes": notes}
-
-    @app.get("/api/v1/tracks/{track_id:path}.srt", response_class=PlainTextResponse)
-    def track_srt(track_id: str, top: bool = False):
-        _, t = _find_track(track_id)
-        return to_srt(t, store.settings.sub_prefix, position_top=top)
-
-    @app.get("/api/v1/tracks/{track_id:path}")
-    def get_track(track_id: str):
+    @app.get("/api/v1/tracks/{track_id:path}/bundle")
+    def track_bundle(track_id: str):
+        """Everything: the title, its ranked master and every note with translations, for apps that offer
+        their own choices. Compile it with the reference compiler (tools/factrack_compile.py)."""
         _, t = _find_track(track_id)
         return {k: v for k, v in t.items() if k != "rejected"}
 
+    @app.get("/api/v1/tracks/{track_id:path}/notes")
+    def track_notes(track_id: str, from_ms: int = 0, to_ms: int | None = None, set: str | None = None,
+                    level: str | None = None, lang: str | None = None):
+        _, t = _find_track(track_id)
+        notes = [n for n in service.playable(t, *_pick(set, level, lang))["notes"]
+                 if n["start_ms"] + n["duration_ms"] >= from_ms and (to_ms is None or n["start_ms"] <= to_ms)]
+        return {"notes": notes}
+
+    @app.get("/api/v1/tracks/{track_id:path}.srt", response_class=PlainTextResponse)
+    def track_srt(track_id: str, top: bool = False, set: str | None = None, level: str | None = None,
+                  lang: str | None = None):
+        _, t = _find_track(track_id)
+        return to_srt(service.playable(t, *_pick(set, level, lang)), store.settings.sub_prefix, position_top=top)
+
+    @app.get("/api/v1/tracks/{track_id:path}")
+    def get_track(track_id: str, set: str | None = None, level: str | None = None, lang: str | None = None):
+        """The ready-to-play track: the server's chosen set/level/language unless you pass ?set=&level=&lang=."""
+        _, t = _find_track(track_id)
+        return service.playable(t, *_pick(set, level, lang))
+
     @app.get("/api/v1/plex/{rating_key}/notes")
-    def plex_item_notes(rating_key: str):
-        """Notes for one Plex item, already timed to that exact file. The easiest way for a player app to
-        show Factrack: it knows the ratingKey of what's playing; the server does the matching."""
+    def plex_item_notes(rating_key: str, set: str | None = None, level: str | None = None, lang: str | None = None):
+        """Notes for one Plex item, already picked and timed to that exact file. The easiest way for a player
+        app to show Factrack: it knows the ratingKey of what's playing; the server does the matching."""
         ensure_scanned()
         it = service.items.get(rating_key)
         if it is None or not it.track_key:
             raise HTTPException(404, "Not in Factrack's libraries")
-        track = store.load_track(it.track_key)
-        if track is None:
+        bundle = store.load_track(it.track_key)
+        if bundle is None:
             raise HTTPException(404, "No track for this title yet")
-        track = {k: v for k, v in track.items() if k != "rejected"}
+        track = service.playable(bundle, *_pick(set, level, lang))
         video = service.local_video(it)
         cues = []
         if video:
@@ -327,7 +373,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             except NoSubtitles:
                 pass
         fitted, stats = sync_track(track, cues) if cues else (track, {"anchored": 0, "hidden": [], "scale": 1})
-        return {"title": it.label, "ids": track.get("ids"), "fitted_to_file": bool(cues), "sync": stats,
+        return {"title": it.label, "ids": track.get("ids"), "language": track["language"],
+                "selection": track["selection"], "fitted_to_file": bool(cues), "sync": stats,
                 "notes": [{k: v for k, v in n.items() if k != "sync"} for n in fitted["notes"]]}
 
     @app.post("/api/v1/plex/webhook")

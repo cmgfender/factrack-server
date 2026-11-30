@@ -32,10 +32,14 @@ In any Plex app, pick one of those from the subtitles menu while playing.
 
 | Endpoint | Returns |
 | --- | --- |
-| `GET /api/v1/plex/{ratingKey}/notes` | Notes already timed to that exact file. The easiest integration |
-| `GET /api/v1/tracks/{imdb_id}` | The Factrack as written |
+| `GET /api/v1/plex/{ratingKey}/notes` | Notes already picked and timed to that exact file. The easiest integration |
+| `GET /api/v1/tracks/{imdb_id}` | The ready-to-play track (the server's chosen level) |
+| `GET /api/v1/tracks/{imdb_id}/bundle` | Every note plus the ranked official master, for apps that offer their own choices |
 | `GET /api/v1/tracks/{imdb_id}/notes?from_ms=&to_ms=` | Notes in a time window |
 | `GET /api/v1/tracks/{imdb_id}.srt` | Subtitle rendering per the spec |
+
+Every endpoint except `/bundle` takes `?level=light|medium|heavy`, `?set=official|all` and `?lang=en`, so an app can
+just show the master or let its users choose.
 
 Interactive docs at `/api/docs`. Plex Pass owners can point a Plex webhook at `/api/v1/plex/webhook` to get tracks
 for new titles right away.

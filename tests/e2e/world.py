@@ -75,17 +75,17 @@ AI_VERDICTS = {"results": [
 ]}
 
 COMMUNITY_TRACK = {
-    "format": "factrack/0.1", "title": "Harbor Lights", "ids": {"imdb": "tt9000002"}, "license": "CC-BY-SA-4.0",
-    "reference_runtime_ms": 560000,
+    "format": "factrack-bundle/0.2", "title": "Harbor Lights", "ids": {"imdb": "tt9000002"}, "license": "CC-BY-SA-4.0",
+    "reference": {"runtime_ms": 560000}, "official": ["c2", "c1"],
     "notes": [
         {"id": "c1", "start_ms": 35000, "duration_ms": 8000,
-         "anchor": {"text": "The last keeper left in a hurry.", "cue_start_ms": 35000},
+         "anchor": {"text": "The last keeper left in a hurry.", "cue_start_ms": 35000}, "lang": "en",
          "text": "Every exterior was shot on Monhegan Island, reachable only by ferry.", "category": "location",
          "sources": [{"name": "Wikipedia: Harbor Lights", "url": "https://en.wikipedia.org/w/index.php?oldid=555",
                       "quote": "All exterior scenes were filmed on Monhegan Island, which is accessible only by ferry."}],
          "origin": "human", "reviewed": True},
         {"id": "c2", "start_ms": 290000, "duration_ms": 8000,
-         "anchor": {"text": "The storm's coming in from the east.", "cue_start_ms": 290000},
+         "anchor": {"text": "The storm's coming in from the east.", "cue_start_ms": 290000}, "lang": "en",
          "text": "The cast wore wetsuits under their costumes for this whole sequence.", "category": "production",
          "sources": [{"name": "Wikipedia: Harbor Lights", "url": "https://en.wikipedia.org/w/index.php?oldid=555",
                       "quote": "Actors wore wetsuits beneath their costumes throughout the storm sequence."}],
@@ -198,7 +198,7 @@ class World:
                 return httpx.Response(200, json={"query": {"pages": {"77": {
                     "title": "The Lighthouse Keeper (film)", "extract": ARTICLE, "revisions": [{"revid": 1188000123}]}}}})
         if host == "raw.githubusercontent.com":
-            if req.url.path.endswith("/tracks/movies/tt9000002.json"):
+            if req.url.path.endswith("/movies/tt9000002/bundle.json"):
                 return httpx.Response(200, json=COMMUNITY_TRACK)
             return httpx.Response(404, text="404: Not Found")
         return httpx.Response(404)

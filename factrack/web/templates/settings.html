@@ -7,6 +7,21 @@
     <div><label>Webhook URL (optional, needs Plex Pass)</label><input type="text" readonly id="wh">
       <div class="hint">Add this in Plex under Settings › Webhooks so new titles get a track right away, not just overnight.</div></div>
   </section>
+  <section class="card stack"><h2>How many notes</h2>
+    <div class="grid2">
+      <div><label>Amount</label><select data-k="notes_level">
+        <option value="light">Light: a few of the best, at least 12 minutes apart</option>
+        <option value="medium">Medium: about one every 5 minutes</option>
+        <option value="heavy">Heavy: everything that fits</option></select></div>
+      <div><label>Which notes</label><select data-k="notes_set">
+        <option value="official">Official master (checked and ranked by the community)</option>
+        <option value="all">Everything (adds community notes not yet in the master)</option></select></div>
+      <div><label>Note language</label><input type="text" data-k="notes_lang" list="langs" style="max-width:200px">
+        <datalist id="langs"><option value="en"><option value="es"><option value="fr"><option value="de"><option value="pt-BR"><option value="it"><option value="ja"></datalist>
+        <div class="hint">Notes without a translation in this language are skipped.</div></div>
+    </div>
+    <div class="hint">Changing these rewrites the subtitle files for every title that has notes; no AI needed.</div>
+  </section>
   <section class="card stack"><h2>Trivia sources</h2>
     <label class="choice"><input type="checkbox" data-k="community_enabled"><div><b>Use community tracks</b><span>Checked first for every title.</span></div></label>
     <div><label>Community tracks URL</label><input type="url" data-k="community_url"></div>
@@ -25,7 +40,7 @@
       <div><label>Prefix on each note</label><input type="text" data-k="sub_prefix"></div>
       <div><label>Dialogue + trivia track code</label><input type="text" data-k="sub_combined_lang"></div>
       <label class="choice" style="align-self:end"><input type="checkbox" data-k="sub_combined"><div><b>Write the dialogue + trivia track</b></div></label>
-      <div><label>Notes per title (max)</label><input type="number" data-k="max_notes"></div>
+      <div><label>Most notes the AI writes per title</label><input type="number" data-k="max_notes"></div>
       <div><label>Minimum seconds between notes</label><input type="number" data-k="min_gap_s"></div>
     </div>
   </section>

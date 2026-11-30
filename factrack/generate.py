@@ -27,6 +27,8 @@ the line that was improvised). If a fact has no specific moment, place it at a q
 - Write each note in your own words (do not copy the source sentence), at most 180 characters, \
 plain and conversational. No spoilers for anything that hasn't happened yet at that point in the film.
 - Spread notes across the whole runtime; do not cluster them.
+- List the notes best first: the most surprising, scene-specific facts at the top. Viewers who want only a \
+few notes see the top of your list, so the order matters.
 
 Reply with JSON only, in this shape:
 {"notes": [{"cue": 12, "quote": "words from that cue", "text": "the note", "source": "S1", \
