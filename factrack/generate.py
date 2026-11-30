@@ -1,0 +1,184 @@
+"""Turn subtitles + sources into a checked, timed trivia track."""
+
+from __future__ import annotations
+
+import difflib
+import re
+import unicodedata
+from dataclasses import dataclass, field
+
+from .llm import LLM, extract_json
+from .sources import Source
+from .srt import Cue, format_time
+
+GENERATE_SYSTEM = """\
+You write "Factrack" notes: short trivia pop-ups shown on screen while someone watches a movie or episode, \
+like AMC's Story Notes or VH1's Pop-Up Video.
+
+Rules that matter more than anything else:
+- Use ONLY facts stated in the SOURCES provided. Do not use your own memory of the film, even if you are sure. \
+If the sources don't support enough notes, write fewer. Zero notes is acceptable.
+- Every note cites one source id and copies an `evidence` passage from that source word for word \
+(one or two sentences, exactly as written, so it can be found by string search).
+- Every note is attached to the subtitle cue where it is most relevant: give that cue's number and copy \
+a few words from that cue word for word as `quote`.
+- Pick the moment the fact is about (an actor's first scene, the scene that was filmed somewhere notable, \
+the line that was improvised). If a fact has no specific moment, place it at a quiet moment early in the film.
+- Write each note in your own words (do not copy the source sentence), at most 200 characters, \
+plain and conversational. No spoilers for anything that hasn't happened yet at that point in the film.
+- Spread notes across the whole runtime; do not cluster them.
+
+Reply with JSON only, in this shape:
+{"notes": [{"cue": 12, "quote": "words from that cue", "text": "the note", "source": "S1", \
+"evidence": "exact sentence from the source", "category": "production|cast|music|location|reception|history|other"}]}
+"""
+
+VERIFY_SYSTEM = """\
+You are a strict fact-checker. For each note, decide whether the cited evidence passage fully supports \
+everything the note claims. Anything extra, exaggerated or unsupported means supported=false. \
+Reply with JSON only: {"results": [{"id": "n01", "supported": true, "reason": "short reason"}]}
+"""
+
+
+@dataclass
+class Note:
+    id: str
+    cue: Cue
+    quote: str
+    text: str
+    source: Source
+    evidence: str
+    category: str = "other"
+    start_ms: int = 0
+    duration_ms: int = 9000
+    rejected: str | None = None
+    extra: dict = field(default_factory=dict)
+
+
+def normalize(s: str) -> str:
+    s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode()
+    s = re.sub(r"[^a-z0-9 ]+", " ", s.lower())
+    return re.sub(r"\s+", " ", s).strip()
+
+
+def contains_fuzzy(haystack: str, needle: str, threshold: float = 0.85) -> bool:
+    """True if `needle` appears in `haystack` exactly or nearly (after normalizing)."""
+    h, n = normalize(haystack), normalize(needle)
+    if not n:
+        return False
+    if n in h:
+        return True
+    m = difflib.SequenceMatcher(None, h, n, autojunk=False).find_longest_match(0, len(h), 0, len(n))
+    return m.size >= threshold * len(n)
+
+
+def find_cue(cues: list[Cue], cue_number: int | None, quote: str, window: int = 8) -> Cue | None:
+    """Confirm the quote is really in the cue the model named (or a nearby one)."""
+    if not quote.strip():
+        return None
+    by_index = {c.index: c for c in cues}
+    if cue_number in by_index:
+        order = [cue_number] + [cue_number + d * s for d in range(1, window + 1) for s in (-1, 1)]
+        for i in order:
+            c = by_index.get(i)
+            if c and contains_fuzzy(c.text, quote):
+                return c
+    return None
+
+
+def format_cues(cues: list[Cue]) -> str:
+    return "\n".join(f"[{c.index}] {format_time(c.start_ms)[:8]} {c.text}" for c in cues)
+
+
+def format_sources(sources: list[Source]) -> str:
+    return "\n\n".join(f"<source id=\"{s.id}\" name=\"{s.name}\">\n{s.text}\n</source>" for s in sources)
+
+
+def generate_notes(
+    llm: LLM,
+    title: str,
+    cues: list[Cue],
+    sources: list[Source],
+    max_notes: int = 20,
+    verify: bool = True,
+    min_gap_ms: int = 60_000,
+    log=print,
+) -> tuple[list[Note], list[Note]]:
+    """Return (accepted, rejected) notes."""
+    user = (
+        f"TITLE: {title}\nWrite up to {max_notes} notes.\n\n"
+        f"SOURCES:\n{format_sources(sources)}\n\n"
+        f"SUBTITLE CUES ([number] time text):\n{format_cues(cues)}"
+    )
+    log(f"Asking the model for up to {max_notes} notes...")
+    raw = extract_json(llm.complete(GENERATE_SYSTEM, user)).get("notes", [])
+    by_id = {s.id: s for s in sources}
+
+    accepted: list[Note] = []
+    rejected: list[Note] = []
+    for i, item in enumerate(raw, 1):
+        src = by_id.get(str(item.get("source", "")))
+        cue = find_cue(cues, _int(item.get("cue")), str(item.get("quote", "")))
+        note = Note(
+            id=f"n{i:02}",
+            cue=cue or Cue(0, 0, 0, ""),
+            quote=str(item.get("quote", "")),
+            text=str(item.get("text", "")).strip(),
+            source=src or Source("?", "unknown", None, ""),
+            evidence=str(item.get("evidence", "")),
+            category=str(item.get("category", "other")),
+        )
+        if not note.text:
+            note.rejected = "empty note"
+        elif src is None:
+            note.rejected = "cites an unknown source"
+        elif cue is None:
+            note.rejected = "quote not found in the subtitles near the cue it named"
+        elif not contains_fuzzy(src.text, note.evidence):
+            note.rejected = "evidence not found in the source (possibly invented)"
+        elif len(note.text) > 240:
+            note.rejected = "too long"
+        (rejected if note.rejected else accepted).append(note)
+
+    if verify and accepted:
+        log(f"Fact-checking {len(accepted)} notes against their evidence...")
+        payload = "\n\n".join(
+            f"id: {n.id}\nnote: {n.text}\nevidence: {n.evidence}" for n in accepted
+        )
+        results = extract_json(llm.complete(VERIFY_SYSTEM, payload)).get("results", [])
+        verdict = {r.get("id"): r for r in results}
+        still = []
+        for n in accepted:
+            r = verdict.get(n.id)
+            if r is None or r.get("supported") is not True:
+                n.rejected = "fact-check failed: " + (r.get("reason", "no verdict") if r else "no verdict")
+                rejected.append(n)
+            else:
+                still.append(n)
+        accepted = still
+
+    accepted = schedule(accepted, min_gap_ms, rejected)
+    return accepted, rejected
+
+
+def schedule(notes: list[Note], min_gap_ms: int, rejected: list[Note]) -> list[Note]:
+    """Place notes at their cue, keep them apart, and size their on-screen time."""
+    notes = sorted(notes, key=lambda n: n.cue.start_ms)
+    out: list[Note] = []
+    for n in notes:
+        n.start_ms = n.cue.start_ms
+        # ~15 characters per second of reading, between 6 and 12 seconds on screen
+        n.duration_ms = max(6000, min(12000, len(n.text) * 1000 // 15))
+        if out and n.start_ms - out[-1].start_ms < min_gap_ms:
+            n.rejected = "too close to the previous note"
+            rejected.append(n)
+            continue
+        out.append(n)
+    return out
+
+
+def _int(v) -> int | None:
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None

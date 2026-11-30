@@ -1,0 +1,96 @@
+"""Fetch the source material notes are allowed to draw from."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+import httpx
+
+USER_AGENT = "factrack/0.1 (+https://github.com/factrack)"
+WIKIDATA_API = "https://www.wikidata.org/w/api.php"
+WIKIPEDIA_API = "https://en.wikipedia.org/w/api.php"
+
+
+@dataclass
+class Source:
+    id: str  # short label the model cites, e.g. "S1"
+    name: str  # human name, e.g. "Wikipedia: The Shawshank Redemption"
+    url: str | None
+    text: str
+
+
+def _get(client: httpx.Client, url: str, params: dict) -> dict:
+    r = client.get(url, params={**params, "format": "json"})
+    r.raise_for_status()
+    return r.json()
+
+
+def wikipedia_title_for_imdb(client: httpx.Client, imdb_id: str) -> str | None:
+    """Use Wikidata's IMDb ID property (P345) to find the exact English article."""
+    data = _get(client, WIKIDATA_API, {
+        "action": "query", "list": "search", "srsearch": f"haswbstatement:P345={imdb_id}",
+    })
+    hits = data.get("query", {}).get("search", [])
+    if not hits:
+        return None
+    qid = hits[0]["title"]
+    ent = _get(client, WIKIDATA_API, {
+        "action": "wbgetentities", "ids": qid, "props": "sitelinks", "sitefilter": "enwiki",
+    })
+    link = ent.get("entities", {}).get(qid, {}).get("sitelinks", {}).get("enwiki")
+    return link["title"] if link else None
+
+
+def wikipedia_search(client: httpx.Client, query: str) -> str | None:
+    data = _get(client, WIKIPEDIA_API, {"action": "query", "list": "search", "srsearch": query, "srlimit": 1})
+    hits = data.get("query", {}).get("search", [])
+    return hits[0]["title"] if hits else None
+
+
+def wikipedia_article(client: httpx.Client, title: str) -> tuple[str, str]:
+    data = _get(client, WIKIPEDIA_API, {
+        "action": "query", "prop": "extracts", "explaintext": 1, "redirects": 1, "titles": title,
+    })
+    page = next(iter(data["query"]["pages"].values()))
+    final_title = page.get("title", title)
+    return final_title, page.get("extract", "")
+
+
+def fetch_wikipedia(imdb_id: str | None, title: str | None, client: httpx.Client | None = None) -> Source | None:
+    own = client is None
+    client = client or httpx.Client(headers={"User-Agent": USER_AGENT}, timeout=30, follow_redirects=True)
+    try:
+        page = wikipedia_title_for_imdb(client, imdb_id) if imdb_id else None
+        if not page and title:
+            page = wikipedia_search(client, f"{title} film")
+        if not page:
+            return None
+        final_title, text = wikipedia_article(client, page)
+        if not text.strip():
+            return None
+        url = "https://en.wikipedia.org/wiki/" + final_title.replace(" ", "_")
+        return Source("", f"Wikipedia: {final_title}", url, text)
+    finally:
+        if own:
+            client.close()
+
+
+def load_file_source(path: str | Path) -> Source:
+    """A text file the user saved themselves (e.g. a copied IMDb trivia page).
+
+    An optional first line `URL: https://...` sets the source link.
+    """
+    p = Path(path)
+    text = p.read_text(encoding="utf-8", errors="replace")
+    url = None
+    first, _, rest = text.partition("\n")
+    if first.lower().startswith("url:"):
+        url, text = first[4:].strip(), rest
+    return Source("", p.stem, url, text)
+
+
+def number_sources(sources: list[Source]) -> list[Source]:
+    for i, s in enumerate(sources, 1):
+        s.id = f"S{i}"
+    return sources

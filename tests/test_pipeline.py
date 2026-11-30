@@ -1,0 +1,103 @@
+import json
+from pathlib import Path
+
+from factrack.cli import sidecar_path
+from factrack.generate import contains_fuzzy, find_cue, generate_notes
+from factrack.sources import Source, number_sources
+from factrack.srt import parse_srt, read_srt
+from factrack.track import build_track, track_to_srt
+
+SAMPLE = Path(__file__).parent.parent / "examples" / "sample.en.srt"
+SOURCE_TEXT = (
+    "The film was shot at a real lighthouse on the Maine coast in 1993. "
+    "The map prop was painted by the director's sister. "
+    "Reviewers praised the storm sequence."
+)
+
+
+class FakeLLM:
+    """Plays back canned replies so the pipeline can be tested offline."""
+
+    model = "fake"
+
+    def __init__(self, notes, verdicts):
+        self.replies = [json.dumps({"notes": notes}), json.dumps({"results": verdicts})]
+        self.calls = []
+
+    def complete(self, system, user):
+        self.calls.append(user)
+        return "Here you go:\n```json\n" + self.replies.pop(0) + "\n```"
+
+
+def test_parse_srt_strips_tags_and_times():
+    cues = read_srt(SAMPLE)
+    assert len(cues) == 4
+    assert cues[1].text == "The storm rolled in at dusk."
+    assert cues[1].start_ms == 90_000 and cues[1].end_ms == 93_500
+
+
+def test_fuzzy_quote_matching():
+    assert contains_fuzzy("Light the lamp before the ship arrives!", "light the lamp before")
+    assert contains_fuzzy("I always knew the old map was a fake.", "I always knew the old map was fake")
+    assert not contains_fuzzy("Welcome to the lighthouse, keeper.", "the treasure is buried here")
+
+
+def test_find_cue_searches_nearby():
+    cues = read_srt(SAMPLE)
+    assert find_cue(cues, 2, "old map was a fake").index == 4  # model was off by two
+    assert find_cue(cues, 1, "not in the film") is None
+
+
+def test_pipeline_rejects_bad_notes():
+    cues = read_srt(SAMPLE)
+    sources = number_sources([Source("", "Wikipedia: Test", "https://example.org", SOURCE_TEXT)])
+    notes = [
+        {"cue": 1, "quote": "Welcome to the lighthouse", "text": "That lighthouse is real, on the Maine coast.",
+         "source": "S1", "evidence": "The film was shot at a real lighthouse on the Maine coast in 1993."},
+        {"cue": 4, "quote": "old map was a fake", "text": "The director's sister painted this map.",
+         "source": "S1", "evidence": "The map prop was painted by the director's sister."},
+        {"cue": 3, "quote": "Light the lamp", "text": "The lamp was borrowed from a museum.",
+         "source": "S1", "evidence": "The lamp was borrowed from the Smithsonian."},  # invented evidence
+        {"cue": 2, "quote": "a line nobody says", "text": "Storm scene was praised.",
+         "source": "S1", "evidence": "Reviewers praised the storm sequence."},  # bad anchor
+        {"cue": 2, "quote": "storm rolled in", "text": "This storm cost $10 million.",
+         "source": "S1", "evidence": "Reviewers praised the storm sequence."},  # fails fact-check
+    ]
+    verdicts = [
+        {"id": "n01", "supported": True},
+        {"id": "n02", "supported": True},
+        {"id": "n05", "supported": False, "reason": "cost not mentioned"},
+    ]
+    llm = FakeLLM(notes, verdicts)
+    accepted, rejected = generate_notes(llm, "Test", cues, sources, min_gap_ms=30_000, log=lambda *_: None)
+
+    assert [n.id for n in accepted] == ["n01", "n02"]
+    reasons = {n.id: n.rejected for n in rejected}
+    assert "evidence not found" in reasons["n03"]
+    assert "quote not found" in reasons["n04"]
+    assert "fact-check failed" in reasons["n05"]
+    assert accepted[1].start_ms == 300_000
+
+
+def test_track_round_trip(tmp_path):
+    cues = read_srt(SAMPLE)
+    sources = number_sources([Source("", "Wikipedia: Test", "https://example.org", SOURCE_TEXT)])
+    llm = FakeLLM(
+        [{"cue": 1, "quote": "lighthouse", "text": "Real lighthouse in Maine.", "source": "S1",
+          "evidence": "shot at a real lighthouse on the Maine coast"}],
+        [{"id": "n01", "supported": True}],
+    )
+    accepted, _ = generate_notes(llm, "Test", cues, sources, log=lambda *_: None)
+    track = build_track(accepted, cues, "tt0000001", None, "Test", "fake")
+    assert track["ids"] == {"imdb": "tt0000001"}
+    assert track["notes"][0]["sources"][0]["url"] == "https://example.org"
+    out = tmp_path / "t.zxx.srt"
+    track_to_srt(track, out)
+    srt = parse_srt(out.read_text(encoding="utf-8"))
+    assert srt[0].start_ms == 5000 and "Real lighthouse" in srt[0].text
+
+
+def test_sidecar_naming():
+    assert sidecar_path(Path("/m/Movie (1994).en.srt"), "zxx").name == "Movie (1994).zxx.srt"
+    assert sidecar_path(Path("/m/Movie (1994).eng.sdh.srt"), "zxx").name == "Movie (1994).zxx.srt"
+    assert sidecar_path(Path("/m/Movie (1994).srt"), "zxx").name == "Movie (1994).zxx.srt"
