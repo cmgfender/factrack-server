@@ -173,3 +173,58 @@ def test_ai_runs_only_when_and_as_much_as_allowed(tmp_path):
     m = _Metered(type("L", (), {"model": "x", "complete": lambda self, s, u: "ok"})())
     m.complete("sys", "user")
     assert (m.calls, m.chars, m.model) == (1, 9, "x")
+
+
+def test_webhook_for_a_whole_show_queues_its_new_episodes(tmp_path, monkeypatch):
+    import json as _json
+    from fastapi.testclient import TestClient
+    from factrack.config import Store
+    from factrack.plex import PlexItem
+    from factrack.service import Service
+    import factrack.web.app as appmod
+
+    store = Store(tmp_path)
+    svc = Service(store)
+    eps = {str(k): PlexItem(str(k), f"Ep {k}", 2008, "episode", [], show_title="Breaking Bad", show_imdb="tt0903747",
+                            season=1 + k // 10, episode=k % 10) for k in (1, 2, 11)}
+    other = PlexItem("99", "Other", 2000, "movie", [], imdb="tt1")
+    svc.scan = lambda: svc.items.update({**eps, "99": other}) or len(svc.items)
+    queued = []
+    svc.enqueue = lambda key, trigger="manual": queued.append((key, trigger))
+    store.set_state("2", status="ready")
+    monkeypatch.setattr(appmod.time, "sleep", lambda s: None)
+    threads = []
+    monkeypatch.setattr(appmod.threading, "Thread",
+                        lambda target, args, daemon: threads.append((target, args)) or type("T", (), {"start": lambda self: None})())
+    client = TestClient(appmod.create_app(store, svc, background=False))
+
+    def hook(meta):
+        queued.clear()
+        threads.clear()
+        client.post("/api/v1/plex/webhook", data={"payload": _json.dumps({"event": "library.new", "Metadata": meta})})
+        for target, args in threads:
+            target(*args)
+        return sorted(queued)
+
+    assert hook({"type": "show", "title": "Breaking Bad", "ratingKey": "500"}) == [("1", "new"), ("11", "new")]
+    assert hook({"type": "season", "parentTitle": "Breaking Bad", "index": 2, "ratingKey": "501"}) == [("11", "new")]
+    assert hook({"type": "movie", "ratingKey": "99"}) == [("99", "new")]
+
+
+def test_episode_sources_never_pick_an_unrelated_article():
+    import httpx
+    from factrack.sources import episode_page
+
+    def handler(hits):
+        def h(request):
+            q = request.url.params.get("srsearch", "")
+            title = next((v for k, v in hits.items() if k in q), None)
+            return httpx.Response(200, json={"query": {"search": [{"title": title}] if title else []}})
+        return h
+
+    c = httpx.Client(transport=httpx.MockTransport(handler({"Pilot (Breaking Bad": "Pilot (Breaking Bad)"})))
+    assert episode_page(c, "Breaking Bad", "Pilot", 1, None) == "Pilot (Breaking Bad)"
+    c = httpx.Client(transport=httpx.MockTransport(handler({"Grilled": "Grilled cheese", "season 2": "Breaking Bad season 2"})))
+    assert episode_page(c, "Breaking Bad", "Grilled", 2, None) == "Breaking Bad season 2"
+    c = httpx.Client(transport=httpx.MockTransport(handler({"Grilled": "Grilled cheese", "TV series": "Breaking Bad"})))
+    assert episode_page(c, "Breaking Bad", "Grilled", None, None) == "Breaking Bad"

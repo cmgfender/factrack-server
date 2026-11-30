@@ -68,12 +68,30 @@ def wikipedia_article(client: httpx.Client, title: str) -> tuple[str, str, int |
     return final_title, page.get("extract", ""), revs[0].get("revid")
 
 
-def fetch_wikipedia(imdb_id: str | None, title: str | None, client: httpx.Client | None = None) -> Source | None:
+def episode_page(client: httpx.Client, show: str, episode_title: str, season: int | None,
+                 show_imdb: str | None) -> str | None:
+    """The episode's own article, else its season's, else the show's. A search hit counts only if its title
+    names the show, so an obscure episode never picks up an unrelated article."""
+    for query in (f"{episode_title} ({show} episode)", f"{show} season {season}" if season is not None else None):
+        hit = wikipedia_search(client, query) if query else None
+        if hit and show.lower() in hit.lower():
+            return hit
+    return wikipedia_title_for_imdb(client, show_imdb) if show_imdb else wikipedia_search(client, f"{show} TV series")
+
+
+def fetch_wikipedia(imdb_id: str | None, title: str | None, client: httpx.Client | None = None,
+                    episode: dict | None = None) -> Source | None:
+    """The film's Wikipedia article (by IMDb ID, else by title). For a TV episode pass
+    episode={"show", "title", "season", "show_imdb"}."""
     own = client is None
     client = client or httpx.Client(headers={"User-Agent": USER_AGENT}, timeout=30, follow_redirects=True)
     try:
-        page = wikipedia_title_for_imdb(client, imdb_id) if imdb_id else None
-        if not page and title:
+        if episode:
+            page = episode_page(client, episode["show"], episode["title"], episode.get("season"),
+                                episode.get("show_imdb"))
+        else:
+            page = wikipedia_title_for_imdb(client, imdb_id) if imdb_id else None
+        if not page and title and not episode:
             page = wikipedia_search(client, f"{title} film")
         if not page:
             return None

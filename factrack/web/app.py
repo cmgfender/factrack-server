@@ -416,9 +416,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             payload = json.loads(form.get("payload", "{}"))
         except json.JSONDecodeError:
             return {"ok": False}
-        key = str((payload.get("Metadata") or {}).get("ratingKey", ""))
+        meta = payload.get("Metadata") or {}
+        key = str(meta.get("ratingKey", ""))
         if payload.get("event") == "library.new" and store.settings.auto_new_media:
-            threading.Thread(target=_webhook_new, args=(key,), daemon=True).start()
+            threading.Thread(target=_webhook_new, args=(key, meta), daemon=True).start()
         elif payload.get("event") in ("media.play", "media.resume") and store.settings.ai_when == "play":
             _webhook_play(key)
         return {"ok": True}
@@ -428,14 +429,24 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if key in service.items and (store.get_state(key).get("status") or "new") in ("new", "missing"):
             service.enqueue(key, "play")
 
-    def _webhook_new(key: str):
+    def _webhook_new(key: str, meta: dict | None = None):
         time.sleep(30)  # give Plex a moment to finish matching the item
         try:
             service.scan()
         except httpx.HTTPError:
             return
+        meta = meta or {}
         if key in service.items:
-            service.enqueue(key, "new")
+            keys = [key]
+        else:  # several episodes at once: Plex sends one event for the show (or season), not one per episode
+            show = meta.get("title") if meta.get("type") == "show" else meta.get("parentTitle") \
+                if meta.get("type") == "season" else None
+            season = meta.get("index") if meta.get("type") == "season" else None
+            keys = [k for k, it in service.items.items() if show and it.kind == "episode" and it.show_title == show
+                    and (season is None or it.season == season)]
+        for k in keys:
+            if (store.get_state(k).get("status") or "new") in ("new", "missing"):
+                service.enqueue(k, "new")
 
     @app.get("/healthz")
     def health():

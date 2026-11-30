@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
@@ -11,7 +12,11 @@ from pathlib import Path
 
 ENGLISH = {"en", "eng", "english"}
 TEXT_CODECS = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"}
-SKIP_TAGS = {"forced", "zxx"}
+SKIP_TAGS = {"forced", "zxx", "mis", "factrack"}  # forced: only foreign-language bits; zxx/mis: Factrack's own tracks
+
+
+def _is_english(tag: str) -> bool:
+    return any(part in ENGLISH for part in re.split(r"[-_ ]", tag))  # en, eng, en-US, en_GB, 2_English
 VIDEO_EXTS = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts", ".webm"}
 
 
@@ -19,23 +24,29 @@ class NoSubtitles(Exception):
     pass
 
 
-def sidecar_candidates(video: Path) -> list[Path]:
-    """Sidecar .srt files for this video, best first (English, then untagged; never forced or trivia)."""
+def sidecar_candidates(video: Path, ext: str = "srt") -> list[Path]:
+    """Sidecar subtitle files for this video, best first (English, then untagged; never forced or trivia)."""
     found = []
-    for p in video.parent.glob(f"{glob_escape(video.stem)}*.srt"):
-        tags = [t.lower() for t in p.name[len(video.stem):].split(".") if t and t.lower() != "srt"]
+    for p in video.parent.glob(f"{glob_escape(video.stem)}*.{ext}"):
+        if p.name[len(video.stem)] != ".":  # "Aliens.en.srt" is not a subtitle for "Alien.mkv"
+            continue
+        tags = [t.lower() for t in p.name[len(video.stem):].split(".") if t and t.lower() != ext]
         if SKIP_TAGS & set(tags) or _written_by_factrack(p):
             continue
-        rank = 0 if ENGLISH & set(tags) else 1 if not tags else 2
+        rank = 0 if any(_is_english(t) for t in tags) else 1 if not tags or set(tags) <= {"sdh", "cc", "hi"} else 2
         if rank < 2:
-            found.append((rank, "sdh" in tags or "cc" in tags, p.name, p))
+            found.append((rank, bool({"sdh", "cc", "hi"} & set(tags)), p.name, p))
+    seen = set()
     for sub in ("subs", "subtitles", "Subs", "Subtitles"):
         d = video.parent / sub
-        if d.is_dir():
-            for p in d.glob("*.srt"):
+        for folder in (d / video.stem, d):  # Subs/<episode>/2_English.srt (TV releases), or Subs/2_English.srt
+            if not folder.is_dir() or folder.resolve() in seen:
+                continue
+            seen.add(folder.resolve())
+            for p in folder.glob(f"*.{ext}"):
                 tags = {t.lower() for t in p.stem.split(".")}
-                if ENGLISH & tags and not SKIP_TAGS & tags:
-                    found.append((3, False, p.name, p))
+                if any(_is_english(t) for t in tags) and not SKIP_TAGS & tags and not _written_by_factrack(p):
+                    found.append((3 if folder == d else 2.5, bool({"sdh", "cc", "hi"} & tags), p.name, p))
     return [f[-1] for f in sorted(found)]
 
 
@@ -71,7 +82,7 @@ def embedded_text_streams(video: Path) -> list[dict]:
         if disp.get("forced") or "forced" in tags.get("title", "") or "trivia" in tags.get("title", ""):
             continue
         lang = tags.get("language", "und")
-        s["_rank"] = 0 if lang in ENGLISH else 1 if lang in ("und", "") else 2
+        s["_rank"] = 0 if _is_english(lang) else 1 if lang in ("und", "") else 2
         if s["_rank"] < 2:
             usable.append(s)
     return sorted(usable, key=lambda s: (s["_rank"], s["index"]))
@@ -90,13 +101,39 @@ def find_subtitles(video: Path, workdir: Path | None = None) -> tuple[Path, str]
     side = sidecar_candidates(video)
     if side:
         return side[0], f"sidecar {side[0].name}"
+    workdir = workdir or Path(tempfile.mkdtemp(prefix="factrack-"))
+    workdir.mkdir(parents=True, exist_ok=True)
+    tag = hashlib.sha1(str(video).encode("utf-8")).hexdigest()[:10]  # two "Pilot.mkv"s mustn't share a cache file
+
+    def cached(dest: Path, source: Path, make) -> Path:
+        try:  # reuse an earlier conversion of this same file (reading a whole film over the network is slow)
+            fresh = dest.exists() and dest.stat().st_size > 0 and dest.stat().st_mtime >= source.stat().st_mtime
+        except OSError:
+            fresh = False
+        if not fresh:
+            try:
+                make(dest)
+            except (subprocess.CalledProcessError, OSError) as e:  # unreadable file: try the next option
+                dest.unlink(missing_ok=True)
+                raise NoSubtitles(f"Couldn't read subtitles from {source.name}: {e}") from e
+        return dest
+
+    if shutil.which("ffmpeg"):  # other sidecar formats Plex supports: convert them
+        for ext in ("ass", "ssa", "vtt"):
+            other = sidecar_candidates(video, ext)
+            if other:
+                try:
+                    dest = cached(workdir / f"{video.stem}.{tag}.{ext}.srt", other[0],
+                              lambda d, src=other[0]: subprocess.run(
+                                  ["ffmpeg", "-v", "error", "-y", "-i", str(src), "-f", "srt", str(d)], check=True))
+                    return dest, f"sidecar {other[0].name}"
+                except NoSubtitles:
+                    continue
     streams = embedded_text_streams(video)
     if streams:
         s = streams[0]
-        workdir = workdir or Path(tempfile.mkdtemp(prefix="factrack-"))
-        workdir.mkdir(parents=True, exist_ok=True)
-        dest = workdir / f"{video.stem}.extracted.srt"
-        extract_stream(video, s["index"], dest)
+        dest = cached(workdir / f"{video.stem}.{tag}.{s['index']}.extracted.srt", video,
+                      lambda d: extract_stream(video, s["index"], d))
         lang = (s.get("tags") or {}).get("language", "und")
         return dest, f"embedded track #{s['index']} ({s['codec_name']}, {lang})"
     raise NoSubtitles(

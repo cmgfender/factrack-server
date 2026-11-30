@@ -207,9 +207,11 @@ class Service:
             model = _Metered(model)
             st(rating_key, message="Gathering sources")
             title = item.show_title if item.kind == "episode" else item.title
-            wiki = fetch_wikipedia(item.imdb if item.kind == "movie" else None,
-                                   f"{item.title} {item.show_title or ''}".strip(),
-                                   client=self._http_client())
+            episode_info = {"show": item.show_title or "", "title": item.title, "season": item.season,
+                            "show_imdb": item.show_imdb} if item.kind == "episode" else None
+            with self._http_client() as http:
+                wiki = fetch_wikipedia(item.imdb if item.kind == "movie" else None, item.title, client=http,
+                                       episode=episode_info)
             if wiki is None:
                 return st(rating_key, status="no-sources", message="No Wikipedia article found")
             sources = number_sources([wiki])
