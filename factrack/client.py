@@ -19,15 +19,17 @@ import copy
 import json
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 
 __all__ = [
-    "DIST", "LEVELS", "SETS", "SOURCES", "title_path", "fetch_index", "fetch_bundle", "fetch_track", "compile_track",
+    "DIST", "LEVELS", "SETS", "SOURCES", "COMMUNITY_REPO", "title_path", "contribute_url", "fetch_index", "fetch_bundle", "fetch_track", "compile_track",
     "languages", "note_text", "sync", "merge_bundles", "notes_at", "to_srt", "to_combined_srt", "parse_srt", "normalize",
     "similar",
 ]
 
-DIST = "https://raw.githubusercontent.com/cmgfender/factrack/dist"
+COMMUNITY_REPO = "cmgfender/factrack"
+DIST = f"https://raw.githubusercontent.com/{COMMUNITY_REPO}/dist"
 LEVELS = {"light": 12 * 60_000, "medium": 5 * 60_000, "heavy": 20_000}  # least time between two notes' starts
 SETS = ("official", "all")
 # Where notes come from. community: the shared repository. server: your own factrack-server only.
@@ -95,6 +97,34 @@ def fetch_track(imdb: str, season: int | None = None, episode: int | None = None
     path = title_path(imdb, season, episode)
     return _from(source, server, f"{path}?set={set}&level={level}&lang={lang}",
                  f"{base}/{path}/{set}-{level}.{lang}.json")
+
+
+AI_ORIGIN_ANSWER = "An AI, and I checked it against the proof"  # the issue form's wording
+
+
+def contribute_params(note: dict, title: dict) -> list[tuple[str, str]]:
+    """The fields of the community's "Add a trivia note" form, filled in from a note (see contribute_url)."""
+    ms = note["start_ms"]
+    src = (note.get("sources") or [{}])[0]
+    ep = title.get("episode") or None
+    return [
+        ("template", "note.yml"), ("labels", "note"), ("title", "Note: " + note["text"][:60]),
+        ("imdb", (title.get("ids") or {}).get("imdb", "")), ("film", title.get("title", "")),
+        ("episode", f"S{ep['season']:02}E{ep['episode']:02}" if ep else ""),
+        ("time", f"{ms // 3_600_000}:{ms // 60_000 % 60:02}:{ms // 1000 % 60:02}"),
+        ("line", (note.get("anchor") or {}).get("text", "")), ("text", note["text"]),
+        ("source", src.get("name", "")), ("url", src.get("url", "")), ("quote", src.get("quote", "")),
+        ("category", note.get("category") or "other"),
+        ("lang", note.get("lang") or title.get("language") or DEFAULT_LANG),
+        ("origin", AI_ORIGIN_ANSWER if note.get("origin") == "ai" else "Me"),
+    ]
+
+
+def contribute_url(note: dict, title: dict, repo: str = COMMUNITY_REPO) -> str:
+    """A link that opens the community's "Add a trivia note" form already filled in with this note, its moment
+    and its proof. Submitting it makes the pull request; nobody needs git. `title` is the bundle or track the note
+    came from. Show it as a button, or as a QR code on a TV."""
+    return f"https://github.com/{repo}/issues/new?" + urllib.parse.urlencode(contribute_params(note, title))
 
 
 # ---------------------------------------------------------------- picking notes

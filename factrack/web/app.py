@@ -20,7 +20,7 @@ from fastapi.templating import Jinja2Templates
 from .. import plex as plexmod
 from ..config import Store
 from ..service import Service
-from ..client import SOURCES
+from ..client import COMMUNITY_REPO, SOURCES, contribute_url
 from ..compile import LEVELS, SETS, languages
 from ..render import to_srt
 from ..sync import sync_track
@@ -400,9 +400,13 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             except NoSubtitles:
                 pass
         fitted, stats = sync_track(track, cues) if cues else (track, {"anchored": 0, "hidden": [], "speed": 1})
+        as_written = {n["id"]: n for n in track["notes"]}  # contributions carry the times the notes were written on
+        repo = store.settings.community_repo or COMMUNITY_REPO
         return {"title": it.label, "ids": track.get("ids"), "language": track["language"],
                 "selection": track["selection"], "fitted_to_file": bool(cues), "sync": stats,
-                "notes": [{k: v for k, v in n.items() if k != "sync"} for n in fitted["notes"]]}
+                "notes": [dict({k: v for k, v in n.items() if k != "sync"},
+                               contribute_url=contribute_url(as_written[n["id"]], track, repo))
+                          for n in fitted["notes"]]}
 
     @app.post("/api/v1/plex/webhook")
     async def plex_webhook(request: Request):

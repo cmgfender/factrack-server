@@ -43,7 +43,8 @@ function shareUrl(n) {
   const ep = D.kind === "episode" ? `S${String(D.season).padStart(2, "0")}E${String(D.episode).padStart(2, "0")}` : "";
   const q = new URLSearchParams({ template: "note.yml", labels: "note", title: "Note: " + n.text.slice(0, 60),
     imdb: (T.ids || {}).imdb || "", film: T.title || "", episode: ep, time: t, line: (n.anchor || {}).text || "", text: n.text,
-    source: src.name || "", url: src.url || "", quote: src.quote || "", category: n.category || "other", lang: n.lang || "en" });
+    source: src.name || "", url: src.url || "", quote: src.quote || "", category: n.category || "other", lang: n.lang || "en",
+    origin: n.origin === "ai" ? "An AI, and I checked it against the proof" : "Me" });
   return `https://github.com/${SETTINGS.community_repo || "cmgfender/factrack"}/issues/new?${q}`;
 }
 function nearestLine(ms) { let best = null; for (const c of SUBS) { if (c.start_ms <= ms + 500) best = c; else break; } return best; }

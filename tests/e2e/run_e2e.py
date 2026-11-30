@@ -236,7 +236,9 @@ def main(root: Path) -> None:
 
     fitted = httpx.get(BASE + "/api/v1/plex/102/notes").json()
     assert fitted["fitted_to_file"] and [n["start_ms"] for n in fitted["notes"]] == [47000, 302000], fitted
-    ok("player-app endpoint returns notes already timed to the user's exact file")
+    assert all(n["contribute_url"].startswith("https://github.com/cmgfender/factrack/issues/new?template=note.yml")
+               for n in fitted["notes"]), fitted
+    ok("player-app endpoint returns notes already timed to the user's exact file, each with a ready-filled contribute link")
 
     # Light / Medium / Heavy: switching rewrites every subtitle file from the saved notes, no AI involved
     calls_before = ai.calls
