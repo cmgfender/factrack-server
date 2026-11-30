@@ -24,7 +24,7 @@ import urllib.request
 
 __all__ = [
     "DIST", "LEVELS", "SETS", "CATEGORIES", "CATEGORY_GROUPS", "expand_categories", "SOURCES", "COMMUNITY_REPO", "title_path", "contribute_url", "fetch_index", "fetch_bundle", "fetch_track", "compile_track",
-    "languages", "note_text", "sync", "merge_bundles", "notes_at", "to_srt", "to_combined_srt", "parse_srt", "normalize",
+    "languages", "note_text", "sync", "merge_bundles", "merge_all", "repo_base", "notes_at", "to_srt", "to_combined_srt", "parse_srt", "normalize",
     "similar",
 ]
 
@@ -79,11 +79,36 @@ def fetch_index(base: str = DIST) -> dict:
     return _get_json(f"{base}/index.json") or {"titles": []}
 
 
-def _from(source: str, server: str | None, server_path: str, community_url: str):
+def repo_base(repo: str) -> str:
+    """Where a note repository's files are read from: "owner/name" (on GitHub) or a files URL as is."""
+    if re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+        return f"https://raw.githubusercontent.com/{repo}/dist"
+    return repo.rstrip("/")
+
+
+def _community(path: str, file: str, base: str, extra, cues, pick: dict | None):
+    """The community's file for a title: one GET from `base`, or with `extra` repositories, every repository's
+    bundle merged (see merge_all) and, for a track, compiled here."""
+    if not extra:
+        return _get_json(f"{base}/{path}/{file}")
+    bundles = []
+    for b in [base, *extra]:
+        try:
+            bundles.append(_get_json(f"{repo_base(b)}/{path}/bundle.json"))
+        except (urllib.error.URLError, OSError, ValueError):
+            if b == base:
+                raise
+    merged = merge_all(bundles, cues)
+    if merged is None or pick is None:
+        return merged
+    return compile_track(merged, **pick)
+
+
+def _from(source: str, server: str | None, server_path: str, community):
     if source not in SOURCES:
         raise ValueError(f"source must be one of {', '.join(SOURCES)}")
     if source == "community":
-        return _get_json(community_url)
+        return community()
     if not server:
         raise ValueError(f"source={source!r} needs server=, the address of your factrack-server")
     sep = "&" if "?" in server_path else "?"
@@ -95,23 +120,28 @@ def _from(source: str, server: str | None, server_path: str, community_url: str)
         found = None  # server down: the community still works
     if found is not None or source == "server":
         return found
-    return _get_json(community_url)
+    return community()
 
 
 def fetch_bundle(imdb: str, season: int | None = None, episode: int | None = None, base: str = DIST,
-                 source: str = "community", server: str | None = None) -> dict | None:
-    """The title, its official master and every note, or None if nobody has written notes for it yet."""
+                 source: str = "community", server: str | None = None, extra=(), cues=None) -> dict | None:
+    """The title, its official master and every note, or None if nobody has written notes for it yet.
+
+    `extra`: more note repositories ("owner/name" or a files URL), read after `base` and merged with it. Pass
+    `cues` (this copy's dialogue, from parse_srt) so notes timed on a different copy can be fitted and added."""
     path = title_path(imdb, season, episode)
-    return _from(source, server, f"{path}/bundle", f"{base}/{path}/bundle.json")
+    return _from(source, server, f"{path}/bundle",
+                 lambda: _community(path, "bundle.json", base, extra, cues, None))
 
 
 def fetch_track(imdb: str, season: int | None = None, episode: int | None = None, set: str = DEFAULT_SET,
                 level: str = DEFAULT_LEVEL, lang: str = DEFAULT_LANG, base: str = DIST,
-                source: str = "community", server: str | None = None) -> dict | None:
-    """A ready-to-play track: one GET, nothing to compute."""
+                source: str = "community", server: str | None = None, extra=(), cues=None) -> dict | None:
+    """A ready-to-play track: one GET, nothing to compute (with `extra` repositories, built here from them all)."""
     path = title_path(imdb, season, episode)
     return _from(source, server, f"{path}?set={set}&level={level}&lang={lang}",
-                 f"{base}/{path}/{set}-{level}.{lang}.json")
+                 lambda: _community(path, f"{set}-{level}.{lang}.json", base, extra, cues,
+                                    {"set": set, "level": level, "lang": lang}))
 
 
 AI_ORIGIN_ANSWER = "An AI, and I checked it against the proof"  # the issue form's wording
@@ -146,13 +176,15 @@ def contribute_url(note: dict, title: dict, repo: str = COMMUNITY_REPO) -> str:
 
 
 def note_text(note: dict, lang: str) -> dict | None:
-    """The note's wording in `lang` as {text, origin, reviewed[, translated_from]}, or None."""
-    if note.get("lang", DEFAULT_LANG) == lang:
-        return {"text": note["text"], "origin": note["origin"], "reviewed": note["reviewed"]}
+    """The note's wording in `lang` as {text, origin, reviewed[, translated_from]}, or None.
+    Read tolerantly: a missing origin counts as "ai", anything but true as not reviewed."""
+    own = note.get("lang") or DEFAULT_LANG
+    if own == lang:
+        return {"text": note["text"], "origin": note.get("origin") or "ai", "reviewed": note.get("reviewed") is True}
     tr = (note.get("translations") or {}).get(lang)
-    if tr and tr.get("text"):
-        return {"text": tr["text"], "origin": tr.get("origin", "ai"), "reviewed": bool(tr.get("reviewed")),
-                "translated_from": note.get("lang", DEFAULT_LANG)}
+    if isinstance(tr, dict) and tr.get("text"):
+        return {"text": tr["text"], "origin": tr.get("origin") or "ai", "reviewed": tr.get("reviewed") is True,
+                "translated_from": own}
     return None
 
 
@@ -164,7 +196,7 @@ def ranked(bundle: dict, which: str) -> list[dict]:
         return official
     seen = {n["id"] for n in official}
     rest = sorted((n for n in by_id.values() if n["id"] not in seen),
-                  key=lambda n: (not n.get("reviewed"), n.get("origin") != "human", n["start_ms"], n["id"]))
+                  key=lambda n: (n.get("reviewed") is not True, n.get("origin") != "human", n["start_ms"], n["id"]))
     return official + rest
 
 
@@ -220,8 +252,8 @@ def compile_track(bundle: dict, set: str = DEFAULT_SET, level: str = DEFAULT_LEV
 def languages(bundle: dict) -> list[str]:
     langs = set()
     for n in bundle.get("notes", []):
-        langs.add(n.get("lang", DEFAULT_LANG))
-        langs.update(k for k, v in (n.get("translations") or {}).items() if v.get("text"))
+        langs.add(n.get("lang") or DEFAULT_LANG)
+        langs.update(k for k, v in (n.get("translations") or {}).items() if isinstance(v, dict) and v.get("text"))
     return sorted(langs)
 
 
@@ -416,6 +448,31 @@ def merge_bundles(own: dict | None, community: dict | None, cues: list[dict] | N
     mine = [i for i in out.get("official", []) if i in ids]
     out["official"] = mine + [i for i in community.get("official", []) if i in ids and i not in mine]
     return out
+
+
+def merge_all(bundles: list, cues: list[dict] | None = None) -> dict | None:
+    """Several note repositories' bundles for one title, in the viewer's order, merged into one.
+
+    Each adds the notes the ones before it don't have (the first to have a note id wins) and its ranking follows
+    theirs. When they were timed on different copies and `cues` (this copy's dialogue) is given, every bundle is
+    fitted to this copy first, so the result is timed on it; notes whose scene this copy lacks are left out.
+    Without `cues`, only bundles timed on the same copy as the first one add notes.
+    """
+    bundles = [b for b in bundles if b]
+    if not bundles:
+        return None
+    runtime = lambda b: (b.get("reference") or {}).get("runtime_ms")  # noqa: E731
+    if all(runtime(b) == runtime(bundles[0]) for b in bundles) or not cues:
+        merged = copy.deepcopy(bundles[0])
+        for b in bundles[1:]:
+            merged = merge_bundles(merged, b, cues)
+        return merged
+    base = {k: copy.deepcopy(v) for k, v in bundles[0].items() if k not in ("notes", "official", "rejected")}
+    base.update(notes=[], official=[], reference=dict(bundles[0].get("reference") or {}, runtime_ms=cues[-1]["end_ms"]))
+    merged = base
+    for b in bundles:
+        merged = merge_bundles(merged, b, cues)
+    return merged if merged["notes"] else copy.deepcopy(bundles[0])
 
 
 # ---------------------------------------------------------------- subtitles in and out
