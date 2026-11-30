@@ -160,6 +160,8 @@ def compile_track(bundle: dict, set: str = DEFAULT_SET, level: str = DEFAULT_LEV
         raise ValueError(f"set must be one of {SETS}")
     if level not in LEVELS:
         raise ValueError(f"level must be one of {tuple(LEVELS)}")
+    if set == "official" and not ranked(bundle, "official"):
+        set = "all"  # nobody has checked and ranked this title's notes yet: show them all rather than none
     gap = LEVELS[level]
     chosen: list[dict] = []
     for note in ranked(bundle, set):
