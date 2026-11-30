@@ -84,6 +84,17 @@ where it came from. For IMDb, open the title's trivia page in your browser, copy
 and run with `--source imdb-trivia.txt`. (factrack doesn't scrape IMDb itself; their terms don't allow it.)
 Notes are always rewritten in the AI's own words, never copied.
 
+## Where notes come from
+
+By default the server reads the shared repository, `cmgfender/factrack`. In **Settings > Trivia sources** you can:
+
+- **Change the default** to a fork, your group's repository, or a mirror (any host serving the same `dist` files).
+  Leave it empty to go back. Shared notes go to whichever repository is the default.
+- **Add more repositories.** They are read after the default, in order. Each adds the notes the ones before it
+  don't have, fitted to your copy of the film using its dialogue. Switch one off, remove it, or make it the default.
+
+Your own notes (written or edited on this server) always come first and are never changed by a repository.
+
 ## Other AI providers
 
 | Provider | Settings |
