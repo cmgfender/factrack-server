@@ -22,14 +22,17 @@ import urllib.error
 import urllib.request
 
 __all__ = [
-    "DIST", "LEVELS", "SETS", "title_path", "fetch_index", "fetch_bundle", "fetch_track", "compile_track",
-    "languages", "note_text", "sync", "notes_at", "to_srt", "to_combined_srt", "parse_srt", "normalize",
+    "DIST", "LEVELS", "SETS", "SOURCES", "title_path", "fetch_index", "fetch_bundle", "fetch_track", "compile_track",
+    "languages", "note_text", "sync", "merge_bundles", "notes_at", "to_srt", "to_combined_srt", "parse_srt", "normalize",
     "similar",
 ]
 
 DIST = "https://raw.githubusercontent.com/cmgfender/factrack/dist"
 LEVELS = {"light": 12 * 60_000, "medium": 5 * 60_000, "heavy": 20_000}  # least time between two notes' starts
 SETS = ("official", "all")
+# Where notes come from. community: the shared repository. server: your own factrack-server only.
+# both: your server, which adds the community notes fitted to its copy; the community if the server has none.
+SOURCES = ("community", "server", "both")
 DEFAULT_SET, DEFAULT_LEVEL, DEFAULT_LANG = "official", "medium", "en"
 TITLE_FIELDS = ("title", "ids", "episode", "reference", "license")
 
@@ -59,15 +62,39 @@ def fetch_index(base: str = DIST) -> dict:
     return _get_json(f"{base}/index.json") or {"titles": []}
 
 
-def fetch_bundle(imdb: str, season: int | None = None, episode: int | None = None, base: str = DIST) -> dict | None:
+def _from(source: str, server: str | None, server_path: str, community_url: str):
+    if source not in SOURCES:
+        raise ValueError(f"source must be one of {', '.join(SOURCES)}")
+    if source == "community":
+        return _get_json(community_url)
+    if not server:
+        raise ValueError(f"source={source!r} needs server=, the address of your factrack-server")
+    sep = "&" if "?" in server_path else "?"
+    try:
+        found = _get_json(f"{server.rstrip('/')}/api/v1/tracks/{server_path}{sep}source={source}")
+    except (urllib.error.URLError, OSError, ValueError):
+        if source == "server":
+            raise
+        found = None  # server down: the community still works
+    if found is not None or source == "server":
+        return found
+    return _get_json(community_url)
+
+
+def fetch_bundle(imdb: str, season: int | None = None, episode: int | None = None, base: str = DIST,
+                 source: str = "community", server: str | None = None) -> dict | None:
     """The title, its official master and every note, or None if nobody has written notes for it yet."""
-    return _get_json(f"{base}/{title_path(imdb, season, episode)}/bundle.json")
+    path = title_path(imdb, season, episode)
+    return _from(source, server, f"{path}/bundle", f"{base}/{path}/bundle.json")
 
 
 def fetch_track(imdb: str, season: int | None = None, episode: int | None = None, set: str = DEFAULT_SET,
-                level: str = DEFAULT_LEVEL, lang: str = DEFAULT_LANG, base: str = DIST) -> dict | None:
-    """A prebuilt, ready-to-play track: one GET, nothing to compute."""
-    return _get_json(f"{base}/{title_path(imdb, season, episode)}/{set}-{level}.{lang}.json")
+                level: str = DEFAULT_LEVEL, lang: str = DEFAULT_LANG, base: str = DIST,
+                source: str = "community", server: str | None = None) -> dict | None:
+    """A ready-to-play track: one GET, nothing to compute."""
+    path = title_path(imdb, season, episode)
+    return _from(source, server, f"{path}?set={set}&level={level}&lang={lang}",
+                 f"{base}/{path}/{set}-{level}.{lang}.json")
 
 
 # ---------------------------------------------------------------- picking notes
@@ -138,9 +165,9 @@ def notes_at(track: dict, ms: int) -> list[dict]:
 
 # ---------------------------------------------------------------- matching dialogue lines
 
-FOLD_FROM = ("àáâãäåçèéêëìíîïñòóôõöùúûüýÿāăąćĉċčďēĕėęěĝğġģĥĩīĭįĵķĺļľŀńņňŉōŏőŕŗřśŝşšţťũūŭůűųŵŷźżžſơưǎǐǒǔǖǘǚǜǟǡǧǩǫǭǰǵǹǻ"
+FOLD_FROM = ("ςàáâãäåçèéêëìíîïñòóôõöùúûüýÿāăąćĉċčďēĕėęěĝğġģĥĩīĭįĵķĺļľŀńņňŉōŏőŕŗřśŝşšţťũūŭůűųŵŷźżžſơưǎǐǒǔǖǘǚǜǟǡǧǩǫǭǰǵǹǻ"
              "ȁȃȅȇȉȋȍȏȑȓȕȗșțȟȧȩȫȭȯȱȳ")
-FOLD_TO = "aaaaaaceeeeiiiinooooouuuuyyaaaccccdeeeeegggghiiiijkllllnnnnooorrrssssttuuuuuuwyzzzsouaiouuuuuaagkoojgnaaaeeiioorruusthaeooooy"
+FOLD_TO = "σaaaaaaceeeeiiiinooooouuuuyyaaaccccdeeeeegggghiiiijkllllnnnnooorrrssssttuuuuuuwyzzzsouaiouuuuuaagkoojgnaaaeeiioorruusthaeooooy"
 _FOLD = str.maketrans(FOLD_FROM, FOLD_TO)
 
 
@@ -180,6 +207,7 @@ def similar(a: str, b: str) -> bool:
 AGREE_MS = 1500  # neighbouring shifts this close count as the same shift
 WINDOW_MS = 15 * 60_000  # look for an anchor line this far either side of where it's expected
 JOIN_GAP_MS = 1500  # two back-to-back cues this close may be one line split in two
+WRONG_LINE_MS = 10_000  # a match this far off from both (agreeing) neighbours found the wrong copy of a line
 
 
 def _candidates(cues: list[dict]) -> list[list[tuple[int, str]]]:
@@ -189,17 +217,19 @@ def _candidates(cues: list[dict]) -> list[list[tuple[int, str]]]:
     return [singles, pairs]
 
 
-def _match(text: str, expected: int, groups) -> int | None:
-    """Start of the line nearest `expected` that says `text`: single cues first, then joined pairs."""
+def _match(text: str, expected: int, groups) -> tuple[str, int | None]:
+    """Where this copy says `text`, within 15 minutes of `expected`: single cues first, then joined pairs.
+
+    Returns ("one", start) for exactly one place, ("many", None) when the line is said in several places (a
+    repeated line like "Zihuatanejo." can't pin a moment), or ("none", None).
+    """
     for group in groups:
-        best = None
-        for start, line in group:
-            if abs(start - expected) <= WINDOW_MS and (best is None or abs(start - expected) < abs(best - expected)) \
-                    and similar(text, line):
-                best = start
-        if best is not None:
-            return best
-    return None
+        hits = {start for start, line in group if abs(start - expected) <= WINDOW_MS and similar(text, line)}
+        if len(hits) == 1:
+            return "one", hits.pop()
+        if hits:
+            return "many", None
+    return "none", None
 
 
 def _anchors(note: dict) -> list[tuple[str, int]]:
@@ -222,12 +252,17 @@ def sync(track: dict, cues: list[dict]) -> tuple[dict, dict]:
     notes = sorted(out["notes"], key=lambda n: (n["start_ms"], n["id"]))
     groups = _candidates(cues)
     found: dict[int, tuple[int, int]] = {}  # note index -> (anchor time in the reference, time in this copy)
+    absent: set[int] = set()  # notes with near lines, none of which this copy has: their scene was cut
     for i, n in enumerate(notes):
-        for text, ref_ms in _anchors(n):
-            at = _match(text, ref_ms, groups)
-            if at is not None:
+        kinds = []
+        for text, ref_ms in _anchors(n):  # the anchor line, then the lines around it
+            kind, at = _match(text, ref_ms, groups)
+            kinds.append(kind)
+            if kind == "one":
                 found[i] = (ref_ms, at)
                 break
+        if len(kinds) > 1 and all(k == "none" for k in kinds):
+            absent.add(i)
 
     # Speed: the candidate under which neighbouring matched lines jump least often (a jump is an added or
     # cut scene), then with the smallest overall spread. Without matches, the runtimes decide.
@@ -243,12 +278,22 @@ def sync(track: dict, cues: list[dict]) -> tuple[dict, dict]:
         speed = next((sp for sp in SPEEDS if abs(ratio - sp) <= 0.01), 1.0)
 
     offsets = {i: at - int(ref * speed) for i, (ref, at) in found.items()}
+    # A match that disagrees with both neighbours, while they agree with each other, found the wrong copy
+    # of a repeated line ("Zihuatanejo."): drop it, and the note borrows its neighbours' shift instead.
+    order = sorted(offsets)
+    wrong = {i for p, i, q in zip(order, order[1:], order[2:])
+             if abs(offsets[p] - offsets[q]) <= AGREE_MS
+             and abs(offsets[i] - offsets[p]) > WRONG_LINE_MS and abs(offsets[i] - offsets[q]) > WRONG_LINE_MS}
+    offsets = {i: o for i, o in offsets.items() if i not in wrong}
     matched = sorted(offsets)
     uniform = bool(matched) and max(offsets.values()) - min(offsets.values()) <= AGREE_MS
     kept, hidden = [], []
     for i, n in enumerate(notes):
         if i in offsets:
             shift, method = offsets[i], "anchor"
+        elif matched and i in absent:  # the copy has the scenes around it, but not a word of this one
+            hidden.append(n["id"])
+            continue
         elif matched:
             before = max((j for j in matched if j < i), default=None)
             after = min((j for j in matched if j > i), default=None)
@@ -272,7 +317,52 @@ def sync(track: dict, cues: list[dict]) -> tuple[dict, dict]:
     return out, {"notes": len(kept), "anchored": len(offsets), "hidden": hidden, "speed": round(speed, 4)}
 
 
+def merge_bundles(own: dict | None, community: dict | None, cues: list[dict] | None = None) -> dict | None:
+    """Source "both": your own bundle (a factrack-server's) plus the community notes it doesn't have.
+
+    Your notes and your ranking win; the community's master follows yours. When the two were timed on different
+    copies, the community notes are first fitted to yours using your copy's dialogue (`cues`, from parse_srt);
+    notes whose scene your copy lacks are left out, and without `cues` no community note is added, because its
+    times would be wrong.
+    """
+    if own is None or community is None:
+        return copy.deepcopy(own if own is not None else community)
+    out = copy.deepcopy(own)
+    have = {n["id"] for n in out.get("notes", [])}
+    extra = [copy.deepcopy(n) for n in community.get("notes", []) if n["id"] not in have]
+    runtime = lambda b: (b.get("reference") or {}).get("runtime_ms")  # noqa: E731
+    if extra and runtime(own) != runtime(community):
+        if not cues:
+            extra = []
+        else:
+            before = {n["id"]: n["start_ms"] for n in extra}
+            fitted, _ = sync(dict(community, notes=extra), cues)
+            extra = []
+            for n in fitted["notes"]:
+                n.pop("sync", None)
+                moved = n["start_ms"] - before[n["id"]]
+                for line in [n["anchor"], *n["anchor"].get("near", [])]:
+                    line["cue_start_ms"] = max(0, line["cue_start_ms"] + moved)
+                extra.append(n)
+    out["notes"] = out.get("notes", []) + extra
+    ids = {n["id"] for n in out["notes"]}
+    mine = [i for i in out.get("official", []) if i in ids]
+    out["official"] = mine + [i for i in community.get("official", []) if i in ids and i not in mine]
+    return out
+
+
 # ---------------------------------------------------------------- subtitles in and out
+
+# Whitespace exactly as JavaScript's \s, so every library trims and collapses the same characters.
+WS = "\t\n\x0b\x0c\r \xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
+_WS_RUN = re.compile(f"[{WS}]+")
+_WS_ENDS = re.compile(f"^[{WS}]+|[{WS}]+$")
+_BLOCKS = re.compile(f"\\r?\\n[{WS}]*\\r?\\n")
+
+
+def _trim(s: str) -> str:
+    return _WS_ENDS.sub("", s)
+
 
 _TIME = re.compile(r"(\d+):(\d{2}):(\d{2})[,.](\d{1,3})")
 _TAGS = re.compile(r"<[^>]+>|\{\\[^}]*\}")
@@ -281,8 +371,9 @@ _TAGS = re.compile(r"<[^>]+>|\{\\[^}]*\}")
 def parse_srt(text: str) -> list[dict]:
     """A copy's dialogue subtitles as [{start_ms, end_ms, text, lines}], tags removed."""
     cues = []
-    for block in re.split(r"\r?\n\s*\r?\n", text.lstrip("﻿").strip()):
-        lines = [ln for ln in block.splitlines() if ln.strip()]
+    text = text[1:] if text.startswith("\ufeff") else text
+    for block in _BLOCKS.split(_trim(text)):
+        lines = [ln for ln in re.split(r"\r?\n", block) if _trim(ln)]
         t = next((i for i, ln in enumerate(lines) if "-->" in ln), None)
         if t is None:
             continue
@@ -290,7 +381,7 @@ def parse_srt(text: str) -> list[dict]:
         if not all(times):
             continue
         start, end = (((int(m[1]) * 60 + int(m[2])) * 60 + int(m[3])) * 1000 + int(m[4].ljust(3, "0")) for m in times)
-        body = [x for x in (_TAGS.sub("", ln).strip() for ln in lines[t + 1:]) if x]
+        body = [x for x in (_trim(_TAGS.sub("", ln)) for ln in lines[t + 1:]) if x]
         if body:
             cues.append({"start_ms": start, "end_ms": end, "text": " ".join(body), "lines": body})
     return cues
@@ -310,7 +401,7 @@ def fmt(ms: int) -> str:
 
 
 def clean(text: str) -> str:
-    return re.sub(r"\s+", " ", text).strip()
+    return _trim(_WS_RUN.sub(" ", text))
 
 
 def wrap(text: str, width: int = LINE_WIDTH) -> list[str]:
@@ -360,7 +451,7 @@ def split_duration(start: int, duration: int, page_list: list[list[str]]) -> lis
 def _note_pages(track: dict, prefix: str) -> list[tuple[int, int, list[str]]]:
     out = []
     for note in sorted(track.get("notes", []), key=lambda n: (n["start_ms"], n["id"])):
-        text = clean(prefix + clean(note["text"])) if prefix.strip() else clean(note["text"])
+        text = clean(prefix + clean(note["text"])) if _trim(prefix) else clean(note["text"])
         pl = pages(text)
         for (s, e), page in zip(split_duration(note["start_ms"], note["duration_ms"], pl), pl):
             out.append((s, e, page))

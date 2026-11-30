@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import queue
+import re
 import threading
 import time
 import traceback
@@ -22,6 +23,7 @@ from .srt import read_srt
 from .sync import sync_track
 from .render import to_combined_srt
 from .track import build_track, playable, track_to_srt
+from .client import SOURCES, merge_bundles
 from .validate import validate_track
 
 log = logging.getLogger("factrack")
@@ -39,6 +41,7 @@ class Service:
         self.queue: queue.Queue[str] = queue.Queue()
         self.current: str | None = None
         self._worker: threading.Thread | None = None
+        self._community: dict[str, tuple[float, dict | None]] = {}
 
     # ---- Plex ----
     def plex(self) -> PlexServer:
@@ -104,6 +107,50 @@ class Service:
             return None
         return track if not validate_track(track) else None
 
+    COMMUNITY_CACHE_S = 3600
+
+    def community_bundle(self, track_key: str) -> dict | None:
+        """The community bundle, fetched at most once an hour per title."""
+        if not re.match(r"^(movies|tv)/", track_key):
+            return None
+        hit = self._community.get(track_key)
+        if hit and time.time() - hit[0] < self.COMMUNITY_CACHE_S:
+            return hit[1]
+        bundle = self.fetch_community(track_key)
+        self._community[track_key] = (time.time(), bundle)
+        return bundle
+
+    def dialogue_for(self, track_key: str) -> list:
+        """The dialogue of this server's copy of a title (what its saved notes were timed on)."""
+        for item in self.items.values():
+            if item.track_key == track_key:
+                video = self.local_video(item)
+                if video:
+                    try:
+                        return read_srt(find_subtitles(video, self.store.root / "cache")[0])
+                    except NoSubtitles:
+                        return []
+        return []
+
+    def bundle_for(self, track_key: str, source: str | None = None, cues=None) -> dict | None:
+        """The notes to use for a title. server: only what's saved here. community: only the shared repository.
+        both: what's saved here plus community notes it doesn't have yet, fitted to this copy."""
+        source = source or self.store.settings.notes_source
+        if source not in SOURCES:
+            raise ValueError(f"source must be one of {', '.join(SOURCES)}")
+        own = self.store.load_track(track_key) if source != "community" else None
+        if source == "server":
+            return own
+        community = self.community_bundle(track_key)
+        if own is None or community is None:
+            return own if own is not None else community
+        same = (own.get("reference") or {}).get("runtime_ms") == (community.get("reference") or {}).get("runtime_ms")
+        if cues is None and not same:
+            cues = self.dialogue_for(track_key)
+        as_dicts = [{"start_ms": c.start_ms, "end_ms": c.end_ms, "text": c.text, "lines": list(c.lines) or [c.text]}
+                    for c in cues or []]
+        return merge_bundles(own, community, as_dicts)
+
     # ---- The pipeline for one title ----
     def process(self, rating_key: str, force_generate: bool = False) -> dict:
         item = self.items.get(rating_key)
@@ -159,6 +206,8 @@ class Service:
 
         # Keep the bundle exactly as written (the shared reference); only the subtitle file is fitted to this copy.
         self.store.save_track(item.track_key, track)
+        if s.notes_source != "server":  # add community notes this copy doesn't have yet
+            track = self.bundle_for(item.track_key, cues=cues) or track
         srt, sync = self.write_sidecar(video, track, cues)
         for other in videos[1:]:  # other versions of the same title (4K, 1080p...) each get their own fit
             self.write_sidecar(other, track)
@@ -208,6 +257,8 @@ class Service:
         done = 0
         for key, item in list(self.items.items()):
             bundle = self.store.load_track(item.track_key) if item.track_key else None
+            if bundle is not None and self.store.settings.notes_source != "server":
+                bundle = self.bundle_for(item.track_key) or bundle
             videos = self.local_videos(item) if bundle else []
             if not videos:
                 continue

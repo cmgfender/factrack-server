@@ -39,7 +39,12 @@ In any Plex app, pick one of those from the subtitles menu while playing.
 | `GET /api/v1/tracks/{imdb_id}.srt` | Subtitle rendering per the spec |
 
 Every endpoint except `/bundle` takes `?level=light|medium|heavy`, `?set=official|all` and `?lang=en`, so an app can
-just show the master or let its users choose.
+just show the master or let its users choose. Every endpoint also takes `?source=server|community|both`: only this
+server's notes, only the community's, or this server's plus every community note it doesn't have yet, fitted to this
+copy. Without it, the server uses its own setting (Settings › How many notes › Where notes come from; default `both`).
+
+Apps don't need this server at all to show Factrack: the [libraries](https://github.com/cmgfender/factrack#show-factrack-in-your-app)
+read the community directly by default, and take `source: "server"` or `"both"` plus this server's address to use it.
 
 Interactive docs at `/api/docs`. Plex Pass owners can point a Plex webhook at `/api/v1/plex/webhook` to get tracks
 for new titles right away.

@@ -16,6 +16,10 @@
       <div><label>Which notes</label><select data-k="notes_set">
         <option value="official">Official master (checked and ranked by the community)</option>
         <option value="all">Everything (adds community notes not yet in the master)</option></select></div>
+      <div><label>Where notes come from</label><select data-k="notes_source">
+        <option value="both">This server and the community (new community notes are added as they appear)</option>
+        <option value="server">This server only</option>
+        <option value="community">The community only</option></select></div>
       <div><label>Note language</label><input type="text" data-k="notes_lang" list="langs" style="max-width:200px">
         <datalist id="langs"><option value="en"><option value="es"><option value="fr"><option value="de"><option value="pt-BR"><option value="it"><option value="ja"></datalist>
         <div class="hint">Notes without a translation in this language are skipped.</div></div>

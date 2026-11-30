@@ -32,6 +32,7 @@ class Settings:
     notes_set: str = "official"  # official (the ranked master) | all (every community note)
     notes_level: str = "medium"  # light | medium | heavy
     notes_lang: str = "en"
+    notes_source: str = "both"  # server (only this server's notes) | both (plus new community notes) | community
     max_notes: int = 40  # how many notes the AI may write per title; levels then pick from them
     min_gap_s: int = 30
     verify_notes: bool = True

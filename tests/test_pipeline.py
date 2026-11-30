@@ -101,3 +101,40 @@ def test_sidecar_naming():
     assert sidecar_path(Path("/m/Movie (1994).en.srt"), "zxx").name == "Movie (1994).zxx.srt"
     assert sidecar_path(Path("/m/Movie (1994).eng.sdh.srt"), "zxx").name == "Movie (1994).zxx.srt"
     assert sidecar_path(Path("/m/Movie (1994).srt"), "zxx").name == "Movie (1994).zxx.srt"
+
+
+def _note(i, start, line, cue_ms):
+    return {"format": "factrack-note/0.2", "id": i, "start_ms": start, "duration_ms": 5000,
+            "anchor": {"text": line, "cue_start_ms": cue_ms}, "lang": "en", "text": f"Note {i}.",
+            "sources": [{"name": "x", "url": "https://example.org", "quote": "a quote long enough to count"}],
+            "origin": "human", "reviewed": True}
+
+
+def test_source_both_adds_community_notes_fitted_to_this_copy(tmp_path):
+    from factrack.config import Store
+    from factrack.service import Service
+    from factrack.srt import Cue
+
+    store = Store(tmp_path)
+    svc = Service(store)
+    lines = ["The storm rolled in at dusk tonight.", "Light the lamp before the ship arrives.",
+             "Nobody has kept this light for years."]
+    # The community timed its notes on a copy 12 s shorter at the start than this server's copy.
+    community = {"format": "factrack-bundle/0.2", "title": "T", "ids": {"imdb": "tt1"},
+                 "reference": {"runtime_ms": 1_000_000}, "license": "CC-BY-SA-4.0",
+                 "official": ["c1", "c2"],
+                 "notes": [_note("c1", 100_000, lines[0], 100_000), _note("c2", 400_000, lines[2], 400_000)]}
+    own = dict(community, reference={"runtime_ms": 1_012_000}, official=["mine"],
+               notes=[_note("mine", 252_000, lines[1], 252_000)])
+    store.save_track("movies/tt1", own)
+    svc.fetch_community = lambda key: community
+    cues = [Cue(1, 112_000, 115_000, lines[0]), Cue(2, 252_000, 255_000, lines[1]),
+            Cue(3, 412_000, 415_000, lines[2]), Cue(4, 1_010_000, 1_012_000, "The end of the film, at last.")]
+
+    assert [n["id"] for n in svc.bundle_for("movies/tt1", "server", cues)["notes"]] == ["mine"]
+    assert svc.bundle_for("movies/tt1", "community", cues) == community
+    both = svc.bundle_for("movies/tt1", "both", cues)
+    assert both["official"] == ["mine", "c1", "c2"]
+    assert {n["id"]: n["start_ms"] for n in both["notes"]} == {"mine": 252_000, "c1": 112_000, "c2": 412_000}
+    # Without this copy's dialogue the community times can't be trusted, so nothing is added.
+    assert [n["id"] for n in svc.bundle_for("movies/tt1", "both", [])["notes"]] == ["mine"]
