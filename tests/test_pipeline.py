@@ -127,7 +127,7 @@ def test_source_both_adds_community_notes_fitted_to_this_copy(tmp_path):
     own = dict(community, reference={"runtime_ms": 1_012_000}, official=["mine"],
                notes=[_note("mine", 252_000, lines[1], 252_000)])
     store.save_track("movies/tt1", own)
-    svc.fetch_community = lambda key: community
+    svc.fetch_community = lambda key, url=None: community
     cues = [Cue(1, 112_000, 115_000, lines[0]), Cue(2, 252_000, 255_000, lines[1]),
             Cue(3, 412_000, 415_000, lines[2]), Cue(4, 1_010_000, 1_012_000, "The end of the film, at last.")]
 
@@ -138,6 +138,56 @@ def test_source_both_adds_community_notes_fitted_to_this_copy(tmp_path):
     assert {n["id"]: n["start_ms"] for n in both["notes"]} == {"mine": 252_000, "c1": 112_000, "c2": 412_000}
     # Without this copy's dialogue the community times can't be trusted, so nothing is added.
     assert [n["id"] for n in svc.bundle_for("movies/tt1", "both", [])["notes"]] == ["mine"]
+
+
+def test_several_note_repositories_are_merged_and_fitted(tmp_path):
+    from factrack.config import Store
+    from factrack.service import Service
+    from factrack.srt import Cue
+
+    store = Store(tmp_path)
+    svc = Service(store)
+    lines = ["The storm rolled in at dusk tonight.", "Light the lamp before the ship arrives.",
+             "Nobody has kept this light for years."]
+    cues = [Cue(1, 112_000, 115_000, lines[0]), Cue(2, 252_000, 255_000, lines[1]),
+            Cue(3, 412_000, 415_000, lines[2]), Cue(4, 1_010_000, 1_012_000, "The end of the film, at last.")]
+    base = {"format": "factrack-bundle/0.2", "title": "T", "ids": {"imdb": "tt1"}, "license": "CC-BY-SA-4.0"}
+    # The default repository timed on a copy 12 s shorter; a friend's repository timed on this very copy.
+    default = dict(base, reference={"runtime_ms": 1_000_000}, official=["c1"],
+                   notes=[_note("c1", 100_000, lines[0], 100_000)])
+    friend = dict(base, reference={"runtime_ms": 1_012_000}, official=["f1", "c1"],
+                  notes=[_note("f1", 412_000, lines[2], 412_000), _note("c1", 999_000, lines[0], 999_000)])
+    repos = {"https://raw.githubusercontent.com/cmgfender/factrack/dist": default,
+             "https://example.org/friend": friend}
+    svc.fetch_community = lambda key, url=None: repos.get(url)
+    store.update_settings(community_extra=[{"name": "Friend", "url": "https://example.org/friend", "enabled": True}])
+
+    assert [name for name, _ in svc.community_sources()] == ["cmgfender/factrack", "Friend"]
+    merged = svc.bundle_for("movies/tt1", "community", cues)
+    # The default repository wins a duplicate id, and every note lands on this copy's times.
+    assert {n["id"]: n["start_ms"] for n in merged["notes"]} == {"c1": 112_000, "f1": 412_000}
+    assert merged["official"] == ["c1", "f1"]
+
+    # Switch the friend off: only the default repository is read.
+    store.update_settings(community_extra=[{"name": "Friend", "url": "https://example.org/friend", "enabled": False}])
+    svc._community.clear()
+    assert svc.bundle_for("movies/tt1", "community", cues) == default
+
+    # Make the friend the default and the old default an extra: the friend's notes and ranking now come first.
+    store.update_settings(community_url="https://example.org/friend", community_repo="friend/notes",
+                          community_extra=[{"name": "Old", "url": "https://raw.githubusercontent.com/cmgfender/factrack/dist"}])
+    svc._community.clear()
+    merged = svc.bundle_for("movies/tt1", "community", cues)
+    assert merged["official"] == ["f1", "c1"]
+    assert {n["id"]: n["start_ms"] for n in merged["notes"]} == {"f1": 412_000, "c1": 999_000}
+
+    # This server's own notes stay exactly as saved, with every repository added after them.
+    own = dict(base, reference={"runtime_ms": 1_012_000}, official=["mine"],
+               notes=[_note("mine", 252_000, lines[1], 252_000)])
+    store.save_track("movies/tt1", own)
+    both = svc.bundle_for("movies/tt1", "both", cues)
+    assert both["official"] == ["mine", "f1", "c1"]
+    assert {n["id"]: n["start_ms"] for n in both["notes"]} == {"mine": 252_000, "f1": 412_000, "c1": 999_000}
 
 
 def test_ai_runs_only_when_and_as_much_as_allowed(tmp_path):
@@ -228,3 +278,16 @@ def test_episode_sources_never_pick_an_unrelated_article():
     assert episode_page(c, "Breaking Bad", "Grilled", 2, None) == "Breaking Bad season 2"
     c = httpx.Client(transport=httpx.MockTransport(handler({"Grilled": "Grilled cheese", "TV series": "Breaking Bad"})))
     assert episode_page(c, "Breaking Bad", "Grilled", None, None) == "Breaking Bad"
+
+
+def test_community_bundles_are_read_tolerantly():
+    from factrack.service import usable_bundle
+    good = {"id": "a", "start_ms": 1000, "duration_ms": 5000, "text": "A fact.", "anchor": {"text": "Hi."},
+            "a_field_from_the_future": {"x": 1}, "category": "a-category-from-the-future"}
+    bad = {"id": "b", "start_ms": "soon", "duration_ms": 5000, "text": "Broken.", "anchor": {"text": "Hi."}}
+    b = {"format": "factrack-bundle/0.3", "title": "T", "official": ["b", "a"], "notes": [good, bad], "new_top": 1}
+    out = usable_bundle(b)
+    assert [n["id"] for n in out["notes"]] == ["a"] and out["official"] == ["a"] and out["new_top"] == 1
+    assert usable_bundle({"format": "factrack-bundle/1.0", "notes": [good]}) is None  # a breaking version
+    assert usable_bundle({"format": "factrack-bundle/0.2", "notes": [bad]}) is None
+    assert usable_bundle("not json object") is None

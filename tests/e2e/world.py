@@ -93,6 +93,25 @@ COMMUNITY_TRACK = {
     ],
 }
 
+# A second note repository (someone's own), timed on a copy 5 s longer at the start than the default repository's.
+# It repeats c2 in its own words (the default repository wins that id) and adds one note of its own.
+FRIEND_TRACK = {
+    "format": "factrack-bundle/0.2", "title": "Harbor Lights", "ids": {"imdb": "tt9000002"}, "license": "CC-BY-SA-4.0",
+    "reference": {"runtime_ms": 565000}, "official": ["f1", "c2"],
+    "notes": [
+        {"id": "f1", "start_ms": 155000, "duration_ms": 8000,
+         "anchor": {"text": "You hear that? The foghorn's off again.", "cue_start_ms": 155000}, "lang": "en",
+         "text": "The foghorn changes pitch between this shot and the next.", "category": "continuity",
+         "sources": [{"name": "Wikipedia: Harbor Lights", "url": "https://en.wikipedia.org/w/index.php?oldid=555",
+                      "quote": "The foghorn's pitch differs between consecutive shots."}],
+         "origin": "human", "reviewed": True},
+        {"id": "c2", "start_ms": 295000, "duration_ms": 8000,
+         "anchor": {"text": "The storm's coming in from the east.", "cue_start_ms": 295000}, "lang": "en",
+         "text": "A different wording of the wetsuit note.", "category": "production",
+         "sources": [], "origin": "human", "reviewed": True},
+    ],
+}
+
 PLEX_URL = "http://192.168.1.10:32400"
 
 
@@ -198,8 +217,11 @@ class World:
                 return httpx.Response(200, json={"query": {"pages": {"77": {
                     "title": "The Lighthouse Keeper (film)", "extract": ARTICLE, "revisions": [{"revid": 1188000123}]}}}})
         if host == "raw.githubusercontent.com":
+            friend = req.url.path.startswith("/friend/notes/")
             if req.url.path.endswith("/movies/tt9000002/bundle.json"):
-                return httpx.Response(200, json=COMMUNITY_TRACK)
+                return httpx.Response(200, json=FRIEND_TRACK if friend else COMMUNITY_TRACK)
+            if req.url.path.endswith("/index.json"):
+                return httpx.Response(200, json={"titles": [{"path": "movies/tt9000002"}]})
             return httpx.Response(404, text="404: Not Found")
         return httpx.Response(404)
 

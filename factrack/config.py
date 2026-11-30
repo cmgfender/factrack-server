@@ -25,6 +25,8 @@ class Settings:
     community_enabled: bool = True
     community_url: str = DEFAULT_COMMUNITY
     community_repo: str = "cmgfender/factrack"  # where "Share with the community" sends notes
+    # More note repositories, read after the default one: [{"name", "repo", "url", "enabled"}]
+    community_extra: list = field(default_factory=list)
     ai_provider: str = "none"  # none | anthropic | openai | ollama
     ai_model: str = ""
     ai_base_url: str = ""

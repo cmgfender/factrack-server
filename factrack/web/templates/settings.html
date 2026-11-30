@@ -43,6 +43,11 @@
       <div><label>Community tracks URL</label><input type="url" data-k="community_url" placeholder="https://raw.githubusercontent.com/cmgfender/factrack/dist">
         <div class="hint">Where the ready-made files are read from. Only change this for a mirror or your own host.</div></div>
     </div>
+    <div><label>More note repositories</label>
+      <div class="hint">Read after the default, in this order. Their notes are added to the default's (a note already
+        there is kept), fitted to your copy. Good for a friend's fork, a language group, or your own private notes.</div>
+      <div class="stack" id="extras" style="margin-top:8px"></div>
+      <div class="row" style="margin-top:8px"><button class="btn small" id="add-extra">Add a repository</button></div></div>
     <div class="row"><button class="btn" id="ctest">Test community connection</button><div class="msg grow" id="cmsg" hidden></div></div>
     <div class="grid2">
       <div><label>AI provider</label><select data-k="ai_provider"><option value="none">None (community only)</option><option value="anthropic">Claude (Anthropic)</option><option value="openai">OpenAI-compatible</option><option value="ollama">Ollama</option></select></div>
@@ -117,6 +122,37 @@
     if (!on.length) { c.checked = true; show($("#msg"), "Keep at least one kind of note.", "bad"); return; }
     await api("/api/ui/settings", { method: "POST", body: { notes_categories: on.length === cats.length ? [] : on } });
     show($("#msg"), "Saved. Rewriting subtitles…", "ok"); }; });
+  let EXTRA = (S.community_extra || []).map(e => ({ ...e }));
+  async function saveExtras(extra = {}) {
+    try {
+      const S2 = await api("/api/ui/settings", { method: "POST", body: { community_extra: EXTRA, ...extra } });
+      EXTRA = S2.community_extra.map(e => ({ ...e }));
+      $('[data-k="community_repo"]').value = S2.community_repo; $('[data-k="community_url"]').value = S2.community_url;
+      renderExtras(); show($("#msg"), "Saved.", "ok");
+    } catch (e) { show($("#msg"), e.message, "bad"); }
+  }
+  function renderExtras() {
+    $("#extras").innerHTML = EXTRA.map((e, i) => `<div class="row" style="gap:8px;flex-wrap:wrap">
+      <input type="checkbox" data-x-on="${i}" ${e.enabled === false ? "" : "checked"} title="Read this repository">
+      <input type="text" data-x-repo="${i}" value="${esc(e.repo || "")}" placeholder="owner/name" style="max-width:260px">
+      <input type="url" data-x-url="${i}" value="${esc(e.repo ? "" : e.url || "")}" placeholder="or a files URL" style="max-width:320px">
+      <button class="btn small" data-x-default="${i}" ${e.repo ? "" : "disabled"} title="Use this as the default (the old default moves here)">Make default</button>
+      <button class="btn small danger" data-x-del="${i}">Remove</button></div>`).join("") ||
+      `<div class="hint">None yet.</div>`;
+    $all("[data-x-on]").forEach(el => el.onchange = () => { EXTRA[+el.dataset.xOn].enabled = el.checked; saveExtras(); });
+    $all("[data-x-repo]").forEach(el => el.onchange = () => { const e = EXTRA[+el.dataset.xRepo]; e.repo = el.value; e.url = ""; e.name = ""; saveExtras(); });
+    $all("[data-x-url]").forEach(el => el.onchange = () => { const e = EXTRA[+el.dataset.xUrl]; e.url = el.value; if (el.value) { e.repo = ""; e.name = ""; } saveExtras(); });
+    $all("[data-x-del]").forEach(el => el.onclick = () => { EXTRA.splice(+el.dataset.xDel, 1); saveExtras(); });
+    $all("[data-x-default]").forEach(el => el.onclick = () => {
+      const i = +el.dataset.xDefault, e = EXTRA[i];
+      const old = { repo: $('[data-k="community_repo"]').value, url: $('[data-k="community_url"]').value, enabled: true };
+      EXTRA.splice(i, 1, old);
+      saveExtras({ community_repo: e.repo, community_url: e.url });
+    });
+  }
+  renderExtras();
+  $("#add-extra").onclick = () => { EXTRA.push({ repo: "", url: "", enabled: true }); renderExtras();
+    const inputs = $all("[data-x-repo]"); inputs[inputs.length - 1].focus(); };
   $("#ctest").onclick = async () => { show($("#cmsg"), "Checking…");
     try { const r = await api("/api/ui/community/test", { method: "POST" }); show($("#cmsg"), r.message, "ok"); } catch (e) { show($("#cmsg"), e.message, "bad"); } };
   $("#test").onclick = async () => { show($("#tmsg"), "Testing…");

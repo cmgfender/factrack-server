@@ -276,6 +276,24 @@ def main(root: Path) -> None:
     assert s2["community_repo"] == "cmgfender/factrack" and s2["community_url"].endswith("/cmgfender/factrack/dist"), s2
     ok("kinds of notes (?categories=goofs) and a different community repository are the user's choice")
 
+    # More than one note repository: a friend's is merged after the default and fitted to this copy
+    s3 = httpx.post(BASE + "/api/ui/settings", json={"community_extra": [{"name": "Friend", "repo": "friend/notes"}]}).json()
+    assert s3["community_extra"] == [{"name": "Friend", "repo": "friend/notes", "enabled": True,
+                                      "url": "https://raw.githubusercontent.com/friend/notes/dist"}], s3
+    assert httpx.post(BASE + "/api/ui/settings", json={"community_extra": [{"repo": "not a repo"}]}).status_code == 400
+    tested = httpx.post(BASE + "/api/ui/community/test").json()
+    assert "cmgfender/factrack: 1 title" in tested["message"] and "Friend: 1 title" in tested["message"], tested
+    many = httpx.get(BASE + "/api/v1/plex/102/notes", params={"source": "community", "level": "heavy"}).json()
+    got = {n["id"]: (n["start_ms"], n["text"]) for n in many["notes"]}
+    assert {k: v[0] for k, v in got.items()} == {"c1": 47000, "f1": 162000, "c2": 302000}, got
+    assert got["c2"][1].startswith("The cast wore wetsuits"), got  # the default repository wins a shared id
+    off = httpx.post(BASE + "/api/ui/settings", json={"community_extra": [dict(s3["community_extra"][0], enabled=False)]})
+    off.raise_for_status()
+    few = httpx.get(BASE + "/api/v1/plex/102/notes", params={"source": "community", "level": "heavy"}).json()
+    assert [n["id"] for n in few["notes"]] == ["c1", "c2"], few
+    httpx.post(BASE + "/api/ui/settings", json={"community_extra": []}).raise_for_status()
+    ok("more than one note repository: each merged after the default, fitted to this copy, and switchable")
+
     states = {k: store.get_state(k)["status"] for k in ("101", "102", "103")}
     assert states == {"101": "ready", "102": "ready", "103": "no-subs"}, states
     (root / "e2e-result.json").write_text(json.dumps({"checks": checks, "states": states}, indent=2))

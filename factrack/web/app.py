@@ -116,6 +116,23 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             if url and not re.match(r"^https?://", url):
                 raise HTTPException(400, "Community tracks URL should start with https://")
             changes["community_url"] = url or f"https://raw.githubusercontent.com/{store.settings.community_repo}/dist"
+        if "community_extra" in changes:  # more note repositories, read after the default one
+            extras = []
+            for e in changes["community_extra"] or []:
+                if not isinstance(e, dict):
+                    raise HTTPException(400, "community_extra must be a list of repositories")
+                repo = (e.get("repo") or "").strip().strip("/")
+                url = (e.get("url") or "").strip().rstrip("/")
+                if repo and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+                    raise HTTPException(400, f"{repo!r} should look like owner/name")
+                if url and not re.match(r"^https?://", url):
+                    raise HTTPException(400, f"{url!r} should start with https://")
+                if not (repo or url):
+                    continue
+                extras.append({"name": (e.get("name") or repo or url).strip(), "repo": repo,
+                               "url": url or f"https://raw.githubusercontent.com/{repo}/dist",
+                               "enabled": e.get("enabled", True) is not False})
+            changes["community_extra"] = extras
         if any(k.startswith("community_") for k in changes):
             service._community.clear()  # forget bundles fetched from the old place
         before = {k: getattr(store.settings, k) for k in RENDER_KEYS}
@@ -203,18 +220,29 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     # ---------------- UI API: AI ----------------
     @app.post("/api/ui/community/test")
     def community_test():
-        url = store.settings.community_url.rstrip("/") + "/index.json"
-        try:
-            with httpx.Client(transport=service.http_transport, timeout=20, follow_redirects=True) as c:
-                r = c.get(url)
-            if r.status_code == 404:
-                raise HTTPException(502, f"Nothing published at {url} yet. On GitHub, the dist branch appears "
-                                         "after the first merge to main.")
-            r.raise_for_status()
-            titles = len(r.json().get("titles", []))
-        except (httpx.HTTPError, ValueError) as e:
-            raise HTTPException(502, f"Couldn't read {url}: {e}")
-        return {"ok": True, "message": f"Connected. {titles} titles have community notes."}
+        """Read every note repository's index.json and say how each one did."""
+        sources = service.community_sources()
+        if not sources:
+            raise HTTPException(400, "No note repositories are switched on.")
+        lines, failed = [], 0
+        for name, base in sources:
+            url = base.rstrip("/") + "/index.json"
+            try:
+                with httpx.Client(transport=service.http_transport, timeout=20, follow_redirects=True) as c:
+                    r = c.get(url)
+                if r.status_code == 404:
+                    lines.append(f"{name}: nothing published yet (the dist branch appears after the first merge to main)")
+                    failed += 1
+                    continue
+                r.raise_for_status()
+                n = len(r.json().get("titles", []))
+                lines.append(f"{name}: {n} title{'' if n == 1 else 's'}")
+            except (httpx.HTTPError, ValueError) as e:
+                lines.append(f"{name}: couldn't read {url} ({type(e).__name__})")
+                failed += 1
+        if failed == len(sources):
+            raise HTTPException(502, " · ".join(lines))
+        return {"ok": True, "message": "Connected. " + " · ".join(lines)}
 
     @app.post("/api/ui/ai/test")
     def ai_test():

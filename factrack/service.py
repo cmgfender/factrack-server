@@ -93,33 +93,81 @@ class Service:
         return llm_mod.OpenAICompatibleLLM(model=s.ai_model, base_url=base, api_key=s.ai_api_key or None)
 
     # ---- Community ----
-    def fetch_community(self, track_key: str) -> dict | None:
+    def community_sources(self) -> list[tuple[str, str]]:
+        """(name, files URL) of every note repository to read, the default first."""
         s = self.store.settings
-        if not s.community_enabled or not s.community_url:
-            return None
-        url = f"{s.community_url.rstrip('/')}/{track_key}/bundle.json"
+        out = []
+        if s.community_enabled and s.community_url:
+            out.append((s.community_repo or "community", s.community_url))
+        for extra in s.community_extra or []:
+            if isinstance(extra, dict) and extra.get("enabled", True) and extra.get("url"):
+                out.append((extra.get("name") or extra.get("repo") or extra["url"], extra["url"]))
+        return out
+
+    def fetch_community(self, track_key: str, url: str | None = None) -> dict | None:
+        """One repository's bundle for a title (the default repository unless `url` names another)."""
+        if url is None:
+            sources = self.community_sources()
+            if not sources or sources[0][1] != self.store.settings.community_url:
+                return None
+            url = sources[0][1]
         try:
-            with httpx.Client(transport=self.http_transport, timeout=20) as c:
-                r = c.get(url)
+            with httpx.Client(transport=self.http_transport, timeout=20, follow_redirects=True) as c:
+                r = c.get(f"{url.rstrip('/')}/{track_key}/bundle.json")
             if r.status_code != 200:
                 return None
             track = r.json()
         except (httpx.HTTPError, ValueError):
             return None
-        return track if not validate_track(track) else None
+        return usable_bundle(track)
 
     COMMUNITY_CACHE_S = 3600
 
-    def community_bundle(self, track_key: str) -> dict | None:
-        """The community bundle, fetched at most once an hour per title."""
-        if not re.match(r"^(movies|tv)/", track_key):
-            return None
-        hit = self._community.get(track_key)
+    def _community_one(self, track_key: str, url: str) -> dict | None:
+        hit = self._community.get((url, track_key))
         if hit and time.time() - hit[0] < self.COMMUNITY_CACHE_S:
             return hit[1]
-        bundle = self.fetch_community(track_key)
-        self._community[track_key] = (time.time(), bundle)
+        bundle = self.fetch_community(track_key, url)
+        self._community[(url, track_key)] = (time.time(), bundle)
         return bundle
+
+    def community_bundles(self, track_key: str) -> list[dict]:
+        """Every switched-on note repository's bundle for this title, the default first. Fetched at most once an
+        hour per repository and title."""
+        if not re.match(r"^(movies|tv)/", track_key):
+            return []
+        return [b for b in (self._community_one(track_key, url) for _, url in self.community_sources()) if b]
+
+    def community_bundle(self, track_key: str, cues=None) -> dict | None:
+        """Every note repository's notes for a title, merged (see merge_all)."""
+        bundles = self.community_bundles(track_key)
+        return self.merge_all(track_key, bundles, cues)
+
+    def merge_all(self, track_key: str, bundles: list[dict], cues=None, own: dict | None = None) -> dict | None:
+        """Bundles in priority order, merged into one: each adds the notes the ones before it don't have, and the
+        rankings follow one another. `own` (this server's saved notes, already timed on this copy) comes first and
+        is kept exactly. Bundles timed on a different copy are fitted to this copy using its dialogue; without that
+        dialogue, only bundles timed like the first one add notes, because the others' times would be wrong."""
+        bundles = [b for b in bundles if b]
+        runtime = lambda b: (b.get("reference") or {}).get("runtime_ms")  # noqa: E731
+        if own is None and len(bundles) <= 1:
+            return bundles[0] if bundles else None
+        base = own if own is not None else bundles[0]
+        if all(runtime(b) == runtime(base) for b in bundles):
+            dialogue = []
+        else:
+            dialogue = _cue_dicts(cues if cues is not None else self.dialogue_for(track_key))
+        if own is None and dialogue:
+            # No notes of our own: start from an empty bundle timed on this copy and fit every repository onto it.
+            base = {k: v for k, v in bundles[0].items() if k not in ("notes", "official", "rejected")}
+            base.update(notes=[], official=[], reference=dict(bundles[0].get("reference") or {},
+                                                              runtime_ms=dialogue[-1]["end_ms"]))
+        else:
+            bundles = bundles if own is not None else bundles[1:]
+        merged = base
+        for b in bundles:
+            merged = merge_bundles(merged, b, dialogue)
+        return merged if merged.get("notes") or own is not None else (bundles[0] if bundles else merged)
 
     def dialogue_for(self, track_key: str) -> list:
         """The dialogue of this server's copy of a title (what its saved notes were timed on)."""
@@ -142,15 +190,7 @@ class Service:
         own = self.store.load_track(track_key) if source != "community" else None
         if source == "server":
             return own
-        community = self.community_bundle(track_key)
-        if own is None or community is None:
-            return own if own is not None else community
-        same = (own.get("reference") or {}).get("runtime_ms") == (community.get("reference") or {}).get("runtime_ms")
-        if cues is None and not same:
-            cues = self.dialogue_for(track_key)
-        as_dicts = [{"start_ms": c.start_ms, "end_ms": c.end_ms, "text": c.text, "lines": list(c.lines) or [c.text]}
-                    for c in cues or []]
-        return merge_bundles(own, community, as_dicts)
+        return self.merge_all(track_key, self.community_bundles(track_key), cues, own=own)
 
     # ---- The pipeline for one title ----
     def ai_permission(self, trigger: str) -> str | None:
@@ -194,7 +234,7 @@ class Service:
         origin = "saved"
         if track is None and not force_generate:
             st(rating_key, message="Checking community tracks")
-            track = self.fetch_community(item.track_key)
+            track = self.community_bundle(item.track_key, cues)
             origin = "community"
         if track is None:
             model = self.llm_factory()
@@ -351,3 +391,29 @@ class _Metered:
         self.calls += 1
         self.chars += len(system) + len(user) + len(reply or "")
         return reply
+
+
+def _cue_dicts(cues) -> list[dict]:
+    """Cues from read_srt as the reference library wants them."""
+    return [c if isinstance(c, dict) else
+            {"start_ms": c.start_ms, "end_ms": c.end_ms, "text": c.text, "lines": list(c.lines) or [c.text]}
+            for c in cues or []]
+
+
+def usable_bundle(bundle) -> dict | None:
+    """Read a community bundle the way a reader should: tolerantly. Fields this server doesn't know (from a newer
+    0.x format) are kept and ignored, and a note that can't be shown is dropped rather than losing the whole
+    title. Only something that isn't a Factrack bundle at all is refused."""
+    if not isinstance(bundle, dict) or not str(bundle.get("format", "")).startswith("factrack-bundle/0."):
+        return None
+    def ok(n):
+        a = n.get("anchor") if isinstance(n, dict) else None
+        return (isinstance(n, dict) and isinstance(n.get("id"), str) and isinstance(n.get("text"), str)
+                and n["text"].strip() and isinstance(n.get("start_ms"), int) and n["start_ms"] >= 0
+                and isinstance(n.get("duration_ms"), int) and n["duration_ms"] > 0
+                and isinstance(a, dict) and isinstance(a.get("text"), str))
+    notes = [n for n in bundle.get("notes") or [] if ok(n)]
+    if not notes:
+        return None
+    ids = {n["id"] for n in notes}
+    return dict(bundle, notes=notes, official=[i for i in bundle.get("official") or [] if i in ids])
