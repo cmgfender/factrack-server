@@ -22,8 +22,27 @@ jobs:
         with:
           name: screenshots
           path: /tmp/e2e/shots
+  image-smoke:
+    # Build the image people actually run and poke it: catches missing dependencies the dev install hides.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t factrack-smoke .
+      - run: docker run -d --name ft -p 8642:8642 factrack-smoke
+      - name: Server starts and answers
+        run: |
+          for i in $(seq 1 30); do curl -fs http://127.0.0.1:8642/healthz && break; sleep 1; done
+          curl -fs http://127.0.0.1:8642/healthz
+          curl -fs -o /dev/null http://127.0.0.1:8642/setup
+          curl -fs http://127.0.0.1:8642/api/v1/tracks | grep -q '"tracks"'
+      - name: Plex webhook (multipart) is accepted
+        run: curl -fs -F 'payload={"event":"media.pause","Metadata":{"ratingKey":"1"}}' http://127.0.0.1:8642/api/v1/plex/webhook | grep -q '"ok":true'
+      - name: ffmpeg and ffprobe are in the image
+        run: docker exec ft sh -c 'ffprobe -version >/dev/null && ffmpeg -version >/dev/null'
+      - if: failure()
+        run: docker logs ft
   image:
-    needs: test
+    needs: [test, image-smoke]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
