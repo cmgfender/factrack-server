@@ -52,9 +52,19 @@
       <div><label>Minimum seconds between notes</label><input type="number" data-k="min_gap_s"></div>
     </div>
   </section>
-  <section class="card stack"><h2>Automation</h2>
-    <label class="choice"><input type="checkbox" data-k="nightly_scan"><div><b>Nightly scan at 3 AM</b><span>Makes tracks for titles that don't have one.</span></div></label>
-    <label class="choice"><input type="checkbox" data-k="auto_new_media"><div><b>React to the Plex webhook</b><span>Makes a track when Plex adds a title.</span></div></label>
+  <section class="card stack"><h2>When notes are made</h2>
+    <div class="hint">Community notes are always fetched first, and they're free. These choices only decide when the AI
+      writes notes for titles the community hasn't covered yet, which is what costs money.</div>
+    <label class="choice"><input type="radio" name="ai_when" value="new"><div><b>As soon as a title is added</b><span>Notes are ready before anyone presses play. Uses the most AI.</span></div></label>
+    <label class="choice"><input type="radio" name="ai_when" value="play"><div><b>The first time someone plays it</b><span>Only titles people actually watch use AI. Notes appear about a minute in. Needs the Plex webhook (Plex Pass).</span></div></label>
+    <label class="choice"><input type="radio" name="ai_when" value="ask"><div><b>Only when I ask</b><span>Press Make notes on a title, or Make missing tracks in the Library.</span></div></label>
+    <div class="grid2">
+      <div><label>Most titles the AI writes per day</label><input type="number" min="0" data-k="ai_daily_limit"><div class="hint">0 means no limit. Applies to everything except a single title you start by hand.</div></div>
+      <div><label>Most titles per month</label><input type="number" min="0" data-k="ai_monthly_limit"></div>
+    </div>
+    <div class="usage" id="usage">Loading usage…</div>
+    <label class="choice"><input type="checkbox" data-k="nightly_scan"><div><b>Nightly check at 3 AM</b><span>Finds new titles and picks up community notes added since yesterday.</span></div></label>
+    <label class="choice"><input type="checkbox" data-k="auto_new_media"><div><b>React to the Plex webhook</b><span>Picks up a title the moment Plex adds it.</span></div></label>
   </section>
   <div class="msg" id="msg" hidden></div>
 </div>
@@ -65,13 +75,27 @@
   const S = await api("/api/ui/settings");
   $("#pn").textContent = S.plex_name || "(not connected)"; $("#pu").textContent = S.plex_url;
   $("#wh").value = location.origin + "/api/v1/plex/webhook";
+  $all('input[name="ai_when"]').forEach(r => {
+    r.checked = r.value === S.ai_when;
+    r.onchange = async () => { await api("/api/ui/settings", { method: "POST", body: { ai_when: r.value } }); show($("#msg"), "Saved.", "ok"); };
+  });
+  async function showUsage() {
+    const u = await api("/api/ui/usage");
+    const lim = (n, l) => l ? `${n} of ${l}` : `${n}`;
+    const tok = n => n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "k" : String(n);
+    $("#usage").innerHTML = `<b>AI usage</b> · today ${lim(u.auto_today, u.daily_limit)} titles on its own` +
+      ` (${u.today.titles} in all, about ${tok(u.today.tokens)} tokens) · this month ${lim(u.auto_month, u.monthly_limit)}` +
+      ` (${u.month.titles} in all, about ${tok(u.month.tokens)} tokens)` +
+      (u.recent.length ? `<div class="m">Last: ${u.recent.slice(0, 5).map(r => esc(r.title)).join(", ")}</div>` : "");
+  }
+  showUsage();
   $("#key").placeholder = S.ai_api_key_set ? "Saved. Type to replace." : "Not set";
   $all("[data-k]").forEach(el => {
     const k = el.dataset.k;
     if (el.type === "checkbox") el.checked = !!S[k]; else if (k !== "ai_api_key") el.value = S[k] ?? "";
     el.onchange = async () => {
       let v = el.type === "checkbox" ? el.checked : el.type === "number" ? +el.value : el.value;
-      try { await api("/api/ui/settings", { method: "POST", body: { [k]: v } }); show($("#msg"), "Saved.", "ok"); setTimeout(() => show($("#msg"), ""), 1500); }
+      try { await api("/api/ui/settings", { method: "POST", body: { [k]: v } }); show($("#msg"), "Saved.", "ok"); setTimeout(() => show($("#msg"), ""), 1500); if (k.startsWith("ai_")) showUsage(); }
       catch (e) { show($("#msg"), e.message, "bad"); }
     };
   });

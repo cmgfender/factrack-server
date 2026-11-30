@@ -91,6 +91,14 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if (changes.get("notes_level", LEVELS_DEFAULT) not in LEVELS or changes.get("notes_set", "official") not in SETS
                 or changes.get("notes_source", "both") not in SOURCES):
             raise HTTPException(400, "Unknown level, set or source")
+        if changes.get("ai_when", "new") not in ("new", "play", "ask"):
+            raise HTTPException(400, "ai_when must be new, play or ask")
+        for k in ("ai_daily_limit", "ai_monthly_limit"):
+            if k in changes:
+                try:
+                    changes[k] = max(0, int(changes[k] or 0))
+                except (TypeError, ValueError):
+                    raise HTTPException(400, f"{k} must be a whole number")
         before = {k: getattr(store.settings, k) for k in RENDER_KEYS}
         store.update_settings(**changes)
         if any(getattr(store.settings, k) != v for k, v in before.items()):
@@ -220,17 +228,26 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             p = store.track_path(it.track_key) if it.track_key else None
             if p and p.exists():
                 p.rename(p.with_suffix(f".{int(time.time())}.bak"))
-        service.enqueue(key)
+        service.enqueue(key, "manual")
         return store.get_state(key)
 
     @app.post("/api/ui/run-missing")
     def run_missing():
+        """Every title without notes: community notes first (free); the AI only within your limits."""
         n = 0
         for key in service.items:
             if (store.get_state(key).get("status") or "new") in ("new", "missing", "error"):
-                service.enqueue(key)
+                service.enqueue(key, "bulk")
                 n += 1
-        return {"queued": n}
+        u = store.usage()
+        s = store.settings
+        left = [lim - used for lim, used in ((s.ai_daily_limit, u["auto_today"]), (s.ai_monthly_limit, u["auto_month"]))
+                if lim]
+        return {"queued": n, "ai_left": max(0, min(left)) if left else None}
+
+    @app.get("/api/ui/usage")
+    def usage():
+        return store.usage()
 
     @app.get("/api/ui/items/{key}")
     def item_detail(key: str):
@@ -395,10 +412,17 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             payload = json.loads(form.get("payload", "{}"))
         except json.JSONDecodeError:
             return {"ok": False}
+        key = str((payload.get("Metadata") or {}).get("ratingKey", ""))
         if payload.get("event") == "library.new" and store.settings.auto_new_media:
-            key = str((payload.get("Metadata") or {}).get("ratingKey", ""))
             threading.Thread(target=_webhook_new, args=(key,), daemon=True).start()
+        elif payload.get("event") in ("media.play", "media.resume") and store.settings.ai_when == "play":
+            _webhook_play(key)
         return {"ok": True}
+
+    def _webhook_play(key: str):
+        """Someone started watching: write notes now if the title has none (and the limits allow)."""
+        if key in service.items and (store.get_state(key).get("status") or "new") in ("new", "missing"):
+            service.enqueue(key, "play")
 
     def _webhook_new(key: str):
         time.sleep(30)  # give Plex a moment to finish matching the item
@@ -407,7 +431,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         except httpx.HTTPError:
             return
         if key in service.items:
-            service.enqueue(key)
+            service.enqueue(key, "new")
 
     @app.get("/healthz")
     def health():
@@ -431,7 +455,7 @@ def _nightly(store: Store, service: Service):
             continue
         for key in service.items:
             if (store.get_state(key).get("status") or "new") in ("new", "missing"):
-                service.enqueue(key)
+                service.enqueue(key, "nightly")
 
 
 def main():

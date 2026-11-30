@@ -35,7 +35,12 @@ async function load() {
 }
 $("#q").oninput = () => { clearTimeout(timer); timer = setTimeout(load, 250); };
 $("#rescan").onclick = async () => { $("#rescan").disabled = true; try { await api("/api/ui/scan", { method: "POST" }); } finally { $("#rescan").disabled = false; load(); } };
-$("#run-missing").onclick = async () => { const r = await api("/api/ui/run-missing", { method: "POST" }); load(); };
+$("#run-missing").onclick = async () => {
+  const r = await api("/api/ui/run-missing", { method: "POST" });
+  $("#summary").textContent = `Queued ${r.queued} titles. Community notes come first; ` +
+    (r.ai_left === null ? "the AI writes the rest (no limit set)." : `the AI writes at most ${r.ai_left} more today, your limit.`);
+  setTimeout(load, 3000);
+};
 load();
 </script>
 {% endblock %}

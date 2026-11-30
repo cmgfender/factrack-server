@@ -138,3 +138,38 @@ def test_source_both_adds_community_notes_fitted_to_this_copy(tmp_path):
     assert {n["id"]: n["start_ms"] for n in both["notes"]} == {"mine": 252_000, "c1": 112_000, "c2": 412_000}
     # Without this copy's dialogue the community times can't be trusted, so nothing is added.
     assert [n["id"] for n in svc.bundle_for("movies/tt1", "both", [])["notes"]] == ["mine"]
+
+
+def test_ai_runs_only_when_and_as_much_as_allowed(tmp_path):
+    import time
+    from factrack.config import Store
+    from factrack.service import Service, _Metered
+
+    store = Store(tmp_path)
+    svc = Service(store)
+    store.update_settings(ai_when="new", ai_daily_limit=2, ai_monthly_limit=3)
+    assert svc.ai_permission("new") is None and svc.ai_permission("nightly") is None
+    store.update_settings(ai_when="play")
+    assert "plays it" in svc.ai_permission("new") and svc.ai_permission("play") is None
+    store.update_settings(ai_when="ask")
+    assert "Make notes" in svc.ai_permission("play") and "Make notes" in svc.ai_permission("nightly")
+    assert svc.ai_permission("bulk") is None and svc.ai_permission("manual") is None
+
+    store.update_settings(ai_when="new")
+    for _ in range(2):
+        store.add_usage(time=time.time(), key="1", title="A", calls=2, chars=4000, manual=False)
+    store.add_usage(time=time.time(), key="2", title="B", calls=2, chars=4000, manual=True)  # by hand: not counted
+    assert "daily limit" in svc.ai_permission("new") and "daily limit" in svc.ai_permission("bulk")
+    assert svc.ai_permission("manual") is None  # one title you asked for always runs
+    u = store.usage()
+    assert (u["auto_today"], u["today"]["titles"], u["today"]["tokens"]) == (2, 3, 3000)
+    store.update_settings(ai_daily_limit=0)
+    store.add_usage(time=time.time() - 86400 * 1.5 if time.localtime().tm_mday > 2 else time.time(), key="3",
+                    title="C", calls=1, chars=0, manual=False)
+    assert "monthly limit" in svc.ai_permission("new")
+    store.update_settings(ai_monthly_limit=0)
+    assert svc.ai_permission("new") is None
+
+    m = _Metered(type("L", (), {"model": "x", "complete": lambda self, s, u: "ok"})())
+    m.complete("sys", "user")
+    assert (m.calls, m.chars, m.model) == (1, 9, "x")

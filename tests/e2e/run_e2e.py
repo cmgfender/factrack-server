@@ -177,6 +177,16 @@ def main(root: Path) -> None:
         page.goto(BASE + "/settings")
         expect(page.get_by_role("heading", name="Settings")).to_be_visible()
         shot("09-settings", full=True)
+        page.get_by_text("Only when I ask").click()
+        page.locator('[data-k="ai_daily_limit"]').fill("3")
+        page.locator('[data-k="ai_daily_limit"]').dispatch_event("change")
+        expect(page.locator("#usage")).to_contain_text("of 3", timeout=5000)
+        expect(page.locator("#usage")).to_contain_text("about")
+        assert store.settings.ai_when == "ask" and store.settings.ai_daily_limit == 3
+        page.locator(".usage").scroll_into_view_if_needed()
+        shot("09b-when-notes-are-made")
+        ok("Settings: choose when the AI writes notes (added / first play / only when asked), set limits, see usage")
+        store.update_settings(ai_when="new", ai_daily_limit=10)
 
         # 11. Phone width
         mobile = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2)
@@ -232,13 +242,13 @@ def main(root: Path) -> None:
     calls_before = ai.calls
     httpx.post(BASE + "/api/ui/settings", json={"notes_level": "light"}).raise_for_status()
     for _ in range(50):
-        if sum("\u24d8" in c.text for c in read_srt(a_srt)) == 1:
+        if sum("\u24d8" in c.text for c in read_srt(a_srt)) == 1 and len(read_srt(b_srt)) == 1:
             break
         time.sleep(0.1)
     light = read_srt(a_srt)
     starts = [c for c in light if "\u24d8" in c.text]  # each note's first page carries the prefix
     assert len(starts) == 1 and "Gull Rock" in starts[0].text, light  # 12 min spacing: one note in a 9.5 min film
-    assert [c.start_ms for c in read_srt(b_srt)] == [302000]  # the master ranks c2 first
+    assert [c.start_ms for c in read_srt(b_srt)] == [302000], read_srt(b_srt)  # the master ranks c2 first
     assert ai.calls == calls_before
     heavy = httpx.get(BASE + "/api/v1/tracks/tt9000001", params={"level": "heavy"}).json()
     assert len(heavy["notes"]) == 5 and heavy["selection"] == {"set": "official", "level": "heavy"}

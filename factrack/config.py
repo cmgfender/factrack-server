@@ -42,6 +42,11 @@ class Settings:
     sub_prefix: str = "ⓘ "
     auto_new_media: bool = True
     nightly_scan: bool = True
+    # When the AI may write notes for a title the community hasn't covered (community notes are always free):
+    # new (as soon as a title is added) | play (the first time someone plays it) | ask (only when you press the button)
+    ai_when: str = "new"
+    ai_daily_limit: int = 10  # most titles the AI writes on its own per day; 0 means no limit
+    ai_monthly_limit: int = 100  # per calendar month; 0 means no limit
 
     def public(self) -> dict:
         d = asdict(self)
@@ -76,6 +81,29 @@ class Store:
                     setattr(self.settings, k, v)
             self.save_settings()
             return self.settings
+
+    # AI usage: one entry per title the AI wrote notes for
+    def add_usage(self, **entry) -> None:
+        with self._lock:
+            log = self._read_json(self.root / "usage.json", [])
+            log.append(entry)
+            self._write_json(self.root / "usage.json", log[-5000:])
+
+    def usage(self, now: float | None = None) -> dict:
+        import time as _t
+        now = now or _t.time()
+        log = self._read_json(self.root / "usage.json", [])
+        day = _t.strftime("%Y-%m-%d", _t.localtime(now))
+        month = day[:7]
+        def total(rows):
+            return {"titles": len(rows), "calls": sum(r.get("calls", 0) for r in rows),
+                    "tokens": sum(r.get("chars", 0) for r in rows) // 4}  # about 4 characters a token
+        today = [r for r in log if _t.strftime("%Y-%m-%d", _t.localtime(r["time"])) == day]
+        this_month = [r for r in log if _t.strftime("%Y-%m", _t.localtime(r["time"])) == month]
+        auto = lambda rows: sum(1 for r in rows if not r.get("manual"))  # noqa: E731
+        return {"today": total(today), "month": total(this_month), "auto_today": auto(today),
+                "auto_month": auto(this_month), "recent": log[-20:][::-1],
+                "daily_limit": self.settings.ai_daily_limit, "monthly_limit": self.settings.ai_monthly_limit}
 
     # per-item status (keyed by Plex ratingKey)
     def set_state(self, rating_key: str, **fields) -> dict:

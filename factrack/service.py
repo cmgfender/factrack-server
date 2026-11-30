@@ -42,6 +42,7 @@ class Service:
         self.current: str | None = None
         self._worker: threading.Thread | None = None
         self._community: dict[str, tuple[float, dict | None]] = {}
+        self._triggers: dict[str, str] = {}  # queued key -> what asked for it (manual, bulk, new, nightly, play)
 
     # ---- Plex ----
     def plex(self) -> PlexServer:
@@ -152,7 +153,24 @@ class Service:
         return merge_bundles(own, community, as_dicts)
 
     # ---- The pipeline for one title ----
-    def process(self, rating_key: str, force_generate: bool = False) -> dict:
+    def ai_permission(self, trigger: str) -> str | None:
+        """None if the AI may write notes now for this trigger, else why not (shown on the title)."""
+        s = self.store.settings
+        if trigger == "manual":
+            return None  # you pressed the button for this title
+        if trigger in ("new", "nightly") and s.ai_when != "new":
+            return ("No community notes yet. The AI writes some the first time someone plays it."
+                    if s.ai_when == "play" else "No community notes yet. Press Make notes to have the AI write some.")
+        if trigger == "play" and s.ai_when == "ask":
+            return "No community notes yet. Press Make notes to have the AI write some."
+        u = self.store.usage()
+        if s.ai_daily_limit and u["auto_today"] >= s.ai_daily_limit:
+            return f"Waiting: the AI has written {s.ai_daily_limit} titles today, your daily limit. More tomorrow."
+        if s.ai_monthly_limit and u["auto_month"] >= s.ai_monthly_limit:
+            return f"Waiting: the AI has written {s.ai_monthly_limit} titles this month, your monthly limit."
+        return None
+
+    def process(self, rating_key: str, force_generate: bool = False, trigger: str = "manual") -> dict:
         item = self.items.get(rating_key)
         if item is None:
             raise KeyError(rating_key)
@@ -183,6 +201,10 @@ class Service:
             if model is None:
                 return st(rating_key, status="missing",
                           message="No community track yet. Add an AI provider in Settings to generate one.")
+            why_not = self.ai_permission(trigger)
+            if why_not:
+                return st(rating_key, status="missing", message=why_not)
+            model = _Metered(model)
             st(rating_key, message="Gathering sources")
             title = item.show_title if item.kind == "episode" else item.title
             wiki = fetch_wikipedia(item.imdb if item.kind == "movie" else None,
@@ -203,6 +225,8 @@ class Service:
                 {"text": n.text, "reason": n.rejected, "evidence": n.evidence} for n in rejected
             ]
             origin = "generated"
+            self.store.add_usage(time=time.time(), key=rating_key, title=item.label, calls=model.calls,
+                                 chars=model.chars, manual=trigger == "manual", model=model.model)
 
         # Keep the bundle exactly as written (the shared reference); only the subtitle file is fitted to this copy.
         self.store.save_track(item.track_key, track)
@@ -280,7 +304,9 @@ class Service:
                             follow_redirects=True)
 
     # ---- Queue ----
-    def enqueue(self, rating_key: str) -> None:
+    def enqueue(self, rating_key: str, trigger: str = "manual") -> None:
+        """trigger: manual (one title, by you), bulk (Make missing tracks), new, nightly or play."""
+        self._triggers[rating_key] = trigger
         self.store.set_state(rating_key, status="queued", message="Waiting")
         self.queue.put(rating_key)
         self._ensure_worker()
@@ -296,7 +322,7 @@ class Service:
             key = self.queue.get()
             self.current = key
             try:
-                self.process(key)
+                self.process(key, trigger=self._triggers.pop(key, "manual"))
             except Exception as e:  # keep the worker alive, show the error on the item
                 log.error("processing %s failed: %s", key, traceback.format_exc())
                 self.store.set_state(key, status="error", message=f"{type(e).__name__}: {e}")
@@ -308,3 +334,17 @@ class Service:
         d = asdict(item)
         d.update(label=item.label, track_key=item.track_key, state=self.store.get_state(item.rating_key))
         return d
+
+
+class _Metered:
+    """Counts what the AI is asked and answers, for the usage panel and limits."""
+
+    def __init__(self, llm):
+        self.llm, self.calls, self.chars = llm, 0, 0
+        self.model = getattr(llm, "model", "unknown")
+
+    def complete(self, system: str, user: str) -> str:
+        reply = self.llm.complete(system, user)
+        self.calls += 1
+        self.chars += len(system) + len(user) + len(reply or "")
+        return reply
