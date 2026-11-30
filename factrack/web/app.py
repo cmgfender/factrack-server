@@ -1,0 +1,388 @@
+"""Factrack web app: setup wizard, library, note review, settings, and the public REST API."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import threading
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import httpx
+from fastapi import Body, FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+
+from .. import plex as plexmod
+from ..config import Store
+from ..service import Service
+from ..render import to_srt
+from ..sync import sync_track
+from ..validate import validate_track
+
+HERE = Path(__file__).parent
+log = logging.getLogger("factrack")
+
+
+def create_app(store: Store | None = None, service: Service | None = None, background: bool = True) -> FastAPI:
+    store = store or Store()
+    service = service or Service(store)
+    if not store.settings.client_id:
+        store.update_settings(client_id=plexmod.new_client_id())
+
+    app = FastAPI(title="Factrack", docs_url="/api/docs", redoc_url=None)
+    app.state.store, app.state.service = store, service
+    app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET"], allow_headers=["*"])
+    app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+    templates = Jinja2Templates(directory=HERE / "templates")
+
+    def page(request: Request, name: str, **ctx):
+        return templates.TemplateResponse(request, name, {"settings": store.settings.public(), **ctx})
+
+    def ensure_scanned():
+        if store.settings.setup_complete and not service.items:
+            try:
+                service.scan()
+            except httpx.HTTPError as e:
+                log.warning("scan failed: %s", e)
+
+    # ---------------- pages ----------------
+    @app.get("/", response_class=HTMLResponse)
+    def home(request: Request):
+        if not store.settings.setup_complete:
+            return RedirectResponse("/setup")
+        ensure_scanned()
+        return page(request, "library.html")
+
+    @app.get("/setup", response_class=HTMLResponse)
+    def setup(request: Request):
+        return page(request, "setup.html")
+
+    @app.get("/settings", response_class=HTMLResponse)
+    def settings_page(request: Request):
+        return page(request, "settings.html")
+
+    @app.get("/title/{key}", response_class=HTMLResponse)
+    def title_page(request: Request, key: str):
+        ensure_scanned()
+        if key not in service.items:
+            raise HTTPException(404, "Not in your selected libraries")
+        return page(request, "title.html", key=key)
+
+    # ---------------- UI API: settings ----------------
+    @app.get("/api/ui/settings")
+    def get_settings():
+        return store.settings.public()
+
+    @app.post("/api/ui/settings")
+    def post_settings(changes: dict = Body(...)):
+        for secret in ("plex_token", "ai_api_key"):
+            if secret in changes and not changes[secret]:
+                changes.pop(secret)  # blank means "keep what's saved"
+        store.update_settings(**changes)
+        return store.settings.public()
+
+    # ---------------- UI API: Plex ----------------
+    @app.post("/api/ui/plex/pin")
+    def plex_pin():
+        try:
+            return plexmod.create_pin(store.settings.client_id, transport=service.plex_transport)
+        except httpx.HTTPError as e:
+            raise HTTPException(502, f"Couldn't reach plex.tv: {e}")
+
+    @app.get("/api/ui/plex/pin/{pin_id}")
+    def plex_pin_check(pin_id: int):
+        token = plexmod.check_pin(store.settings.client_id, pin_id, transport=service.plex_transport)
+        if not token:
+            return {"done": False}
+        store.update_settings(plex_token=token)
+        return {"done": True, "servers": _servers(token)}
+
+    def _servers(token: str) -> list[dict]:
+        servers = plexmod.list_servers(store.settings.client_id, token, transport=service.plex_transport)
+        app.state.server_tokens = {s["name"]: s["token"] for s in servers}
+        return [{"name": s["name"], "connections": s["connections"]} for s in servers]
+
+    @app.get("/api/ui/plex/servers")
+    def plex_servers():
+        if not store.settings.plex_token:
+            return []
+        try:
+            return _servers(store.settings.plex_token)
+        except httpx.HTTPError as e:
+            raise HTTPException(502, f"Couldn't reach plex.tv: {e}")
+
+    @app.post("/api/ui/plex/connect")
+    def plex_connect(body: dict = Body(...)):
+        """Try a server URL (or each URL in a list) and save the first that answers."""
+        urls = body.get("urls") or [body.get("url")]
+        token = body.get("token") or getattr(app.state, "server_tokens", {}).get(body.get("name")) \
+            or store.settings.plex_token
+        if not token:
+            raise HTTPException(400, "Sign in with Plex or paste a token first")
+        errors = []
+        for url in [u for u in urls if u]:
+            px = plexmod.PlexServer(url, token, store.settings.client_id, transport=service.plex_transport,
+                                    verify=False)
+            try:
+                ident = px.identity()
+            except httpx.HTTPError as e:
+                errors.append(f"{url}: {type(e).__name__}")
+                continue
+            store.update_settings(plex_url=url, plex_token=token, plex_name=ident.get("name") or "")
+            return {"ok": True, "url": url, **ident}
+        raise HTTPException(502, "Couldn't reach the server. Tried: " + "; ".join(errors))
+
+    @app.get("/api/ui/plex/libraries")
+    def plex_libraries():
+        try:
+            libs = service.plex().libraries()
+        except httpx.HTTPError as e:
+            raise HTTPException(502, f"Plex didn't answer: {e}")
+        maps = store.settings.path_mappings
+        for lib in libs:
+            lib["selected"] = lib["key"] in store.settings.libraries
+            lib["paths"] = []
+            for loc in lib["locations"]:
+                mapped = maps.get(loc) or plexmod.suggest_mapping(loc, store.settings.media_roots)
+                lib["paths"].append({"plex": loc, "local": mapped, "ok": bool(mapped and Path(mapped).is_dir())})
+        return libs
+
+    @app.post("/api/ui/plex/libraries")
+    def save_libraries(body: dict = Body(...)):
+        mappings = {m["plex"]: m["local"] for m in body.get("paths", []) if m.get("local")}
+        bad = [p for p in mappings.values() if not Path(p).is_dir()]
+        if bad:
+            raise HTTPException(400, "These folders don't exist inside the container: " + ", ".join(bad))
+        store.update_settings(libraries=body.get("keys", []), path_mappings={**store.settings.path_mappings, **mappings})
+        count = service.scan()
+        return {"items": count}
+
+    # ---------------- UI API: AI ----------------
+    @app.post("/api/ui/ai/test")
+    def ai_test():
+        model = service.llm_factory()
+        if model is None:
+            return {"ok": True, "message": "Community tracks only. No AI needed."}
+        try:
+            reply = model.complete("Reply with exactly: OK", "Connection test")
+        except Exception as e:  # show whatever the provider said
+            raise HTTPException(502, f"{type(e).__name__}: {str(e)[:300]}")
+        return {"ok": True, "message": f"Connected. The model replied: {reply.strip()[:60]}"}
+
+    # ---------------- UI API: library ----------------
+    @app.post("/api/ui/scan")
+    def scan():
+        try:
+            return {"items": service.scan()}
+        except httpx.HTTPError as e:
+            raise HTTPException(502, f"Plex didn't answer: {e}")
+
+    @app.get("/api/ui/items")
+    def items(q: str = "", status: str = ""):
+        ensure_scanned()
+        out = []
+        for it in service.items.values():
+            d = service.item_dict(it)
+            if q and q.lower() not in d["label"].lower():
+                continue
+            if status and (d["state"].get("status") or "new") != status:
+                continue
+            out.append(d)
+        out.sort(key=lambda d: (d["kind"], (d["show_title"] or d["title"]).lower(), d["season"] or 0, d["episode"] or 0))
+        counts: dict[str, int] = {}
+        for it in service.items:
+            s = store.get_state(it).get("status") or "new"
+            counts[s] = counts.get(s, 0) + 1
+        return {"items": out, "counts": counts, "queue": service.queue.qsize(), "current": service.current}
+
+    @app.post("/api/ui/items/{key}/run")
+    def run_item(key: str, regenerate: bool = False):
+        if key not in service.items:
+            raise HTTPException(404)
+        if regenerate:
+            it = service.items[key]
+            p = store.track_path(it.track_key) if it.track_key else None
+            if p and p.exists():
+                p.rename(p.with_suffix(f".{int(time.time())}.bak"))
+        service.enqueue(key)
+        return store.get_state(key)
+
+    @app.post("/api/ui/run-missing")
+    def run_missing():
+        n = 0
+        for key in service.items:
+            if (store.get_state(key).get("status") or "new") in ("new", "missing", "error"):
+                service.enqueue(key)
+                n += 1
+        return {"queued": n}
+
+    @app.get("/api/ui/items/{key}")
+    def item_detail(key: str):
+        ensure_scanned()
+        it = service.items.get(key)
+        if it is None:
+            raise HTTPException(404)
+        d = service.item_dict(it)
+        d["track"] = store.load_track(it.track_key) if it.track_key else None
+        video = service.local_video(it)
+        d["video"] = str(video) if video else None
+        return d
+
+    @app.put("/api/ui/items/{key}/track")
+    def save_track(key: str, track: dict = Body(...)):
+        it = service.items.get(key)
+        if it is None or not it.track_key:
+            raise HTTPException(404)
+        track["notes"] = sorted(track.get("notes", []), key=lambda n: n["start_ms"])
+        problems = validate_track({k: v for k, v in track.items() if k != "rejected"})
+        if problems:
+            raise HTTPException(400, "; ".join(problems[:5]))
+        store.save_track(it.track_key, track)
+        video = service.local_video(it)
+        if video:
+            service.write_sidecar(video, {k: v for k, v in track.items() if k != "rejected"})
+            try:
+                service.plex().refresh(key)
+            except httpx.HTTPError:
+                pass
+        store.set_state(key, status="ready" if track["notes"] else "empty", notes=len(track["notes"]),
+                        message=f"{len(track['notes'])} notes (edited)")
+        return {"ok": True}
+
+    @app.get("/api/ui/items/{key}/subtitles")
+    def item_subtitles(key: str):
+        """The dialogue around the notes, for the review page's context."""
+        from ..media import NoSubtitles, find_subtitles
+        from ..srt import read_srt
+        it = service.items.get(key)
+        video = service.local_video(it) if it else None
+        if not video:
+            return []
+        try:
+            subs, _ = find_subtitles(video, store.root / "cache")
+        except NoSubtitles:
+            return []
+        return [{"start_ms": c.start_ms, "text": c.text} for c in read_srt(subs)]
+
+    @app.post("/api/ui/setup/finish")
+    def setup_finish():
+        store.update_settings(setup_complete=True)
+        return {"ok": True}
+
+    # ---------------- Public API v1 ----------------
+    def _find_track(track_id: str) -> tuple[str, dict]:
+        tid = track_id.strip("/")
+        candidates = [tid, f"movies/{tid}", f"movies/tmdb-{tid}"]
+        for c in candidates:
+            t = store.load_track(c)
+            if t:
+                return c, t
+        raise HTTPException(404, "No track for that ID")
+
+    @app.get("/api/v1/tracks")
+    def list_tracks():
+        return {"tracks": sorted(store.all_tracks())}
+
+    @app.get("/api/v1/tracks/{track_id:path}/notes")
+    def track_notes(track_id: str, from_ms: int = 0, to_ms: int | None = None):
+        _, t = _find_track(track_id)
+        notes = [n for n in t["notes"] if n["start_ms"] + n["duration_ms"] >= from_ms
+                 and (to_ms is None or n["start_ms"] <= to_ms)]
+        return {"notes": notes}
+
+    @app.get("/api/v1/tracks/{track_id:path}.srt", response_class=PlainTextResponse)
+    def track_srt(track_id: str, top: bool = False):
+        _, t = _find_track(track_id)
+        return to_srt(t, store.settings.sub_prefix, position_top=top)
+
+    @app.get("/api/v1/tracks/{track_id:path}")
+    def get_track(track_id: str):
+        _, t = _find_track(track_id)
+        return {k: v for k, v in t.items() if k != "rejected"}
+
+    @app.get("/api/v1/plex/{rating_key}/notes")
+    def plex_item_notes(rating_key: str):
+        """Notes for one Plex item, already timed to that exact file. The easiest way for a player app to
+        show Factrack: it knows the ratingKey of what's playing; the server does the matching."""
+        ensure_scanned()
+        it = service.items.get(rating_key)
+        if it is None or not it.track_key:
+            raise HTTPException(404, "Not in Factrack's libraries")
+        track = store.load_track(it.track_key)
+        if track is None:
+            raise HTTPException(404, "No track for this title yet")
+        track = {k: v for k, v in track.items() if k != "rejected"}
+        video = service.local_video(it)
+        cues = []
+        if video:
+            from ..media import NoSubtitles, find_subtitles
+            from ..srt import read_srt
+            try:
+                cues = read_srt(find_subtitles(video, store.root / "cache")[0])
+            except NoSubtitles:
+                pass
+        fitted, stats = sync_track(track, cues) if cues else (track, {"anchored": 0, "hidden": [], "scale": 1})
+        return {"title": it.label, "ids": track.get("ids"), "fitted_to_file": bool(cues), "sync": stats,
+                "notes": [{k: v for k, v in n.items() if k != "sync"} for n in fitted["notes"]]}
+
+    @app.post("/api/v1/plex/webhook")
+    async def plex_webhook(request: Request):
+        """Point Plex (Settings > Webhooks, needs Plex Pass) here to pick up new media right away."""
+        form = await request.form()
+        try:
+            payload = json.loads(form.get("payload", "{}"))
+        except json.JSONDecodeError:
+            return {"ok": False}
+        if payload.get("event") == "library.new" and store.settings.auto_new_media:
+            key = str((payload.get("Metadata") or {}).get("ratingKey", ""))
+            threading.Thread(target=_webhook_new, args=(key,), daemon=True).start()
+        return {"ok": True}
+
+    def _webhook_new(key: str):
+        time.sleep(30)  # give Plex a moment to finish matching the item
+        try:
+            service.scan()
+        except httpx.HTTPError:
+            return
+        if key in service.items:
+            service.enqueue(key)
+
+    @app.get("/healthz")
+    def health():
+        return {"ok": True}
+
+    if background and store.settings.nightly_scan:
+        threading.Thread(target=_nightly, args=(store, service), daemon=True).start()
+    return app
+
+
+def _nightly(store: Store, service: Service):
+    while True:
+        now = datetime.now()
+        nxt = (now + timedelta(days=1)).replace(hour=3, minute=0, second=0, microsecond=0)
+        time.sleep(max(60, (nxt - now).total_seconds()))
+        if not (store.settings.setup_complete and store.settings.nightly_scan):
+            continue
+        try:
+            service.scan()
+        except httpx.HTTPError:
+            continue
+        for key in service.items:
+            if (store.get_state(key).get("status") or "new") in ("new", "missing"):
+                service.enqueue(key)
+
+
+def main():
+    import uvicorn
+    logging.basicConfig(level=logging.INFO)
+    uvicorn.run(create_app(), host=os.environ.get("FACTRACK_HOST", "0.0.0.0"),
+                port=int(os.environ.get("FACTRACK_PORT", "8642")))
+
+
+if __name__ == "__main__":
+    main()

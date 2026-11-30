@@ -1,0 +1,231 @@
+"""Walk the whole product in a real browser against the fake world and save screenshots.
+
+    python tests/e2e/run_e2e.py /tmp/factrack-e2e  [screenshots go to <dir>/shots]
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sys
+import threading
+import time
+from pathlib import Path
+
+import httpx
+import uvicorn
+from playwright.sync_api import expect, sync_playwright
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from factrack.config import Store  # noqa: E402
+from factrack.render import to_srt  # noqa: E402
+from factrack.service import Service  # noqa: E402
+from factrack.srt import read_srt  # noqa: E402
+from factrack.validate import validate_track  # noqa: E402
+from factrack.web.app import create_app  # noqa: E402
+from world import FakeAI, World, make_media  # noqa: E402
+
+PORT = 8765
+BASE = f"http://127.0.0.1:{PORT}"
+
+
+def find_subtitles_check(video: Path) -> bool:
+    from factrack.media import find_subtitles
+    _, where = find_subtitles(video)
+    return "embedded" in where
+
+
+def main(root: Path) -> None:
+    if (root / "config").exists():
+        shutil.rmtree(root / "config")
+    for p in [*root.glob("media/Movies/*/*.zxx.srt"), *root.glob("media/Movies/*/*.mis.srt")]:
+        p.unlink()
+    shots = root / "shots"
+    shots.mkdir(parents=True, exist_ok=True)
+    make_media(root)
+
+    world, ai = World(), FakeAI()
+    store = Store(root / "config")
+    store.update_settings(media_roots=[str(root / "media")])
+    service = Service(store, plex_transport=httpx.MockTransport(world.plex),
+                      http_transport=httpx.MockTransport(world.web),
+                      llm_factory=lambda: None if store.settings.ai_provider == "none" else ai)
+    app = create_app(store, service, background=False)
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=PORT, log_level="warning"))
+    threading.Thread(target=server.run, daemon=True).start()
+    for _ in range(50):
+        try:
+            httpx.get(BASE + "/healthz")
+            break
+        except httpx.HTTPError:
+            time.sleep(0.1)
+
+    checks: list[str] = []
+
+    def ok(msg):
+        checks.append(msg)
+        print("  ✓", msg)
+
+    with sync_playwright() as pw:
+        exe = os.environ.get("CHROMIUM_PATH")
+        browser = pw.chromium.launch(executable_path=exe) if exe else pw.chromium.launch()
+        ctx = browser.new_context(viewport={"width": 1280, "height": 860}, device_scale_factor=2)
+        ctx.route("https://app.plex.tv/**", lambda r: r.fulfill(status=200, body="<h1>Plex sign-in (simulated)</h1>",
+                                                               content_type="text/html"))
+        page = ctx.new_page()
+        shot = lambda name, full=False: page.screenshot(path=str(shots / f"{name}.png"), full_page=full)
+
+        # 1. First visit goes to setup
+        page.goto(BASE + "/")
+        expect(page.get_by_role("heading", name="Welcome to Factrack")).to_be_visible()
+        assert page.url.endswith("/setup")
+        shot("01-welcome")
+        ok("first visit opens the setup wizard")
+
+        # 2. Sign in with Plex (PIN flow), pick a server
+        with ctx.expect_page() as popup:
+            page.get_by_role("button", name="Sign in with Plex").click()
+        popup.value.wait_for_load_state()
+        expect(page.get_by_text("Pick your server")).to_be_visible(timeout=15000)
+        assert page.get_by_text("Living room TV").count() == 0
+        shot("02-pick-server")
+        page.get_by_role("button", name="Continue").first.click()
+        expect(page.get_by_role("heading", name="Pick libraries")).to_be_visible(timeout=15000)
+        assert store.settings.plex_url == "http://192.168.1.10:32400", store.settings.plex_url
+        ok("signed in with Plex, skipped the unreachable address, connected over the LAN")
+
+        # 3. Libraries + folder mapping
+        expect(page.locator(".status-dot.ok")).to_have_count(1, timeout=10000)
+        mapped = page.locator("[data-path='0-0']").input_value()
+        assert mapped == str(root / "media" / "Movies"), mapped
+        assert page.get_by_text("Music").count() == 0
+        shot("03-libraries")
+        ok(f"found Plex's /movies at {mapped} automatically; Music library hidden")
+        page.locator("section[data-s='1']").get_by_role("button", name="Continue").click()
+
+        # 4. AI provider
+        expect(page.get_by_role("heading", name="Where trivia comes from")).to_be_visible()
+        page.get_by_text("Claude (Anthropic)").click()
+        page.locator("#ai-key").fill("sk-ant-test")
+        page.get_by_role("button", name="Test connection").click()
+        expect(page.locator("#ai-msg")).to_contain_text("Connected", timeout=10000)
+        shot("04-source")
+        assert store.settings.ai_api_key == "sk-ant-test" and store.settings.ai_model == "claude-opus-5-5"
+        ok("AI provider saved and connection test passed")
+        page.locator("section[data-s='2']").get_by_role("button", name="Continue").click()
+
+        # 5. Display
+        expect(page.get_by_role("heading", name="How it shows up")).to_be_visible()
+        page.locator("#min-gap").fill("45")
+        shot("05-display")
+        page.locator("section[data-s='3']").get_by_role("button", name="Continue").click()
+
+        # 6. Try one title
+        expect(page.get_by_role("heading", name="Try one title")).to_be_visible()
+        page.locator("#try-q").fill("lighthouse")
+        expect(page.locator("[data-try]")).to_have_count(1)
+        page.get_by_role("button", name="Make track").first.click()
+        expect(page.locator("#try-notes")).to_contain_text("5 notes", timeout=30000)
+        shot("06-try-one", full=True)
+        ok("made a track for one title from inside the wizard")
+        page.get_by_role("button", name="Finish setup").click()
+        page.wait_for_url(BASE + "/")
+
+        # 7. Library: make the rest
+        expect(page.get_by_role("heading", name="Library")).to_be_visible()
+        page.get_by_role("button", name="Make missing tracks").click()
+        expect(page.locator("#rows")).to_contain_text("No subtitles", timeout=30000)
+        expect(page.locator("#rows")).not_to_contain_text("Queued", timeout=30000)
+        expect(page.locator("#rows")).not_to_contain_text("Working", timeout=30000)
+        shot("07-library")
+        ok("library shows every title's status")
+
+        # 8. Review page with proof
+        page.get_by_role("link", name="The Lighthouse Keeper (1994)").click()
+        expect(page.locator(".note")).to_have_count(5, timeout=10000)
+        expect(page.locator(".proof").first).to_contain_text("Pemaquid Point Light")
+        expect(page.locator("#rej")).to_contain_text("evidence not found in the source")
+        expect(page.locator("#rej")).to_contain_text("quote not found in the subtitles")
+        expect(page.locator("#rej")).to_contain_text("cult following")
+        shot("08-review", full=True)
+        ok("review page shows proof for each note and why rejected notes were dropped")
+
+        # 9. Edit a note and save
+        first = page.locator("[data-text='0']")
+        first.fill("Principal photography took place over six weeks at the Pemaquid Point Light in Bristol, Maine.")
+        page.get_by_role("button", name="Save and update subtitles").click()
+        expect(page.locator("#msg")).to_contain_text("copies the source sentence", timeout=10000)
+        ok("saving a note pasted from the source is refused with a clear reason")
+        page.locator("[data-text='0']").fill("Gull Rock is really Maine's Pemaquid Point Light, where the crew spent six autumn weeks.")
+        page.locator("[data-rev='0']").check()
+        page.get_by_role("button", name="Save and update subtitles").click()
+        expect(page.locator("#dirty")).to_contain_text("Saved", timeout=10000)
+        ok("edited a note in my own words, marked it checked, saved")
+
+        # 10. Settings
+        page.goto(BASE + "/settings")
+        expect(page.get_by_role("heading", name="Settings")).to_be_visible()
+        shot("09-settings", full=True)
+
+        # 11. Phone width
+        mobile = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2)
+        mp = mobile.new_page()
+        mp.goto(BASE + "/title/101")
+        expect(mp.locator(".note")).to_have_count(5, timeout=10000)
+        mp.screenshot(path=str(shots / "10-review-phone.png"))
+        assert mp.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), "horizontal scroll on phone"
+        ok("review page fits a phone screen")
+        browser.close()
+
+    # ---- check what landed on disk ----
+    movies = root / "media" / "Movies"
+    a_srt = movies / "The Lighthouse Keeper (1994)" / "The Lighthouse Keeper (1994).zxx.srt"
+    b_srt = movies / "Harbor Lights (1996)" / "Harbor Lights (1996).zxx.srt"
+    assert a_srt.exists() and b_srt.exists()
+    assert not (movies / "Fogbound (2001)" / "Fogbound (2001).zxx.srt").exists()
+    a = read_srt(a_srt)
+    assert a[0].start_ms == 8000 and "Gull Rock is really Maine's" in a[0].text, a[0]
+    ok(f"trivia subtitle written next to the MKV with {len(a)} cues, starting on the right line, with the edit")
+    comb = read_srt(a_srt.with_name("The Lighthouse Keeper (1994).mis.srt"))
+    both = [c for c in comb if "\u24d8" in c.text and "Gull Rock" in c.text and "Welcome to Gull Rock" in c.text]
+    assert both and all(x.end_ms <= y.start_ms for x, y in zip(comb, comb[1:]))
+    ok("dialogue + trivia track written too: both on screen together, no overlapping cues")
+    assert find_subtitles_check(movies / "The Lighthouse Keeper (1994)" / "The Lighthouse Keeper (1994).mkv")
+    ok("Factrack's own tracks are never mistaken for the film's dialogue on the next run")
+    b = read_srt(b_srt)
+    assert [c.start_ms for c in b] == [47000, 302000], [c.start_ms for c in b]
+    ok("community track re-synced to a copy with 12 extra seconds (35 s → 47 s, 290 s → 302 s)")
+
+    track = store.load_track("movies/tt9000001")
+    assert validate_track({k: v for k, v in track.items() if k != "rejected"}) == []
+    assert track["notes"][0]["reviewed"] is True
+    assert track["notes"][0]["sources"][0]["url"] == "https://en.wikipedia.org/w/index.php?oldid=1188000123"
+    assert a_srt.read_text(encoding="utf-8") == to_srt(track, store.settings.sub_prefix)
+    ok("saved track passes validation, proof links the exact Wikipedia revision, .srt matches the spec renderer")
+    assert set(world.refreshed) >= {"101", "102"}
+    ok("asked Plex to refresh both titles")
+
+    api = httpx.get(BASE + "/api/v1/tracks/tt9000001").json()
+    window = httpx.get(BASE + "/api/v1/tracks/tt9000001/notes", params={"from_ms": 100000, "to_ms": 200000}).json()
+    srt_api = httpx.get(BASE + "/api/v1/tracks/tt9000001.srt").text
+    assert len(api["notes"]) == 5 and "rejected" not in api
+    assert [n["id"] for n in window["notes"]] == ["n02", "n03"]
+    assert srt_api == a_srt.read_text(encoding="utf-8")
+    ok("REST API serves the track, a time window, and the same .srt")
+
+    fitted = httpx.get(BASE + "/api/v1/plex/102/notes").json()
+    assert fitted["fitted_to_file"] and [n["start_ms"] for n in fitted["notes"]] == [47000, 302000], fitted
+    ok("player-app endpoint returns notes already timed to the user's exact file")
+
+    states = {k: store.get_state(k)["status"] for k in ("101", "102", "103")}
+    assert states == {"101": "ready", "102": "ready", "103": "no-subs"}, states
+    (root / "e2e-result.json").write_text(json.dumps({"checks": checks, "states": states}, indent=2))
+    print(f"\nAll {len(checks)} checks passed. Screenshots in {shots}")
+    server.should_exit = True
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1] if len(sys.argv) > 1 else "/tmp/factrack-e2e"))

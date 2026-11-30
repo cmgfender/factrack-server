@@ -1,0 +1,41 @@
+{% extends "base.html" %}{% set nav = "library" %}
+{% block body %}
+<div class="row" style="margin-bottom:18px">
+  <div class="grow"><h1>Library</h1><p class="sub" style="margin:0" id="summary">Loading…</p></div>
+  <button class="btn" id="rescan">Rescan Plex</button>
+  <button class="btn primary" id="run-missing">Make missing tracks</button>
+</div>
+<div class="card">
+  <div class="toolbar">
+    <input type="text" id="q" placeholder="Search titles">
+    <div class="counts" id="counts"></div>
+  </div>
+  <table class="items"><thead><tr><th>Title</th><th>Status</th><th>Notes</th><th></th></tr></thead>
+  <tbody id="rows"><tr><td colspan="4" class="empty">Loading…</td></tr></tbody></table>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+let filter = "", timer;
+async function load() {
+  const r = await api(`/api/ui/items?q=${encodeURIComponent($("#q").value)}&status=${filter}`);
+  const total = Object.values(r.counts).reduce((a, b) => a + b, 0);
+  $("#summary").textContent = `${total} titles · ${r.counts.ready || 0} with trivia` + (r.queue || r.current ? ` · ${r.queue + (r.current ? 1 : 0)} in progress` : "");
+  $("#counts").innerHTML = `<button class="pill ${filter ? "" : "on"}" data-f="">All ${total}</button>` +
+    Object.entries(r.counts).map(([k, v]) => `<button class="pill ${k} ${filter === k ? "on" : ""}" data-f="${k}">${esc(STATUS[k] || k)} ${v}</button>`).join("");
+  $all("[data-f]").forEach(b => b.onclick = () => { filter = b.dataset.f; load(); });
+  $("#rows").innerHTML = r.items.map(it => `<tr>
+    <td class="t"><a href="/title/${it.rating_key}">${esc(it.label)}</a><div class="m">${esc(it.extra.library || "")}${it.track_key ? "" : " · no IMDb ID"}</div></td>
+    <td>${pill(it.state.status)}<div class="m">${esc(it.state.message || "")}</div></td>
+    <td>${it.state.notes ?? ""}</td>
+    <td style="text-align:right"><button class="btn small" data-run="${it.rating_key}" ${["queued","working"].includes(it.state.status) ? "disabled" : ""}>${it.state.status === "ready" ? "Redo" : "Make track"}</button></td>
+  </tr>`).join("") || `<tr><td colspan="4" class="empty">Nothing here.</td></tr>`;
+  $all("[data-run]").forEach(b => b.onclick = async () => { b.disabled = true; await api(`/api/ui/items/${b.dataset.run}/run`, { method: "POST" }); load(); });
+  clearTimeout(timer); timer = setTimeout(load, (r.queue || r.current) ? 2000 : 15000);
+}
+$("#q").oninput = () => { clearTimeout(timer); timer = setTimeout(load, 250); };
+$("#rescan").onclick = async () => { $("#rescan").disabled = true; try { await api("/api/ui/scan", { method: "POST" }); } finally { $("#rescan").disabled = false; load(); } };
+$("#run-missing").onclick = async () => { const r = await api("/api/ui/run-missing", { method: "POST" }); load(); };
+load();
+</script>
+{% endblock %}

@@ -1,10 +1,46 @@
 # factrack-server
 
-Generates [Factrack](https://github.com/cmgfender/factrack) trivia tracks for your movies and shows: short, sourced
-notes that pop up at the right moment, like AMC's Story Notes. Output is a `.factrack.json` track plus a subtitle
-file that any player (Plex, Plezy, Infuse...) can show.
+Trivia pop-ups for your Plex movies and shows, like AMC's Story Notes. Every note carries its proof: the exact
+source passage and a link to the exact page version. Notes reach any player (Plex apps, Plezy, Infuse) as subtitle
+tracks today, and player apps can ask the server for notes timed to the exact file that's playing.
 
-This is the proof of concept: a command-line tool. The Unraid app comes later.
+Built on the open [Factrack format](https://github.com/cmgfender/factrack).
+
+## Run it on Unraid (or any Docker host)
+
+```bash
+docker run -d --name factrack -p 8642:8642 \
+  -v /mnt/user/media:/media \
+  -v /mnt/user/appdata/factrack:/config \
+  ghcr.io/cmgfender/factrack-server:latest
+```
+
+Open `http://YOUR-SERVER:8642`. The setup wizard walks through signing in with Plex, picking libraries (it finds your
+media folders automatically), choosing where trivia comes from (community tracks only, Claude, any OpenAI-compatible
+API, or Ollama), how it shows up, and making a first track. An Unraid template is in [`unraid/`](unraid/factrack.xml).
+
+What it writes next to each video file (every version Plex has, each fitted to its own subtitles):
+
+| File | What it is |
+| --- | --- |
+| `Movie (Year).zxx.srt` | Trivia only |
+| `Movie (Year).mis.srt` | The film's own dialogue and the trivia together, so you don't have to choose |
+
+In any Plex app, pick one of those from the subtitles menu while playing.
+
+## For app developers
+
+| Endpoint | Returns |
+| --- | --- |
+| `GET /api/v1/plex/{ratingKey}/notes` | Notes already timed to that exact file. The easiest integration |
+| `GET /api/v1/tracks/{imdb_id}` | The Factrack as written |
+| `GET /api/v1/tracks/{imdb_id}/notes?from_ms=&to_ms=` | Notes in a time window |
+| `GET /api/v1/tracks/{imdb_id}.srt` | Subtitle rendering per the spec |
+
+Interactive docs at `/api/docs`. Plex Pass owners can point a Plex webhook at `/api/v1/plex/webhook` to get tracks
+for new titles right away.
+
+## Command line
 
 ## How it works
 
@@ -57,7 +93,10 @@ Local models invent more facts and are worse at copying evidence exactly, so exp
 ## Development
 
 ```bash
-pip install -e '.[dev]' && pytest
+pip install -e '.[dev]' && pytest           # unit tests, offline
+python -m playwright install chromium
+python tests/e2e/run_e2e.py /tmp/e2e        # whole product in a real browser, screenshots in /tmp/e2e/shots
+factrack serve                              # web UI on :8642 with settings in ./data
 ```
 
-Tests run offline with a fake model.
+The end-to-end test uses real video files (made with ffmpeg) and a simulated Plex, Wikipedia, community repo and AI.

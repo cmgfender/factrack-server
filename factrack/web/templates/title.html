@@ -1,0 +1,97 @@
+{% extends "base.html" %}{% set nav = "library" %}
+{% block body %}
+<p><a href="/" class="hint">← Library</a></p>
+<div class="row" style="margin-bottom:18px">
+  <div class="grow"><h1 id="t">…</h1><p class="sub" style="margin:0" id="meta"></p></div>
+  <button class="btn" id="regen">Regenerate</button>
+  <a class="btn" id="dl" download>Download track</a>
+</div>
+<div class="msg" id="msg" hidden></div>
+<div class="card" id="editor" hidden>
+  <div class="row"><h2 class="grow">Notes</h2><button class="btn small" id="add">Add note</button></div>
+  <div class="timeline" id="tl"></div>
+  <div id="notes"></div>
+  <div class="savebar"><button class="btn primary" id="save">Save and update subtitles</button>
+    <span class="hint" id="dirty"></span></div>
+</div>
+<div class="card stack" id="rej-card" hidden style="margin-top:18px">
+  <h2>Rejected by the checks</h2>
+  <p class="hint" style="margin:0">These were dropped automatically. Click Restore if you've checked one is right.</p>
+  <ul class="rejected" id="rej"></ul>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+const KEY = "{{ key }}";
+let D, T, SUBS = [];
+async function load() {
+  D = await api(`/api/ui/items/${KEY}`); T = D.track;
+  $("#t").textContent = D.label;
+  $("#meta").innerHTML = `${pill(D.state.status)} ${esc(D.state.message || "")}` + (D.state.subtitles ? ` · dialogue from ${esc(D.state.subtitles)}` : "");
+  if (D.track_key) $("#dl").href = `/api/v1/tracks/${D.track_key}`;
+  if (["queued", "working"].includes(D.state.status)) { $("#editor").hidden = true; return setTimeout(load, 1500); }
+  if (!T) { show($("#msg"), "No track yet. Use Regenerate to make one.", ""); return; }
+  show($("#msg"), "");
+  try { SUBS = await api(`/api/ui/items/${KEY}/subtitles`); } catch (e) {}
+  render();
+}
+function nearestLine(ms) { let best = null; for (const c of SUBS) { if (c.start_ms <= ms + 500) best = c; else break; } return best; }
+function render() {
+  $("#editor").hidden = false;
+  const end = T.reference_runtime_ms || Math.max(...T.notes.map(n => n.start_ms + n.duration_ms), 1);
+  $("#tl").innerHTML = T.notes.map((n, i) => `<div class="tick ${n.reviewed ? "" : "unreviewed"}" data-i="${i}" style="left:${(n.start_ms / end * 100).toFixed(2)}%" title="${fmt(n.start_ms)}"></div>`).join("");
+  $all(".tick").forEach(t => t.onclick = () => { const el = $(`#note-${t.dataset.i}`); el.scrollIntoView({ behavior: "smooth", block: "center" }); el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); });
+  $("#notes").innerHTML = T.notes.map((n, i) => {
+    const line = nearestLine(n.start_ms);
+    return `<div class="note" id="note-${i}">
+      <div class="time"><input type="text" value="${fmt(n.start_ms)}" data-time="${i}"></div>
+      <div><textarea data-text="${i}" rows="2">${esc(n.text)}</textarea>
+        ${line ? `<p class="ctx">On screen: “${esc(line.text)}”</p>` : ""}
+        ${(n.sources || []).map((s, k) => `<blockquote class="proof">“${esc(s.quote || "")}”
+          <cite>${s.url ? `<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.name)}</a>` : esc(s.name)}${s.retrieved ? " · read " + esc(s.retrieved) : ""}</cite></blockquote>`).join("") || `<div class="ctx">No proof yet.</div>`}
+        <details class="edit-proof"><summary>Edit proof</summary>
+          <div class="stack" style="margin-top:8px">
+            <input type="text" data-pname="${i}" placeholder="Source name, e.g. Wikipedia: Title" value="${esc((n.sources[0] || {}).name || "")}">
+            <input type="url" data-purl="${i}" placeholder="Link to the exact page version" value="${esc((n.sources[0] || {}).url || "")}">
+            <textarea data-pquote="${i}" rows="2" placeholder="Paste the sentence from that page that proves the note">${esc((n.sources[0] || {}).quote || "")}</textarea>
+          </div></details>
+        <div class="src">${n.origin === "ai" ? "Written by AI" : "Written by a person"}${n.reviewed ? " · checked" : " · not checked yet"}</div></div>
+      <div class="actions">
+        <label class="row" style="margin:0;font-weight:500"><input type="checkbox" data-rev="${i}" ${n.reviewed ? "checked" : ""}> Checked</label>
+        <button class="btn small danger" data-del="${i}">Delete</button></div></div>`;
+  }).join("") || `<div class="empty">No notes. Add one, or regenerate.</div>`;
+  $all("[data-text]").forEach(el => el.oninput = () => { T.notes[+el.dataset.text].text = el.value; dirty(); });
+  $all("[data-time]").forEach(el => el.onchange = () => { const ms = parseTime(el.value);
+    if (ms === null) { el.value = fmt(T.notes[+el.dataset.time].start_ms); return; }
+    const n = T.notes[+el.dataset.time]; n.start_ms = ms; const l = nearestLine(ms); if (l) n.anchor = { text: l.text, cue_start_ms: l.start_ms }; dirty(); render(); });
+  const proofField = (attr, field) => $all(`[data-${attr}]`).forEach(el => el.oninput = () => {
+    const n = T.notes[+el.dataset[attr]]; n.sources = n.sources && n.sources.length ? n.sources : [{ name: "", url: "", quote: "" }];
+    n.sources[0][field] = el.value; dirty(); });
+  proofField("pname", "name"); proofField("purl", "url"); proofField("pquote", "quote");
+  $all("[data-rev]").forEach(el => el.onchange = () => { T.notes[+el.dataset.rev].reviewed = el.checked; dirty(); render(); });
+  $all("[data-del]").forEach(el => el.onclick = () => { T.notes.splice(+el.dataset.del, 1); dirty(); render(); });
+  const rej = T.rejected || [];
+  $("#rej-card").hidden = !rej.length;
+  $("#rej").innerHTML = rej.map((r, i) => `<li><b>${esc(r.text)}</b><br>${esc(r.reason)}<br><button class="btn small" data-restore="${i}" style="margin-top:4px">Restore</button></li>`).join("");
+  $all("[data-restore]").forEach(b => b.onclick = () => { const r = T.rejected.splice(+b.dataset.restore, 1)[0];
+    addNote(r.text, 0, r.evidence || ""); show($("#msg"), "Restored at 0:00. Set its time and proof link, then save.", ""); });
+}
+function addNote(text = "", ms, quote = "") {
+  if (ms === undefined) ms = T.notes.length ? T.notes[T.notes.length - 1].start_ms + 120000 : 60000;
+  const l = nearestLine(ms);
+  T.notes.push({ id: "n" + Date.now().toString(36), start_ms: ms, duration_ms: 9000,
+    anchor: { text: l ? l.text : "(no dialogue)", cue_start_ms: l ? l.start_ms : ms }, text, category: "other",
+    sources: [{ name: "", url: "", quote }], origin: "human", reviewed: false });
+  T.notes.sort((a, b) => a.start_ms - b.start_ms); dirty(); render();
+}
+function dirty() { $("#dirty").textContent = "Unsaved changes"; }
+$("#add").onclick = () => addNote();
+$("#save").onclick = async () => {
+  try { T.notes.forEach(n => n.duration_ms = Math.max(6000, Math.min(12000, Math.round(n.text.length * 1000 / 15))));
+    await api(`/api/ui/items/${KEY}/track`, { method: "PUT", body: T }); $("#dirty").textContent = "Saved. Plex is refreshing the title.";
+  } catch (e) { show($("#msg"), "Not saved: " + e.message, "bad"); $("#dirty").textContent = "Not saved. See the message at the top."; $("#msg").scrollIntoView({ behavior: "smooth" }); }
+};
+$("#regen").onclick = async () => { await api(`/api/ui/items/${KEY}/run?regenerate=true`, { method: "POST" }); load(); };
+load();
+</script>
+{% endblock %}

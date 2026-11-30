@@ -5,10 +5,10 @@ description = "Generate Factrack trivia tracks for your movies and shows"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
-dependencies = ["anthropic>=2.15", "httpx>=0.27"]
+dependencies = ["anthropic>=2.15", "httpx>=0.27", "jsonschema>=4.20", "fastapi>=0.110", "uvicorn>=0.29", "jinja2>=3.1"]
 
 [project.optional-dependencies]
-dev = ["pytest"]
+dev = ["pytest", "playwright"]
 
 [project.scripts]
 factrack = "factrack.cli:main"
@@ -18,4 +18,8 @@ requires = ["setuptools>=69"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["factrack"]
+packages = ["factrack", "factrack.web"]
+
+[tool.setuptools.package-data]
+factrack = ["schema/*.json"]
+"factrack.web" = ["templates/*.html", "static/*"]

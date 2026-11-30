@@ -1,0 +1,228 @@
+"""The work the server does for one title, and a background queue to run it."""
+
+from __future__ import annotations
+
+import logging
+import queue
+import threading
+import time
+import traceback
+from dataclasses import asdict
+from pathlib import Path
+
+import httpx
+
+from . import llm as llm_mod
+from .config import Store
+from .generate import generate_notes
+from .media import NoSubtitles, find_subtitles
+from .plex import PlexItem, PlexServer, map_path
+from .sources import fetch_wikipedia, number_sources
+from .srt import read_srt
+from .sync import sync_track
+from .render import to_combined_srt
+from .track import build_track, track_to_srt
+from .validate import validate_track
+
+log = logging.getLogger("factrack")
+
+
+class Service:
+    def __init__(self, store: Store, plex_transport: httpx.BaseTransport | None = None,
+                 http_transport: httpx.BaseTransport | None = None, llm_factory=None):
+        self.store = store
+        self.plex_transport = plex_transport
+        self.http_transport = http_transport
+        self.llm_factory = llm_factory or self._llm_from_settings
+        self.items: dict[str, PlexItem] = {}
+        self.libraries: list[dict] = []
+        self.queue: queue.Queue[str] = queue.Queue()
+        self.current: str | None = None
+        self._worker: threading.Thread | None = None
+
+    # ---- Plex ----
+    def plex(self) -> PlexServer:
+        s = self.store.settings
+        return PlexServer(s.plex_url, s.plex_token, s.client_id, transport=self.plex_transport,
+                          verify=s.plex_verify_tls)
+
+    def scan(self) -> int:
+        """Reload the selected libraries from Plex."""
+        px = self.plex()
+        self.libraries = px.libraries()
+        wanted = set(self.store.settings.libraries)
+        items: dict[str, PlexItem] = {}
+        for lib in self.libraries:
+            if lib["key"] in wanted:
+                for it in px.items(lib):
+                    it.extra["library"] = lib["title"]
+                    items[it.rating_key] = it
+        self.items = items
+        for key, it in items.items():
+            st = self.store.get_state(key)
+            if not st and it.track_key and self.store.load_track(it.track_key):
+                self.store.set_state(key, status="ready", message="Track on disk")
+        return len(items)
+
+    def local_videos(self, item: PlexItem) -> list[Path]:
+        """Every version of the title Plex has (e.g. a 4K and a 1080p file) that this container can see."""
+        found = []
+        for f in item.files:
+            p = map_path(f, self.store.settings.path_mappings)
+            if p.exists():
+                found.append(p)
+        return found
+
+    def local_video(self, item: PlexItem) -> Path | None:
+        vids = self.local_videos(item)
+        return vids[0] if vids else None
+
+    # ---- AI ----
+    def _llm_from_settings(self):
+        s = self.store.settings
+        if s.ai_provider == "none":
+            return None
+        if s.ai_provider == "anthropic":
+            return llm_mod.AnthropicLLM(model=s.ai_model or llm_mod.DEFAULT_ANTHROPIC_MODEL,
+                                        api_key=s.ai_api_key or None)
+        base = s.ai_base_url or ("http://localhost:11434/v1" if s.ai_provider == "ollama" else "https://api.openai.com/v1")
+        return llm_mod.OpenAICompatibleLLM(model=s.ai_model, base_url=base, api_key=s.ai_api_key or None)
+
+    # ---- Community ----
+    def fetch_community(self, track_key: str) -> dict | None:
+        s = self.store.settings
+        if not s.community_enabled or not s.community_url:
+            return None
+        url = f"{s.community_url.rstrip('/')}/tracks/{track_key}.json"
+        try:
+            with httpx.Client(transport=self.http_transport, timeout=20) as c:
+                r = c.get(url)
+            if r.status_code != 200:
+                return None
+            track = r.json()
+        except (httpx.HTTPError, ValueError):
+            return None
+        return track if not validate_track(track) else None
+
+    # ---- The pipeline for one title ----
+    def process(self, rating_key: str, force_generate: bool = False) -> dict:
+        item = self.items.get(rating_key)
+        if item is None:
+            raise KeyError(rating_key)
+        st = self.store.set_state
+        s = self.store.settings
+        if not item.track_key:
+            return st(rating_key, status="skipped", message="Plex has no IMDb ID for this title")
+        videos = self.local_videos(item)
+        video = videos[0] if videos else None
+        if video is None:
+            return st(rating_key, status="error",
+                      message="Can't see the video file. Check folder mappings in Settings.")
+        st(rating_key, status="working", message="Finding subtitles", started=time.time())
+        try:
+            subs, where = find_subtitles(video, self.store.root / "cache")
+        except NoSubtitles as e:
+            return st(rating_key, status="no-subs", message=str(e))
+        cues = read_srt(subs)
+
+        track = None if force_generate else self.store.load_track(item.track_key)
+        origin = "saved"
+        if track is None and not force_generate:
+            st(rating_key, message="Checking community tracks")
+            track = self.fetch_community(item.track_key)
+            origin = "community"
+        if track is None:
+            model = self.llm_factory()
+            if model is None:
+                return st(rating_key, status="missing",
+                          message="No community track yet. Add an AI provider in Settings to generate one.")
+            st(rating_key, message="Gathering sources")
+            title = item.show_title if item.kind == "episode" else item.title
+            wiki = fetch_wikipedia(item.imdb if item.kind == "movie" else None,
+                                   f"{item.title} {item.show_title or ''}".strip(),
+                                   client=self._http_client())
+            if wiki is None:
+                return st(rating_key, status="no-sources", message="No Wikipedia article found")
+            sources = number_sources([wiki])
+            st(rating_key, message="Writing and checking notes")
+            accepted, rejected = generate_notes(
+                model, item.label, cues, sources, max_notes=s.max_notes, verify=s.verify_notes,
+                min_gap_ms=s.min_gap_s * 1000, log=lambda m: st(rating_key, message=m),
+            )
+            episode = {"season": item.season, "episode": item.episode} if item.kind == "episode" else None
+            track = build_track(accepted, cues, item.show_imdb if episode else item.imdb, item.tmdb, title,
+                                getattr(model, "model", "unknown"), episode=episode)
+            track["rejected"] = [
+                {"text": n.text, "reason": n.rejected, "evidence": n.evidence} for n in rejected
+            ]
+            origin = "generated"
+
+        # Keep the track exactly as written (the shared reference); only the subtitle file is fitted to this copy.
+        self.store.save_track(item.track_key, track)
+        srt, sync = self.write_sidecar(video, track, cues)
+        for other in videos[1:]:  # other versions of the same title (4K, 1080p...) each get their own fit
+            self.write_sidecar(other, track)
+        try:
+            self.plex().refresh(rating_key)
+        except httpx.HTTPError:
+            pass
+        n = len(track.get("notes", []))
+        hidden = len(sync["hidden"])
+        msg = f"{n} notes ({origin})" + (f", {hidden} hidden: their scenes aren't in this copy" if hidden else "")
+        return st(rating_key, status="ready" if n else "empty", origin=origin, notes=n, subtitles=where,
+                  sidecar=str(srt), sync=sync, message=msg, finished=time.time())
+
+    def write_sidecar(self, video: Path, track: dict, cues=None) -> tuple[Path, dict]:
+        """Fit the track to this copy using its dialogue, then write the trivia .srt next to the video."""
+        s = self.store.settings
+        if cues is None:
+            try:
+                subs, _ = find_subtitles(video, self.store.root / "cache")
+                cues = read_srt(subs)
+            except NoSubtitles:
+                cues = []
+        fitted, stats = sync_track(track, cues) if cues else (track, {"anchored": 0, "hidden": [], "scale": 1})
+        dest = video.with_name(f"{video.stem}.{s.sub_lang}.srt")
+        track_to_srt(fitted, dest, prefix=s.sub_prefix)
+        combined = video.with_name(f"{video.stem}.{s.sub_combined_lang}.srt")
+        if s.sub_combined and cues and s.sub_combined_lang != s.sub_lang:
+            dialogue = [(c.start_ms, c.end_ms, "\n".join(c.lines) or c.text) for c in cues]
+            combined.write_text(to_combined_srt(fitted, dialogue, s.sub_prefix), encoding="utf-8", newline="\n")
+        elif combined.exists() and combined != dest and combined.read_text(encoding="utf-8", errors="ignore").count("\u24d8"):
+            combined.unlink()  # setting turned off: remove the combined file we wrote earlier
+        return dest, stats
+
+    def _http_client(self) -> httpx.Client:
+        from .sources import USER_AGENT
+        return httpx.Client(transport=self.http_transport, headers={"User-Agent": USER_AGENT}, timeout=30,
+                            follow_redirects=True)
+
+    # ---- Queue ----
+    def enqueue(self, rating_key: str) -> None:
+        self.store.set_state(rating_key, status="queued", message="Waiting")
+        self.queue.put(rating_key)
+        self._ensure_worker()
+
+    def _ensure_worker(self) -> None:
+        if self._worker and self._worker.is_alive():
+            return
+        self._worker = threading.Thread(target=self._run, daemon=True, name="factrack-worker")
+        self._worker.start()
+
+    def _run(self) -> None:
+        while True:
+            key = self.queue.get()
+            self.current = key
+            try:
+                self.process(key)
+            except Exception as e:  # keep the worker alive, show the error on the item
+                log.error("processing %s failed: %s", key, traceback.format_exc())
+                self.store.set_state(key, status="error", message=f"{type(e).__name__}: {e}")
+            finally:
+                self.current = None
+                self.queue.task_done()
+
+    def item_dict(self, item: PlexItem) -> dict:
+        d = asdict(item)
+        d.update(label=item.label, track_key=item.track_key, state=self.store.get_state(item.rating_key))
+        return d

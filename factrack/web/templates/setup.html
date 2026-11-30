@@ -1,0 +1,261 @@
+{% extends "base.html" %}
+{% block title %}Set up Factrack{% endblock %}
+{% block body %}
+<div class="wizard">
+  <ol class="steps" id="steps">
+    <li data-s="0"><span class="n">1</span>Connect Plex</li>
+    <li data-s="1"><span class="n">2</span>Libraries</li>
+    <li data-s="2"><span class="n">3</span>Where trivia comes from</li>
+    <li data-s="3"><span class="n">4</span>How it shows up</li>
+    <li data-s="4"><span class="n">5</span>Try one title</li>
+  </ol>
+
+  <div>
+    <!-- 1: Plex -->
+    <section class="step card stack" data-s="0">
+      <div><h1>Welcome to Factrack</h1>
+      <p class="sub">Trivia pop-ups for your movies and shows, like AMC's Story Notes. Setup takes about five minutes.</p></div>
+      <div id="plex-signed-out" class="stack">
+        <button class="btn primary" id="plex-signin">Sign in with Plex</button>
+        <div class="hint">Opens Plex in a new tab. Factrack only uses this to read your libraries and refresh titles.</div>
+        <details><summary class="hint" style="cursor:pointer">Use a server URL and token instead</summary>
+          <div class="stack" style="margin-top:12px">
+            <div><label>Server URL</label><input type="url" id="m-url" placeholder="http://192.168.1.10:32400"></div>
+            <div><label>Plex token</label><input type="password" id="m-token"></div>
+            <button class="btn" id="m-connect">Connect</button>
+          </div>
+        </details>
+      </div>
+      <div id="plex-servers" class="stack" hidden>
+        <label>Pick your server</label>
+        <div id="server-list" class="stack"></div>
+      </div>
+      <div class="msg" id="plex-msg" hidden></div>
+      <div class="step-actions"><span></span><button class="btn primary" id="next-0" disabled>Continue</button></div>
+    </section>
+
+    <!-- 2: Libraries -->
+    <section class="step card stack" data-s="1">
+      <div><h1>Pick libraries</h1>
+      <p class="sub">Factrack reads each title's subtitles and writes a trivia subtitle file next to the video, so it needs to see the same files Plex does.</p></div>
+      <div id="libs" class="stack"><div class="hint">Loading libraries…</div></div>
+      <div class="msg" id="lib-msg" hidden></div>
+      <div class="step-actions"><button class="btn ghost" data-back>Back</button><button class="btn primary" id="next-1">Continue</button></div>
+    </section>
+
+    <!-- 3: Source -->
+    <section class="step card stack" data-s="2">
+      <div><h1>Where trivia comes from</h1>
+      <p class="sub">Factrack always checks the free community tracks first. AI only fills in titles nobody has made a track for yet.</p></div>
+      <label class="choice"><input type="radio" name="ai" value="none"><div><b>Community tracks only</b><span>Free, nothing to set up. Titles without a community track are skipped.</span></div></label>
+      <label class="choice"><input type="radio" name="ai" value="anthropic"><div><b>Claude (Anthropic)</b><span>Most accurate. Roughly 30 to 50 cents per movie with the default model.</span></div></label>
+      <label class="choice"><input type="radio" name="ai" value="openai"><div><b>Any OpenAI-compatible API</b><span>OpenAI, OpenRouter, LM Studio, vLLM and others.</span></div></label>
+      <label class="choice"><input type="radio" name="ai" value="ollama"><div><b>Ollama on your network</b><span>Free and private. Local models make up more facts, so more notes get rejected.</span></div></label>
+      <div id="ai-fields" class="stack" hidden>
+        <div class="grid2">
+          <div><label>Model</label><input type="text" id="ai-model"><div class="hint" id="ai-model-hint"></div></div>
+          <div id="ai-url-wrap"><label>API base URL</label><input type="url" id="ai-url"></div>
+        </div>
+        <div id="ai-key-wrap"><label>API key</label><input type="password" id="ai-key" placeholder="Paste your key"><div class="hint">Stored only on this server.</div></div>
+        <div><button class="btn" id="ai-test">Test connection</button></div>
+      </div>
+      <div class="msg" id="ai-msg" hidden></div>
+      <div class="step-actions"><button class="btn ghost" data-back>Back</button><button class="btn primary" id="next-2">Continue</button></div>
+    </section>
+
+    <!-- 4: Display -->
+    <section class="step card stack" data-s="3">
+      <div><h1>How it shows up</h1>
+      <p class="sub">Trivia appears as an extra subtitle track. Turn it on in any Plex app (and Plezy or Infuse) like normal subtitles.</p></div>
+      <div class="preview"><div class="cap" id="prev-cap">ⓘ Morgan Freeman's character was written as an Irish redhead in the original novella.</div></div>
+      <div class="grid2">
+        <div><label>Subtitle language code</label>
+          <select id="sub-lang">
+            <option value="zxx">zxx (No linguistic content)</option>
+            <option value="und">und (Undetermined)</option>
+            <option value="mis">mis (Uncoded)</option>
+            <option value="custom">Other…</option>
+          </select>
+          <input type="text" id="sub-lang-custom" placeholder="e.g. tlh" hidden style="margin-top:8px">
+          <div class="hint">Plex labels subtitle tracks by language, so pick a code you never use for real subtitles.</div></div>
+        <div><label>Prefix on each note</label><input type="text" id="sub-prefix">
+          <div class="hint">Makes trivia easy to tell apart from dialogue.</div></div>
+      </div>
+      <div class="grid2">
+        <div><label>Notes per title (max)</label><input type="number" id="max-notes" min="1" max="60"></div>
+        <div><label>Minimum seconds between notes</label><input type="number" id="min-gap" min="10" max="900"></div>
+      </div>
+      <label class="choice"><input type="checkbox" id="combined"><div><b>Also make a "dialogue + trivia" track</b><span>One track with the film's subtitles and the notes together, so you don't have to choose. Uses the code below.</span></div></label>
+      <div><label>Code for the dialogue + trivia track</label><input type="text" id="combined-lang" style="max-width:200px"></div>
+      <label class="choice"><input type="checkbox" id="auto-new"><div><b>Make tracks for new titles automatically</b><span>Nightly at 3 AM. Plex Pass owners can also add the webhook in Settings for instant pickup.</span></div></label>
+      <div class="step-actions"><button class="btn ghost" data-back>Back</button><button class="btn primary" id="next-3">Continue</button></div>
+    </section>
+
+    <!-- 5: Try -->
+    <section class="step card stack" data-s="4">
+      <div><h1>Try one title</h1>
+      <p class="sub">Pick something you know well so you can judge the notes.</p></div>
+      <input type="text" id="try-q" placeholder="Search your library">
+      <div id="try-results" class="stack"></div>
+      <div class="msg" id="try-msg" hidden></div>
+      <div id="try-notes"></div>
+      <div class="step-actions"><button class="btn ghost" data-back>Back</button><button class="btn primary" id="finish">Finish setup</button></div>
+    </section>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+let step = 0, S = {};
+const MODELS = { anthropic: ["claude-opus-5-5", "Default. Any Claude model ID works."],
+  openai: ["", "For example gpt-5 or an OpenRouter model ID."], ollama: ["llama3.1:70b", "Any model you've pulled in Ollama."] };
+const URLS = { openai: "https://api.openai.com/v1", ollama: "http://YOUR-UNRAID-IP:11434/v1" };
+
+function go(n) {
+  step = n;
+  $all(".step").forEach(s => s.classList.toggle("on", +s.dataset.s === n));
+  $all("#steps li").forEach(li => { const i = +li.dataset.s; li.classList.toggle("on", i === n); li.classList.toggle("done", i < n); });
+  if (n === 1) loadLibs();
+  window.scrollTo(0, 0);
+}
+$all("[data-back]").forEach(b => b.onclick = () => go(step - 1));
+
+async function init() {
+  S = await api("/api/ui/settings");
+  if (S.plex_url && S.plex_token_set) { show($("#plex-msg"), `Connected to ${S.plex_name || S.plex_url}.`, "ok"); $("#next-0").disabled = false; }
+  const ai = document.querySelector(`input[name=ai][value=${S.ai_provider}]`); if (ai) ai.checked = true;
+  $("#ai-model").value = S.ai_model; $("#ai-url").value = S.ai_base_url; aiFields();
+  const preset = ["zxx", "und", "mis"].includes(S.sub_lang);
+  $("#sub-lang").value = preset ? S.sub_lang : "custom"; $("#sub-lang-custom").hidden = preset; $("#sub-lang-custom").value = preset ? "" : S.sub_lang;
+  $("#sub-prefix").value = S.sub_prefix; $("#max-notes").value = S.max_notes; $("#min-gap").value = S.min_gap_s;
+  $("#auto-new").checked = S.nightly_scan; $("#combined").checked = S.sub_combined; $("#combined-lang").value = S.sub_combined_lang; updatePreview();
+  go(0);
+}
+
+// ---- step 1
+$("#plex-signin").onclick = async () => {
+  const win = window.open("about:blank", "_blank");
+  try {
+    const pin = await api("/api/ui/plex/pin", { method: "POST" });
+    if (win) win.location = pin.auth_url; else window.open(pin.auth_url, "_blank");
+    show($("#plex-msg"), "Waiting for you to sign in to Plex in the other tab…");
+    for (let i = 0; i < 120; i++) {
+      await new Promise(r => setTimeout(r, 2000));
+      const res = await api(`/api/ui/plex/pin/${pin.id}`);
+      if (res.done) { if (win && !win.closed) win.close(); return showServers(res.servers); }
+    }
+    show($("#plex-msg"), "Sign-in timed out. Try again.", "bad");
+  } catch (e) { if (win) win.close(); show($("#plex-msg"), e.message, "bad"); }
+};
+function showServers(servers) {
+  if (!servers.length) return show($("#plex-msg"), "Signed in, but this Plex account has no servers.", "bad");
+  show($("#plex-msg"), "");
+  $("#plex-signed-out").hidden = true; $("#plex-servers").hidden = false;
+  $("#server-list").innerHTML = servers.map((s, i) => `<label class="choice"><input type="radio" name="srv" value="${i}" ${i ? "" : "checked"}>
+    <div><b>${esc(s.name)}</b><span>${esc(s.connections[0] || "")}</span></div></label>`).join("");
+  $("#next-0").disabled = false;
+  $("#next-0").onclick = async () => {
+    const s = servers[+document.querySelector("input[name=srv]:checked").value];
+    $("#next-0").disabled = true; show($("#plex-msg"), "Connecting…");
+    try { const r = await api("/api/ui/plex/connect", { method: "POST", body: { name: s.name, urls: s.connections } });
+      show($("#plex-msg"), `Connected to ${r.name}.`, "ok"); go(1);
+    } catch (e) { show($("#plex-msg"), e.message, "bad"); } finally { $("#next-0").disabled = false; }
+  };
+}
+$("#m-connect").onclick = async () => {
+  try { const r = await api("/api/ui/plex/connect", { method: "POST", body: { url: $("#m-url").value, token: $("#m-token").value } });
+    show($("#plex-msg"), `Connected to ${r.name} (Plex ${r.version}).`, "ok"); $("#next-0").disabled = false;
+    $("#next-0").onclick = () => go(1);
+  } catch (e) { show($("#plex-msg"), e.message, "bad"); }
+};
+$("#next-0").onclick = () => go(1);
+
+// ---- step 2
+let LIBS = [];
+async function loadLibs() {
+  try { LIBS = await api("/api/ui/plex/libraries"); } catch (e) { return show($("#lib-msg"), e.message, "bad"); }
+  if (!LIBS.length) { $("#libs").innerHTML = `<div class="hint">No movie or TV libraries on this server.</div>`; return; }
+  const any = LIBS.some(l => l.selected);
+  $("#libs").innerHTML = LIBS.map((l, i) => `<div class="choice" style="display:block">
+    <label class="row" style="margin:0"><input type="checkbox" data-lib="${i}" ${l.selected || (!any && l.type === "movie") ? "checked" : ""}>
+      <b>${esc(l.title)}</b> <span class="pill">${l.type === "movie" ? "Movies" : "TV"}</span></label>
+    ${l.paths.map((p, j) => `<div class="pathrow"><code>${esc(p.plex)}</code><span>→</span>
+      <input type="text" data-path="${i}-${j}" value="${esc(p.local || "")}" placeholder="Folder in this container, e.g. /media/movies">
+      <span class="status-dot ${p.ok ? "ok" : ""}" title="${p.ok ? "Found" : "Not found"}"></span></div>`).join("")}
+  </div>`).join("") + `<div class="hint">Left: where Plex keeps the files. Right: the same folder as Factrack sees it. Green means found. In Docker, map your media share to /media.</div>`;
+}
+$("#next-1").onclick = async () => {
+  const keys = [], paths = [];
+  $all("[data-lib]").forEach(cb => { if (cb.checked) keys.push(LIBS[+cb.dataset.lib].key); });
+  $all("[data-path]").forEach(inp => { const [i, j] = inp.dataset.path.split("-").map(Number);
+    if (keys.includes(LIBS[i].key)) paths.push({ plex: LIBS[i].paths[j].plex, local: inp.value.trim() }); });
+  if (!keys.length) return show($("#lib-msg"), "Pick at least one library.", "bad");
+  try { const r = await api("/api/ui/plex/libraries", { method: "POST", body: { keys, paths } });
+    show($("#lib-msg"), ""); go(2);
+  } catch (e) { show($("#lib-msg"), e.message, "bad"); }
+};
+
+// ---- step 3
+function aiFields() {
+  const v = (document.querySelector("input[name=ai]:checked") || {}).value || "none";
+  $("#ai-fields").hidden = v === "none";
+  if (v === "none") return;
+  $("#ai-url-wrap").hidden = v === "anthropic"; $("#ai-key-wrap").hidden = v === "ollama";
+  $("#ai-model-hint").textContent = MODELS[v][1];
+  if (!$("#ai-model").value || Object.values(MODELS).some(m => m[0] === $("#ai-model").value)) $("#ai-model").value = MODELS[v][0];
+  if (!$("#ai-url").value || Object.values(URLS).includes($("#ai-url").value)) $("#ai-url").value = URLS[v] || "";
+  $("#ai-key").placeholder = S.ai_api_key_set ? "Saved. Leave blank to keep it." : "Paste your key";
+}
+$all("input[name=ai]").forEach(r => r.onchange = aiFields);
+async function saveAI() {
+  const v = (document.querySelector("input[name=ai]:checked") || {}).value || "none";
+  await api("/api/ui/settings", { method: "POST", body: { ai_provider: v, ai_model: $("#ai-model").value.trim(),
+    ai_base_url: v === "anthropic" ? "" : $("#ai-url").value.trim(), ai_api_key: $("#ai-key").value.trim() } });
+}
+$("#ai-test").onclick = async () => { show($("#ai-msg"), "Testing…");
+  try { await saveAI(); const r = await api("/api/ui/ai/test", { method: "POST" }); show($("#ai-msg"), r.message, "ok"); }
+  catch (e) { show($("#ai-msg"), e.message, "bad"); } };
+$("#next-2").onclick = async () => { try { await saveAI(); go(3); } catch (e) { show($("#ai-msg"), e.message, "bad"); } };
+
+// ---- step 4
+function updatePreview() { $("#prev-cap").textContent = $("#sub-prefix").value + "Morgan Freeman's character was written as an Irish redhead in the original novella."; }
+$("#sub-prefix").oninput = updatePreview;
+$("#sub-lang").onchange = () => { $("#sub-lang-custom").hidden = $("#sub-lang").value !== "custom"; };
+$("#next-3").onclick = async () => {
+  const lang = $("#sub-lang").value === "custom" ? $("#sub-lang-custom").value.trim() : $("#sub-lang").value;
+  await api("/api/ui/settings", { method: "POST", body: { sub_lang: lang || "zxx", sub_prefix: $("#sub-prefix").value,
+    max_notes: +$("#max-notes").value, min_gap_s: +$("#min-gap").value, nightly_scan: $("#auto-new").checked,
+    auto_new_media: $("#auto-new").checked, sub_combined: $("#combined").checked,
+    sub_combined_lang: $("#combined-lang").value.trim() || "mis" } });
+  go(4); search();
+};
+
+// ---- step 5
+let tq;
+$("#try-q").oninput = () => { clearTimeout(tq); tq = setTimeout(search, 250); };
+async function search() {
+  const r = await api("/api/ui/items?q=" + encodeURIComponent($("#try-q").value));
+  $("#try-results").innerHTML = r.items.slice(0, 6).map(it => `<div class="row choice" style="cursor:default">
+    <div class="grow"><b>${esc(it.label)}</b><span>${esc(it.extra.library || "")}</span></div>${pill(it.state.status)}
+    <button class="btn small primary" data-try="${it.rating_key}">Make track</button></div>`).join("") || `<div class="hint">No matches.</div>`;
+  $all("[data-try]").forEach(b => b.onclick = () => tryOne(b.dataset.try));
+}
+async function tryOne(key) {
+  await api(`/api/ui/items/${key}/run`, { method: "POST" });
+  for (;;) {
+    const d = await api(`/api/ui/items/${key}`);
+    const st = d.state.status;
+    show($("#try-msg"), `${STATUS[st] || st}: ${d.state.message || ""}`, ["ready"].includes(st) ? "ok" : ["error", "no-subs", "no-sources", "missing", "skipped"].includes(st) ? "bad" : "");
+    if (!["queued", "working"].includes(st)) {
+      if (d.track) $("#try-notes").innerHTML = `<div class="card stack"><b>${d.track.notes.length} notes</b>` +
+        d.track.notes.slice(0, 5).map(n => `<div><span class="pill">${fmt(n.start_ms)}</span> ${esc(n.text)}</div>`).join("") +
+        `<a class="btn small" href="/title/${key}">Review all notes</a></div>`;
+      return;
+    }
+    await new Promise(r => setTimeout(r, 1500));
+  }
+}
+$("#finish").onclick = async () => { await api("/api/ui/setup/finish", { method: "POST" }); location = "/"; };
+init();
+</script>
+{% endblock %}

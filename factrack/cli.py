@@ -13,6 +13,9 @@ from pathlib import Path
 
 from . import llm as llm_mod
 from .generate import generate_notes
+from .media import NoSubtitles, find_subtitles
+from .sync import sync_track
+from .validate import validate_file
 from .sources import fetch_wikipedia, load_file_source, number_sources
 from .srt import format_time, read_srt
 from .track import build_track, track_to_srt, write_track
@@ -25,12 +28,26 @@ def sidecar_path(subs: Path, lang: str) -> Path:
 
 
 def cmd_generate(a: argparse.Namespace) -> int:
-    subs = Path(a.subs)
-    cues = read_srt(subs)
+    if not a.subs and not a.video:
+        print("Give --video (a movie file) or --subs (its .srt).", file=sys.stderr)
+        return 2
+    if a.video:
+        video = Path(a.video)
+        try:
+            found, where = find_subtitles(video)
+        except NoSubtitles as e:
+            print(e, file=sys.stderr)
+            return 1
+        print(f"Dialogue from {where}")
+        subs = video  # sidecar path is derived from the video name
+        cues = read_srt(found)
+    else:
+        subs = Path(a.subs)
+        cues = read_srt(subs)
     if not cues:
         print(f"No subtitle cues found in {subs}", file=sys.stderr)
         return 1
-    title = a.title or re.sub(r"\..*$", "", subs.stem)
+    title = a.title or re.sub(r"\s*\(\d{4}\).*$|\..*$", "", subs.stem)
     print(f"{title}: {len(cues)} subtitle cues, runtime about {format_time(cues[-1].end_ms)[:8]}")
 
     sources = []
@@ -63,7 +80,10 @@ def cmd_generate(a: argparse.Namespace) -> int:
     base = a.imdb or re.sub(r"[^\w]+", "_", title).strip("_").lower()
     track_path = out_dir / f"{base}.factrack.json"
     write_track(track, track_path)
-    srt_path = sidecar_path(subs, a.lang) if not a.out else out_dir / sidecar_path(subs, a.lang).name
+    if a.video and not a.out:
+        srt_path = subs.with_name(f"{subs.stem}.{a.lang}.srt")
+    else:
+        srt_path = sidecar_path(subs, a.lang) if not a.out else out_dir / sidecar_path(subs, a.lang).name
     track_to_srt(track, srt_path)
 
     report = out_dir / f"{base}.report.txt"
@@ -80,6 +100,44 @@ def cmd_generate(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_sync(a: argparse.Namespace) -> int:
+    track = json.loads(Path(a.track).read_text(encoding="utf-8"))
+    if a.video:
+        subs, where = find_subtitles(Path(a.video))
+        print(f"Dialogue from {where}")
+    else:
+        subs = Path(a.subs)
+    synced, stats = sync_track(track, read_srt(subs))
+    speed = "" if stats["scale"] == 1 else f", speed ratio {stats['scale']}"
+    print(f"Matched {stats['anchored']} of {stats['notes']} notes by their dialogue line{speed}.")
+    track_to_srt(synced, a.out)
+    print(f"Wrote {a.out}")
+    return 0
+
+
+def cmd_validate(a: argparse.Namespace) -> int:
+    bad = 0
+    for f in a.files:
+        problems = validate_file(f)
+        if problems:
+            bad += 1
+            print(f"✗ {f}")
+            for p in problems:
+                print(f"    {p}")
+        else:
+            print(f"✓ {f}")
+    return 1 if bad else 0
+
+
+def cmd_serve(a: argparse.Namespace) -> int:
+    import os
+    os.environ.setdefault("FACTRACK_CONFIG", a.config)
+    os.environ["FACTRACK_PORT"] = str(a.port)
+    from .web.app import main as serve
+    serve()
+    return 0
+
+
 def cmd_render(a: argparse.Namespace) -> int:
     track = json.loads(Path(a.track).read_text(encoding="utf-8"))
     track_to_srt(track, a.out)
@@ -92,7 +150,8 @@ def main(argv: list[str] | None = None) -> int:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     g = sub.add_parser("generate", help="make a Factrack from a subtitle file")
-    g.add_argument("--subs", required=True, help="the movie's own .srt (the timeline notes are pinned to)")
+    g.add_argument("--subs", help="the movie's own .srt (the timeline notes are pinned to)")
+    g.add_argument("--video", help="the movie file; uses its sidecar .srt or extracts its text subtitle track")
     g.add_argument("--imdb", help="IMDb ID, e.g. tt0111161 (finds the exact Wikipedia article)")
     g.add_argument("--tmdb", type=int, help="TMDb ID, stored in the track")
     g.add_argument("--title", help="title, if the filename isn't enough")
@@ -108,6 +167,23 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--model", help="model name")
     g.add_argument("--base-url", help="API base URL for openai-compatible providers")
     g.set_defaults(func=cmd_generate)
+
+    sy = sub.add_parser("sync", help="line a shared track up with your copy and write an .srt")
+    sy.add_argument("track")
+    sy.add_argument("out")
+    src = sy.add_mutually_exclusive_group(required=True)
+    src.add_argument("--subs")
+    src.add_argument("--video")
+    sy.set_defaults(func=cmd_sync)
+
+    v = sub.add_parser("validate", help="check .factrack.json / track files")
+    v.add_argument("files", nargs="+")
+    v.set_defaults(func=cmd_validate)
+
+    sv = sub.add_parser("serve", help="run the web app")
+    sv.add_argument("--port", type=int, default=8642)
+    sv.add_argument("--config", default="./data", help="folder for settings and tracks")
+    sv.set_defaults(func=cmd_serve)
 
     r = sub.add_parser("render", help="turn a .factrack.json into an .srt")
     r.add_argument("track")

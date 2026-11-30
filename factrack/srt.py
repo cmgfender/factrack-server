@@ -17,6 +17,7 @@ class Cue:
     start_ms: int
     end_ms: int
     text: str
+    lines: tuple[str, ...] = ()  # original line breaks, tags removed
 
 
 def parse_time(value: str) -> int:
@@ -55,11 +56,11 @@ def parse_srt(text: str) -> list[Cue]:
         if timing_i is None:
             continue
         start_s, end_s = lines[timing_i].split("-->", 1)
-        body = " ".join(lines[timing_i + 1 :])
-        body = _TAGS.sub("", body).strip()
+        raw = tuple(l for l in (_TAGS.sub("", ln).strip() for ln in lines[timing_i + 1 :]) if l)
+        body = " ".join(raw)
         if not body:
             continue
-        cues.append(Cue(len(cues) + 1, parse_time(start_s), parse_time(end_s), body))
+        cues.append(Cue(len(cues) + 1, parse_time(start_s), parse_time(end_s), body, raw))
     return cues
 
 

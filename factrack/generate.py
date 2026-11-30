@@ -24,7 +24,7 @@ If the sources don't support enough notes, write fewer. Zero notes is acceptable
 a few words from that cue word for word as `quote`.
 - Pick the moment the fact is about (an actor's first scene, the scene that was filmed somewhere notable, \
 the line that was improvised). If a fact has no specific moment, place it at a quiet moment early in the film.
-- Write each note in your own words (do not copy the source sentence), at most 200 characters, \
+- Write each note in your own words (do not copy the source sentence), at most 180 characters, \
 plain and conversational. No spoilers for anything that hasn't happened yet at that point in the film.
 - Spread notes across the whole runtime; do not cluster them.
 
@@ -134,9 +134,13 @@ def generate_notes(
             note.rejected = "cites an unknown source"
         elif cue is None:
             note.rejected = "quote not found in the subtitles near the cue it named"
-        elif not contains_fuzzy(src.text, note.evidence):
+        elif len(normalize(note.evidence)) < 25:
+            note.rejected = "evidence quote too short to prove anything"
+        elif not contains_fuzzy(src.text, note.evidence, 0.95):
             note.rejected = "evidence not found in the source (possibly invented)"
-        elif len(note.text) > 240:
+        elif copied_from(note.text, note.evidence):
+            note.rejected = "copies the source wording instead of rephrasing it"
+        elif len(note.text) > 200:
             note.rejected = "too long"
         (rejected if note.rejected else accepted).append(note)
 
@@ -167,14 +171,28 @@ def schedule(notes: list[Note], min_gap_ms: int, rejected: list[Note]) -> list[N
     out: list[Note] = []
     for n in notes:
         n.start_ms = n.cue.start_ms
-        # ~15 characters per second of reading, between 6 and 12 seconds on screen
-        n.duration_ms = max(6000, min(12000, len(n.text) * 1000 // 15))
+        n.duration_ms = reading_time(n.text)
         if out and n.start_ms - out[-1].start_ms < min_gap_ms:
             n.rejected = "too close to the previous note"
             rejected.append(n)
             continue
         out.append(n)
     return out
+
+
+def reading_time(text: str) -> int:
+    """About 15 characters a second, never under 6 s, never over 16 s."""
+    return max(6000, min(16000, -(-len(text) * 1000 // 15)))
+
+
+def copied_from(text: str, quote: str) -> bool:
+    """True when a note is mostly the source's own sentence rather than a rewrite."""
+    a, b = normalize(text), normalize(quote)
+    if len(a) < 40:
+        return False
+    m = difflib.SequenceMatcher(None, a, b, autojunk=False)
+    longest = m.find_longest_match(0, len(a), 0, len(b)).size
+    return longest >= 0.6 * len(a)
 
 
 def _int(v) -> int | None:

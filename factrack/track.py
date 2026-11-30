@@ -7,7 +7,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .generate import Note
-from .srt import Cue, write_srt
+from .render import DEFAULT_PREFIX, to_srt
+from .srt import Cue
 
 FORMAT = "factrack/0.1"
 
@@ -43,7 +44,7 @@ def build_track(
                 "anchor": {"text": n.cue.text, "cue_start_ms": n.cue.start_ms},
                 "text": n.text,
                 "category": n.category,
-                "sources": [{"name": n.source.name, "url": n.source.url}],
+                "sources": [n.source.proof(n.evidence)],
                 "origin": "ai",
                 "reviewed": False,
             }
@@ -56,9 +57,5 @@ def write_track(track: dict, path: str | Path) -> None:
     Path(path).write_text(json.dumps(track, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
-def track_to_srt(track: dict, path: str | Path, prefix: str = "ⓘ ") -> None:
-    cues = [
-        Cue(i, n["start_ms"], n["start_ms"] + n["duration_ms"], prefix + n["text"])
-        for i, n in enumerate(sorted(track["notes"], key=lambda n: n["start_ms"]), 1)
-    ]
-    write_srt(cues, path)
+def track_to_srt(track: dict, path: str | Path, prefix: str = DEFAULT_PREFIX, position_top: bool = False) -> None:
+    Path(path).write_text(to_srt(track, prefix, position_top), encoding="utf-8", newline="\n")

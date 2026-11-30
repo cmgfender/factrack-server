@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>factrack</Name>
+  <Repository>ghcr.io/cmgfender/factrack-server:latest</Repository>
+  <Registry>https://github.com/cmgfender/factrack-server/pkgs/container/factrack-server</Registry>
+  <Network>bridge</Network>
+  <Shell>bash</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/cmgfender/factrack-server/issues</Support>
+  <Project>https://github.com/cmgfender/factrack-server</Project>
+  <Overview>Trivia pop-ups for your Plex movies and shows, like AMC's Story Notes. Every note comes with proof (the exact source passage and a link). Notes appear as an extra subtitle track in any Plex app, Plezy or Infuse. Open the web UI and the setup wizard walks you through the rest.</Overview>
+  <Category>MediaServer:Video Tools:</Category>
+  <WebUI>http://[IP]:[PORT:8642]/</WebUI>
+  <Icon>https://raw.githubusercontent.com/cmgfender/factrack-server/main/unraid/icon.png</Icon>
+  <Config Name="Web UI port" Target="8642" Default="8642" Mode="tcp" Description="Port for the Factrack web UI" Type="Port" Display="always" Required="true" Mask="false">8642</Config>
+  <Config Name="Media" Target="/media" Default="/mnt/user/media" Mode="rw" Description="Your media share (the same files Plex uses). Factrack reads subtitles and writes a small trivia .srt next to each video, so it needs read/write." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/media</Config>
+  <Config Name="Config" Target="/config" Default="/mnt/user/appdata/factrack" Mode="rw" Description="Settings and your trivia tracks" Type="Path" Display="advanced" Required="true" Mask="false">/mnt/user/appdata/factrack</Config>
+</Container>

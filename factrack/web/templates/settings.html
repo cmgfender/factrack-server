@@ -1,0 +1,59 @@
+{% extends "base.html" %}{% set nav = "settings" %}
+{% block body %}
+<h1>Settings</h1><p class="sub">Changes save as you go.</p>
+<div class="stack">
+  <section class="card stack"><h2>Plex</h2>
+    <div class="row"><div class="grow">Connected to <b id="pn"></b> at <code id="pu"></code></div><a class="btn" href="/setup">Change server or libraries</a></div>
+    <div><label>Webhook URL (optional, needs Plex Pass)</label><input type="text" readonly id="wh">
+      <div class="hint">Add this in Plex under Settings › Webhooks so new titles get a track right away, not just overnight.</div></div>
+  </section>
+  <section class="card stack"><h2>Trivia sources</h2>
+    <label class="choice"><input type="checkbox" data-k="community_enabled"><div><b>Use community tracks</b><span>Checked first for every title.</span></div></label>
+    <div><label>Community tracks URL</label><input type="url" data-k="community_url"></div>
+    <div class="grid2">
+      <div><label>AI provider</label><select data-k="ai_provider"><option value="none">None (community only)</option><option value="anthropic">Claude (Anthropic)</option><option value="openai">OpenAI-compatible</option><option value="ollama">Ollama</option></select></div>
+      <div><label>Model</label><input type="text" data-k="ai_model"></div>
+      <div><label>API base URL</label><input type="url" data-k="ai_base_url" placeholder="Only for OpenAI-compatible and Ollama"></div>
+      <div><label>API key</label><input type="password" data-k="ai_api_key" id="key"></div>
+    </div>
+    <div class="row"><button class="btn" id="test">Test AI connection</button><div class="msg grow" id="tmsg" hidden></div></div>
+    <label class="choice"><input type="checkbox" data-k="verify_notes"><div><b>Second fact-check pass</b><span>Costs a little more and drops notes the source doesn't fully support. Recommended.</span></div></label>
+  </section>
+  <section class="card stack"><h2>Display</h2>
+    <div class="grid2">
+      <div><label>Subtitle language code</label><input type="text" data-k="sub_lang"></div>
+      <div><label>Prefix on each note</label><input type="text" data-k="sub_prefix"></div>
+      <div><label>Dialogue + trivia track code</label><input type="text" data-k="sub_combined_lang"></div>
+      <label class="choice" style="align-self:end"><input type="checkbox" data-k="sub_combined"><div><b>Write the dialogue + trivia track</b></div></label>
+      <div><label>Notes per title (max)</label><input type="number" data-k="max_notes"></div>
+      <div><label>Minimum seconds between notes</label><input type="number" data-k="min_gap_s"></div>
+    </div>
+  </section>
+  <section class="card stack"><h2>Automation</h2>
+    <label class="choice"><input type="checkbox" data-k="nightly_scan"><div><b>Nightly scan at 3 AM</b><span>Makes tracks for titles that don't have one.</span></div></label>
+    <label class="choice"><input type="checkbox" data-k="auto_new_media"><div><b>React to the Plex webhook</b><span>Makes a track when Plex adds a title.</span></div></label>
+  </section>
+  <div class="msg" id="msg" hidden></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(async () => {
+  const S = await api("/api/ui/settings");
+  $("#pn").textContent = S.plex_name || "(not connected)"; $("#pu").textContent = S.plex_url;
+  $("#wh").value = location.origin + "/api/v1/plex/webhook";
+  $("#key").placeholder = S.ai_api_key_set ? "Saved. Type to replace." : "Not set";
+  $all("[data-k]").forEach(el => {
+    const k = el.dataset.k;
+    if (el.type === "checkbox") el.checked = !!S[k]; else if (k !== "ai_api_key") el.value = S[k] ?? "";
+    el.onchange = async () => {
+      let v = el.type === "checkbox" ? el.checked : el.type === "number" ? +el.value : el.value;
+      try { await api("/api/ui/settings", { method: "POST", body: { [k]: v } }); show($("#msg"), "Saved.", "ok"); setTimeout(() => show($("#msg"), ""), 1500); }
+      catch (e) { show($("#msg"), e.message, "bad"); }
+    };
+  });
+  $("#test").onclick = async () => { show($("#tmsg"), "Testing…");
+    try { const r = await api("/api/ui/ai/test", { method: "POST" }); show($("#tmsg"), r.message, "ok"); } catch (e) { show($("#tmsg"), e.message, "bad"); } };
+})();
+</script>
+{% endblock %}

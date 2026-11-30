@@ -1,0 +1,31 @@
+{
+  "format": "factrack/0.1",
+  "title": "Vector",
+  "ids": {
+    "imdb": "tt0000001"
+  },
+  "license": "CC-BY-SA-4.0",
+  "reference_runtime_ms": 7200000,
+  "notes": [
+    {
+      "id": "a",
+      "start_ms": 61000,
+      "duration_ms": 9000,
+      "anchor": {
+        "text": "Line",
+        "cue_start_ms": 61000
+      },
+      "text": "Gull Rock is really Maine's Pemaquid Point Light, where the crew spent six autumn weeks.",
+      "sources": [
+        {
+          "name": "Wikipedia: Example",
+          "url": "https://en.wikipedia.org/w/index.php?oldid=123456",
+          "quote": "An example passage that proves the note word for word.",
+          "retrieved": "2026-11-30"
+        }
+      ],
+      "origin": "human",
+      "reviewed": true
+    }
+  ]
+}

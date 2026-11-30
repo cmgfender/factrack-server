@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 import httpx
@@ -18,6 +19,14 @@ class Source:
     name: str  # human name, e.g. "Wikipedia: The Shawshank Redemption"
     url: str | None
     text: str
+    revision_url: str | None = None  # link to the exact version the notes were checked against
+    retrieved: str | None = None  # YYYY-MM-DD
+
+    def proof(self, quote: str) -> dict:
+        p = {"name": self.name, "url": self.revision_url or self.url or "", "quote": quote}
+        if self.retrieved:
+            p["retrieved"] = self.retrieved
+        return p
 
 
 def _get(client: httpx.Client, url: str, params: dict) -> dict:
@@ -48,13 +57,15 @@ def wikipedia_search(client: httpx.Client, query: str) -> str | None:
     return hits[0]["title"] if hits else None
 
 
-def wikipedia_article(client: httpx.Client, title: str) -> tuple[str, str]:
+def wikipedia_article(client: httpx.Client, title: str) -> tuple[str, str, int | None]:
     data = _get(client, WIKIPEDIA_API, {
-        "action": "query", "prop": "extracts", "explaintext": 1, "redirects": 1, "titles": title,
+        "action": "query", "prop": "extracts|revisions", "rvprop": "ids", "explaintext": 1, "redirects": 1,
+        "titles": title,
     })
     page = next(iter(data["query"]["pages"].values()))
     final_title = page.get("title", title)
-    return final_title, page.get("extract", "")
+    revs = page.get("revisions") or [{}]
+    return final_title, page.get("extract", ""), revs[0].get("revid")
 
 
 def fetch_wikipedia(imdb_id: str | None, title: str | None, client: httpx.Client | None = None) -> Source | None:
@@ -66,11 +77,13 @@ def fetch_wikipedia(imdb_id: str | None, title: str | None, client: httpx.Client
             page = wikipedia_search(client, f"{title} film")
         if not page:
             return None
-        final_title, text = wikipedia_article(client, page)
+        final_title, text, revid = wikipedia_article(client, page)
         if not text.strip():
             return None
         url = "https://en.wikipedia.org/wiki/" + final_title.replace(" ", "_")
-        return Source("", f"Wikipedia: {final_title}", url, text)
+        rev_url = f"https://en.wikipedia.org/w/index.php?oldid={revid}" if revid else None
+        return Source("", f"Wikipedia: {final_title}", url, text, revision_url=rev_url,
+                      retrieved=date.today().isoformat())
     finally:
         if own:
             client.close()
@@ -87,7 +100,7 @@ def load_file_source(path: str | Path) -> Source:
     first, _, rest = text.partition("\n")
     if first.lower().startswith("url:"):
         url, text = first[4:].strip(), rest
-    return Source("", p.stem, url, text)
+    return Source("", p.stem, url, text, retrieved=date.fromtimestamp(p.stat().st_mtime).isoformat())
 
 
 def number_sources(sources: list[Source]) -> list[Source]:
