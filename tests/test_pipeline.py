@@ -291,3 +291,51 @@ def test_community_bundles_are_read_tolerantly():
     assert usable_bundle({"format": "factrack-bundle/1.0", "notes": [good]}) is None  # a breaking version
     assert usable_bundle({"format": "factrack-bundle/0.2", "notes": [bad]}) is None
     assert usable_bundle("not json object") is None
+
+
+def test_ai_calls_survive_api_changes(monkeypatch):
+    import anthropic
+    import httpx
+    import pytest
+    from factrack.llm import AnthropicLLM
+
+    req = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+    seen = []
+
+    class Msg:
+        stop_reason = "end_turn"
+        content = [type("B", (), {"type": "text", "text": "hi"})()]
+
+    class Stream:
+        def __init__(self, fail):
+            self.fail = fail
+        def __enter__(self):
+            if self.fail:
+                raise self.fail
+            return self
+        def __exit__(self, *a):
+            return False
+        def get_final_message(self):
+            return Msg()
+
+    def messages(fail_beta, fail_plain=None):
+        class M:
+            def __init__(self, beta):
+                self.beta = beta
+            def stream(self, **kw):
+                seen.append(("beta" if self.beta else "plain", sorted(kw)))
+                return Stream(fail_beta if self.beta else fail_plain)
+        class C:
+            def __init__(self, **kw):
+                self.messages = M(False)
+                self.beta = type("Beta", (), {"messages": M(True)})()
+        return C
+
+    bad = anthropic.BadRequestError("betas not supported", response=httpx.Response(400, request=req), body=None)
+    gone = anthropic.NotFoundError("model not found", response=httpx.Response(404, request=req), body=None)
+    monkeypatch.setattr(anthropic, "Anthropic", messages(bad))
+    assert AnthropicLLM(api_key="k").complete("s", "u") == "hi"
+    assert seen[-1] == ("plain", ["max_tokens", "messages", "model", "system"])
+    monkeypatch.setattr(anthropic, "Anthropic", messages(gone))
+    with pytest.raises(RuntimeError, match="retired"):
+        AnthropicLLM(model="claude-old", api_key="k").complete("s", "u")
