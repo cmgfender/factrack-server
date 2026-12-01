@@ -2,6 +2,11 @@
 {% block body %}
 <h1>Settings</h1><p class="sub">Changes save as you go.</p>
 <div class="stack">
+  <section class="card stack" id="doctor"><div class="row"><div class="grow"><h2 style="margin:0">Check setup</h2>
+    <div class="hint">Checks Plex, your folders, subtitles, note repositories and AI settings. Takes a few seconds; uses no AI.</div></div>
+    <button class="btn" id="docrun">Check now</button></div>
+    <div id="docout" hidden></div>
+  </section>
   <section class="card stack"><h2>Plex</h2>
     <div class="row"><div class="grow">Connected to <b id="pn"></b> at <code id="pu"></code></div><a class="btn" href="/setup">Change server or libraries</a></div>
     <div><label>Webhook URL (optional, needs Plex Pass)</label><input type="text" readonly id="wh">
@@ -110,6 +115,19 @@
       (u.recent.length ? `<div class="m">Last: ${u.recent.slice(0, 5).map(r => esc(r.title)).join(", ")}</div>` : "");
   }
   showUsage();
+  $("#docrun").onclick = async () => {
+    const b = $("#docrun"), out = $("#docout");
+    b.disabled = true; b.textContent = "Checking…";
+    try {
+      const r = await api("/api/ui/doctor", { method: "POST" });
+      const mark = { ok: "✓", warn: "!", fail: "✕" };
+      out.innerHTML = `<p class="docsum"><b>${esc(r.summary)}</b></p><ul class="checks">` + r.checks.map(c =>
+        `<li class="${esc(c.status)}"><span class="mk">${mark[c.status] || ""}</span><div><b>${esc(c.name)}</b> ${esc(c.detail)}` +
+        (c.fix ? `<div class="hint">${esc(c.fix)}</div>` : "") + `</div></li>`).join("") + "</ul>";
+    } catch (e) { out.innerHTML = `<p class="msg bad">${esc(e.message || e)}</p>`; }
+    out.hidden = false; b.disabled = false; b.textContent = "Check again";
+  };
+  if (location.hash === "#check") { $("#doctor").scrollIntoView(); $("#docrun").click(); }
   $("#key").placeholder = S.ai_api_key_set ? "Saved. Type to replace." : "Not set";
   $("#ghtoken").placeholder = S.github_token_set ? "Saved. Type to replace." : "Not set";
   $all("[data-k]").forEach(el => {

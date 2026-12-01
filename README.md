@@ -19,6 +19,10 @@ Open `http://YOUR-SERVER:8642`. The setup wizard walks through signing in with P
 media folders automatically), choosing where trivia comes from (community tracks only, Claude, any OpenAI-compatible
 API, or Ollama), how it shows up, and making a first track. An Unraid template is in [`unraid/`](unraid/factrack.xml).
 
+When setup finishes, the server checks everything a first run depends on (Plex, that it can see and write next to
+your video files, subtitles, note repositories, AI settings) and says what to fix. Run it again any time from
+**Settings > Check setup**.
+
 What it writes next to each video file (every version Plex has, each fitted to its own subtitles):
 
 | File | What it is |
@@ -53,7 +57,8 @@ for new titles right away.
 
 ## How it works
 
-1. Reads the movie's own subtitle file. That's the timeline notes get pinned to.
+1. Reads the movie's own English subtitles: a file next to it, a text track inside it, or the subtitles Plex downloaded
+   for it. That's the timeline notes get pinned to.
 2. Gathers sources: the Wikipedia article (found exactly via the IMDb ID) plus any text files you add.
 3. Asks an AI for notes. Every note must quote a subtitle line and copy its evidence word for word from a source.
 4. Code throws out any note whose quote isn't in the subtitles or whose evidence isn't in the source.

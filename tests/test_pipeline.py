@@ -364,3 +364,101 @@ def test_private_note_repository_token_goes_to_github_only(tmp_path):
     svc.fetch_community("movies/tt0111161", "https://raw.githubusercontent.com/me/private/dist")
     assert seen["raw.githubusercontent.com"] == "token ghp_secret"
     assert "github_token" not in store.settings.public() and store.settings.public()["github_token_set"] is True
+
+
+def test_subtitles_plex_downloaded_are_used_when_none_sit_next_to_the_video(tmp_path):
+    import httpx
+    from factrack.config import Store
+    from factrack.service import Service
+    from factrack.media import NoSubtitles
+    import pytest
+
+    video = tmp_path / "media" / "Film (1999).mkv"
+    video.parent.mkdir()
+    video.write_bytes(b"")
+    (video.parent / "Film (1999).zxx.srt").write_text("1\n00:00:01,000 --> 00:00:02,000\nⓘ Our own trivia.\n\n")
+    srt = "1\n00:00:01,000 --> 00:00:03,000\nHello there.\n\n2\n00:00:05,000 --> 00:00:07,000\nGeneral Kenobi.\n\n"
+    stream = lambda **kw: {"streamType": 3, "codec": "srt", **kw}
+    meta = {"Metadata": [{"ratingKey": "7", "Media": [{"Part": [{"file": "/movies/Film (1999).mkv", "Stream": [
+        stream(id=1, key="/library/streams/1", languageCode="zxx"),            # our own track: never dialogue
+        stream(id=2, key="/library/streams/2", languageCode="eng", forced=True),  # forced: only foreign bits
+        stream(id=3, languageCode="eng"),                                       # embedded: no key
+        stream(id=4, key="/library/streams/4", languageCode="eng", displayTitle="English (SRT External)"),
+    ]}]}]}]}
+    asked = []
+
+    def plex(request):
+        asked.append(request.url.path)
+        if request.url.path == "/library/metadata/7":
+            return httpx.Response(200, json={"MediaContainer": meta})
+        if request.url.path == "/library/streams/4":
+            return httpx.Response(200, content=srt.encode())
+        return httpx.Response(404)
+
+    store = Store(tmp_path / "config")
+    store.update_settings(plex_url="http://plex:32400", plex_token="t", path_mappings={"/movies": str(video.parent)})
+    svc = Service(store, plex_transport=httpx.MockTransport(plex))
+    cues, where = svc.dialogue(video, "7")
+    assert [c.text for c in cues] == ["Hello there.", "General Kenobi."] and "Plex subtitles" in where
+    assert "/library/streams/1" not in asked and "/library/streams/2" not in asked
+    asked.clear()
+    assert len(svc.dialogue(video, "7")[0]) == 2 and "/library/streams/4" not in asked  # cached after the first time
+    with pytest.raises(NoSubtitles):
+        svc.dialogue(video)  # without the Plex item there's nothing to ask
+    meta["Metadata"][0]["Media"][0]["Part"][0]["Stream"] = [stream(id=9, key="/library/streams/9", languageCode="fre")]
+    with pytest.raises(NoSubtitles):
+        svc.dialogue(video, "7")  # a cached English file is per stream id; a French-only title has none
+
+
+def test_check_setup_names_each_problem_and_its_fix(tmp_path):
+    import httpx
+    from factrack import doctor
+    from factrack.config import Store
+    from factrack.service import Service
+
+    media = tmp_path / "media" / "Movies"
+    media.mkdir(parents=True)
+    (media / "Film (1999).mkv").write_bytes(b"")
+    (media / "Film (1999).en.srt").write_text("1\n00:00:01,000 --> 00:00:02,000\nHi.\n\n")
+    (media / "Other (2001).mkv").write_bytes(b"")
+    movie = lambda k, f: {"ratingKey": k, "title": f, "Guid": [{"id": f"imdb://tt000000{k}"}],
+                          "Media": [{"Part": [{"file": f"/movies/{f}.mkv"}]}]}
+
+    def plex(request):
+        p = request.url.path
+        if p == "/":
+            return httpx.Response(200, json={"MediaContainer": {"friendlyName": "Den", "version": "1.41"}})
+        if p == "/library/sections":
+            return httpx.Response(200, json={"MediaContainer": {"Directory": [
+                {"key": "1", "title": "Movies", "type": "movie", "Location": [{"path": "/movies"}]}]}})
+        if p == "/library/sections/1/all":
+            return httpx.Response(200, json={"MediaContainer": {"Metadata": [
+                movie("1", "Film (1999)"), movie("2", "Other (2001)")]}})
+        if p.startswith("/library/metadata/"):
+            return httpx.Response(200, json={"MediaContainer": {"Metadata": [{"Media": []}]}})
+        return httpx.Response(404)
+
+    def web(request):
+        return httpx.Response(200, json={"titles": [{"path": "movies/tt0000001"}]})
+
+    store = Store(tmp_path / "config")
+    store.update_settings(plex_url="http://plex:32400", plex_token="t", libraries=["1"],
+                          path_mappings={"/movies": str(tmp_path / "nowhere")})
+    svc = Service(store, plex_transport=httpx.MockTransport(plex), http_transport=httpx.MockTransport(web))
+    by = lambda checks: {c["name"]: c for c in checks}
+    c = by(doctor.run(svc))
+    assert c["Plex"]["status"] == "ok" and "Den" in c["Plex"]["detail"]
+    assert c["Video files"]["status"] == "fail" and "/movies/" in c["Video files"]["detail"] and "-v" in c["Video files"]["fix"]
+    assert doctor.summary(list(c.values())).startswith("1 problem")
+
+    store.update_settings(path_mappings={"/movies": str(media)})
+    c = by(doctor.run(svc))
+    assert c["Video files"]["status"] == "ok" and c["Writing subtitles"]["status"] == "ok"
+    assert c["Dialogue subtitles"]["status"] == "warn" and "Other (2001)" in c["Dialogue subtitles"]["detail"]
+    assert "Subtitles > Search" in c["Dialogue subtitles"]["fix"]
+    assert c["Notes: cmgfender/factrack"]["detail"] == "1 title, 1 of them in your libraries"
+    assert c["AI"]["status"] == "warn"
+    assert not list(media.glob(".factrack-write-test*"))  # the write test cleans up after itself
+
+    store.update_settings(ai_provider="anthropic", ai_model="claude-x")
+    assert by(doctor.run(svc))["AI"]["status"] == "fail"  # no key

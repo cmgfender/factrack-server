@@ -133,7 +133,10 @@ def main(root: Path) -> None:
         shot("06-try-one", full=True)
         ok("made a track for one title from inside the wizard")
         page.get_by_role("button", name="Finish setup").click()
-        page.wait_for_url(BASE + "/")
+        page.wait_for_url(BASE + "/#check")
+        expect(page.locator("#firstcheck")).to_contain_text("Ready", timeout=20000)
+        shot("06b-first-check")
+        ok("finishing setup checks everything at once and says plainly what, if anything, needs fixing")
 
         # 7. Library: make the rest
         expect(page.get_by_role("heading", name="Library")).to_be_visible()
@@ -187,6 +190,13 @@ def main(root: Path) -> None:
         shot("09b-when-notes-are-made")
         ok("Settings: choose when the AI writes notes (added / first play / only when asked), set limits, see usage")
         store.update_settings(ai_when="new", ai_daily_limit=10)
+        page.locator("#docrun").click()
+        expect(page.locator("#docout .checks li")).to_have_count(9, timeout=20000)
+        expect(page.locator("#docout")).to_contain_text("Connected to")
+        expect(page.locator("#docout")).to_contain_text("Can write next to videos")
+        page.locator("#doctor").scroll_into_view_if_needed()
+        shot("09c-check-setup")
+        ok("Check setup: Plex, folders, writing, subtitles, note repositories and AI, each with how to fix it")
 
         # 11. Phone width
         mobile = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2)

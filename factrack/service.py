@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 import queue
 import re
+import shutil
+import subprocess
 import threading
 import time
 import traceback
@@ -17,7 +19,7 @@ from . import llm as llm_mod
 from .config import Store
 from .generate import generate_notes
 from .media import NoSubtitles, find_subtitles
-from .plex import PlexItem, PlexServer, map_path
+from .plex import PlexItem, PlexServer, _files, map_path, plex_subtitle_streams
 from .sources import fetch_wikipedia, number_sources
 from .srt import read_srt
 from .sync import sync_track
@@ -179,6 +181,44 @@ class Service:
             merged = merge_bundles(merged, b, dialogue)
         return merged if merged.get("notes") or own is not None else (bundles[0] if bundles else merged)
 
+    def dialogue(self, video: Path, rating_key: str | None = None) -> tuple[list, str]:
+        """The dialogue of one video file, and where it came from: a sidecar or embedded track first, then the
+        subtitles Plex itself downloaded for that file. Raises NoSubtitles when there are none."""
+        try:
+            subs, where = find_subtitles(video, self.store.root / "cache")
+            return read_srt(subs), where
+        except NoSubtitles as first:
+            if not rating_key:
+                raise
+            try:
+                return self.plex_dialogue(video, rating_key)
+            except (NoSubtitles, httpx.HTTPError, OSError, ValueError, subprocess.CalledProcessError):
+                raise first
+
+    def plex_dialogue(self, video: Path, rating_key: str) -> tuple[list, str]:
+        px = self.plex()
+        meta = px.item(rating_key)
+        mappings = self.store.settings.path_mappings
+        plex_file = next((f for f in _files(meta) if map_path(f, mappings) == video), None)
+        cache = self.store.root / "cache"
+        cache.mkdir(parents=True, exist_ok=True)
+        for s in plex_subtitle_streams(meta, plex_file):
+            dest = cache / f"plex-{rating_key}-{s['id']}.srt"
+            if not (dest.exists() and dest.stat().st_size > 0):
+                data = px.download(s["key"])
+                if s["ext"] == "srt":
+                    dest.write_bytes(data)
+                else:
+                    if not shutil.which("ffmpeg"):
+                        continue
+                    raw = cache / f"plex-{rating_key}-{s['id']}.{s['ext']}"
+                    raw.write_bytes(data)
+                    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(raw), "-f", "srt", str(dest)], check=True)
+            cues = read_srt(dest)
+            if cues:
+                return cues, f"Plex subtitles ({s['title'] or s['lang']})"
+        raise NoSubtitles("Plex has no English text subtitles for this file either")
+
     def dialogue_for(self, track_key: str) -> list:
         """The dialogue of this server's copy of a title (what its saved notes were timed on)."""
         for item in self.items.values():
@@ -186,7 +226,7 @@ class Service:
                 video = self.local_video(item)
                 if video:
                     try:
-                        return read_srt(find_subtitles(video, self.store.root / "cache")[0])
+                        return self.dialogue(video, item.rating_key)[0]
                     except NoSubtitles:
                         return []
         return []
@@ -235,10 +275,10 @@ class Service:
                       message="Can't see the video file. Check folder mappings in Settings.")
         st(rating_key, status="working", message="Finding subtitles", started=time.time())
         try:
-            subs, where = find_subtitles(video, self.store.root / "cache")
+            cues, where = self.dialogue(video, rating_key)
         except NoSubtitles as e:
-            return st(rating_key, status="no-subs", message=str(e))
-        cues = read_srt(subs)
+            return st(rating_key, status="no-subs", message=str(e) + " Plex can download them: open the title in Plex, "
+                      "choose the subtitles menu, then Search, and pick an English one.")
 
         track = None if force_generate else self.store.load_track(item.track_key)
         origin = "saved"
@@ -286,7 +326,7 @@ class Service:
             track = self.bundle_for(item.track_key, cues=cues) or track
         srt, sync = self.write_sidecar(video, track, cues)
         for other in videos[1:]:  # other versions of the same title (4K, 1080p...) each get their own fit
-            self.write_sidecar(other, track)
+            self.write_sidecar(other, track, rating_key=rating_key)
         try:
             self.plex().refresh(rating_key)
         except httpx.HTTPError:
@@ -308,15 +348,14 @@ class Service:
                         s.notes_categories if categories is None else categories,
                         s.notes_spoilers if spoilers is None else spoilers)
 
-    def write_sidecar(self, video: Path, bundle: dict, cues=None) -> tuple[Path, dict]:
+    def write_sidecar(self, video: Path, bundle: dict, cues=None, rating_key: str | None = None) -> tuple[Path, dict]:
         """Pick the notes for the chosen level, fit them to this copy using its dialogue, then write the
         trivia .srt (and the dialogue + trivia .srt) next to the video."""
         s = self.store.settings
         track = self.playable(bundle)
         if cues is None:
             try:
-                subs, _ = find_subtitles(video, self.store.root / "cache")
-                cues = read_srt(subs)
+                cues = self.dialogue(video, rating_key)[0]
             except NoSubtitles:
                 cues = []
         fitted, stats = sync_track(track, cues) if cues else (
@@ -342,7 +381,7 @@ class Service:
             if not videos:
                 continue
             try:
-                stats = [self.write_sidecar(v, bundle)[1] for v in videos][0]
+                stats = [self.write_sidecar(v, bundle, rating_key=key)[1] for v in videos][0]
             except Exception:  # one bad title shouldn't stop the rest
                 log.error("re-rendering %s failed: %s", key, traceback.format_exc())
                 continue

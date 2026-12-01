@@ -248,6 +248,13 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             raise HTTPException(502, " · ".join(lines))
         return {"ok": True, "message": "Connected. " + " · ".join(lines)}
 
+    @app.post("/api/ui/doctor")
+    def check_setup():
+        """Check everything a first run depends on. No AI calls."""
+        from .. import doctor
+        checks = doctor.run(service)
+        return {"summary": doctor.summary(checks), "checks": checks}
+
     @app.post("/api/ui/ai/test")
     def ai_test():
         model = service.llm_factory()
@@ -349,7 +356,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         store.save_track(it.track_key, track)
         video = service.local_video(it)
         if video:
-            service.write_sidecar(video, {k: v for k, v in track.items() if k != "rejected"})
+            service.write_sidecar(video, {k: v for k, v in track.items() if k != "rejected"}, rating_key=key)
             try:
                 service.plex().refresh(key)
             except httpx.HTTPError:
@@ -363,17 +370,16 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     @app.get("/api/ui/items/{key}/subtitles")
     def item_subtitles(key: str):
         """The dialogue around the notes, for the review page's context."""
-        from ..media import NoSubtitles, find_subtitles
-        from ..srt import read_srt
+        from ..media import NoSubtitles
         it = service.items.get(key)
         video = service.local_video(it) if it else None
         if not video:
             return []
         try:
-            subs, _ = find_subtitles(video, store.root / "cache")
+            cues, _ = service.dialogue(video, key)
         except NoSubtitles:
             return []
-        return [{"start_ms": c.start_ms, "text": c.text} for c in read_srt(subs)]
+        return [{"start_ms": c.start_ms, "text": c.text} for c in cues]
 
     @app.post("/api/ui/setup/finish")
     def setup_finish():
@@ -491,10 +497,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         video = service.local_video(it)
         cues = []
         if video:
-            from ..media import NoSubtitles, find_subtitles
-            from ..srt import read_srt
+            from ..media import NoSubtitles
             try:
-                cues = read_srt(find_subtitles(video, store.root / "cache")[0])
+                cues = service.dialogue(video, it.rating_key)[0]
             except NoSubtitles:
                 pass
         fitted, stats = sync_track(track, cues) if cues else (track, {"anchored": 0, "hidden": [], "speed": 1})

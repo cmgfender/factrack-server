@@ -261,7 +261,7 @@ async function tryOne(key) {
     await new Promise(r => setTimeout(r, 1500));
   }
 }
-$("#finish").onclick = async () => { await api("/api/ui/setup/finish", { method: "POST" }); location = "/"; };
+$("#finish").onclick = async () => { await api("/api/ui/setup/finish", { method: "POST" }); location = "/#check"; };
 init();
 </script>
 {% endblock %}
