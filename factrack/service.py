@@ -26,7 +26,6 @@ from .sync import sync_track
 from .render import to_combined_srt
 from .track import build_track, playable, track_to_srt
 from .client import SOURCES, merge_bundles
-from .validate import validate_track
 
 log = logging.getLogger("factrack")
 

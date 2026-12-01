@@ -685,7 +685,6 @@ def test_new_ai_notes_can_wait_for_send_to_plex(tmp_path):
     service_mod.fetch_wikipedia = lambda *a, **k: type("W", (), {"name": "Wiki", "text": "x", "url": "https://x.org"})()
     service_mod.number_sources = lambda s: s
     from factrack.generate import Note
-    from factrack.srt import Cue
 
     def fake_generate(model, label, cues, sources, **kw):
         src = type("S", (), {"proof": lambda self, e: {"name": "Wiki", "url": "https://en.wikipedia.org/wiki/F",
