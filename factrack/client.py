@@ -24,7 +24,7 @@ import urllib.request
 
 __all__ = [
     "DIST", "LEVELS", "SETS", "CATEGORIES", "CATEGORY_GROUPS", "expand_categories", "SOURCES", "COMMUNITY_REPO", "title_path", "contribute_url", "fetch_index", "fetch_bundle", "fetch_track", "compile_track",
-    "languages", "note_text", "sync", "merge_bundles", "merge_all", "repo_base", "usable", "notes_at", "to_srt", "to_combined_srt", "parse_srt", "normalize",
+    "languages", "note_text", "sync", "merge_bundles", "merge_all", "repo_base", "usable", "columns", "is_wide", "notes_at", "to_srt", "to_vtt", "to_combined_srt", "parse_srt", "parse_vtt", "normalize",
     "similar",
 ]
 
@@ -241,7 +241,7 @@ def expand_categories(names) -> list[str]:
 
 
 def compile_track(bundle: dict, set: str = DEFAULT_SET, level: str = DEFAULT_LEVEL,
-                  lang: str = DEFAULT_LANG, categories=None) -> dict:
+                  lang: str = DEFAULT_LANG, categories=None, spoilers: bool = True) -> dict:
     """Pick the notes for one set, level and language, optionally only some categories or groups
     (e.g. ["goofs"]). Returns a ready-to-play track (factrack/0.2)."""
     if set not in SETS:
@@ -255,6 +255,8 @@ def compile_track(bundle: dict, set: str = DEFAULT_SET, level: str = DEFAULT_LEV
     chosen: list[dict] = []
     for note in ranked(bundle, set):
         if wanted is not None and (note.get("category") or "other") not in wanted:
+            continue
+        if not spoilers and note.get("spoiler") is True:  # it gives away something that happens later
             continue
         words = note_text(note, lang)
         if words is None:
@@ -272,6 +274,8 @@ def compile_track(bundle: dict, set: str = DEFAULT_SET, level: str = DEFAULT_LEV
     selection = {"set": set, "level": level}
     if wanted is not None:
         selection["categories"] = wanted
+    if not spoilers:
+        selection["spoilers"] = False
     track.update(language=lang, selection=selection, notes=chosen)
     return track
 
@@ -300,10 +304,21 @@ FOLD_TO = "σaaaaaaceeeeiiiinooooouuuuyyaaaccccdeeeeegggghiiiijkllllnnnnooorrrss
 _FOLD = str.maketrans(FOLD_FROM, FOLD_TO)
 
 
+# Chinese and Japanese write without spaces between words, so each of their characters counts as a word when
+# matching lines, may start a new subtitle line, and takes two columns of width (SPEC 2, "Wide scripts").
+WIDE = ((0x2E80, 0x2FFF), (0x3001, 0x303F), (0x3040, 0x31FF), (0x3400, 0x4DBF), (0x4E00, 0x9FFF),
+        (0xF900, 0xFAFF), (0xFE30, 0xFE4F), (0xFF00, 0xFFEF), (0x20000, 0x3FFFF))
+
+
+def is_wide(ch: str) -> bool:
+    o = ord(ch)
+    return any(a <= o <= b for a, b in WIDE)
+
+
 def normalize(text: str) -> list[str]:
     """Words of a line for matching: lowercase, accents folded, anything but letters and digits is a space."""
     s = text.lower().translate(_FOLD)
-    return "".join(ch if ch.isalnum() else " " for ch in s).split()
+    return "".join((f" {ch} " if is_wide(ch) else ch) if ch.isalnum() else " " for ch in s).split()
 
 
 def similar(a: str, b: str) -> bool:
@@ -529,14 +544,26 @@ def _trim(s: str) -> str:
     return _WS_ENDS.sub("", s)
 
 
-_TIME = re.compile(r"(\d+):(\d{2}):(\d{2})[,.](\d{1,3})")
+_TIME = re.compile(r"(?:(\d+):)?(\d{2}):(\d{2})[,.](\d{1,3})")  # WebVTT may leave out the hours
 _TAGS = re.compile(r"<[^>]+>|\{\\[^}]*\}")
 
 
+_ENTITY = re.compile(r"&(amp|lt|gt|quot|apos|nbsp|lrm|rlm);|&#([0-9]+);|&#[xX]([0-9a-fA-F]+);")
+_NAMED = {"amp": "&", "lt": "<", "gt": ">", "quot": '"', "apos": "'", "nbsp": "\u00a0", "lrm": "\u200e", "rlm": "\u200f"}
+
+
+def _entity(m) -> str:
+    if m[1]:
+        return _NAMED[m[1]]
+    cp = int(m[2]) if m[2] else int(m[3], 16)
+    return chr(cp) if 0 < cp <= 0x10FFFF and not 0xD800 <= cp <= 0xDFFF else m[0]
+
+
 def parse_srt(text: str) -> list[dict]:
-    """A copy's dialogue subtitles as [{start_ms, end_ms, text, lines}], tags removed."""
+    """A copy's dialogue subtitles, SubRip or WebVTT, as [{start_ms, end_ms, text, lines}], tags removed."""
     cues = []
     text = text[1:] if text.startswith("\ufeff") else text
+    vtt = text.startswith("WEBVTT")
     for block in _BLOCKS.split(_trim(text)):
         lines = [ln for ln in re.split(r"\r?\n", block) if _trim(ln)]
         t = next((i for i, ln in enumerate(lines) if "-->" in ln), None)
@@ -545,8 +572,10 @@ def parse_srt(text: str) -> list[dict]:
         times = [_TIME.search(x) for x in lines[t].split("-->", 1)]
         if not all(times):
             continue
-        start, end = (((int(m[1]) * 60 + int(m[2])) * 60 + int(m[3])) * 1000 + int(m[4].ljust(3, "0")) for m in times)
-        body = [x for x in (_trim(_TAGS.sub("", ln)) for ln in lines[t + 1:]) if x]
+        start, end = (((int(m[1] or 0) * 60 + int(m[2])) * 60 + int(m[3])) * 1000 + int(m[4].ljust(3, "0"))
+                      for m in times)
+        body = [_TAGS.sub("", ln) for ln in lines[t + 1:]]
+        body = [x for x in (_trim(_ENTITY.sub(_entity, b) if vtt else b) for b in body) if x]
         if body:
             cues.append({"start_ms": start, "end_ms": end, "text": " ".join(body), "lines": body})
     return cues
@@ -578,17 +607,43 @@ def plain(text: str) -> str:
     return text.translate(_PLAIN)
 
 
+# A line may not start with closing punctuation, or end with opening punctuation (kinsoku shori).
+NO_START = set("、。，．・：；？！ー）」』】〕〉》〙〗｝］〟’”ゝゞヽヾぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ")
+NO_END = set("（「『【〔〈《〘〖｛［〝‘“")
+
+
+def columns(text: str) -> int:
+    """How wide a line is: wide (Chinese and Japanese) characters count two, everything else one."""
+    return sum(2 if is_wide(c) else 1 for c in text)
+
+
+def _units(text: str) -> list[tuple[str, str]]:
+    """(separator, piece) pairs a line may break between. Words are split at spaces; a word with wide
+    characters may also break before or after each of them, except where kinsoku forbids."""
+    out = []
+    for word in text.split(" "):
+        piece, sep = "", " "
+        for ch in word:
+            prev = piece[-1] if piece else ""
+            if piece and (is_wide(ch) or is_wide(prev)) and ch not in NO_START and prev not in NO_END:
+                out.append((sep, piece))
+                piece, sep = "", ""
+            piece += ch
+        out.append((sep, piece))
+    return out
+
+
 def wrap(text: str, width: int = LINE_WIDTH) -> list[str]:
     lines: list[str] = []
     line = ""
-    for word in text.split(" "):
+    for sep, piece in _units(text):
         if not line:
-            line = word
-        elif len(line) + 1 + len(word) <= width:
-            line += " " + word
+            line = piece
+        elif columns(line) + columns(sep) + columns(piece) <= width:
+            line += sep + piece
         else:
             lines.append(line)
-            line = word
+            line = piece
     if line:
         lines.append(line)
     return lines
@@ -641,6 +696,22 @@ def to_srt(track: dict, prefix: str = DEFAULT_PREFIX, position_top: bool = False
         if position_top:
             body = "{\\an8}" + body
         out.append(f"{i}\n{fmt(s)} --> {fmt(e)}\n{body}\n")
+    return "\n".join(out)
+
+
+parse_vtt = parse_srt  # reads WebVTT too
+
+
+def fmt_vtt(ms: int) -> str:
+    return fmt(ms).replace(",", ".")
+
+
+def to_vtt(track: dict, prefix: str = DEFAULT_PREFIX, position_top: bool = False) -> str:
+    """The track as a WebVTT file (SPEC 8.4): the same cues as to_srt."""
+    out = ["WEBVTT\n"]
+    for i, (s, e, page) in enumerate(_note_pages(track, prefix), 1):
+        body = "\n".join(x.replace("&", "&amp;") for x in page)
+        out.append(f"{i}\n{fmt_vtt(s)} --> {fmt_vtt(e)}{' line:0' if position_top else ''}\n{body}\n")
     return "\n".join(out)
 
 

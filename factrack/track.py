@@ -94,8 +94,8 @@ def as_bundle(track: dict) -> dict:
     return out
 
 
-def playable(bundle: dict, which: str, level: str, lang: str, categories=None) -> dict:
-    return compile_track(as_bundle(bundle), which, level, lang, categories)
+def playable(bundle: dict, which: str, level: str, lang: str, categories=None, spoilers: bool = True) -> dict:
+    return compile_track(as_bundle(bundle), which, level, lang, categories, spoilers=spoilers)
 
 
 def write_track(track: dict, path: str | Path) -> None:

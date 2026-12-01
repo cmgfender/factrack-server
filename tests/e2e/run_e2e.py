@@ -276,6 +276,14 @@ def main(root: Path) -> None:
     assert s2["community_repo"] == "cmgfender/factrack" and s2["community_url"].endswith("/cmgfender/factrack/dist"), s2
     ok("kinds of notes (?categories=goofs) and a different community repository are the user's choice")
 
+    vtt = httpx.get(BASE + "/api/v1/tracks/tt9000001.vtt", params={"level": "heavy"})
+    assert vtt.headers["content-type"].startswith("text/vtt") and vtt.text.startswith("WEBVTT\n\n1\n00:00:"), vtt.text[:80]
+    nospoil = httpx.get(BASE + "/api/v1/tracks/tt9000001", params={"level": "heavy", "spoilers": "false"}).json()
+    assert nospoil["selection"].get("spoilers") is False, nospoil["selection"]
+    wk = httpx.get(BASE + "/.well-known/factrack").json()
+    assert wk["factrack"] == "0.2" and wk["api"] == "/api/v1" and "vtt" in wk["formats"], wk
+    ok("WebVTT for browsers and Apple players, a no-spoilers switch, and a discovery address for apps")
+
     # More than one note repository: a friend's is merged after the default and fitted to this copy
     s3 = httpx.post(BASE + "/api/ui/settings", json={"community_extra": [{"name": "Friend", "repo": "friend/notes"}]}).json()
     assert s3["community_extra"] == [{"name": "Friend", "repo": "friend/notes", "enabled": True,

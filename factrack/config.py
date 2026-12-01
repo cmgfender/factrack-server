@@ -35,6 +35,7 @@ class Settings:
     notes_level: str = "medium"  # light | medium | heavy
     notes_lang: str = "en"
     notes_categories: list = field(default_factory=list)  # categories or groups to show (trivia, goofs, details, other); empty: all
+    notes_spoilers: bool = True  # False leaves out notes that give away something later in the film
     notes_source: str = "both"  # server (only this server's notes) | both (plus new community notes) | community
     max_notes: int = 40  # how many notes the AI may write per title; levels then pick from them
     min_gap_s: int = 30
