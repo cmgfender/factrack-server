@@ -36,7 +36,7 @@ BASE = f"http://127.0.0.1:{PORT}"
 def find_subtitles_check(video: Path) -> bool:
     from factrack.media import find_subtitles
     _, where = find_subtitles(video)
-    return "embedded" in where
+    return "inside the video" in where
 
 
 def main(root: Path) -> None:
@@ -128,7 +128,7 @@ def main(root: Path) -> None:
         expect(page.get_by_role("heading", name="Try one title")).to_be_visible()
         page.locator("#try-q").fill("lighthouse")
         expect(page.locator("[data-try]")).to_have_count(1)
-        page.get_by_role("button", name="Make track").first.click()
+        page.get_by_role("button", name="Get notes").first.click()
         expect(page.locator("#try-notes")).to_contain_text("5 notes", timeout=30000)
         shot("06-try-one", full=True)
         ok("made a track for one title from inside the wizard")
@@ -140,7 +140,7 @@ def main(root: Path) -> None:
 
         # 7. Library: make the rest
         expect(page.get_by_role("heading", name="Library")).to_be_visible()
-        page.get_by_role("button", name="Make missing tracks").click()
+        page.get_by_role("button", name="Get notes for every title").click()
         expect(page.locator("#rows")).to_contain_text("No subtitles", timeout=30000)
         expect(page.locator("#rows")).not_to_contain_text("Queued", timeout=30000)
         expect(page.locator("#rows")).not_to_contain_text("Working", timeout=30000)
@@ -151,8 +151,8 @@ def main(root: Path) -> None:
         page.get_by_role("link", name="The Lighthouse Keeper (1994)").click()
         expect(page.locator(".note")).to_have_count(5, timeout=10000)
         expect(page.locator(".proof").first).to_contain_text("Pemaquid Point Light")
-        expect(page.locator("#rej")).to_contain_text("evidence not found in the source")
-        expect(page.locator("#rej")).to_contain_text("quote not found in the subtitles")
+        expect(page.locator("#rej")).to_contain_text("the source doesn't say this")
+        expect(page.locator("#rej")).to_contain_text("nobody says the line")
         expect(page.locator("#rej")).to_contain_text("cult following")
         shot("08-review", full=True)
         ok("review page shows proof for each note and why rejected notes were dropped")
@@ -167,12 +167,12 @@ def main(root: Path) -> None:
         # 9. Edit a note and save
         first = page.locator("[data-text='0']")
         first.fill("Principal photography took place over six weeks at the Pemaquid Point Light in Bristol, Maine.")
-        page.get_by_role("button", name="Save and update subtitles").click()
+        page.get_by_role("button", name="Save changes").click()
         expect(page.locator("#msg")).to_contain_text("copies the source sentence", timeout=10000)
         ok("saving a note pasted from the source is refused with a clear reason")
         page.locator("[data-text='0']").fill("Gull Rock is really Maine's Pemaquid Point Light, where the crew spent six autumn weeks.")
         page.locator("[data-rev='0']").check()
-        page.get_by_role("button", name="Save and update subtitles").click()
+        page.get_by_role("button", name="Save changes").click()
         expect(page.locator("#dirty")).to_contain_text("Saved", timeout=10000)
         ok("edited a note in my own words, marked it checked, saved")
 
@@ -190,6 +190,7 @@ def main(root: Path) -> None:
         shot("09b-when-notes-are-made")
         ok("Settings: choose when the AI writes notes (added / first play / only when asked), set limits, see usage")
         store.update_settings(ai_when="new", ai_daily_limit=10)
+        page.locator("#advanced > summary").click()  # the schedule lives under Advanced settings
         page.locator('[data-k="schedule_every_h"]').select_option("6")
         page.locator('[data-k="schedule_hour"]').select_option("22")
         expect(page.locator("#msg")).to_contain_text("Saved", timeout=5000)

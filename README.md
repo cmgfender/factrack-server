@@ -9,7 +9,7 @@ Built on the open [Factrack format](https://github.com/cmgfender/factrack).
 ## Run it on Unraid (or any Docker host)
 
 Images are built for amd64 and arm64. `:latest` follows the newest release work; pin a version with
-`:0.3.1` (or `:0.3` to get its fixes).
+`:0.3.2` (or `:0.3` to get its fixes).
 
 ```bash
 docker run -d --name factrack -p 8642:8642 \
@@ -139,9 +139,9 @@ community note is left out. On a title's page:
   **Add** merges them into your layer; **Replace** swaps your layer for them (the old one is kept as a backup).
 - **Send to Plex** writes the subtitle files now. With *Send new AI notes to Plex automatically* off in Settings,
   new AI notes wait there as *Ready to review*.
-- **Regenerate** asks the AI for fresh notes for this title, after a confirm. Only the AI's earlier notes are
+- **More > Ask the AI again** asks the AI for fresh notes for this title, after a confirm. Only the AI's earlier notes are
   replaced; notes you wrote or imported, and your edits, stay.
-- **Backups** lists earlier versions of your notes (saved before a Regenerate or Replace). **Restore** puts one
+- **More > Backups** lists earlier versions of your notes (saved before the AI rewrites them or an import replaces them). **Restore** puts one
   back and keeps the current notes as another backup.
 
 Settings > *When notes are made* > *Scheduled check* sets how often the server looks for new titles and new community notes (every

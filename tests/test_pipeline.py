@@ -204,7 +204,7 @@ def test_ai_runs_only_when_and_as_much_as_allowed(tmp_path):
     store.update_settings(ai_when="play")
     assert "plays it" in svc.ai_permission("new") and svc.ai_permission("play") is None
     store.update_settings(ai_when="ask")
-    assert "Make notes" in svc.ai_permission("play") and "Make notes" in svc.ai_permission("nightly")
+    assert "Get notes" in svc.ai_permission("play") and "Get notes" in svc.ai_permission("nightly")
     assert svc.ai_permission("bulk") is None and svc.ai_permission("manual") is None
 
     store.update_settings(ai_when="new")
@@ -401,7 +401,7 @@ def test_subtitles_plex_downloaded_are_used_when_none_sit_next_to_the_video(tmp_
     store.update_settings(plex_url="http://plex:32400", plex_token="t", path_mappings={"/movies": str(video.parent)})
     svc = Service(store, plex_transport=httpx.MockTransport(plex))
     cues, where = svc.dialogue(video, "7")
-    assert [c.text for c in cues] == ["Hello there.", "General Kenobi."] and "Plex subtitles" in where
+    assert [c.text for c in cues] == ["Hello there.", "General Kenobi."] and "subtitles Plex downloaded" in where
     assert "/library/streams/1" not in asked and "/library/streams/2" not in asked
     asked.clear()
     assert len(svc.dialogue(video, "7")[0]) == 2 and "/library/streams/4" not in asked  # cached after the first time
@@ -512,7 +512,7 @@ def test_reading_embedded_subtitles_reports_progress_and_can_time_out(tmp_path):
                     "-metadata:s:s:0", "language=eng", str(video)], check=True)
     said = []
     dest, where = find_subtitles(video, tmp_path / "cache", said.append)
-    assert "embedded" in where and "Line 11." in dest.read_text(encoding="utf-8")
+    assert "inside the video" in where and "Line 11." in dest.read_text(encoding="utf-8")
     assert said and said[0].startswith("Reading the subtitles inside the video file")
     with pytest.raises(subprocess.TimeoutExpired):
         extract_stream(video, 1, tmp_path / "x.srt", timeout_s=0)
@@ -931,6 +931,12 @@ def test_setup_asks_for_a_password_and_names_no_other_product(tmp_path):
     assert "Factrack " in c.get("/settings").text  # the footer shows the version
 
 
+def test_short_notes_with_the_same_words_are_the_same_fact():
+    from factrack.service import same_fact
+    assert same_fact("Tom Cruise did his own stunts.", "Tom Cruise did his own stunts")
+    assert not same_fact("Tom Cruise did his own stunts.", "Ken Watanabe did his own stunts.")
+
+
 def test_track_ids_cant_reach_files_outside_tracks(tmp_path):
     store, svc, c, video = _import_setup(tmp_path)
     (tmp_path / "config" / "secret.json").write_text('{"notes": [], "official": []}')
@@ -1035,3 +1041,25 @@ def test_the_ai_is_told_what_the_community_covers_and_repeats_are_dropped(tmp_pa
     own = store.load_track("movies/tt0000007")
     assert [n["text"] for n in own["notes"]] == ["The lighthouse scenes were shot at Point Reyes."]
     assert any("repeats" in r["reason"] for r in own["rejected"])
+
+
+def test_a_big_library_is_sent_in_pages_compressed_and_static_files_are_cached(tmp_path):
+    from fastapi.testclient import TestClient
+    from factrack.config import Store
+    from factrack.plex import PlexItem
+    from factrack.service import Service
+    from factrack.web.app import create_app
+
+    store = Store(tmp_path)
+    svc = Service(store)
+    svc.items.update({str(k): PlexItem(str(k), f"Film {k:04d}", 2000, "movie", [], imdb=f"tt{k}") for k in range(1, 501)})
+    c = TestClient(create_app(store, svc, background=False))
+    r = c.get("/api/ui/items?limit=200", headers={"Accept-Encoding": "gzip"})
+    body = r.json()
+    assert len(body["items"]) == 200 and body["matching"] == 500 and sum(body["counts"].values()) == 500
+    assert r.headers.get("content-encoding") == "gzip"
+    assert len(c.get("/api/ui/items").json()["items"]) == 500  # apps that ask for no limit still get everything
+    assert c.get("/api/ui/items?q=Film 0007&limit=200").json()["matching"] == 1
+    s = c.get("/static/app.js")
+    assert s.status_code == 200 and "max-age=3600" in s.headers["cache-control"]
+    assert "server_clock" in c.get("/api/ui/settings").json()

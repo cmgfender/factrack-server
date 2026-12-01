@@ -17,6 +17,7 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, HTMLResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
 from fastapi.templating import Jinja2Templates
 
 from . import auth
@@ -40,6 +41,16 @@ MAX_DIALOGUE_BYTES = 5_000_000  # a feature film's dialogue is about 100 KB
 RENDER_KEYS = ("notes_source", "notes_categories", "notes_spoilers", "notes_set", "notes_level", "notes_lang", "sub_prefix", "sub_lang", "sub_combined", "sub_combined_lang")
 log = logging.getLogger("factrack")
 
+
+
+class _CachedStatic(StaticFiles):
+    """Icons, styles and scripts: the browser keeps them for an hour. Pages link app.css and app.js with
+    ?v=<version>, so an upgrade still loads the new ones straight away."""
+    async def get_response(self, path, scope):
+        r = await super().get_response(path, scope)
+        if r.status_code in (200, 304):
+            r.headers["Cache-Control"] = "public, max-age=3600"
+        return r
 
 
 class _AppsOnlyCORS(CORSMiddleware):
@@ -113,7 +124,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         return await http_exception_handler(request, exc)
     # POST /fit takes text/plain, which browsers send cross-origin without asking first, so only GET is listed.
     app.add_middleware(_AppsOnlyCORS, allow_origins=["*"], allow_methods=["GET"], allow_headers=["*"])
-    app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+    # Big lists (a Library of thousands of titles) go out compressed; a phone on Wi-Fi notices.
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
+    app.mount("/static", _CachedStatic(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
 
     def page(request: Request, name: str, **ctx):
@@ -152,7 +165,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     # ---------------- UI API: settings ----------------
     @app.get("/api/ui/settings")
     def get_settings():
-        return store.settings.public()
+        # The schedule runs on the server's clock, which in Docker is often UTC: show it so the hour makes sense.
+        return {**store.settings.public(), "server_clock": datetime.now().strftime("%H:%M")}
 
     @app.post("/api/ui/settings")
     def post_settings(changes: dict = Body(...)):
@@ -396,7 +410,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             raise HTTPException(502, f"Plex didn't answer: {e}")
 
     @app.get("/api/ui/items")
-    def items(q: str = "", status: str = ""):
+    def items(q: str = "", status: str = "", limit: int = 0):
+        """limit > 0 sends only the first `limit` matches (the Library asks for more as you scroll); 0 sends all."""
         ensure_scanned()
         out = []
         for it in service.items.values():
@@ -411,7 +426,11 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         for it in service.items:
             s = store.get_state(it).get("status") or "new"
             counts[s] = counts.get(s, 0) + 1
-        return {"items": out, "counts": counts, "queue": service.queue.qsize(), "current": service.current}
+        matching = len(out)
+        if limit > 0:
+            out = out[:limit]
+        return {"items": out, "matching": matching, "counts": counts, "queue": service.queue.qsize(),
+                "current": service.current}
 
     @app.post("/api/ui/items/{key}/run")
     def run_item(key: str, regenerate: bool = False):
@@ -524,17 +543,17 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if video is None:
             raise HTTPException(400, "Can't see the video file. Check folder mappings in Settings.")
         try:
-            cues = service.dialogue(video, key)[0]
+            cues, where = service.dialogue(video, key)
         except NoSubtitles as e:
             raise HTTPException(400, f"{e} Imported notes are pinned to this copy's dialogue, so it needs subtitles.")
-        return it, cues
+        return it, cues, where
 
     @app.get("/api/ui/items/{key}/import-template", response_class=PlainTextResponse)
     def import_template(key: str, with_notes: bool = False):
         """The prompt to hand an AI chat. with_notes: include every note shown now, with its id, so the answer
         can fix them and add to them without repeats."""
         from ..importer import template
-        it, cues = _import_context(key)
+        it, cues, where = _import_context(key)
         title = it.show_title if it.kind == "episode" else it.title
         existing = service.bundle_for(it.track_key, cues=cues) if with_notes else None
         return template(title or it.label, (it.show_imdb if it.kind == "episode" else it.imdb) or "",
@@ -563,13 +582,13 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             raise HTTPException(400, "Paste some JSON first.")
         if len(text) > 2_000_000:
             raise HTTPException(413, "That's too much to paste at once (2 MB at most).")
-        it, cues = _import_context(key)
+        it, cues, where = _import_context(key)
         own = store.load_track(it.track_key)
         own_ids = {n["id"] for n in (own or {}).get("notes") or []}
         shown = (service.bundle_for(it.track_key, cues=cues) or {}).get("notes") or []
         existing = shown if mode == "add" else [n for n in shown if n["id"] not in own_ids]
         result = parse(text, cues, existing, store.settings.notes_lang, cues[-1].end_ms if cues else 0)
-        result["applied"] = False
+        result.update(applied=False, timed_to=where, lines=len(cues))
         if not apply or not (result["notes"] or result["updates"]):
             return result
         title = it.show_title if it.kind == "episode" else it.title
@@ -598,7 +617,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         store.save_track(it.track_key, track)
         log.info("%s: imported %d new and %d updated notes (%s); %d repeats, %d with problems", it.label,
                  len(result["notes"]), len(result["updates"]), mode, len(result["duplicates"]), len(result["problems"]))
-        service.publish(key, cues=cues, origin="imported")
+        service.publish(key, cues=cues, origin="imported", where=where)
         result["applied"] = True
         return result
 

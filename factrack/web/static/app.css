@@ -134,3 +134,45 @@ table.items .m { color: var(--muted); font-size: 13px; }
 .trackhelp .code { font-family: ui-monospace, monospace; font-size: 12px; opacity: .75; }
 .appfoot { text-align: center; color: var(--muted, #888); font-size: 12px; padding: 24px 16px 32px; }
 .appfoot a { color: inherit; }
+.more { position: relative; }
+.more > summary { list-style: none; cursor: pointer; }
+.more > summary::-webkit-details-marker { display: none; }
+.more > summary::after { content: "▾"; font-size: 11px; }
+.more .menu { position: absolute; z-index: 20; top: calc(100% + 6px); left: 0; min-width: 220px; display: flex;
+  flex-direction: column; align-items: stretch; gap: 2px; padding: 6px; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.12); }
+.more .menu .btn { justify-content: flex-start; border: 0; }
+.more .menu .btn[hidden] { display: none; }
+/* Library: a long error stays one or two lines; hover shows all of it, the title page explains it */
+.m.clip { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; max-width: 46ch; }
+.more-rows { text-align: center; padding: 14px 0 4px; }
+/* Title page: a beginner should know what to do without reading anything else */
+.guide ol { margin: 8px 0; padding-left: 22px; } .guide li { margin: 3px 0; }
+details.howto { background: var(--panel-2); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 14px; }
+details.howto > summary { cursor: pointer; font-weight: 600; }
+details.howto[open] > summary { margin-bottom: 8px; }
+.note .lbl { display: block; font-size: 12px; color: var(--muted); margin-bottom: 3px; }
+.proof .lbl { font-weight: 600; font-style: normal; color: var(--text); margin: 0 0 2px; }
+.note.todo { box-shadow: inset 3px 0 0 #d4a017; padding-left: 10px; }
+.badges { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.badge { font-size: 12px; padding: 2px 8px; border-radius: 99px; background: var(--panel-2); color: var(--muted); border: 1px solid var(--line); }
+.badge.ok { color: #1a7f37; border-color: color-mix(in srgb, #1a7f37 40%, transparent); }
+.badge.todo { color: #9a6700; border-color: color-mix(in srgb, #d4a017 50%, transparent); background: color-mix(in srgb, #d4a017 10%, transparent); }
+.note .ctx.bad { color: var(--bad, #c0392b); font-style: normal; }
+.note label.check { display: flex; gap: 6px; align-items: center; font-weight: 600; margin: 0; white-space: nowrap;
+  padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+.tl-label { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; margin-top: 8px; }
+.tl-label .key { display: inline-flex; gap: 5px; align-items: center; }
+.tl-label .k { display: inline-block; width: 4px; height: 14px; border-radius: 2px; background: var(--muted); }
+.tl-label .k.ok { background: var(--accent); }
+.savebar .grow { flex: 1; } .savebar.done #dirty { color: #1a7f37; }
+@media (max-width: 640px) {
+  .note { grid-template-columns: 1fr; gap: 8px; }
+  .note .time input { width: 120px; }
+  .note .actions { flex-direction: row; flex-wrap: wrap; align-items: center; }
+}
+.savebar[hidden], .guide[hidden] { display: none; }
+[hidden] { display: none !important; }
+details.advanced > summary { cursor: pointer; list-style: revert; }
+details.advanced > summary .hint { display: block; margin: 4px 0 0 18px; font-weight: 400; }
+details.advanced[open] { background: transparent; border-style: dashed; }

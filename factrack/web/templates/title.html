@@ -1,19 +1,25 @@
 {% extends "base.html" %}{% set nav = "library" %}
 {% block body %}
 <p><a href="/" class="hint">← Library</a></p>
+<div style="margin-bottom:14px"><h1 id="t">…</h1><p class="sub" style="margin:0" id="meta"></p></div>
 <div class="row" style="margin-bottom:18px">
-  <div class="grow"><h1 id="t">…</h1><p class="sub" style="margin:0" id="meta"></p></div>
-  <button class="btn" id="publish" title="Write this title's subtitle files now and ask Plex to refresh it">Send to Plex</button>
+  <button class="btn primary" id="publish" title="Write this title's subtitle files now and ask Plex to refresh it">Send to Plex</button>
   <button class="btn" id="share-all" hidden title="Opens GitHub with every note of yours the community doesn't have yet, ready to submit">Share my notes</button>
-  <button class="btn" id="imp-open">Import notes</button>
-  <button class="btn" id="regen">Regenerate</button>
-  <button class="btn" id="bak-open" hidden title="Earlier versions of your notes, saved before Regenerate or Replace">Backups</button>
-  <a class="btn" id="dl" download>Download all notes</a>
+  <button class="btn" id="imp-open" title="Add notes written by you or by any AI chat">Import notes</button>
+  <details class="more"><summary class="btn">More</summary>
+    <div class="menu">
+      <button class="btn ghost" id="regen" title="Ask the AI for fresh notes. Notes you wrote or imported stay.">Ask the AI again</button>
+      <button class="btn ghost" id="bak-open" hidden title="Earlier versions of your notes, saved before the AI rewrote them or an import replaced them">Backups</button>
+      <a class="btn ghost" id="dl" download title="Every note as a Factrack JSON file">Download all notes</a>
+    </div>
+  </details>
 </div>
 <div class="msg" id="msg" hidden></div>
-<div class="trackhelp" data-lang="{{ settings.sub_lang }}" data-combined-lang="{{ settings.sub_combined_lang }}" data-combined="{{ 'true' if settings.sub_combined else 'false' }}" style="margin-bottom:18px"></div>
+<div class="card guide" id="guide" hidden style="margin-bottom:18px"></div>
+<details class="howto" style="margin-bottom:18px"><summary>How do I see these notes while watching?</summary>
+  <div class="trackhelp" data-lang="{{ settings.sub_lang }}" data-combined-lang="{{ settings.sub_combined_lang }}" data-combined="{{ 'true' if settings.sub_combined else 'false' }}"></div></details>
 <div class="card stack" id="bak-card" hidden style="margin-bottom:18px"><h2>Backups</h2>
-  <p class="hint" style="margin:0">Your notes as they were before a Regenerate or Replace. Restoring one keeps what's there now as
+  <p class="hint" style="margin:0">Your notes as they were before the AI rewrote them or an import replaced them. Restoring one keeps what's there now as
     another backup, so you can always go back.</p><div id="bak-list"></div></div>
 <div class="card stack" id="share-card" hidden style="margin-bottom:18px"><h2>Share my notes</h2><div id="share-links"></div></div>
 <div class="card stack" id="imp" hidden style="margin-bottom:18px">
@@ -33,16 +39,20 @@
   <div id="imp-out"></div>
 </div>
 <div class="card" id="editor" hidden>
-  <div class="row"><h2 class="grow">Notes</h2><button class="btn small" id="add">Add note</button></div>
+  <div class="row"><h2 class="grow" id="notes-h">Notes</h2><button class="btn small" id="add" title="Write a note of your own at a moment you choose">Add a note</button></div>
   <p class="hint" id="levels-hint" style="margin-top:0"></p>
+  <div class="tl-label hint">Where the notes fall in the film. Click a mark to jump to its note.
+    <span class="key"><i class="k ok"></i> checked</span> <span class="key"><i class="k"></i> not checked yet</span></div>
   <div class="timeline" id="tl"></div>
   <div id="notes"></div>
-  <div class="savebar"><button class="btn primary" id="save">Save and update subtitles</button>
-    <span class="hint" id="dirty"></span></div>
+  <div class="savebar" id="savebar" hidden><span class="grow" id="dirty"></span>
+    <button class="btn" id="undo" title="Throw away the changes since you last saved">Undo changes</button>
+    <button class="btn primary" id="save" title="Keep your changes and update the subtitles Plex shows">Save changes</button></div>
 </div>
 <div class="card stack" id="rej-card" hidden style="margin-top:18px">
-  <h2>Rejected by the checks</h2>
-  <p class="hint" style="margin:0">These were dropped automatically. Click Restore if you've checked one is right.</p>
+  <h2>Notes that failed the fact-check</h2>
+  <p class="hint" style="margin:0">Factrack threw these out because their proof didn't hold up, so Plex never shows them.
+    You don't need to do anything here. If you know one is true, press Put it back, then give it a time and proof.</p>
   <ul class="rejected" id="rej"></ul>
 </div>
 {% endblock %}
@@ -54,11 +64,11 @@ const SETTINGS = {{ settings | tojson }};
 async function load() {
   D = await api(`/api/ui/items/${KEY}`); T = D.track;
   $("#t").textContent = D.label;
-  $("#meta").innerHTML = `${pill(D.state.status)} ${esc(D.state.message || "")}` + (D.state.subtitles ? ` · dialogue from ${esc(D.state.subtitles)}` : "");
+  $("#meta").innerHTML = `${pill(D.state.status)} ${esc(D.state.message || "")}` + (D.state.subtitles ? `. Timed to ${esc(D.state.subtitles)}.` : "");
   if (D.track_key) $("#dl").href = `/api/v1/tracks/${D.track_key}/bundle`;
   if (["queued", "working"].includes(D.state.status)) { $("#editor").hidden = true; return setTimeout(load, 1500); }
   $("#share-all").hidden = !D.to_share; $("#share-all").textContent = `Share my notes (${D.to_share || 0})`;
-  if (!T) { show($("#msg"), "No track yet. Use Regenerate to make one.", ""); return; }
+  if (!T) { show($("#msg"), "No notes yet. Press Get notes in the Library: it looks for community notes first, then asks the AI if one is set up.", ""); return; }
   show($("#msg"), "");
   try { SUBS = await api(`/api/ui/items/${KEY}/subtitles`); } catch (e) {}
   render();
@@ -73,43 +83,79 @@ function shareUrl(n) {
     origin: n.origin === "ai" ? "An AI, and I checked it against the proof" : "Me" });
   return `https://github.com/${SETTINGS.community_repo || "cmgfender/factrack"}/issues/new?${q}`;
 }
+function reportUrl(n) {
+  const q = new URLSearchParams({ template: "wrong-note.yml", labels: "bug", title: "Wrong note: " + n.text.slice(0, 60),
+    imdb: (T.ids || {}).imdb || "", note: `${n.id}: ${n.text}` });
+  return `https://github.com/${SETTINGS.community_repo || "cmgfender/factrack"}/issues/new?${q}`;
+}
 function nearestLine(ms) { let best = null; for (const c of SUBS) { if (c.start_ms <= ms + 500) best = c; else break; } return best; }
+// The same rule as import: the line spoken at or before the moment, within 30 seconds, else the next one within 30.
+function pinLine(ms) {
+  const before = nearestLine(ms);
+  if (before && ms - before.start_ms <= 30000) return before;
+  const after = SUBS.find(c => c.start_ms > ms);
+  return after && after.start_ms - ms <= 30000 ? after : null;
+}
 function render() {
   $("#editor").hidden = false;
   T.official = T.official || [];
   T.notes.forEach(n => { if (!T.official.includes(n.id)) T.official.push(n.id); });
   const LV = D.levels || {}, CH = D.choice || {};
-  $("#levels-hint").innerHTML = `Ranked best first. Light, Medium and Heavy only set how many notes show: each takes notes from the top of the ranking, spaced out. `
-    + `Plex is showing the <b>${esc((CH.level || "medium").replace(/^./, c => c.toUpperCase()))}</b> amount (${(LV[CH.level] || []).length} of ${T.notes.length}). Change it in <a href="/settings">Settings</a>.`;
+  const lvl = (CH.level || "medium"), lvlName = lvl.replace(/^./, c => c.toUpperCase());
+  $("#notes-h").textContent = `Notes (${T.notes.length})`;
+  $("#levels-hint").innerHTML = `Plex shows <b>${(LV[lvl] || []).length} of these ${T.notes.length}</b>, because your amount is set to ${esc(lvlName)} `
+    + `(<a href="/settings">change it</a>). The best notes are at the top: press Move up on a note to make it more likely to show.`;
+  // Community notes are checked by the community's reviewers, not here: you can hide one, or report it.
+  const mineToCheck = n => (D.from || {})[n.id] !== "community";
+  const todo = T.notes.filter(n => mineToCheck(n) && !n.reviewed).length;
+  const nComm = T.notes.filter(n => !mineToCheck(n)).length;
+  const commLine = nComm ? `<div class="hint" style="margin-top:6px">${nComm} note${nComm > 1 ? "s come" : " comes"} from the community, whose reviewers check them, so there's no box to tick.
+    If one is wrong, press <b>Report a problem</b> to get it fixed for everyone, or <b>Hide</b> to stop it showing on your server.</div>` : "";
+  $("#guide").hidden = false;
+  $("#guide").innerHTML = todo ? `<b>${todo === 1 ? "1 note still needs" : todo + " notes still need"} checking.</b> For each one:
+      <ol><li>Read the note, then the <b>proof</b> under it (a quote from a source like Wikipedia). Click the source's name to see it.</li>
+      <li>If the proof backs the note up, tick <b>This is right</b>. If it's wrong, press <b>Delete</b>, or fix the words.</li>
+      <li>Press <b>Save changes</b> at the bottom when you're done. Plex picks up the change by itself.</li></ol>
+      <span class="hint">Notes you haven't checked still show in Plex. Checking them is how you make sure they're true.</span>` + commLine
+    : `<b>Nothing left to check.</b> <span class="hint">Nothing to do here. You can still fix a note, add your own, or share yours with everyone.</span>` + commLine;
   const end = (T.reference || {}).runtime_ms || T.reference_runtime_ms || Math.max(...T.notes.map(n => n.start_ms + n.duration_ms), 1);
   $("#tl").innerHTML = T.notes.map((n, i) => `<div class="tick ${n.reviewed ? "" : "unreviewed"}" data-i="${i}" style="left:${(n.start_ms / end * 100).toFixed(2)}%" title="${fmt(n.start_ms)}"></div>`).join("");
   $all(".tick").forEach(t => t.onclick = () => { const el = $(`#note-${t.dataset.i}`); el.scrollIntoView({ behavior: "smooth", block: "center" }); el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); });
   $("#notes").innerHTML = T.notes.map((n, i) => {
     const line = nearestLine(n.start_ms);
-    return `<div class="note" id="note-${i}">
-      <div class="time"><input type="text" value="${fmt(n.start_ms)}" data-time="${i}"></div>
-      <div><textarea data-text="${i}" rows="2">${esc(n.text)}</textarea>
-        ${line ? `<p class="ctx">On screen: “${esc(line.text)}”</p>` : ""}
-        ${(n.sources || []).map((s, k) => `<blockquote class="proof">“${esc(s.quote || "")}”
-          <cite>${/^https?:\/\//i.test(s.url || "") ? `<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.name)}</a>` : esc(s.name)}${s.retrieved ? " · read " + esc(s.retrieved) : ""}</cite></blockquote>`).join("") || `<div class="ctx">No proof yet.</div>`}
-        <details class="edit-proof"><summary>Edit proof</summary>
+    const shownAt = ["Light", "Medium", "Heavy"].filter(l => (LV[l.toLowerCase()] || []).includes(n.id));
+    const from = (D.from || {})[n.id];
+    return `<div class="note ${n.reviewed || from === "community" ? "" : "todo"}" id="note-${i}">
+      <div class="time"><label class="lbl" for="tm-${i}">Shows at</label><input type="text" id="tm-${i}" value="${fmt(n.start_ms)}" data-time="${i}" title="Type a time like 1:23:45 or 83m"></div>
+      <div><div class="badges">${from === "community" ? (n.reviewed ? `<span class="badge ok">✓ Checked by the community</span>` : `<span class="badge">Waiting for the community to check it</span>`)
+          : n.reviewed ? `<span class="badge ok">✓ Checked</span>` : `<span class="badge todo">Needs checking</span>`}
+          <span class="badge">${(LV[lvl] || []).includes(n.id) ? "Plex shows it" : "Plex doesn't show it at " + esc(lvlName)}</span></div>
+        <textarea data-text="${i}" rows="2" aria-label="Note text">${esc(n.text)}</textarea>
+        ${line ? `<p class="ctx">Pops up when someone says “${esc(line.text)}”</p>` : ""}
+        ${(n.sources || []).map((s, k) => `<blockquote class="proof"><span class="lbl">Proof</span>“${esc(s.quote || "")}”
+          <cite>${/^https?:\/\//i.test(s.url || "") ? `<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.name)}</a>` : esc(s.name)}${s.retrieved ? " · read " + esc(s.retrieved) : ""}</cite></blockquote>`).join("") || `<div class="ctx bad">No proof yet. Add one below, or delete this note.</div>`}
+        <details class="edit-proof"><summary>Change the proof</summary>
           <div class="stack" style="margin-top:8px">
             <input type="text" data-pname="${i}" placeholder="Source name, e.g. Wikipedia: Title" value="${esc(((n.sources || [])[0] || {}).name || "")}">
             <input type="url" data-purl="${i}" placeholder="Link to the exact page version" value="${esc(((n.sources || [])[0] || {}).url || "")}">
             <textarea data-pquote="${i}" rows="2" placeholder="Paste the sentence from that page that proves the note">${esc(((n.sources || [])[0] || {}).quote || "")}</textarea>
           </div></details>
-        <div class="src">Rank ${T.official.indexOf(n.id) + 1} · ${((a) => a.length === 3 ? "shown at every amount" : a.length ? "shown at " + a.join(" and ") : "not shown at any amount")(["Light", "Medium", "Heavy"].filter(l => (LV[l.toLowerCase()] || []).includes(n.id)))}
-          · ${({ community: "From the community", edited: "Community note, changed here" })[(D.from || {})[n.id]] || (n.origin === "ai" ? "Written by AI here" : "Written here")}${n.reviewed ? " · checked" : " · not checked yet"}</div></div>
+        <div class="src">#${T.official.indexOf(n.id) + 1} of ${T.notes.length} ·
+          ${shownAt.length === 3 ? "shows at every amount" : shownAt.length ? "shows at " + shownAt.join(" and ") : "too close to a better note to show at any amount"}
+          · ${({ community: "from the community", edited: "a community note you changed" })[from] || (n.origin === "ai" ? "written by AI" : "written by a person")}</div></div>
       <div class="actions">
-        <label class="row" style="margin:0;font-weight:500"><input type="checkbox" data-rev="${i}" ${n.reviewed ? "checked" : ""}> Checked</label>
-        <button class="btn small" data-up="${i}" title="Rank higher, so lighter levels show it" ${T.official.indexOf(n.id) ? "" : "disabled"}>Rank up</button>
-        ${(D.from || {})[n.id] === "yours" || !D.from ? `<a class="btn small" href="${shareUrl(n)}" target="_blank" rel="noopener" title="Opens a ready-filled form on GitHub. Submitting it makes a pull request for you.">Share</a>` : ""}
-        <button class="btn small danger" data-del="${i}" ${(D.from || {})[n.id] === "community" ? `title="Hide this community note on this server"` : ""}>${(D.from || {})[n.id] === "community" ? "Hide" : "Delete"}</button></div></div>`;
-  }).join("") || `<div class="empty">No notes. Add one, or regenerate.</div>`;
+        ${from === "community" ? `<a class="btn small" href="${reportUrl(n)}" target="_blank" rel="noopener" title="Tell the community's reviewers what's wrong. They fix it for everyone.">Report a problem</a>`
+          : `<label class="check"><input type="checkbox" data-rev="${i}" ${n.reviewed ? "checked" : ""}> This is right</label>`}
+        <button class="btn small" data-up="${i}" title="Put it above the note before it, so shorter amounts (Light, Medium) are more likely to show it" ${T.official.indexOf(n.id) ? "" : "disabled"}>Move up</button>
+        ${from === "yours" || !D.from ? `<a class="btn small" href="${shareUrl(n)}" target="_blank" rel="noopener" title="Opens a filled-in form on GitHub. Submit it and, once someone checks it, everyone using Factrack gets this note.">Share</a>` : ""}
+        <button class="btn small danger" data-del="${i}" title="${from === "community" ? "Hide this community note on your server only" : "Remove this note (nothing is lost until you save)"}">${from === "community" ? "Hide" : "Delete"}</button></div></div>`;
+  }).join("") || `<div class="empty">No notes yet. Press Add a note, or More › Ask the AI again.</div>`;
   $all("[data-text]").forEach(el => el.oninput = () => { T.notes[+el.dataset.text].text = el.value; dirty(); });
   $all("[data-time]").forEach(el => el.onchange = () => { const ms = parseTime(el.value);
     if (ms === null) { el.value = fmt(T.notes[+el.dataset.time].start_ms); return; }
-    const n = T.notes[+el.dataset.time]; n.start_ms = ms; const l = nearestLine(ms); if (l) n.anchor = { text: l.text, cue_start_ms: l.start_ms }; dirty(); render(); });
+    const n = T.notes[+el.dataset.time], l = pinLine(ms);
+    if (!l) { el.value = fmt(n.start_ms); return show($("#msg"), SUBS.length ? `Nobody speaks within 30 seconds of ${fmt(ms)}, so the note can't be pinned there. Pick a time near some dialogue.` : "This title's dialogue isn't available, so notes can't be moved.", "bad"); }
+    n.start_ms = ms; n.anchor = { text: l.text, cue_start_ms: l.start_ms }; show($("#msg"), ""); dirty(); render(); });
   const proofField = (attr, field) => $all(`[data-${attr}]`).forEach(el => el.oninput = () => {
     const n = T.notes[+el.dataset[attr]]; n.sources = n.sources && n.sources.length ? n.sources : [{ name: "", url: "", quote: "" }];
     n.sources[0][field] = el.value; dirty(); });
@@ -121,26 +167,42 @@ function render() {
     if (k > 0) { T.official.splice(k, 1); T.official.splice(k - 1, 0, id); dirty(); render(); } });
   const rej = T.rejected || [];
   $("#rej-card").hidden = !rej.length;
-  $("#rej").innerHTML = rej.map((r, i) => `<li><b>${esc(r.text)}</b><br>${esc(r.reason)}<br><button class="btn small" data-restore="${i}" style="margin-top:4px">Restore</button></li>`).join("");
+  $("#rej").innerHTML = rej.map((r, i) => `<li><b>${esc(r.text)}</b><br>Why: ${esc(plainReason(r.reason))}<br><button class="btn small" data-restore="${i}" style="margin-top:4px">Put it back</button></li>`).join("");
   $all("[data-restore]").forEach(b => b.onclick = () => { const r = T.rejected.splice(+b.dataset.restore, 1)[0];
-    addNote(r.text, 0, r.evidence || ""); show($("#msg"), "Restored at 0:00. Set its time and proof link, then save.", ""); });
+    addNote(r.text, 0, r.evidence || ""); show($("#msg"), "Put back near the start of the film. Type the right time in its Shows at box, add the proof link, then press Save changes.", ""); });
 }
 function addNote(text = "", ms, quote = "") {
   if (ms === undefined) ms = T.notes.length ? T.notes[T.notes.length - 1].start_ms + 120000 : 60000;
-  const l = nearestLine(ms);
+  if (!SUBS.length) return show($("#msg"), "This title's dialogue isn't available, so a new note can't be pinned to a moment. Check Settings > Check setup.", "bad");
+  let l = pinLine(ms);
+  if (!l) { l = nearestLine(ms) || SUBS[0]; ms = l.start_ms; }
   T.notes.push({ id: "n" + Date.now().toString(36), start_ms: ms, duration_ms: 9000,
-    anchor: { text: l ? l.text : "(no dialogue)", cue_start_ms: l ? l.start_ms : ms }, lang: "en", text, category: "other",
+    anchor: { text: l.text, cue_start_ms: l.start_ms }, lang: "en", text, category: "other",
     sources: [{ name: "", url: "", quote }], origin: "human", reviewed: false });
   T.notes.sort((a, b) => a.start_ms - b.start_ms); dirty(); render();
 }
-function dirty() { $("#dirty").textContent = "Unsaved changes"; }
+// Plain words for why the fact-check threw a note out.
+function plainReason(r) {
+  r = String(r || "");
+  if (/evidence not found/i.test(r)) return "the source doesn't say this (the AI may have made it up).";
+  if (/quote not found in the subtitles/i.test(r)) return "nobody says the line it was meant to pop up on, so it can't be timed.";
+  return r.replace(/^fact-check failed:\s*/i, "");
+}
+let unsaved = false, hideBar;
+function dirty() { unsaved = true; clearTimeout(hideBar); $("#savebar").hidden = false; $("#savebar").classList.remove("done");
+  $("#dirty").textContent = "You have changes that aren't saved yet."; }
+window.addEventListener("beforeunload", e => { if (unsaved) { e.preventDefault(); e.returnValue = ""; } });
+$("#undo").onclick = () => { unsaved = false; $("#savebar").hidden = true; show($("#msg"), ""); load(); };
 $("#add").onclick = () => addNote();
 $("#save").onclick = async () => {
   try { T.notes.forEach(n => n.duration_ms = Math.max(6000, Math.min(12000, Math.round(n.text.length * 1000 / 15))));
-    await api(`/api/ui/items/${KEY}/track`, { method: "PUT", body: T }); $("#dirty").textContent = "Saved. Plex is refreshing the title."; load();
-  } catch (e) { show($("#msg"), "Not saved: " + e.message, "bad"); $("#dirty").textContent = "Not saved. See the message at the top."; $("#msg").scrollIntoView({ behavior: "smooth" }); }
+    await api(`/api/ui/items/${KEY}/track`, { method: "PUT", body: T }); unsaved = false;
+    $("#savebar").classList.add("done"); $("#dirty").textContent = "Saved. Plex will show the change the next time you play it.";
+    hideBar = setTimeout(() => { if (!unsaved) $("#savebar").hidden = true; }, 6000); load();
+  } catch (e) { show($("#msg"), "Not saved: " + e.message, "bad"); $("#dirty").textContent = "Not saved yet. The reason is at the top of the page."; $("#msg").scrollIntoView({ behavior: "smooth" }); }
 };
 $("#regen").onclick = async () => {
+  $(".more").open = false;
   if (!confirm("Have the AI write new notes for this title? This uses AI credits. Only the notes the AI wrote before are replaced: notes you wrote or imported, and your edits, stay. A backup of the old notes is kept.")) return; await api(`/api/ui/items/${KEY}/run?regenerate=true`, { method: "POST" }); load(); };
 $("#publish").onclick = async () => {
   show($("#msg"), "Sending to Plex…");
@@ -159,7 +221,7 @@ async function loadBackups() {
     catch (e) { show($("#msg"), e.message, "bad"); } });
 }
 loadBackups();
-$("#bak-open").onclick = () => { $("#bak-card").hidden = !$("#bak-card").hidden; };
+$("#bak-open").onclick = () => { $(".more").open = false; $("#bak-card").hidden = !$("#bak-card").hidden; };
 $("#imp-open").onclick = () => { $("#imp").hidden = !$("#imp").hidden; if (!$("#imp").hidden) $("#imp-text").focus(); };
 async function copyText(url, what) {
   try { const r = await fetch(url); const t = await r.text();
@@ -190,6 +252,7 @@ async function importNotes(apply, mode = "add") {
       (r.unchanged.length ? ` · ${r.unchanged.length} unchanged` : "") +
       (r.duplicates.length ? ` · ${r.duplicates.length} repeat a note already here (skipped)` : "") +
       (r.problems.length ? ` · ${r.problems.length} with problems (skipped)` : "") + "</p>" +
+      (r.timed_to ? `<p class="hint" style="margin:0">Each note is pinned to a line of dialogue from ${esc(r.timed_to)} (${r.lines} lines read).</p>` : "") +
       (r.problems.length ? "<p class='hint'>Problems:</p>" + list(r.problems, p => `<li>${p.n ? `Note ${p.n}` : "The paste"}${p.text ? ` (“${esc(p.text)}”)` : ""}: ${esc(p.why)}</li>`) : "") +
       (r.duplicates.length ? "<p class='hint'>Already here:</p>" + list(r.duplicates, d => `<li>Note ${d.n}: “${esc(d.text)}”</li>`) : "");
     $("#imp-add").disabled = $("#imp-replace").disabled = apply || !(r.notes.length || r.updates.length);
