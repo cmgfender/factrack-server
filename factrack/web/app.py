@@ -24,6 +24,7 @@ from . import auth
 from .. import plex as plexmod
 from ..llm import AI_DEFAULTS, ai_mismatch, explain as explain_ai_error
 from ..config import Store
+from ..logs import version as _version
 from ..service import Service
 from ..client import (CATEGORIES, CATEGORY_GROUPS, COMMUNITY_REPO, SOURCES, TS_ZERO, contribute_url,
                       expand_categories, parse_srt, sync)
@@ -116,7 +117,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     templates = Jinja2Templates(directory=HERE / "templates")
 
     def page(request: Request, name: str, **ctx):
-        return templates.TemplateResponse(request, name, {"settings": store.settings.public(), **ctx})
+        return templates.TemplateResponse(request, name, {"settings": store.settings.public(), "version": _version(), **ctx})
 
     def ensure_scanned():
         if store.settings.setup_complete and not service.items:

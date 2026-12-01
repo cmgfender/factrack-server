@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: A trivia note is wrong
+    url: https://github.com/cmgfender/factrack/issues/new?template=wrong-note.yml
+    about: Community notes live in the Factrack repository. Report a wrong note there.
+  - name: Security problem
+    url: https://github.com/cmgfender/factrack-server/security/advisories/new
+    about: Please report security problems privately, not in a public issue.

@@ -1,0 +1,36 @@
+name: Something isn't working
+description: The server, the setup wizard, Plex or a subtitle track misbehaves.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. The fastest way to a fix: open **Settings > Check setup**, press **Download diagnostics**
+        and attach the zip below. It leaves out your Plex token, AI key and password.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what you saw instead.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Shown at the bottom of Settings (for example 0.3.0).
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where do you run it?
+      options: [Unraid, Docker on another system, pip install, Other]
+  - type: input
+    id: player
+    attributes:
+      label: Player app, if it's about watching
+      placeholder: Plex for Apple TV, Plezy on Android, Infuse...
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics zip or log lines
+      description: Drag the zip here, or paste lines from logs/factrack.log in the settings folder.

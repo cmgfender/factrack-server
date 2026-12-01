@@ -8,6 +8,9 @@ Built on the open [Factrack format](https://github.com/cmgfender/factrack).
 
 ## Run it on Unraid (or any Docker host)
 
+Images are built for amd64 and arm64. `:latest` follows the newest release work; pin a version with
+`:0.3.0` (or `:0.3` for its fixes).
+
 ```bash
 docker run -d --name factrack -p 8642:8642 \
   -v /mnt/user/media:/media \
@@ -67,8 +70,6 @@ read the community directly by default, and take `source: "server"` or `"both"` 
 
 Interactive docs at `/api/docs`. Plex Pass owners can point a Plex webhook at `/api/v1/plex/webhook` to get tracks
 for new titles right away.
-
-## Command line
 
 ## How it works
 
@@ -171,3 +172,17 @@ factrack serve                              # web UI on :8642 with settings in .
 ```
 
 The end-to-end test uses real video files (made with ffmpeg) and a simulated Plex, Wikipedia, community repo and AI.
+
+## Help and problems
+
+- **Something broke?** Open **Settings > Check setup**, press **Download diagnostics** (it leaves out your tokens and
+  keys) and attach the zip to a [new issue](https://github.com/cmgfender/factrack-server/issues/new/choose). The log
+  is `logs/factrack.log` in the settings folder.
+- **A note is wrong?** Edit or delete it on the title's page (that changes only your server). To fix it for everyone,
+  use [Report a wrong note](https://github.com/cmgfender/factrack/issues/new?template=wrong-note.yml).
+- **A security problem?** Please report it privately: see [SECURITY.md](SECURITY.md).
+
+## License
+
+MIT. Community notes are CC BY-SA 4.0 (see the [Factrack repository](https://github.com/cmgfender/factrack)).
+

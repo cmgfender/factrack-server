@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}Factrack{% endblock %}</title>
 <link rel="stylesheet" href="/static/app.css">
+<link rel="icon" type="image/png" href="/static/favicon.png">
+<link rel="apple-touch-icon" href="/static/icon.png">
 <script src="/static/app.js"></script>
 </head>
 <body>
@@ -21,6 +23,7 @@
   {% if settings.plex_name %}<div class="server">Plex: {{ settings.plex_name }}</div>{% endif %}
 </header>
 <main>{% block body %}{% endblock %}</main>
+<footer class="appfoot">Factrack {{ version }} · <a href="https://github.com/cmgfender/factrack-server#help-and-problems" target="_blank" rel="noopener">Help</a></footer>
 {% block scripts %}{% endblock %}
 </body>
 </html>
