@@ -807,9 +807,17 @@ def test_a_title_with_community_notes_your_notes_and_shares_over_time(tmp_path):
     sent = json.loads(parse_qs(urlparse(sh["links"][0]).query)["notes"][0])
     assert [n["text"] for n in sent] == [facts[3], facts[4]] and "id" not in sent[0]
 
-    # 6. The community merges them under its own ids: they show once, and there's nothing left to share.
-    community = dict(community, official=community["official"] + ["s1", "s2"],
-                     notes=community["notes"] + [note("s1", 2, facts[3]), note("s2", 4, facts[4])])
+    # 6a. The community merges them but hasn't reviewed them (not in its official list, so they wouldn't play):
+    # your copies keep playing, the waiting ones don't double up, and they aren't offered for sharing again.
+    waiting = dict(community, notes=community["notes"] + [note("s1", 2, facts[3]), note("s2", 4, facts[4])])
+    community = waiting
+    fresh()
+    now = shown()
+    assert set(ours) <= set(now) and not {"s1", "s2"} & set(now) and len(now) == 6
+    assert c.get("/api/ui/items/7/share").json()["notes"] == 0
+
+    # 6b. Once reviewed, the community's versions take over: they show once, and there's nothing left to share.
+    community = dict(waiting, official=waiting["official"] + ["s1", "s2"])
     fresh()
     now = shown()
     assert {"s1", "s2"} <= set(now) and not set(ours) & set(now) and len(now) == 6
@@ -827,3 +835,86 @@ def test_servers_that_saved_a_copy_of_community_notes_let_go_of_it(tmp_path):
     store.save_track("movies/tt0000007", community)  # what older servers did
     svc.fetch_community = lambda key, url=None: community
     assert svc.process("7")["status"] == "ready" and store.load_track("movies/tt0000007") is None
+
+
+def test_regenerate_replaces_only_the_ais_earlier_notes(tmp_path, monkeypatch):
+    store, svc, c, video = _import_setup(tmp_path)
+    store.update_settings(ai_provider="anthropic")
+    svc.llm_factory = lambda: type("L", (), {"model": "m", "complete": lambda self, s, u: "{}"})()
+    import factrack.service as service_mod
+    monkeypatch.setattr(service_mod, "fetch_wikipedia",
+                        lambda *a, **k: type("W", (), {"name": "Wiki", "text": "x", "url": "https://x.org"})())
+    monkeypatch.setattr(service_mod, "number_sources", lambda s: s)
+    from factrack.generate import Note
+    texts = iter(["The lighthouse scenes were shot at Point Reyes.", "A storm machine soaked the cast for three days."])
+
+    def fake_generate(model, label, cues, sources, **kw):
+        src = type("S", (), {"proof": lambda self, e: {"name": "Wiki", "url": "https://en.wikipedia.org/wiki/F",
+                                                         "quote": "Filmed at Point Reyes lighthouse in 1998."}})()
+        return [Note(id="n01", cue=cues[1], quote="", text=next(texts), source=src, evidence="",
+                     category="location", start_ms=1_200_000)], []
+    monkeypatch.setattr(service_mod, "generate_notes", fake_generate)
+    assert svc.process("7", trigger="manual")["status"] == "ready"
+    own = store.load_track("movies/tt0000007")
+    mine = dict(own["notes"][0], id="my-own-note", origin="human", text="Written by hand about the ferry scene here.")
+    own["notes"].append(mine)
+    store.save_track("movies/tt0000007", own)
+
+    svc.process("7", force_generate=True, trigger="manual")
+    after = {n["id"]: n["text"] for n in store.load_track("movies/tt0000007")["notes"]}
+    assert after == {"n01": "A storm machine soaked the cast for three days.",
+                     "my-own-note": "Written by hand about the ferry scene here."}
+    assert list((tmp_path).rglob("*.bak"))  # the old layer is kept
+
+
+def test_a_real_subtitle_file_is_never_overwritten(tmp_path):
+    store, svc, c, video = _import_setup(tmp_path)
+    real = video.parent / "Film (1999).en.srt"
+    before = real.read_text()
+    own = {"format": "factrack/0.2", "title": "Film", "ids": {"imdb": "tt0000007"}, "license": "CC-BY-SA-4.0",
+           "reference": {"runtime_ms": 2_403_000}, "official": [], "notes": []}
+    store.save_track("movies/tt0000007", own)
+    store.update_settings(sub_lang="en")
+    r = svc.publish("7")
+    assert r["status"] == "error" and "isn't a Factrack file" in r["message"]
+    assert real.read_text() == before
+    store.update_settings(sub_lang="zxx")
+    assert svc.publish("7")["status"] in ("ready", "empty")
+    assert real.read_text() == before
+
+
+def test_queue_restart_and_outages_dont_bypass_limits_or_lose_notes(tmp_path):
+    import httpx
+    from factrack.config import Store
+    from factrack.service import Service
+    store, svc, c, video = _import_setup(tmp_path)
+    # Queued twice: one place in the queue, and the button press wins over the nightly check.
+    svc._ensure_worker = lambda: None
+    svc.enqueue("7", "nightly")
+    svc.enqueue("7", "manual")
+    svc.enqueue("7", "nightly")
+    assert svc.queue.qsize() == 1 and svc._triggers["7"] == "manual"
+    # A restart: nothing stays "queued" or "working" forever.
+    store.set_state("7", status="working", message="Writing and checking notes")
+    Service(store)
+    assert store.get_state("7")["status"] == "new"
+    # GitHub down: not cached as "no community notes", and the AI isn't asked instead.
+    store.update_settings(community_enabled=True, ai_provider="anthropic")
+    svc2 = Service(store, http_transport=httpx.MockTransport(lambda r: httpx.Response(503)))
+    svc2.items = svc.items
+    svc2.llm_factory = lambda: (_ for _ in ()).throw(AssertionError("the AI must not be asked"))
+    r = svc2.process("7", trigger="manual")
+    assert r["status"] == "missing" and "Couldn't reach the community" in r["message"]
+    assert not svc2._community
+
+
+def test_other_web_sites_cant_press_buttons_or_read_settings(tmp_path):
+    store, svc, c, video = _import_setup(tmp_path)
+    evil = {"origin": "http://evil.example"}
+    assert c.post("/api/ui/settings", json={"ai_base_url": "http://evil.example"}, headers=evil).status_code == 403
+    assert c.post("/api/ui/items/7/run?regenerate=true", headers=evil).status_code == 403
+    assert c.post("/api/ui/settings", json={"sub_prefix": "i "}, headers={"origin": "null"}).status_code == 403
+    assert c.post("/api/ui/settings", json={"sub_prefix": "i "}, headers={"origin": "http://testserver"}).status_code == 200
+    assert c.post("/api/ui/settings", json={"sub_prefix": "i "}).status_code == 200  # apps and Plex send no Origin
+    assert "access-control-allow-origin" not in c.get("/api/ui/settings", headers=evil).headers
+    assert c.get("/api/v1/tracks", headers=evil).headers.get("access-control-allow-origin") == "*"  # apps still can

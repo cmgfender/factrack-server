@@ -149,6 +149,7 @@ def fetch_track(imdb: str, season: int | None = None, episode: int | None = None
 
 
 AI_ORIGIN_ANSWER = "An AI, and I checked it against the proof"  # the issue form's wording
+SPOILER_ANSWER = "Yes, it gives away something later"
 
 
 def contribute_params(note: dict, title: dict) -> list[tuple[str, str]]:
@@ -166,7 +167,7 @@ def contribute_params(note: dict, title: dict) -> list[tuple[str, str]]:
         ("category", note.get("category") or "other"),
         ("lang", note.get("lang") or title.get("language") or DEFAULT_LANG),
         ("origin", AI_ORIGIN_ANSWER if note.get("origin") == "ai" else "Me"),
-    ]
+    ] + ([("spoiler", SPOILER_ANSWER)] if note.get("spoiler") is True else [])
 
 
 def contribute_url(note: dict, title: dict, repo: str = COMMUNITY_REPO) -> str:

@@ -30,6 +30,10 @@ from .client import SOURCES, merge_bundles
 log = logging.getLogger("factrack")
 
 
+
+class CommunityDown(Exception):
+    """A note repository didn't answer (as opposed to answering that it has no notes for a title)."""
+
 class Service:
     def __init__(self, store: Store, plex_transport: httpx.BaseTransport | None = None,
                  http_transport: httpx.BaseTransport | None = None, llm_factory=None):
@@ -43,6 +47,11 @@ class Service:
         self.current: str | None = None
         self._worker: threading.Thread | None = None
         self._community: dict[str, tuple[float, dict | None]] = {}
+        self.community_down = 0.0  # when a repository last failed to answer
+        for key, st in list(store.state.items()):  # the queue doesn't survive a restart: don't show it as running
+            if isinstance(st, dict) and st.get("status") in ("queued", "working"):
+                store.set_state(key, status="new", message="Stopped by a restart. It runs again at the next "
+                                "scheduled check, or press Make track.")
         self._triggers: dict[str, str] = {}  # queued key -> what asked for it (manual, bulk, new, nightly, play)
 
     # ---- Plex ----
@@ -126,10 +135,14 @@ class Service:
             with httpx.Client(transport=self.http_transport, timeout=20, follow_redirects=True) as c:
                 full = f"{url.rstrip('/')}/{track_key}/bundle.json"
                 r = c.get(full, headers=self.repo_headers(full))
+            if r.status_code == 404:
+                return None  # the repository has no notes for this title
             if r.status_code != 200:
-                return None
+                raise CommunityDown(f"{url} answered {r.status_code}")
             track = r.json()
-        except (httpx.HTTPError, ValueError):
+        except httpx.HTTPError as e:
+            raise CommunityDown(f"{url}: {e}") from e
+        except ValueError:
             return None
         return usable_bundle(track)
 
@@ -139,7 +152,14 @@ class Service:
         hit = self._community.get((url, track_key))
         if hit and time.time() - hit[0] < self.COMMUNITY_CACHE_S:
             return hit[1]
-        bundle = self.fetch_community(track_key, url)
+        try:
+            bundle = self.fetch_community(track_key, url)
+        except CommunityDown as e:
+            # Not cached as "no notes": that would show a title without its community notes for an hour, and
+            # could even send it to the AI. Use what we had, and try again next time.
+            log.warning("Couldn't read community notes: %s", e)
+            self.community_down = time.time()
+            return hit[1] if hit else None
         self._community[(url, track_key)] = (time.time(), bundle)
         return bundle
 
@@ -206,14 +226,16 @@ class Service:
             dest = cache / f"plex-{rating_key}-{s['id']}.srt"
             if not (dest.exists() and dest.stat().st_size > 0):
                 data = px.download(s["key"])
+                part = dest.with_name(dest.name + ".part")  # renamed only when complete
                 if s["ext"] == "srt":
-                    dest.write_bytes(data)
+                    part.write_bytes(data)
                 else:
                     if not shutil.which("ffmpeg"):
                         continue
                     raw = cache / f"plex-{rating_key}-{s['id']}.{s['ext']}"
                     raw.write_bytes(data)
-                    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(raw), "-f", "srt", str(dest)], check=True)
+                    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(raw), "-f", "srt", str(part)], check=True)
+                part.replace(dest)
             cues = read_srt(dest)
             if cues:
                 return cues, f"Plex subtitles ({s['title'] or s['lang']})"
@@ -323,8 +345,11 @@ class Service:
         if own is None:
             return []
         shown = {n["id"]: n for n in (self.bundle_for(track_key, "both", cues) or {}).get("notes") or []}
-        theirs = {n["id"] for b in self.community_bundles(track_key) for n in b.get("notes") or [] if isinstance(n, dict)}
-        return [shown[n["id"]] for n in own.get("notes") or [] if n["id"] in shown and n["id"] not in theirs]
+        community = [n for b in self.community_bundles(track_key) for n in b.get("notes") or [] if isinstance(n, dict)]
+        theirs = {n.get("id") for n in community}
+        # Shared already (the community has the same fact, maybe still waiting for review): not offered again.
+        return [shown[n["id"]] for n in own.get("notes") or [] if n["id"] in shown and n["id"] not in theirs
+                and not any(same_fact(str(n.get("text") or ""), str(c.get("text") or "")) for c in community)]
 
     def community_ids(self, track_key: str) -> list[str]:
         """Every note id the switched-on repositories have for a title: tells when new community notes arrive."""
@@ -369,11 +394,17 @@ class Service:
             return st(rating_key, status="error",
                       message="Can't see the video file. Check folder mappings in Settings.")
         st(rating_key, status="working", message="Finding subtitles", started=time.time())
-        try:
-            cues, where = self.dialogue(video, rating_key, lambda m: st(rating_key, message=m))
-        except NoSubtitles as e:
-            return st(rating_key, status="no-subs", message=str(e) + " Plex can download them: open the title in Plex, "
-                      "choose the subtitles menu, then Search, and pick an English one.")
+        cues = None
+        for v in videos:  # any version with dialogue will do (the first may be the one without subtitles)
+            try:
+                cues, where = self.dialogue(v, rating_key, lambda m: st(rating_key, message=m))
+                video = v
+                break
+            except NoSubtitles as e:
+                missing = e
+        if cues is None:
+            return st(rating_key, status="no-subs", message=str(missing) + " Plex can download them: open the title in "
+                      "Plex, choose the subtitles menu, then Search, and pick an English one.")
 
         track = None if force_generate else self.store.load_track(item.track_key)
         origin = "saved"
@@ -381,8 +412,12 @@ class Service:
             track = self.drop_old_copies(item.track_key)  # servers before 0.3 saved a copy of the community's notes
         if track is None and not force_generate:
             st(rating_key, message="Checking community tracks")
+            asked = time.time()
             if self.community_bundle(item.track_key, cues) is not None:
                 return self.publish(rating_key, cues=cues, origin="community", where=where)
+            if self.community_down >= asked:
+                return st(rating_key, status="missing", message="Couldn't reach the community notes just now, so "
+                          "the AI wasn't asked. The next scheduled check tries again.")
         if track is None:
             model = self.llm_factory()
             if model is None:
@@ -426,6 +461,8 @@ class Service:
             self.store.add_usage(time=time.time(), key=rating_key, title=item.label, calls=model.calls,
                                  chars=model.chars, manual=trigger == "manual", model=model.model)
 
+            if force_generate:  # Regenerate replaces only the AI's earlier notes: yours, imports and edits stay
+                track = self._keep_yours(item.track_key, track)
         # Keep the bundle exactly as written (the shared reference); only the subtitle file is fitted to this copy.
         self.store.save_track(item.track_key, track)
         if origin == "generated" and not s.auto_publish:
@@ -434,6 +471,26 @@ class Service:
                       community_ids=self.community_ids(item.track_key), subtitles=where, finished=time.time(),
                       message=f"{total} new notes are ready to review. Press Send to Plex to show them.")
         return self.publish(rating_key, cues=cues, origin=origin, where=where)
+
+    def _keep_yours(self, track_key: str, fresh: dict) -> dict:
+        """Regenerate: the new AI notes, plus every note of the old layer the AI didn't write last time (written
+        here, imported, or an edit of a community note). The old layer is kept as a backup file."""
+        old = self.store.load_track(track_key)
+        if not old:
+            return fresh
+        self.store.backup_track(track_key)
+        theirs = self.community_ids(track_key)
+        keep = [n for n in old.get("notes") or [] if n.get("origin") != "ai" or n.get("id") in theirs
+                or str(n.get("id", "")).startswith("imp-")]
+        new_ids = {n["id"] for n in fresh.get("notes") or []}
+        keep = [n for n in keep if n.get("id") in theirs or (
+            n.get("id") not in new_ids
+            and not any(same_fact(str(n.get("text") or ""), str(f.get("text") or "")) for f in fresh["notes"]))]
+        fresh = dict(fresh, notes=[n for n in fresh["notes"] if n["id"] not in {k["id"] for k in keep}] + keep)
+        kept = {n["id"] for n in keep}
+        fresh["official"] = [i for i in old.get("official") or [] if i in kept] + \
+            [i for i in fresh.get("official") or [] if i not in kept]
+        return fresh
 
     def publish(self, rating_key: str, cues=None, origin: str | None = None, where: str | None = None) -> dict:
         """Write a title's notes (its own, plus community notes unless Source is Server) next to every copy of the
@@ -447,9 +504,13 @@ class Service:
         if not videos:
             return self.store.set_state(rating_key, status="error",
                                         message="Can't see the video file. Check folder mappings in Settings.")
-        srt, sync = self.write_sidecar(videos[0], track, cues, rating_key=rating_key)
-        for other in videos[1:]:  # other versions of the same title (4K, 1080p...) each get their own fit
-            self.write_sidecar(other, track, rating_key=rating_key)
+        try:
+            srt, sync = self.write_sidecar(videos[0], track, cues, rating_key=rating_key)
+            for other in videos[1:]:  # other versions of the same title (4K, 1080p...) each get their own fit
+                self.write_sidecar(other, track, rating_key=rating_key)
+        except FileExistsError as e:
+            log.warning("%s: %s", item.label, e)
+            return self.store.set_state(rating_key, status="error", message=str(e))
         try:
             self.plex().refresh(rating_key)
         except httpx.HTTPError:
@@ -477,6 +538,21 @@ class Service:
                         s.notes_categories if categories is None else categories,
                         s.notes_spoilers if spoilers is None else spoilers)
 
+    def _refuse_to_replace(self, path: Path) -> None:
+        """Never overwrite a subtitle file Factrack didn't write (say the language code was set to en and the film
+        has a real .en.srt next to it): that would destroy the viewer's subtitles, often the very dialogue we fit to."""
+        if not path.exists():
+            return
+        try:
+            head = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            return
+        prefix = (self.store.settings.sub_prefix or "").strip()
+        if "\u24d8" in head or (prefix and prefix in head) or not head.strip():
+            return
+        raise FileExistsError(f"{path.name} already exists and isn't a Factrack file, so it was left alone. "
+                              "Pick a subtitle language code that isn't a real language (zxx, mis or und) in Settings > Display.")
+
     def write_sidecar(self, video: Path, bundle: dict, cues=None, rating_key: str | None = None) -> tuple[Path, dict]:
         """Pick the notes for the chosen level, fit them to this copy using its dialogue, then write the
         trivia .srt (and the dialogue + trivia .srt) next to the video."""
@@ -490,9 +566,11 @@ class Service:
         fitted, stats = sync_track(track, cues) if cues else (
             track, {"notes": len(track["notes"]), "anchored": 0, "hidden": [], "speed": 1})
         dest = video.with_name(f"{video.stem}.{s.sub_lang}.srt")
+        self._refuse_to_replace(dest)
         track_to_srt(fitted, dest, prefix=s.sub_prefix)
         combined = video.with_name(f"{video.stem}.{s.sub_combined_lang}.srt")
         if s.sub_combined and cues and s.sub_combined_lang != s.sub_lang:
+            self._refuse_to_replace(combined)
             dialogue = [(c.start_ms, c.end_ms, "\n".join(c.lines) or c.text) for c in cues]
             combined.write_text(to_combined_srt(fitted, dialogue, s.sub_prefix), encoding="utf-8", newline="\n")
         elif combined.exists() and combined != dest and combined.read_text(encoding="utf-8", errors="ignore").count("\u24d8"):
@@ -531,6 +609,12 @@ class Service:
     # ---- Queue ----
     def enqueue(self, rating_key: str, trigger: str = "manual") -> None:
         """trigger: manual (one title, by you), regenerate (new AI notes on purpose), bulk (Make missing tracks), new, nightly or play."""
+        rank = {"regenerate": 2, "manual": 1}
+        waiting = self._triggers.get(rating_key)
+        if waiting is not None:  # already in the queue: keep one place, with the stronger reason
+            if rank.get(trigger, 0) > rank.get(waiting, 0):
+                self._triggers[rating_key] = trigger
+            return
         self._triggers[rating_key] = trigger
         self.store.set_state(rating_key, status="queued", message="Waiting")
         self.queue.put(rating_key)
@@ -547,7 +631,9 @@ class Service:
             key = self.queue.get()
             self.current = key
             try:
-                trigger = self._triggers.pop(key, "manual")
+                trigger = self._triggers.pop(key, None)
+                if trigger is None:  # a stale entry: never treat it as a press of the button (no AI limits)
+                    continue
                 if trigger == "regenerate":  # Regenerate: new AI notes even when the community has some
                     self.process(key, force_generate=True, trigger="manual")
                 else:
@@ -626,12 +712,23 @@ def community_first(merged: dict | None, community: list[dict]) -> dict | None:
     if not merged:
         return merged
     theirs = {n["id"] for b in community for n in b.get("notes") or [] if isinstance(n, dict) and "id" in n}
+    ranked = {i for b in community for i in b.get("official") or [] if isinstance(i, str)}
     notes = merged.get("notes") or []
     shared = [n for n in notes if n.get("id") in theirs]
     if not shared:
         return merged
-    keep = [n for n in notes if n.get("id") in theirs or not any(
-        same_fact(str(n.get("text") or ""), str(c.get("text") or "")) for c in shared)]
+    mine = [n for n in notes if n.get("id") not in theirs]
+    # When one of ours and a community note say the same thing, the community's wins once it's reviewed (in its
+    # official ranking). Until then, ours stays, because an unreviewed note doesn't play under the official set:
+    # that is where a note you shared sits while it waits for review.
+    drop = set()
+    for n in mine:
+        twins = [c for c in shared if same_fact(str(n.get("text") or ""), str(c.get("text") or ""))]
+        if any(c["id"] in ranked for c in twins):
+            drop.add(id(n))
+        else:
+            drop.update(id(c) for c in twins)
+    keep = [n for n in notes if id(n) not in drop]
     ids = {n.get("id") for n in keep}
     official = [i for i in merged.get("official") or [] if i in ids]
     out = dict(merged, notes=keep)

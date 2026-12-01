@@ -59,7 +59,9 @@ def template(title: str, imdb: str, runtime_ms: int, lang: str = "en", existing:
 
 
 def hms(ms: int) -> str:
-    return f"{ms // 3_600_000}:{ms // 60_000 % 60:02}:{ms // 1000 % 60:02}"
+    """0:03:14, or 0:03:14.500 when the moment isn't on a whole second (so shared notes keep their exact time)."""
+    out = f"{ms // 3_600_000}:{ms // 60_000 % 60:02}:{ms // 1000 % 60:02}"
+    return out + f".{ms % 1000:03}" if ms % 1000 else out
 
 
 def export_note(n: dict) -> dict:

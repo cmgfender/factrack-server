@@ -108,7 +108,31 @@ By default the server reads the shared repository, `cmgfender/factrack`. In **Se
 - **Read a private repository.** Add a GitHub token (fine-grained, read-only Contents). It is sent to GitHub hosts
   over HTTPS only, never to a mirror or another host.
 
-Your own notes (written or edited on this server) always come first and are never changed by a repository.
+## Your notes and the community's
+
+A title shows two layers, merged each time it's used:
+
+- **The community's notes**, read fresh from the repositories (cached for an hour). They are never copied onto your
+  server, so new notes and fixes from the community reach you on the next scheduled check.
+- **Your layer**: notes written here (by you, the AI or an import), your edits of community notes, and the community
+  notes you hid. It lives in `tracks/{title}.json` and `tracks/{title}.layer` in the settings folder, and a
+  repository never changes it.
+
+Community notes lead the ranking, your notes fill the gaps, and a note of yours that says the same thing as a
+community note is left out. On a title's page:
+
+- **Share my notes** opens the community's *Add several notes* form, filled with every note of yours the community
+  doesn't have yet (in a few parts if there are many). A bot checks them and opens one pull request. Once they're
+  merged, they show once and there's nothing left to share. Each note also has its own **Share**.
+- **Import notes** gives you a template to paste into any AI chat, with or without the notes already there. Paste
+  its JSON answer back: **Check** shows what's new, what's an update (same id), what's a repeat and what's wrong.
+  **Add** merges them into your layer; **Replace** swaps your layer for them (the old one is kept as a backup).
+- **Send to Plex** writes the subtitle files now. With *Send new AI notes to Plex automatically* off in Settings,
+  new AI notes wait there as *Ready to review*.
+- **Regenerate** asks the AI for fresh notes for this title, after a confirm.
+
+Settings > *When notes are made* > *Scheduled check* sets how often the server looks for new titles and new community notes (every
+hour to once a week, starting at an hour you pick).
 
 ## Other AI providers
 

@@ -153,6 +153,12 @@ class Store:
         self._write_json(p, track)
         return p
 
+    def backup_track(self, track_key: str) -> None:
+        p = self.track_path(track_key)
+        if p.exists():
+            import shutil
+            shutil.copy2(p, p.with_suffix(f".{int(__import__('time').time())}.bak"))
+
     def delete_track(self, track_key: str) -> None:
         p = self.track_path(track_key)
         if p.exists():
