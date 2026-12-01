@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+
+TRACK_KEY = re.compile(r"(movies/(tt\d{1,12}|tmdb-\d{1,12})|tv/tt\d{1,12}/s\d{2,4}e\d{2,5})")
 
 DEFAULT_COMMUNITY = "https://raw.githubusercontent.com/cmgfender/factrack/dist"  # built from main by CI
 
@@ -142,6 +145,10 @@ class Store:
 
     # tracks, stored in the same layout as the community repo
     def track_path(self, track_key: str) -> Path:
+        """Where a title's own notes live. Only keys shaped like the ones Plex items make (movies/tt0111161,
+        movies/tmdb-550, tv/tt0903747/s01e02) are accepted, so no request can reach a file outside tracks/."""
+        if not isinstance(track_key, str) or not TRACK_KEY.fullmatch(track_key):
+            raise KeyError(f"not a track id: {track_key!r}")
         return self.root / "tracks" / f"{track_key}.json"
 
     def load_track(self, track_key: str) -> dict | None:

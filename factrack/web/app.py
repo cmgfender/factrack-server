@@ -23,7 +23,7 @@ from . import auth
 
 from .. import plex as plexmod
 from ..llm import AI_DEFAULTS, ai_mismatch, explain as explain_ai_error
-from ..config import Store
+from ..config import TRACK_KEY, Store
 from ..logs import version as _version
 from ..service import Service
 from ..client import (CATEGORIES, CATEGORY_GROUPS, COMMUNITY_REPO, SOURCES, TS_ZERO, contribute_url,
@@ -642,7 +642,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if source is not None and source not in SOURCES:
             raise HTTPException(400, f"source must be one of {', '.join(SOURCES)}")
         tid = track_id.strip("/")
-        candidates = [tid, f"movies/{tid}", f"movies/tmdb-{tid}"]
+        candidates = [c for c in (tid, f"movies/{tid}", f"movies/tmdb-{tid}") if TRACK_KEY.fullmatch(c)]
         for c in candidates:
             t = service.bundle_for(c, source)
             if t:

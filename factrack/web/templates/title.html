@@ -91,12 +91,12 @@ function render() {
       <div><textarea data-text="${i}" rows="2">${esc(n.text)}</textarea>
         ${line ? `<p class="ctx">On screen: “${esc(line.text)}”</p>` : ""}
         ${(n.sources || []).map((s, k) => `<blockquote class="proof">“${esc(s.quote || "")}”
-          <cite>${s.url ? `<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.name)}</a>` : esc(s.name)}${s.retrieved ? " · read " + esc(s.retrieved) : ""}</cite></blockquote>`).join("") || `<div class="ctx">No proof yet.</div>`}
+          <cite>${/^https?:\/\//i.test(s.url || "") ? `<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.name)}</a>` : esc(s.name)}${s.retrieved ? " · read " + esc(s.retrieved) : ""}</cite></blockquote>`).join("") || `<div class="ctx">No proof yet.</div>`}
         <details class="edit-proof"><summary>Edit proof</summary>
           <div class="stack" style="margin-top:8px">
-            <input type="text" data-pname="${i}" placeholder="Source name, e.g. Wikipedia: Title" value="${esc((n.sources[0] || {}).name || "")}">
-            <input type="url" data-purl="${i}" placeholder="Link to the exact page version" value="${esc((n.sources[0] || {}).url || "")}">
-            <textarea data-pquote="${i}" rows="2" placeholder="Paste the sentence from that page that proves the note">${esc((n.sources[0] || {}).quote || "")}</textarea>
+            <input type="text" data-pname="${i}" placeholder="Source name, e.g. Wikipedia: Title" value="${esc(((n.sources || [])[0] || {}).name || "")}">
+            <input type="url" data-purl="${i}" placeholder="Link to the exact page version" value="${esc(((n.sources || [])[0] || {}).url || "")}">
+            <textarea data-pquote="${i}" rows="2" placeholder="Paste the sentence from that page that proves the note">${esc(((n.sources || [])[0] || {}).quote || "")}</textarea>
           </div></details>
         <div class="src">Rank ${T.official.indexOf(n.id) + 1} · ${((a) => a.length === 3 ? "shown at every amount" : a.length ? "shown at " + a.join(" and ") : "not shown at any amount")(["Light", "Medium", "Heavy"].filter(l => (LV[l.toLowerCase()] || []).includes(n.id)))}
           · ${({ community: "From the community", edited: "Community note, changed here" })[(D.from || {})[n.id]] || (n.origin === "ai" ? "Written by AI here" : "Written here")}${n.reviewed ? " · checked" : " · not checked yet"}</div></div>
