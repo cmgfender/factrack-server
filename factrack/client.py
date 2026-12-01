@@ -24,7 +24,7 @@ import urllib.request
 
 __all__ = [
     "DIST", "LEVELS", "SETS", "CATEGORIES", "CATEGORY_GROUPS", "expand_categories", "SOURCES", "COMMUNITY_REPO", "title_path", "contribute_url", "fetch_index", "fetch_bundle", "fetch_track", "compile_track",
-    "languages", "note_text", "sync", "merge_bundles", "merge_all", "repo_base", "notes_at", "to_srt", "to_combined_srt", "parse_srt", "normalize",
+    "languages", "note_text", "sync", "merge_bundles", "merge_all", "repo_base", "usable", "notes_at", "to_srt", "to_combined_srt", "parse_srt", "normalize",
     "similar",
 ]
 
@@ -175,23 +175,50 @@ def contribute_url(note: dict, title: dict, repo: str = COMMUNITY_REPO) -> str:
 # ---------------------------------------------------------------- picking notes
 
 
+def _int(v, least: int) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and v >= least
+
+
+def usable(note) -> bool:
+    """Can a reader use this note at all? Anything else is skipped, never an error (SPEC 11.1)."""
+    return (isinstance(note, dict) and isinstance(note.get("id"), str) and note["id"] != ""
+            and _int(note.get("start_ms"), 0) and _int(note.get("duration_ms"), 1)
+            and isinstance(note.get("text"), str) and note["text"] != "")
+
+
+def _str(v, default: str) -> str:
+    return v if isinstance(v, str) and v else default
+
+
+def _translations(note: dict) -> dict:
+    t = note.get("translations")
+    return t if isinstance(t, dict) else {}
+
+
 def note_text(note: dict, lang: str) -> dict | None:
     """The note's wording in `lang` as {text, origin, reviewed[, translated_from]}, or None.
     Read tolerantly: a missing origin counts as "ai", anything but true as not reviewed."""
-    own = note.get("lang") or DEFAULT_LANG
+    own = _str(note.get("lang"), DEFAULT_LANG)
     if own == lang:
-        return {"text": note["text"], "origin": note.get("origin") or "ai", "reviewed": note.get("reviewed") is True}
-    tr = (note.get("translations") or {}).get(lang)
-    if isinstance(tr, dict) and tr.get("text"):
-        return {"text": tr["text"], "origin": tr.get("origin") or "ai", "reviewed": tr.get("reviewed") is True,
+        return {"text": note["text"], "origin": _str(note.get("origin"), "ai"), "reviewed": note.get("reviewed") is True}
+    tr = _translations(note).get(lang)
+    if isinstance(tr, dict) and isinstance(tr.get("text"), str) and tr["text"]:
+        return {"text": tr["text"], "origin": _str(tr.get("origin"), "ai"), "reviewed": tr.get("reviewed") is True,
                 "translated_from": own}
     return None
 
 
 def ranked(bundle: dict, which: str) -> list[dict]:
     """Candidates, best first. official: the master's order. all: the master, then every other note."""
-    by_id = {n["id"]: n for n in bundle.get("notes", [])}
-    official = [by_id[i] for i in bundle.get("official", []) if i in by_id]
+    by_id = {}
+    for n in bundle.get("notes") or []:
+        if usable(n) and n["id"] not in by_id:  # the first note with an id wins
+            by_id[n["id"]] = n
+    official, listed = [], set()
+    for i in bundle.get("official") or []:
+        if isinstance(i, str) and i in by_id and i not in listed:
+            official.append(by_id[i])
+            listed.add(i)
     if which == "official":
         return official
     seen = {n["id"] for n in official}
@@ -251,9 +278,12 @@ def compile_track(bundle: dict, set: str = DEFAULT_SET, level: str = DEFAULT_LEV
 
 def languages(bundle: dict) -> list[str]:
     langs = set()
-    for n in bundle.get("notes", []):
-        langs.add(n.get("lang") or DEFAULT_LANG)
-        langs.update(k for k, v in (n.get("translations") or {}).items() if isinstance(v, dict) and v.get("text"))
+    for n in bundle.get("notes") or []:
+        if not usable(n):
+            continue
+        langs.add(_str(n.get("lang"), DEFAULT_LANG))
+        langs.update(k for k, v in _translations(n).items()
+                     if isinstance(v, dict) and isinstance(v.get("text"), str) and v["text"])
     return sorted(langs)
 
 
@@ -427,8 +457,12 @@ def merge_bundles(own: dict | None, community: dict | None, cues: list[dict] | N
     if own is None or community is None:
         return copy.deepcopy(own if own is not None else community)
     out = copy.deepcopy(own)
-    have = {n["id"] for n in out.get("notes", [])}
-    extra = [copy.deepcopy(n) for n in community.get("notes", []) if n["id"] not in have]
+    have = {n["id"] for n in out.get("notes") or [] if usable(n)}
+    extra, seen = [], set()
+    for n in community.get("notes") or []:
+        if usable(n) and n["id"] not in have and n["id"] not in seen:
+            extra.append(copy.deepcopy(n))
+            seen.add(n["id"])
     runtime = lambda b: (b.get("reference") or {}).get("runtime_ms")  # noqa: E731
     if extra and runtime(own) != runtime(community):
         if not cues:
@@ -440,13 +474,20 @@ def merge_bundles(own: dict | None, community: dict | None, cues: list[dict] | N
             for n in fitted["notes"]:
                 n.pop("sync", None)
                 moved = n["start_ms"] - before[n["id"]]
-                for line in [n["anchor"], *n["anchor"].get("near", [])]:
-                    line["cue_start_ms"] = max(0, line["cue_start_ms"] + moved)
+                a = n.get("anchor") if isinstance(n.get("anchor"), dict) else {}
+                near = a.get("near") if isinstance(a.get("near"), list) else []
+                for line in [a, *near]:
+                    if isinstance(line, dict) and _int(line.get("cue_start_ms"), -2**53):
+                        line["cue_start_ms"] = max(0, line["cue_start_ms"] + moved)
                 extra.append(n)
-    out["notes"] = out.get("notes", []) + extra
-    ids = {n["id"] for n in out["notes"]}
-    mine = [i for i in out.get("official", []) if i in ids]
-    out["official"] = mine + [i for i in community.get("official", []) if i in ids and i not in mine]
+    out["notes"] = (out.get("notes") or []) + extra
+    ids = {n["id"] for n in out["notes"] if usable(n)}
+    mine = []
+    for i in out.get("official") or []:
+        if isinstance(i, str) and i in ids and i not in mine:
+            mine.append(i)
+    out["official"] = mine + [i for i in dict.fromkeys(x for x in community.get("official") or [] if isinstance(x, str))
+                              if i in ids and i not in mine]
     return out
 
 
@@ -528,6 +569,15 @@ def clean(text: str) -> str:
     return _trim(_WS_RUN.sub(" ", text))
 
 
+# Characters subtitle players read as markup (<i>, <font>, {\an8}) are shown as lookalikes instead, so a note's
+# text is always shown as written and can never restyle or move the subtitles.
+_PLAIN = str.maketrans({"<": "\u2039", ">": "\u203a", "{": "(", "}": ")"})
+
+
+def plain(text: str) -> str:
+    return text.translate(_PLAIN)
+
+
 def wrap(text: str, width: int = LINE_WIDTH) -> list[str]:
     lines: list[str] = []
     line = ""
@@ -575,7 +625,8 @@ def split_duration(start: int, duration: int, page_list: list[list[str]]) -> lis
 def _note_pages(track: dict, prefix: str) -> list[tuple[int, int, list[str]]]:
     out = []
     for note in sorted(track.get("notes", []), key=lambda n: (n["start_ms"], n["id"])):
-        text = clean(prefix + clean(note["text"])) if _trim(prefix) else clean(note["text"])
+        body = plain(clean(note["text"]))
+        text = clean(prefix + body) if _trim(prefix) else body
         pl = pages(text)
         for (s, e), page in zip(split_duration(note["start_ms"], note["duration_ms"], pl), pl):
             out.append((s, e, page))

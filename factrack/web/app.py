@@ -394,6 +394,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             raise HTTPException(400, f"set must be one of {', '.join(SETS)}")
         if level and level not in LEVELS:
             raise HTTPException(400, f"level must be one of {', '.join(LEVELS)}")
+        if lang is not None and not re.fullmatch(r"[a-z]{2,3}(-[A-Z]{2})?", lang):
+            raise HTTPException(400, "lang must be a language tag like en, es or pt-BR")
         cats = None
         if categories is not None:  # ?categories=goofs,music ; an empty value means every category
             cats = [c.strip() for c in categories.split(",") if c.strip()]
