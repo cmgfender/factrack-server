@@ -173,3 +173,6 @@ details.howto[open] > summary { margin-bottom: 8px; }
 }
 .savebar[hidden], .guide[hidden] { display: none; }
 [hidden] { display: none !important; }
+details.advanced > summary { cursor: pointer; list-style: revert; }
+details.advanced > summary .hint { display: block; margin: 4px 0 0 18px; font-weight: 400; }
+details.advanced[open] { background: transparent; border-style: dashed; }

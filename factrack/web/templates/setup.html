@@ -94,7 +94,7 @@
       <label class="choice"><input type="checkbox" id="combined"><div><b>Also make a "dialogue + trivia" track</b><span>One track with the film's subtitles and the notes together, so you don't have to choose. Uses the code below.</span></div></label>
       <div><label>Code for the dialogue + trivia track</label><input type="text" id="combined-lang" style="max-width:200px"></div>
       <div class="trackhelp" id="trackhelp"></div>
-      <label class="choice"><input type="checkbox" id="auto-new"><div><b>Make tracks for new titles automatically</b><span>Once a day at 3 AM (change when in Settings). Plex Pass owners can also add the webhook in Settings for instant pickup.</span></div></label>
+      <label class="choice"><input type="checkbox" id="auto-new"><div><b>Get notes for new titles automatically</b><span>Once a day at 3 AM (change when in Settings). Plex Pass owners can also add the webhook in Settings for instant pickup.</span></div></label>
       <div class="step-actions"><button class="btn ghost" data-back>Back</button><button class="btn primary" id="next-3">Continue</button></div>
     </section>
 
@@ -255,7 +255,7 @@ async function search() {
   const r = await api("/api/ui/items?q=" + encodeURIComponent($("#try-q").value));
   $("#try-results").innerHTML = r.items.slice(0, 6).map(it => `<div class="row choice" style="cursor:default">
     <div class="grow"><b>${esc(it.label)}</b><span>${esc(it.extra.library || "")}</span></div>${pill(it.state.status)}
-    <button class="btn small primary" data-try="${it.rating_key}">Make track</button></div>`).join("") || `<div class="hint">No matches.</div>`;
+    <button class="btn small primary" data-try="${it.rating_key}">Get notes</button></div>`).join("") || `<div class="hint">No matches.</div>`;
   $all("[data-try]").forEach(b => b.onclick = () => tryOne(b.dataset.try));
 }
 async function tryOne(key) {

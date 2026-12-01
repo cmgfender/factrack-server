@@ -53,7 +53,7 @@ class Service:
         for key, st in list(store.state.items()):  # the queue doesn't survive a restart: don't show it as running
             if isinstance(st, dict) and st.get("status") in ("queued", "working"):
                 store.set_state(key, status="new", message="Stopped by a restart. It runs again at the next "
-                                "scheduled check, or press Make track.")
+                                "scheduled check, or press Get notes.")
         self._triggers: dict[str, str] = {}  # queued key -> what asked for it (manual, bulk, new, nightly, play)
 
     # ---- Plex ----
@@ -152,7 +152,7 @@ class Service:
     MISSING_CACHE_S = 300
 
     def forget_community(self, track_key: str) -> None:
-        """Read a title's community notes afresh next time (pressing Make track or Send to Plex does this)."""
+        """Read a title's community notes afresh next time (pressing Get notes or Send to Plex does this)."""
         for k in [k for k in self._community if k[1] == track_key]:
             self._community.pop(k, None)
 
@@ -398,9 +398,9 @@ class Service:
             return None  # you pressed the button for this title
         if trigger in ("new", "nightly") and s.ai_when != "new":
             return ("No community notes yet. The AI writes some the first time someone plays it."
-                    if s.ai_when == "play" else "No community notes yet. Press Make track to have the AI write some.")
+                    if s.ai_when == "play" else "No community notes yet. Press Get notes to have the AI write some.")
         if trigger == "play" and s.ai_when == "ask":
-            return "No community notes yet. Press Make track to have the AI write some."
+            return "No community notes yet. Press Get notes to have the AI write some."
         u = self.store.usage()
         if s.ai_daily_limit and u["auto_today"] >= s.ai_daily_limit:
             return f"Waiting: the AI has written {s.ai_daily_limit} titles today, your daily limit. More tomorrow."
@@ -655,7 +655,7 @@ class Service:
 
     # ---- Queue ----
     def enqueue(self, rating_key: str, trigger: str = "manual") -> None:
-        """trigger: manual (one title, by you), regenerate (new AI notes on purpose), bulk (Make missing tracks), new, nightly or play."""
+        """trigger: manual (one title, by you), regenerate (new AI notes on purpose), bulk (Get notes for every title), new, nightly or play."""
         rank = {"regenerate": 2, "manual": 1}
         waiting = self._triggers.get(rating_key)
         if waiting is not None:  # already in the queue: keep one place, with the stronger reason

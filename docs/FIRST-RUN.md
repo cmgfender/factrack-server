@@ -66,7 +66,7 @@ assets* on.
 ## 5. Then try the AI (optional)
 
 Add a provider in Settings > Trivia sources, press **Test**, and set *When notes are made* to **Only when I ask**.
-Open a title without notes and press **Make track**. Settings shows what it used today and this month.
+Open a title without notes and press **Get notes**. Settings shows what it used today and this month.
 
 ## If something's wrong
 

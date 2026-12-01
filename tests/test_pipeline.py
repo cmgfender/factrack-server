@@ -204,7 +204,7 @@ def test_ai_runs_only_when_and_as_much_as_allowed(tmp_path):
     store.update_settings(ai_when="play")
     assert "plays it" in svc.ai_permission("new") and svc.ai_permission("play") is None
     store.update_settings(ai_when="ask")
-    assert "Make track" in svc.ai_permission("play") and "Make track" in svc.ai_permission("nightly")
+    assert "Get notes" in svc.ai_permission("play") and "Get notes" in svc.ai_permission("nightly")
     assert svc.ai_permission("bulk") is None and svc.ai_permission("manual") is None
 
     store.update_settings(ai_when="new")

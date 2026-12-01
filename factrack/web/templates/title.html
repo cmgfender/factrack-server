@@ -68,7 +68,7 @@ async function load() {
   if (D.track_key) $("#dl").href = `/api/v1/tracks/${D.track_key}/bundle`;
   if (["queued", "working"].includes(D.state.status)) { $("#editor").hidden = true; return setTimeout(load, 1500); }
   $("#share-all").hidden = !D.to_share; $("#share-all").textContent = `Share my notes (${D.to_share || 0})`;
-  if (!T) { show($("#msg"), "No notes yet. Press Make track in the Library: it looks for community notes first, then asks the AI if one is set up.", ""); return; }
+  if (!T) { show($("#msg"), "No notes yet. Press Get notes in the Library: it looks for community notes first, then asks the AI if one is set up.", ""); return; }
   show($("#msg"), "");
   try { SUBS = await api(`/api/ui/items/${KEY}/subtitles`); } catch (e) {}
   render();

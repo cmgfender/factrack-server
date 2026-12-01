@@ -128,7 +128,7 @@ def main(root: Path) -> None:
         expect(page.get_by_role("heading", name="Try one title")).to_be_visible()
         page.locator("#try-q").fill("lighthouse")
         expect(page.locator("[data-try]")).to_have_count(1)
-        page.get_by_role("button", name="Make track").first.click()
+        page.get_by_role("button", name="Get notes").first.click()
         expect(page.locator("#try-notes")).to_contain_text("5 notes", timeout=30000)
         shot("06-try-one", full=True)
         ok("made a track for one title from inside the wizard")
@@ -140,7 +140,7 @@ def main(root: Path) -> None:
 
         # 7. Library: make the rest
         expect(page.get_by_role("heading", name="Library")).to_be_visible()
-        page.get_by_role("button", name="Make missing tracks").click()
+        page.get_by_role("button", name="Get notes for every title").click()
         expect(page.locator("#rows")).to_contain_text("No subtitles", timeout=30000)
         expect(page.locator("#rows")).not_to_contain_text("Queued", timeout=30000)
         expect(page.locator("#rows")).not_to_contain_text("Working", timeout=30000)
@@ -190,6 +190,7 @@ def main(root: Path) -> None:
         shot("09b-when-notes-are-made")
         ok("Settings: choose when the AI writes notes (added / first play / only when asked), set limits, see usage")
         store.update_settings(ai_when="new", ai_daily_limit=10)
+        page.locator("#advanced > summary").click()  # the schedule lives under Advanced settings
         page.locator('[data-k="schedule_every_h"]').select_option("6")
         page.locator('[data-k="schedule_hour"]').select_option("22")
         expect(page.locator("#msg")).to_contain_text("Saved", timeout=5000)

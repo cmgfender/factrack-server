@@ -9,21 +9,6 @@
     <div class="hint">Something not working? <a href="/api/ui/diagnostics" id="diag" download>Download diagnostics</a>
       and send the file. It holds the logs, your settings without any tokens or keys, this check and each title's status.</div>
   </section>
-  <section class="card stack"><h2>Plex</h2>
-    <div class="row"><div class="grow">Connected to <b id="pn"></b> at <code id="pu"></code></div><a class="btn" href="/setup">Change server or libraries</a></div>
-    <div><label>Webhook URL (optional, needs Plex Pass)</label><input type="text" readonly id="wh">
-      <div class="hint">Add this in Plex under Settings › Webhooks so new titles get a track right away, not just at the scheduled check below.</div></div>
-  </section>
-  <section class="card stack"><h2>Password</h2>
-    <div class="hint">Optional. With a password, these pages and their settings need signing in (for 30 days per
-      browser). Plex apps, the Plex webhook and other apps using the public API keep working without it.</div>
-    <div class="grid2">
-      <div id="pw-cur-wrap"><label>Current password</label><input type="password" id="pw-cur" autocomplete="current-password"></div>
-      <div><label>New password</label><input type="password" id="pw-new" autocomplete="new-password" placeholder="At least 8 characters"></div>
-    </div>
-    <div class="row"><button class="btn" id="pw-save">Set password</button><button class="btn" id="pw-remove">Remove password</button>
-      <button class="btn" id="pw-out">Sign out</button><div class="msg grow" id="pw-msg" hidden></div></div>
-  </section>
   <section class="card stack"><h2>How many notes</h2>
     <div class="grid2">
       <div><label>Amount</label><select data-k="notes_level">
@@ -34,9 +19,9 @@
         <option value="official">Reviewed notes only (checked and ranked by the community)</option>
         <option value="all">Everything (adds notes nobody has checked yet)</option></select></div>
       <div><label>Where notes come from</label><select data-k="notes_source">
-        <option value="both">This server and the community (new community notes are added as they appear)</option>
-        <option value="server">This server only</option>
-        <option value="community">The community only</option></select></div>
+        <option value="both">Community notes plus your own (recommended)</option>
+        <option value="server">Only notes made on this server</option>
+        <option value="community">Only community notes</option></select></div>
       <div><label>Kinds of notes</label>
         <div class="row" id="cats" style="flex-wrap:wrap;gap:14px">
           <label class="row" style="margin:0"><input type="checkbox" value="trivia"> Trivia</label>
@@ -53,8 +38,49 @@
     </div>
     <div class="hint">Changing these rewrites the subtitle files for every title that has notes; no AI needed.</div>
   </section>
-  <section class="card stack"><h2>Trivia sources</h2>
-    <label class="choice"><input type="checkbox" data-k="community_enabled"><div><b>Use community tracks</b><span>Checked first for every title.</span></div></label>
+  <section class="card stack"><h2>AI notes</h2>
+    <p class="hint" style="margin:0">Optional. For titles the community hasn't covered yet, an AI can write notes, each with a quote that proves it.
+      This costs a little money per title on your own AI account. Leave the provider on None to use community notes only.</p>
+    <div class="grid2">
+      <div><label>AI provider</label><select data-k="ai_provider"><option value="none">None (community only)</option><option value="anthropic">Claude (Anthropic)</option><option value="openai">OpenAI-compatible</option><option value="ollama">Ollama</option></select></div>
+      <div><label>Model</label><input type="text" data-k="ai_model"></div>
+      <div><label>API base URL</label><input type="url" data-k="ai_base_url" placeholder="Only for OpenAI-compatible and Ollama"></div>
+      <div><label>API key</label><input type="password" data-k="ai_api_key" id="key"></div>
+    </div>
+    <div class="row"><button class="btn" id="test">Test AI connection</button><div class="msg grow" id="tmsg" hidden></div></div>
+    <h3 style="margin:10px 0 0">When the AI writes notes</h3>
+    <div class="hint">Community notes are always fetched first, and they're free. These choices only decide when the AI
+      writes notes for titles the community hasn't covered yet, which is what costs money.</div>
+    <label class="choice"><input type="radio" name="ai_when" value="new"><div><b>As soon as a title is added</b><span>Notes are ready before anyone presses play. Uses the most AI.</span></div></label>
+    <label class="choice"><input type="radio" name="ai_when" value="play"><div><b>The first time someone plays it</b><span>Only titles people actually watch use AI. Notes appear about a minute in. Needs the Plex webhook (Plex Pass).</span></div></label>
+    <label class="choice"><input type="radio" name="ai_when" value="ask"><div><b>Only when I ask</b><span>Press Get notes on a title, or Get notes for every title in the Library.</span></div></label>
+    <div class="grid2">
+      <div><label>Most titles the AI writes per day</label><input type="number" min="0" data-k="ai_daily_limit"><div class="hint">0 means no limit. Applies to everything except a single title you start by hand.</div></div>
+      <div><label>Most titles per month</label><input type="number" min="0" data-k="ai_monthly_limit"></div>
+    </div>
+    <div class="usage" id="usage">Loading usage…</div>
+    <label class="choice"><input type="checkbox" data-k="auto_publish"><div><b>Send new AI notes to Plex automatically</b><span>Off: new notes wait on the title's page until you review them and press Send to Plex.</span></div></label>
+  </section>
+  <section class="card stack"><h2>Plex</h2>
+    <div class="row"><div class="grow">Connected to <b id="pn"></b> at <code id="pu"></code></div><a class="btn" href="/setup">Change server or libraries</a></div>
+    <div><label>Webhook URL (optional, needs Plex Pass)</label><input type="text" readonly id="wh">
+      <div class="hint">Add this in Plex under Settings › Webhooks so new titles get notes right away, not just at the scheduled check (under Advanced settings).</div></div>
+  </section>
+  <section class="card stack"><h2>Password</h2>
+    <div class="hint">Optional. With a password, these pages and their settings need signing in (for 30 days per
+      browser). Plex apps, the Plex webhook and other apps using the public API keep working without it.</div>
+    <div class="grid2">
+      <div id="pw-cur-wrap"><label>Current password</label><input type="password" id="pw-cur" autocomplete="current-password"></div>
+      <div><label>New password</label><input type="password" id="pw-new" autocomplete="new-password" placeholder="At least 8 characters"></div>
+    </div>
+    <div class="row"><button class="btn" id="pw-save">Set password</button><button class="btn" id="pw-remove">Remove password</button>
+      <button class="btn" id="pw-out">Sign out</button><div class="msg grow" id="pw-msg" hidden></div></div>
+  </section>
+  <details class="card advanced" id="advanced"><summary><b>Advanced settings</b> <span class="hint">Other note repositories, subtitle track names, AI details and the schedule. Most people never need these.</span></summary>
+  <div class="stack" style="margin-top:14px">
+  <section class="card stack"><h2>Community notes</h2>
+    <p class="hint" style="margin:0">Free notes written and checked by other Factrack users. The defaults work for almost everyone.</p>
+    <label class="choice"><input type="checkbox" data-k="community_enabled"><div><b>Use community notes</b><span>Checked first for every title, before any AI.</span></div></label>
     <div class="grid2">
       <div><label>Community repository (GitHub owner/name)</label><input type="text" data-k="community_repo" placeholder="cmgfender/factrack">
         <div class="hint">Use a fork or your own group's repository instead of the main one. Changing it also points the
@@ -71,38 +97,26 @@
       <div class="stack" id="extras" style="margin-top:8px"></div>
       <div class="row" style="margin-top:8px"><button class="btn small" id="add-extra">Add a repository</button></div></div>
     <div class="row"><button class="btn" id="ctest">Test community connection</button><div class="msg grow" id="cmsg" hidden></div></div>
-    <div class="grid2">
-      <div><label>AI provider</label><select data-k="ai_provider"><option value="none">None (community only)</option><option value="anthropic">Claude (Anthropic)</option><option value="openai">OpenAI-compatible</option><option value="ollama">Ollama</option></select></div>
-      <div><label>Model</label><input type="text" data-k="ai_model"></div>
-      <div><label>API base URL</label><input type="url" data-k="ai_base_url" placeholder="Only for OpenAI-compatible and Ollama"></div>
-      <div><label>API key</label><input type="password" data-k="ai_api_key" id="key"></div>
-    </div>
-    <div class="row"><button class="btn" id="test">Test AI connection</button><div class="msg grow" id="tmsg" hidden></div></div>
+    </section>
+  <section class="card stack"><h2>AI details</h2>
     <label class="choice"><input type="checkbox" data-k="verify_notes"><div><b>Second fact-check pass</b><span>Costs a little more and drops notes the source doesn't fully support. Recommended.</span></div></label>
+    <div class="grid2">
+      <div><label>Most notes the AI writes per title</label><input type="number" data-k="max_notes"></div>
+      <div><label>Minimum seconds between notes</label><input type="number" data-k="min_gap_s"></div>
+    </div>
   </section>
-  <section class="card stack"><h2>Display</h2>
+  <section class="card stack"><h2>Subtitle tracks</h2>
+    <p class="hint" style="margin:0">How the notes appear in Plex's subtitle menu. Change these only if something else on your server already uses these codes.</p>
     <div class="grid2">
       <div><label>Subtitle language code</label><input type="text" data-k="sub_lang"></div>
       <div><label>Prefix on each note</label><input type="text" data-k="sub_prefix"></div>
       <div><label>Dialogue + trivia track code</label><input type="text" data-k="sub_combined_lang"></div>
       <label class="choice" style="align-self:end"><input type="checkbox" data-k="sub_combined"><div><b>Write the dialogue + trivia track</b></div></label>
-      <div><label>Most notes the AI writes per title</label><input type="number" data-k="max_notes"></div>
-      <div><label>Minimum seconds between notes</label><input type="number" data-k="min_gap_s"></div>
+
     </div>
     <div class="trackhelp" data-lang="{{ settings.sub_lang }}" data-combined-lang="{{ settings.sub_combined_lang }}" data-combined="{{ 'true' if settings.sub_combined else 'false' }}" id="trackhelp"></div>
   </section>
-  <section class="card stack"><h2>When notes are made</h2>
-    <div class="hint">Community notes are always fetched first, and they're free. These choices only decide when the AI
-      writes notes for titles the community hasn't covered yet, which is what costs money.</div>
-    <label class="choice"><input type="radio" name="ai_when" value="new"><div><b>As soon as a title is added</b><span>Notes are ready before anyone presses play. Uses the most AI.</span></div></label>
-    <label class="choice"><input type="radio" name="ai_when" value="play"><div><b>The first time someone plays it</b><span>Only titles people actually watch use AI. Notes appear about a minute in. Needs the Plex webhook (Plex Pass).</span></div></label>
-    <label class="choice"><input type="radio" name="ai_when" value="ask"><div><b>Only when I ask</b><span>Press Make track on a title, or Make missing tracks in the Library.</span></div></label>
-    <div class="grid2">
-      <div><label>Most titles the AI writes per day</label><input type="number" min="0" data-k="ai_daily_limit"><div class="hint">0 means no limit. Applies to everything except a single title you start by hand.</div></div>
-      <div><label>Most titles per month</label><input type="number" min="0" data-k="ai_monthly_limit"></div>
-    </div>
-    <div class="usage" id="usage">Loading usage…</div>
-    <label class="choice"><input type="checkbox" data-k="auto_publish"><div><b>Send new AI notes to Plex automatically</b><span>Off: new notes wait on the title's page until you review them and press Send to Plex.</span></div></label>
+  <section class="card stack"><h2>Schedule</h2>
     <div class="grid2">
       <div><label>Scheduled check: every</label><select data-k="schedule_every_h" data-num>
         <option value="1">hour</option><option value="6">6 hours</option><option value="12">12 hours</option>
@@ -114,6 +128,7 @@
     <label class="choice"><input type="checkbox" data-k="community_updates"><div><b>Bring in new community notes</b><span>On each scheduled check, titles that already have notes get community notes added since, and Plex is refreshed. Never uses the AI.</span></div></label>
     <label class="choice"><input type="checkbox" data-k="auto_new_media"><div><b>React to the Plex webhook</b><span>Picks up a title the moment Plex adds it.</span></div></label>
   </section>
+  </div></details>
   <div class="msg" id="msg" hidden></div>
 </div>
 {% endblock %}
