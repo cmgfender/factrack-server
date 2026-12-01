@@ -60,16 +60,20 @@ class Settings:
     ai_when: str = "new"
     ai_daily_limit: int = 10  # most titles the AI writes on its own per day; 0 means no limit
     ai_monthly_limit: int = 100  # per calendar month; 0 means no limit
+    ui_password_hash: str = ""  # optional password for these pages (pbkdf2); empty: no password
+    session_secret: str = ""  # signs the sign-in cookie; made when a password is first set
 
     def public(self) -> dict:
         d = asdict(self)
         for secret in ("plex_token", "ai_api_key", "github_token"):
             d[secret + "_set"] = bool(d.pop(secret))
         d["ai_api_keys_set"] = sorted(k for k, v in d.pop("ai_api_keys").items() if v)
+        d["ui_password_set"] = bool(d.pop("ui_password_hash"))
+        d.pop("session_secret")
         return d
 
     def secrets(self) -> list[str]:
-        return [self.plex_token, self.ai_api_key, self.github_token, *self.ai_api_keys.values()]
+        return [self.plex_token, self.ai_api_key, self.github_token, self.session_secret, *self.ai_api_keys.values()]
 
 
 class Store:
@@ -157,12 +161,40 @@ class Store:
         p = self.track_path(track_key)
         if p.exists():
             import shutil
-            shutil.copy2(p, p.with_suffix(f".{int(__import__('time').time())}.bak"))
+            shutil.copy2(p, _new_backup(p))
+
+    def backups(self, track_key: str) -> list[dict]:
+        """A title's backup files (made by Regenerate, Replace and older cleanups), newest first."""
+        p = self.track_path(track_key)
+        out = []
+        for b in p.parent.glob(p.stem + ".*.bak"):
+            ts = b.name[len(p.stem) + 1:-len(".bak")]
+            if not ts.isdigit():
+                continue
+            data = self._read_json(b, {})
+            out.append({"id": ts, "time": int(ts), "notes": len(data.get("notes") or []) if isinstance(data, dict) else 0})
+        return sorted(out, key=lambda x: -x["time"])
+
+    def restore_backup(self, track_key: str, backup_id: str) -> None:
+        """Put a backup back as this title's notes. What's there now becomes a backup first, so this can be undone."""
+        if not backup_id.isdigit():
+            raise ValueError("unknown backup")
+        p = self.track_path(track_key)
+        b = p.with_suffix(f".{backup_id}.bak")
+        if not b.exists():
+            raise FileNotFoundError(backup_id)
+        data = self._read_json(b, None)
+        if not isinstance(data, dict):
+            raise ValueError("that backup can't be read")
+        if p.exists():
+            import shutil
+            shutil.copy2(p, _new_backup(p))
+        self.save_track(track_key, data)
 
     def delete_track(self, track_key: str) -> None:
         p = self.track_path(track_key)
         if p.exists():
-            p.rename(p.with_suffix(f".{int(__import__('time').time())}.bak"))
+            p.rename(_new_backup(p))
 
     def load_layer(self, track_key: str) -> dict:
         """What this server changed about a title's community notes: {"hidden": [note ids]}."""
@@ -189,3 +221,12 @@ class Store:
         tmp = path.with_suffix(path.suffix + ".tmp")
         tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         tmp.replace(path)
+
+
+def _new_backup(p: Path) -> Path:
+    """A backup name for a track that no other backup has (two in the same second get the next number)."""
+    import time as _t
+    stamp = int(_t.time())
+    while p.with_suffix(f".{stamp}.bak").exists():
+        stamp += 1
+    return p.with_suffix(f".{stamp}.bak")

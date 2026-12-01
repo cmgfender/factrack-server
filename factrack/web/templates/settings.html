@@ -14,6 +14,16 @@
     <div><label>Webhook URL (optional, needs Plex Pass)</label><input type="text" readonly id="wh">
       <div class="hint">Add this in Plex under Settings › Webhooks so new titles get a track right away, not just overnight.</div></div>
   </section>
+  <section class="card stack"><h2>Password</h2>
+    <div class="hint">Optional. With a password, these pages and their settings need signing in (for 30 days per
+      browser). Plex apps, the Plex webhook and other apps using the public API keep working without it.</div>
+    <div class="grid2">
+      <div id="pw-cur-wrap"><label>Current password</label><input type="password" id="pw-cur" autocomplete="current-password"></div>
+      <div><label>New password</label><input type="password" id="pw-new" autocomplete="new-password" placeholder="At least 8 characters"></div>
+    </div>
+    <div class="row"><button class="btn" id="pw-save">Set password</button><button class="btn" id="pw-remove">Remove password</button>
+      <button class="btn" id="pw-out">Sign out</button><div class="msg grow" id="pw-msg" hidden></div></div>
+  </section>
   <section class="card stack"><h2>How many notes</h2>
     <div class="grid2">
       <div><label>Amount</label><select data-k="notes_level">
@@ -113,6 +123,17 @@
   const S = await api("/api/ui/settings");
   $("#pn").textContent = S.plex_name || "(not connected)"; $("#pu").textContent = S.plex_url;
   $("#wh").value = location.origin + "/api/v1/plex/webhook";
+  const pwState = on => { $("#pw-cur-wrap").hidden = !on; $("#pw-remove").hidden = !on; $("#pw-out").hidden = !on;
+    $("#pw-save").textContent = on ? "Change password" : "Set password"; };
+  pwState(S.ui_password_set);
+  const pwSend = async (fresh) => {
+    try { const r = await api("/api/ui/password", { method: "POST", body: { current: $("#pw-cur").value, new: fresh } });
+      $("#pw-cur").value = $("#pw-new").value = ""; pwState(r.ui_password_set);
+      show($("#pw-msg"), r.ui_password_set ? "Password saved. Other browsers need to sign in again." : "Password removed.", "ok"); }
+    catch (e) { show($("#pw-msg"), e.message, "bad"); } };
+  $("#pw-save").onclick = () => pwSend($("#pw-new").value);
+  $("#pw-remove").onclick = () => pwSend("");
+  $("#pw-out").onclick = async () => { await api("/api/ui/logout", { method: "POST" }); location.href = "/login"; };
   $all('input[name="ai_when"]').forEach(r => {
     r.checked = r.value === S.ai_when;
     r.onchange = async () => { await api("/api/ui/settings", { method: "POST", body: { ai_when: r.value } }); show($("#msg"), "Saved.", "ok"); };

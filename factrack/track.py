@@ -103,4 +103,14 @@ def write_track(track: dict, path: str | Path) -> None:
 
 
 def track_to_srt(track: dict, path: str | Path, prefix: str = DEFAULT_PREFIX, position_top: bool = False) -> None:
-    Path(path).write_text(to_srt(track, prefix, position_top), encoding="utf-8", newline="\n")
+    write_replacing(path, to_srt(track, prefix, position_top))
+
+
+def write_replacing(path: str | Path, text: str) -> None:
+    """Write a file next to a video by replacing it, not writing into it: works even when an older copy belongs to
+    another user (say root, from before the container ran as 99:100), as long as the folder is writable."""
+    import os
+    path = Path(path)
+    tmp = path.with_name(f".{path.name}.factrack-tmp")
+    tmp.write_text(text, encoding="utf-8", newline="\n")
+    os.replace(tmp, path)

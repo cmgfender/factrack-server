@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 import os
@@ -17,6 +18,8 @@ from fastapi.responses import JSONResponse, HTMLResponse, PlainTextResponse, Red
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+
+from . import auth
 
 from .. import plex as plexmod
 from ..llm import AI_DEFAULTS, ai_mismatch, explain as explain_ai_error
@@ -56,6 +59,19 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     logs.setup(store)
     app = FastAPI(title="Factrack", docs_url="/api/docs", redoc_url=None)
     app.state.store, app.state.service = store, service
+
+    @app.middleware("http")
+    async def signed_in(request: Request, call_next):
+        """With a password set (Settings > Password), every page and settings call needs the sign-in cookie."""
+        s = store.settings
+        if s.ui_password_hash and not auth.is_open(request.url.path):
+            got = request.cookies.get(auth.COOKIE, "")
+            if not hmac.compare_digest(got, auth.session_token(s.ui_password_hash, s.session_secret)):
+                if request.method == "GET" and not request.url.path.startswith("/api/"):
+                    from urllib.parse import quote
+                    return RedirectResponse("/login?next=" + quote(request.url.path), 303)
+                return JSONResponse({"detail": "Sign in first."}, 401)
+        return await call_next(request)
 
     @app.middleware("http")
     async def same_site_only(request: Request, call_next):
@@ -139,6 +155,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     @app.post("/api/ui/settings")
     def post_settings(changes: dict = Body(...)):
+        for private in ("ui_password_hash", "session_secret"):  # only /api/ui/password changes these
+            changes.pop(private, None)
         for secret in ("plex_token", "ai_api_key", "github_token"):
             if secret in changes and not changes[secret]:
                 changes.pop(secret)  # blank means "keep what's saved"
@@ -444,6 +462,27 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         d["video"] = str(video) if video else None
         return d
 
+    @app.get("/api/ui/items/{key}/backups")
+    def item_backups(key: str):
+        it = service.items.get(key)
+        if it is None or not it.track_key:
+            raise HTTPException(404)
+        return store.backups(it.track_key)
+
+    @app.post("/api/ui/items/{key}/restore")
+    def item_restore(key: str, backup: str):
+        it = service.items.get(key)
+        if it is None or not it.track_key:
+            raise HTTPException(404)
+        try:
+            store.restore_backup(it.track_key, backup)
+        except FileNotFoundError:
+            raise HTTPException(404, "That backup is gone.")
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        log.info("%s: restored notes from backup %s", it.label, backup)
+        return service.publish(key, origin="edited")
+
     @app.put("/api/ui/items/{key}/track")
     def save_track(key: str, track: dict = Body(...)):
         it = service.items.get(key)
@@ -570,7 +609,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         from ..importer import share_batches
         notes = service.to_share(it.track_key)
         bundle = service.bundle_for(it.track_key) or {}
-        return {"notes": len(notes), "links": share_batches(notes, bundle, store.settings.community_repo or COMMUNITY_REPO)}
+        own = store.load_track(it.track_key) or {}  # timed on this copy
+        runtime = (own.get("reference") or {}).get("runtime_ms")
+        return {"notes": len(notes), "links": share_batches(notes, bundle, store.settings.community_repo or COMMUNITY_REPO,
+                                                            runtime_ms=runtime)}
 
     @app.get("/api/ui/items/{key}/subtitles")
     def item_subtitles(key: str):
@@ -772,6 +814,49 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         for k in keys:
             if (store.get_state(k).get("status") or "new") in ("new", "missing"):
                 service.enqueue(k, "new")
+
+    @app.get("/login", response_class=HTMLResponse)
+    def login_page(request: Request, next: str = "/"):
+        return page(request, "login.html", next=next if next.startswith("/") and not next.startswith("//") else "/")
+
+    def _signed_in(resp: Response) -> Response:
+        s = store.settings
+        resp.set_cookie(auth.COOKIE, auth.session_token(s.ui_password_hash, s.session_secret), max_age=30 * 86400,
+                        httponly=True, samesite="lax")
+        return resp
+
+    @app.post("/api/ui/login")
+    def login(body: dict = Body(...)):
+        s = store.settings
+        if not s.ui_password_hash:
+            return {"ok": True}
+        if not auth.check_password(str(body.get("password") or ""), s.ui_password_hash):
+            time.sleep(1)  # slows down guessing
+            log.warning("Wrong password on the sign-in page")
+            raise HTTPException(401, "That password isn't right.")
+        return _signed_in(JSONResponse({"ok": True}))
+
+    @app.post("/api/ui/logout")
+    def logout():
+        resp = JSONResponse({"ok": True})
+        resp.delete_cookie(auth.COOKIE)
+        return resp
+
+    @app.post("/api/ui/password")
+    def set_password(body: dict = Body(...)):
+        """Set, change or remove (empty new password) the password. Needs the current one when there is one."""
+        s = store.settings
+        new = str(body.get("new") or "")
+        if s.ui_password_hash and not auth.check_password(str(body.get("current") or ""), s.ui_password_hash):
+            raise HTTPException(403, "The current password isn't right.")
+        if new and len(new) < 8:
+            raise HTTPException(400, "Use at least 8 characters.")
+        import secrets as _secrets
+        store.update_settings(ui_password_hash=auth.hash_password(new) if new else "",
+                              session_secret=_secrets.token_hex(32))
+        log.info("Password %s", "set" if new else "removed")
+        resp = JSONResponse({"ok": True, "ui_password_set": bool(new)})
+        return _signed_in(resp) if new else resp
 
     @app.get("/healthz")
     def health():

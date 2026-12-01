@@ -15,4 +15,6 @@
   <Config Name="Web UI port" Target="8642" Default="8642" Mode="tcp" Description="Port for the Factrack web UI" Type="Port" Display="always" Required="true" Mask="false">8642</Config>
   <Config Name="Media" Target="/media" Default="/mnt/user/media" Mode="rw" Description="Your media share (the same files Plex uses). Factrack reads subtitles and writes a small trivia .srt next to each video, so it needs read/write." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/media</Config>
   <Config Name="Config" Target="/config" Default="/mnt/user/appdata/factrack" Mode="rw" Description="Settings and your trivia tracks" Type="Path" Display="advanced" Required="true" Mask="false">/mnt/user/appdata/factrack</Config>
+  <Config Name="PUID" Target="PUID" Default="99" Mode="" Description="User the server runs as (99 is Unraid's nobody). 0 runs as root." Type="Variable" Display="advanced" Required="false" Mask="false">99</Config>
+  <Config Name="PGID" Target="PGID" Default="100" Mode="" Description="Group the server runs as (100 is Unraid's users)." Type="Variable" Display="advanced" Required="false" Mask="false">100</Config>
 </Container>

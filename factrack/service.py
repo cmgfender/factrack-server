@@ -24,7 +24,7 @@ from .sources import fetch_wikipedia, number_sources
 from .srt import read_srt
 from .sync import sync_track
 from .render import to_combined_srt
-from .track import build_track, playable, track_to_srt
+from .track import build_track, playable, track_to_srt, write_replacing
 from .client import SOURCES, merge_bundles
 
 log = logging.getLogger("factrack")
@@ -572,7 +572,7 @@ class Service:
         if s.sub_combined and cues and s.sub_combined_lang != s.sub_lang:
             self._refuse_to_replace(combined)
             dialogue = [(c.start_ms, c.end_ms, "\n".join(c.lines) or c.text) for c in cues]
-            combined.write_text(to_combined_srt(fitted, dialogue, s.sub_prefix), encoding="utf-8", newline="\n")
+            write_replacing(combined, to_combined_srt(fitted, dialogue, s.sub_prefix))
         elif combined.exists() and combined != dest and combined.read_text(encoding="utf-8", errors="ignore").count("\u24d8"):
             combined.unlink()  # setting turned off: remove the combined file we wrote earlier
         return dest, stats

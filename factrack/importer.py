@@ -83,12 +83,15 @@ def export_notes(bundle: dict) -> str:
 SHARE_URL_MAX = 6500  # browsers and GitHub cope with longer, but some proxies and phones don't
 
 
-def share_batches(notes: list[dict], bundle: dict, repo: str) -> list[str]:
-    """Links to the community's "Add several notes" form, each filled with as many notes as fit."""
+def share_batches(notes: list[dict], bundle: dict, repo: str, runtime_ms: int | None = None) -> list[str]:
+    """Links to the community's "Add several notes" form, each filled with as many notes as fit. runtime_ms: the
+    running time of this copy, which the notes' times are on (the community records it with a title's first notes)."""
     ep = bundle.get("episode") or None
     base = {"template": "notes.yml", "labels": "note", "imdb": (bundle.get("ids") or {}).get("imdb", ""),
             "film": bundle.get("title", ""), "episode": f"S{ep['season']:02}E{ep['episode']:02}" if ep else "",
             "lang": next((n.get("lang") for n in notes if n.get("lang")), "en")}
+    if runtime_ms:
+        base["runtime"] = hms(int(runtime_ms))
     links, batch = [], []
 
     def link(items, part=None):

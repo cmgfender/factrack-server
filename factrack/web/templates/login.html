@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block body %}
+<div class="card stack" style="max-width:380px;margin:60px auto">
+  <h1 style="margin:0">Sign in</h1>
+  <p class="sub" style="margin:0">This Factrack server has a password.</p>
+  <form id="f" class="stack">
+    <div><label for="pw">Password</label><input type="password" id="pw" autocomplete="current-password" autofocus></div>
+    <button class="btn primary" type="submit">Sign in</button>
+  </form>
+  <div class="msg" id="msg" hidden></div>
+  <p class="hint">Forgot it? Stop the server, remove <code>ui_password_hash</code> from <code>settings.json</code> in the
+    settings folder, and start it again.</p>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+$("#f").onsubmit = async e => {
+  e.preventDefault();
+  try { await api("/api/ui/login", { method: "POST", body: { password: $("#pw").value } });
+    location.href = {{ next | tojson }}; }
+  catch (err) { show($("#msg"), err.message, "bad"); }
+};
+</script>
+{% endblock %}

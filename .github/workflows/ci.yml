@@ -39,6 +39,10 @@ jobs:
         run: curl -fs -F 'payload={"event":"media.pause","Metadata":{"ratingKey":"1"}}' http://127.0.0.1:8642/api/v1/plex/webhook | grep -q '"ok":true'
       - name: ffmpeg and ffprobe are in the image
         run: docker exec ft sh -c 'ffprobe -version >/dev/null && ffmpeg -version >/dev/null'
+      - name: The server runs as 99:100, not root, and owns its settings folder
+        run: |
+          test "$(docker exec ft sh -c 'cat /proc/1/status' | awk '/^Uid:/{print $2}')" = 99
+          test "$(docker exec ft stat -c %u:%g /config/tracks)" = 99:100
       - if: failure()
         run: docker logs ft
   image:

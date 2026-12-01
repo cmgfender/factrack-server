@@ -23,6 +23,15 @@ When setup finishes, the server checks everything a first run depends on (Plex, 
 your video files, subtitles, note repositories, AI settings) and says what to fix. Run it again any time from
 **Settings > Check setup**.
 
+It runs as user 99, group 100 (Unraid's `nobody:users`), so the files it writes match the rest of your shares. Set
+`PUID` and `PGID` to change that (`-e PUID=1000 -e PGID=1000`), or `PUID=0` to run as root. On first start it takes
+over its settings folder from older versions that ran as root.
+
+**Password.** The pages have no password by default, so anyone on your network can open them. Set one in
+**Settings > Password**. Plex apps, the Plex webhook and apps using the public API (`/api/v1`) keep working without
+it. Forgot it? Stop the container, delete the `ui_password_hash` line from `settings.json` in the settings folder,
+and start it again. Either way, the server refuses changes sent from other web sites.
+
 Trying it for the first time? [docs/FIRST-RUN.md](docs/FIRST-RUN.md) walks through it, with what you should see at
 each step.
 
@@ -129,7 +138,10 @@ community note is left out. On a title's page:
   **Add** merges them into your layer; **Replace** swaps your layer for them (the old one is kept as a backup).
 - **Send to Plex** writes the subtitle files now. With *Send new AI notes to Plex automatically* off in Settings,
   new AI notes wait there as *Ready to review*.
-- **Regenerate** asks the AI for fresh notes for this title, after a confirm.
+- **Regenerate** asks the AI for fresh notes for this title, after a confirm. Only the AI's earlier notes are
+  replaced; notes you wrote or imported, and your edits, stay.
+- **Backups** lists earlier versions of your notes (saved before a Regenerate or Replace). **Restore** puts one
+  back and keeps the current notes as another backup.
 
 Settings > *When notes are made* > *Scheduled check* sets how often the server looks for new titles and new community notes (every
 hour to once a week, starting at an hour you pick).
