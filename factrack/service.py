@@ -182,11 +182,11 @@ class Service:
             merged = merge_bundles(merged, b, dialogue)
         return merged if merged.get("notes") or own is not None else (bundles[0] if bundles else merged)
 
-    def dialogue(self, video: Path, rating_key: str | None = None) -> tuple[list, str]:
+    def dialogue(self, video: Path, rating_key: str | None = None, progress=None) -> tuple[list, str]:
         """The dialogue of one video file, and where it came from: a sidecar or embedded track first, then the
         subtitles Plex itself downloaded for that file. Raises NoSubtitles when there are none."""
         try:
-            subs, where = find_subtitles(video, self.store.root / "cache")
+            subs, where = find_subtitles(video, self.store.root / "cache", progress)
             return read_srt(subs), where
         except NoSubtitles as first:
             if not rating_key:
@@ -282,7 +282,7 @@ class Service:
                       message="Can't see the video file. Check folder mappings in Settings.")
         st(rating_key, status="working", message="Finding subtitles", started=time.time())
         try:
-            cues, where = self.dialogue(video, rating_key)
+            cues, where = self.dialogue(video, rating_key, lambda m: st(rating_key, message=m))
         except NoSubtitles as e:
             return st(rating_key, status="no-subs", message=str(e) + " Plex can download them: open the title in Plex, "
                       "choose the subtitles menu, then Search, and pick an English one.")

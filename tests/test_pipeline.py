@@ -492,3 +492,25 @@ def test_logs_and_diagnostics_keep_secrets_out(tmp_path):
     log_text = z.read("logs/factrack.log").decode()
     assert "starting" in log_text and "[hidden]" in log_text and "notes_level='light'" in log_text
     assert "ai_api_key=(hidden)" in log_text
+
+
+def test_reading_embedded_subtitles_reports_progress_and_can_time_out(tmp_path):
+    import shutil
+    import subprocess
+    import pytest
+    from factrack.media import extract_stream, find_subtitles
+    if not shutil.which("ffmpeg"):
+        pytest.skip("needs ffmpeg")
+    srt = tmp_path / "in.srt"
+    srt.write_text("".join(f"{i}\n00:00:{i * 4:02},000 --> 00:00:{i * 4 + 2:02},000\nLine {i}.\n\n" for i in range(1, 12)),
+                   encoding="utf-8")
+    video = tmp_path / "Film (2000).mkv"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=64x64:d=50:r=5",
+                    "-i", str(srt), "-map", "0", "-map", "1", "-c:v", "libx264", "-c:s", "srt",
+                    "-metadata:s:s:0", "language=eng", str(video)], check=True)
+    said = []
+    dest, where = find_subtitles(video, tmp_path / "cache", said.append)
+    assert "embedded" in where and "Line 11." in dest.read_text(encoding="utf-8")
+    assert said and said[0].startswith("Reading the subtitles inside the video file")
+    with pytest.raises(subprocess.TimeoutExpired):
+        extract_stream(video, 1, tmp_path / "x.srt", timeout_s=0)

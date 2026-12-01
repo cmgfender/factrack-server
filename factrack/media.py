@@ -7,6 +7,7 @@ import json
 import re
 import shutil
 import subprocess
+import threading
 import tempfile
 from pathlib import Path
 
@@ -88,16 +89,52 @@ def embedded_text_streams(video: Path) -> list[dict]:
     return sorted(usable, key=lambda s: (s["_rank"], s["index"]))
 
 
-def extract_stream(video: Path, stream_index: int, dest: Path) -> Path:
-    subprocess.run(
-        ["ffmpeg", "-v", "error", "-y", "-i", str(video), "-map", f"0:{stream_index}", "-f", "srt", str(dest)],
-        check=True,
-    )
+EXTRACT_TIMEOUT_S = 45 * 60  # a 70 GB remux read at a slow array's 50 MB/s takes about 25 minutes
+
+
+def video_duration_ms(video: Path) -> int | None:
+    try:
+        out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "json", str(video)],
+                             capture_output=True, text=True, timeout=60)
+        return int(float(json.loads(out.stdout or "{}")["format"]["duration"]) * 1000)
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        return None
+
+
+def extract_stream(video: Path, stream_index: int, dest: Path, progress=None,
+                   timeout_s: int = EXTRACT_TIMEOUT_S) -> Path:
+    """Copy one embedded text subtitle track out as SubRip. ffmpeg has to read the whole file to do it, so this
+    reports how far it has got (progress(percent)) and gives up after timeout_s instead of hanging forever."""
+    total = video_duration_ms(video) if progress else None
+    cmd = ["ffmpeg", "-v", "error", "-nostats", "-progress", "pipe:1", "-y", "-i", str(video),
+           "-map", f"0:{stream_index}", "-f", "srt", str(dest)]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    timed_out = []
+    timer = threading.Timer(timeout_s, lambda: (timed_out.append(True), proc.kill()))
+    timer.start()
+    last = -5
+    try:
+        for line in proc.stdout:
+            key, _, value = line.strip().partition("=")
+            if key == "out_time_us" and total and value.isdigit():
+                pct = min(99, int(value) // 1000 * 100 // total)
+                if pct >= last + 5:  # every 5%, so the log stays readable
+                    last = pct
+                    progress(pct)
+        err = proc.stderr.read()
+        code = proc.wait()
+    finally:
+        timer.cancel()
+    if timed_out:
+        raise subprocess.TimeoutExpired(cmd, timeout_s)
+    if code != 0:
+        raise subprocess.CalledProcessError(code, cmd, stderr=err)
     return dest
 
 
-def find_subtitles(video: Path, workdir: Path | None = None) -> tuple[Path, str]:
-    """Return (path to an .srt with the dialogue, description of where it came from)."""
+def find_subtitles(video: Path, workdir: Path | None = None, progress=None) -> tuple[Path, str]:
+    """Return (path to an .srt with the dialogue, description of where it came from). `progress(message)` hears
+    about slow steps, such as reading a subtitle track out of a large video file."""
     side = sidecar_candidates(video)
     if side:
         return side[0], f"sidecar {side[0].name}"
@@ -113,6 +150,10 @@ def find_subtitles(video: Path, workdir: Path | None = None) -> tuple[Path, str]
         if not fresh:
             try:
                 make(dest)
+            except subprocess.TimeoutExpired as e:
+                dest.unlink(missing_ok=True)
+                raise NoSubtitles(f"Reading the subtitles inside {source.name} took over {e.timeout // 60} minutes, so "
+                                  "Factrack stopped. Put an .srt next to the video, or let Plex download one.") from e
             except (subprocess.CalledProcessError, OSError) as e:  # unreadable file: try the next option
                 dest.unlink(missing_ok=True)
                 raise NoSubtitles(f"Couldn't read subtitles from {source.name}: {e}") from e
@@ -132,8 +173,17 @@ def find_subtitles(video: Path, workdir: Path | None = None) -> tuple[Path, str]
     streams = embedded_text_streams(video)
     if streams:
         s = streams[0]
+        try:
+            gb = video.stat().st_size / 1e9
+        except OSError:
+            gb = 0
+        size = f" ({gb:.0f} GB)" if gb >= 1 else ""
+        say = progress or (lambda m: None)
         dest = cached(workdir / f"{video.stem}.{tag}.{s['index']}.extracted.srt", video,
-                      lambda d: extract_stream(video, s["index"], d))
+                      lambda d: (say(f"Reading the subtitles inside the video file{size}. Large files take a few "
+                                     "minutes, only the first time"),
+                                 extract_stream(video, s["index"], d, lambda pct: say(
+                                     f"Reading the subtitles inside the video file{size}: {pct}%")))[1])
         lang = (s.get("tags") or {}).get("language", "und")
         return dest, f"embedded track #{s['index']} ({s['codec_name']}, {lang})"
     raise NoSubtitles(
