@@ -32,7 +32,10 @@ class Settings:
     ai_provider: str = "none"  # none | anthropic | openai | ollama
     ai_model: str = ""
     ai_base_url: str = ""
-    ai_api_key: str = ""
+    ai_api_key: str = ""  # the key for ai_provider
+    # Each provider's own key and model, kept when you switch away so switching back restores them
+    ai_api_keys: dict = field(default_factory=dict)
+    ai_profiles: dict = field(default_factory=dict)  # provider -> {"model", "base_url"}
     notes_set: str = "official"  # official (the ranked master) | all (every community note)
     notes_level: str = "medium"  # light | medium | heavy
     notes_lang: str = "en"
@@ -58,7 +61,11 @@ class Settings:
         d = asdict(self)
         for secret in ("plex_token", "ai_api_key", "github_token"):
             d[secret + "_set"] = bool(d.pop(secret))
+        d["ai_api_keys_set"] = sorted(k for k, v in d.pop("ai_api_keys").items() if v)
         return d
+
+    def secrets(self) -> list[str]:
+        return [self.plex_token, self.ai_api_key, self.github_token, *self.ai_api_keys.values()]
 
 
 class Store:
@@ -74,7 +81,10 @@ class Store:
     def _load_settings(self) -> Settings:
         raw = self._read_json(self.root / "settings.json", {})
         known = {k: v for k, v in raw.items() if k in Settings.__dataclass_fields__}
-        return Settings(**known)
+        s = Settings(**known)
+        if s.ai_api_key and s.ai_provider != "none" and s.ai_provider not in s.ai_api_keys:
+            s.ai_api_keys[s.ai_provider] = s.ai_api_key  # settings from before keys were kept per provider
+        return s
 
     def save_settings(self) -> None:
         with self._lock:

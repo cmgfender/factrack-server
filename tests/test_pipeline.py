@@ -539,3 +539,51 @@ def test_openai_errors_keep_the_providers_reason(monkeypatch):
     with pytest.raises(ProviderError) as e:
         OpenAICompatibleLLM(model="gpt-5", api_key="k").complete("s", "u")
     assert e.value.status == 429 and e.value.code == "insufficient_quota"
+
+
+def test_switching_ai_provider_brings_its_own_model_url_and_key(tmp_path):
+    import json
+    from fastapi.testclient import TestClient
+    from factrack.config import Store
+    from factrack.service import Service
+    from factrack.web.app import create_app
+
+    store = Store(tmp_path / "config")
+    store.update_settings(ai_provider="openai", ai_model="gpt-5", ai_base_url="https://api.openai.com/v1",
+                          ai_api_key="sk-proj-openaikey1")
+    store = Store(tmp_path / "config")  # an older settings file: its one key belongs to the provider it was saved with
+    assert store.settings.ai_api_keys == {"openai": "sk-proj-openaikey1"}
+    c = TestClient(create_app(store, Service(store), background=False))
+
+    s = c.post("/api/ui/settings", json={"ai_provider": "anthropic"}).json()
+    assert (s["ai_model"], s["ai_base_url"], s["ai_api_key_set"]) == ("claude-opus-5-5", "", False)
+    assert "openaikey1" not in json.dumps(s)
+    s = c.post("/api/ui/settings", json={"ai_api_key": "sk-ant-claudekey2", "ai_model": "claude-sonnet-5-5"}).json()
+    assert s["ai_api_keys_set"] == ["anthropic", "openai"]
+
+    s = c.post("/api/ui/settings", json={"ai_provider": "openai"}).json()  # back again: everything as it was
+    assert (s["ai_model"], s["ai_base_url"]) == ("gpt-5", "https://api.openai.com/v1")
+    assert store.settings.ai_api_key == "sk-proj-openaikey1"
+    s = c.post("/api/ui/settings", json={"ai_provider": "anthropic"}).json()
+    assert s["ai_model"] == "claude-sonnet-5-5" and store.settings.ai_api_key == "sk-ant-claudekey2"
+    assert c.post("/api/ui/settings", json={"ai_provider": "gemini"}).status_code == 400
+
+
+def test_ai_test_says_when_model_or_key_belong_to_another_provider(tmp_path):
+    from fastapi.testclient import TestClient
+    from factrack.config import Store
+    from factrack.service import Service
+    from factrack.web.app import create_app
+
+    store = Store(tmp_path / "config")
+    store.update_settings(ai_provider="anthropic", ai_model="gpt-5", ai_api_key="sk-ant-k")
+    c = TestClient(create_app(store, Service(store), background=False))
+    r = c.post("/api/ui/ai/test")
+    assert r.status_code == 400 and "isn't a Claude model" in r.json()["detail"]
+    store.update_settings(ai_model="claude-opus-5-5", ai_api_key="sk-proj-openai")
+    assert "looks like an OpenAI key" in c.post("/api/ui/ai/test").json()["detail"]
+    store.update_settings(ai_provider="openai", ai_model="claude-opus-5-5", ai_base_url="https://api.openai.com/v1")
+    assert "is a Claude model" in c.post("/api/ui/ai/test").json()["detail"]
+    store.update_settings(ai_base_url="https://openrouter.ai/api/v1", ai_model="anthropic/claude-opus-5-5")
+    from factrack.llm import ai_mismatch
+    assert ai_mismatch(store.settings) == ""  # other OpenAI-compatible services may serve Claude

@@ -17,6 +17,35 @@ import httpx
 DEFAULT_ANTHROPIC_MODEL = "claude-opus-5-5"
 
 
+# Each provider's starting model and base URL, filled in when someone switches provider.
+AI_DEFAULTS = {
+    "none": ("", ""),
+    "anthropic": (DEFAULT_ANTHROPIC_MODEL, ""),
+    "openai": ("gpt-5", "https://api.openai.com/v1"),
+    "ollama": ("llama3.1:70b", ""),
+}
+
+
+def ai_mismatch(s) -> str:
+    """A sentence when the saved model or key belongs to a different provider than the one chosen, else ''."""
+    model, key = (s.ai_model or "").strip().lower(), (s.ai_api_key or "").strip()
+    if s.ai_provider == "anthropic":
+        if model and "claude" not in model:
+            return (f"{s.ai_model!r} isn't a Claude model. Use a Claude model such as {DEFAULT_ANTHROPIC_MODEL}, or "
+                    "switch the AI provider to OpenAI-compatible.")
+        if key.startswith("sk-") and not key.startswith("sk-ant-"):
+            return ("The saved key looks like an OpenAI key, but the AI provider is Claude. Paste a key from "
+                    "console.anthropic.com, or switch the AI provider to OpenAI-compatible.")
+    if s.ai_provider == "openai" and "api.openai.com" in (s.ai_base_url or "api.openai.com"):
+        if model.startswith("claude"):
+            return (f"{s.ai_model!r} is a Claude model, but the provider is OpenAI. Switch the AI provider to "
+                    "Claude (Anthropic), or use an OpenAI model such as gpt-5.")
+        if key.startswith("sk-ant-"):
+            return ("The saved key looks like an Anthropic key, but the provider is OpenAI. Paste a key from "
+                    "platform.openai.com, or switch the AI provider to Claude (Anthropic).")
+    return ""
+
+
 class LLM(Protocol):
     def complete(self, system: str, user: str) -> str: ...
 
