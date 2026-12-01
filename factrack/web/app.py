@@ -19,6 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from .. import plex as plexmod
+from ..llm import AI_DEFAULTS, ai_mismatch, explain as explain_ai_error
 from ..config import Store
 from ..service import Service
 from ..client import (CATEGORIES, CATEGORY_GROUPS, COMMUNITY_REPO, SOURCES, TS_ZERO, contribute_url,
@@ -163,10 +164,28 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             changes["community_extra"] = extras
         if any(k.startswith("community_") for k in changes):
             service._community.clear()  # forget bundles fetched from the old place
+        changes.pop("ai_api_keys", None), changes.pop("ai_profiles", None)  # kept by the server, not set directly
+        provider = changes.get("ai_provider", store.settings.ai_provider)
+        if provider not in AI_DEFAULTS:
+            raise HTTPException(400, "AI provider must be none, anthropic, openai or ollama")
+        if provider != store.settings.ai_provider:  # put the old provider's key and model away, bring the new one's back
+            s = store.settings
+            keys, profiles = dict(s.ai_api_keys), dict(s.ai_profiles)
+            if s.ai_provider != "none":
+                keys[s.ai_provider] = s.ai_api_key
+                profiles[s.ai_provider] = {"model": s.ai_model, "base_url": s.ai_base_url}
+            back = profiles.get(provider) or {"model": AI_DEFAULTS[provider][0], "base_url": AI_DEFAULTS[provider][1]}
+            changes.setdefault("ai_model", back["model"])
+            changes.setdefault("ai_base_url", back["base_url"])
+            changes.setdefault("ai_api_key", keys.get(provider, ""))
+            changes["ai_api_keys"], changes["ai_profiles"] = keys, profiles
+        if "ai_api_key" in changes and provider != "none":
+            changes["ai_api_keys"] = {**changes.get("ai_api_keys", store.settings.ai_api_keys), provider: changes["ai_api_key"]}
         before = {k: getattr(store.settings, k) for k in RENDER_KEYS}
         store.update_settings(**changes)
         log.info("Settings changed: %s", ", ".join(
-            f"{k}=(hidden)" if k in ("plex_token", "ai_api_key", "github_token") else f"{k}={changes[k]!r}" for k in changes))
+            f"{k}=(hidden)" if k in ("plex_token", "ai_api_key", "github_token", "ai_api_keys") else f"{k}={changes[k]!r}"
+            for k in changes))
         if any(getattr(store.settings, k) != v for k, v in before.items()):
             threading.Thread(target=service.rerender_all, daemon=True).start()
         return store.settings.public()
@@ -308,10 +327,14 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         model = service.llm_factory()
         if model is None:
             return {"ok": True, "message": "Community tracks only. No AI needed."}
+        mismatch = ai_mismatch(store.settings)
+        if mismatch:
+            raise HTTPException(400, mismatch)
         try:
             reply = model.complete("Reply with exactly: OK", "Connection test")
-        except Exception as e:  # show whatever the provider said
-            raise HTTPException(502, f"{type(e).__name__}: {str(e)[:300]}")
+        except Exception as e:  # what it means, then whatever the provider said
+            log.warning("AI test failed: %s: %s", type(e).__name__, e)
+            raise HTTPException(502, explain_ai_error(e))
         return {"ok": True, "message": f"Connected. The model replied: {reply.strip()[:60]}"}
 
     # ---------------- UI API: library ----------------

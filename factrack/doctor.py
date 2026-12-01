@@ -179,10 +179,12 @@ def run(service, sample: int = 12) -> list[dict]:
         out.append(_check("AI", WARN, "Off: titles without community notes will stay empty",
                           "Add a provider in Settings if you want notes written for them"))
     else:
+        from .llm import ai_mismatch
         has_key = bool(s.ai_api_key) or s.ai_provider == "ollama"
-        out.append(_check("AI", OK if has_key and s.ai_model else FAIL,
+        mismatch = ai_mismatch(s)
+        out.append(_check("AI", OK if has_key and s.ai_model and not mismatch else FAIL,
                           f"{s.ai_provider}, model {s.ai_model or '(none)'}" + ("" if has_key else ", no API key"),
-                          "" if has_key and s.ai_model else "Add the key and model in Settings, then press Test"))
+                          mismatch or ("" if has_key and s.ai_model else "Add the key and model in Settings, then press Test")))
     return out
 
 

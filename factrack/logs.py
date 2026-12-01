@@ -59,7 +59,7 @@ def setup(store, level: int = logging.INFO) -> Path:
     d = log_dir(store.root)
     d.mkdir(parents=True, exist_ok=True)
     path = d / "factrack.log"
-    redact = _Redact(lambda: [getattr(store.settings, k, "") for k in SECRET_KEYS])
+    redact = _Redact(lambda: store.settings.secrets())
     for name in ("factrack", "uvicorn", "uvicorn.error"):
         lg = logging.getLogger(name)
         lg.setLevel(level)

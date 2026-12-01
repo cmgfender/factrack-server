@@ -138,7 +138,11 @@
     el.onchange = async () => {
       let v = el.type === "checkbox" ? el.checked : el.type === "number" ? +el.value : el.value;
       try { const S2 = await api("/api/ui/settings", { method: "POST", body: { [k]: v } }); show($("#msg"), "Saved.", "ok");
-        if (k.startsWith("community_")) { $('[data-k="community_url"]').value = S2.community_url; $('[data-k="community_repo"]').value = S2.community_repo; } setTimeout(() => show($("#msg"), ""), 1500); if (k.startsWith("ai_")) showUsage(); }
+        if (k.startsWith("community_")) { $('[data-k="community_url"]').value = S2.community_url; $('[data-k="community_repo"]').value = S2.community_repo; } setTimeout(() => show($("#msg"), ""), 1500); if (k.startsWith("ai_")) showUsage();
+        if (k === "ai_provider" || k === "ai_api_key") {  // each provider keeps its own model, URL and key
+          $('[data-k="ai_model"]').value = S2.ai_model; $('[data-k="ai_base_url"]').value = S2.ai_base_url;
+          $("#key").value = ""; $("#key").placeholder = S2.ai_api_key_set ? "Saved. Type to replace." : "Not set";
+          show($("#tmsg"), ""); } }
       catch (e) { show($("#msg"), e.message, "bad"); }
     };
   });
