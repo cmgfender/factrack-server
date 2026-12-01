@@ -68,6 +68,47 @@ def _stream(messages, kwargs):
         return stream.get_final_message()
 
 
+class ProviderError(RuntimeError):
+    """An AI provider's refusal, with its own reason (status, error code, message)."""
+
+    def __init__(self, status: int, code: str, message: str):
+        super().__init__(f"{status} {code}: {message}".replace(" : ", ": "))
+        self.status, self.code, self.message = status, code, message
+
+
+NO_CREDIT = ("The key works, but the account has no API credit. API use is billed separately from a ChatGPT or "
+             "Claude subscription: add credits on the provider's billing page (console.anthropic.com or "
+             "platform.openai.com), then press Test again.")
+
+
+def explain(e: Exception) -> str:
+    """What an AI failure means for the person, in a sentence, followed by the provider's own words."""
+    status = getattr(e, "status", None) or getattr(e, "status_code", None)
+    text = str(getattr(e, "message", "") or e)
+    code = str(getattr(e, "code", "") or "")
+    body = getattr(e, "body", None)
+    if isinstance(body, dict):  # Anthropic's SDK keeps the response body
+        inner = body.get("error") if isinstance(body.get("error"), dict) else body
+        text = str(inner.get("message") or text)
+        code = code or str(inner.get("type") or "")
+    low = (text + " " + code).lower()
+    if "credit balance" in low or "insufficient_quota" in low or "exceeded your current quota" in low or \
+            "billing" in low:
+        hint = NO_CREDIT
+    elif status == 401 or "invalid x-api-key" in low or "invalid_api_key" in low or "authentication" in low:
+        hint = "The provider didn't accept this key. Check that you pasted all of it, from the right account."
+    elif status == 403 or "permission" in low:
+        hint = ("This account isn't allowed to use that model. Pick another model in Settings (OpenAI asks some "
+                "accounts to verify their organization before its newest models work).")
+    elif status == 429 or "rate" in low:
+        hint = "The provider is limiting how fast this account can make requests. Wait a minute and try again."
+    elif status and int(status) >= 500:
+        hint = "The provider is having trouble right now. Try again in a few minutes."
+    else:
+        return f"{type(e).__name__}: {text[:300]}"
+    return f"{hint} (The provider said: {text[:200]})"
+
+
 @dataclass
 class OpenAICompatibleLLM:
     model: str
@@ -89,7 +130,14 @@ class OpenAICompatibleLLM:
         if r.status_code == 404:
             raise RuntimeError(f"{self.base_url} has no model {self.model!r} (or no chat endpoint). "
                                "Check the model and base URL in Settings.")
-        r.raise_for_status()
+        if r.status_code >= 400:
+            try:
+                err = r.json().get("error") or {}
+                err = err if isinstance(err, dict) else {"message": str(err)}
+            except ValueError:
+                err = {}
+            raise ProviderError(r.status_code, str(err.get("code") or err.get("type") or ""),
+                                str(err.get("message") or r.reason_phrase))
         return r.json()["choices"][0]["message"]["content"] or ""
 
 

@@ -19,6 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from .. import plex as plexmod
+from ..llm import explain as explain_ai_error
 from ..config import Store
 from ..service import Service
 from ..client import (CATEGORIES, CATEGORY_GROUPS, COMMUNITY_REPO, SOURCES, TS_ZERO, contribute_url,
@@ -310,8 +311,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             return {"ok": True, "message": "Community tracks only. No AI needed."}
         try:
             reply = model.complete("Reply with exactly: OK", "Connection test")
-        except Exception as e:  # show whatever the provider said
-            raise HTTPException(502, f"{type(e).__name__}: {str(e)[:300]}")
+        except Exception as e:  # what it means, then whatever the provider said
+            log.warning("AI test failed: %s: %s", type(e).__name__, e)
+            raise HTTPException(502, explain_ai_error(e))
         return {"ok": True, "message": f"Connected. The model replied: {reply.strip()[:60]}"}
 
     # ---------------- UI API: library ----------------

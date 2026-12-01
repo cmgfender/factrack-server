@@ -514,3 +514,28 @@ def test_reading_embedded_subtitles_reports_progress_and_can_time_out(tmp_path):
     assert said and said[0].startswith("Reading the subtitles inside the video file")
     with pytest.raises(subprocess.TimeoutExpired):
         extract_stream(video, 1, tmp_path / "x.srt", timeout_s=0)
+
+
+def test_ai_errors_say_what_to_do():
+    from factrack.llm import NO_CREDIT, ProviderError, explain
+
+    class AnthropicStyle(Exception):
+        status_code = 400
+        body = {"type": "error", "error": {"type": "invalid_request_error",
+                                            "message": "Your credit balance is too low to access the Anthropic API."}}
+    assert explain(AnthropicStyle("400 bad request")).startswith(NO_CREDIT)
+    quota = ProviderError(429, "insufficient_quota", "You exceeded your current quota, please check your plan.")
+    assert explain(quota).startswith(NO_CREDIT) and "exceeded your current quota" in explain(quota)
+    assert "didn't accept this key" in explain(ProviderError(401, "invalid_api_key", "Incorrect API key provided"))
+    assert "Wait a minute" in explain(ProviderError(429, "rate_limit_exceeded", "Rate limit reached"))
+
+
+def test_openai_errors_keep_the_providers_reason(monkeypatch):
+    import httpx
+    import pytest
+    from factrack.llm import OpenAICompatibleLLM, ProviderError
+    body = {"error": {"message": "You exceeded your current quota", "type": "insufficient_quota", "code": "insufficient_quota"}}
+    monkeypatch.setattr(httpx, "post", lambda *a, **k: httpx.Response(429, json=body, request=httpx.Request("POST", a[0])))
+    with pytest.raises(ProviderError) as e:
+        OpenAICompatibleLLM(model="gpt-5", api_key="k").complete("s", "u")
+    assert e.value.status == 429 and e.value.code == "insufficient_quota"

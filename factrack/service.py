@@ -323,7 +323,7 @@ class Service:
                 )
             except Exception as e:
                 log.exception("%s: the AI call failed", item.label)
-                return st(rating_key, status="error", message=f"The AI provider said: {type(e).__name__}: {str(e)[:200]}")
+                return st(rating_key, status="error", message=llm_mod.explain(e))
             log.info("%s: AI kept %d notes and dropped %d in %.0f s (%d calls)", item.label, len(accepted), len(rejected),
                      time.time() - started, model.calls)
             episode = {"season": item.season, "episode": item.episode} if item.kind == "episode" else None
