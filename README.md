@@ -9,7 +9,7 @@ Built on the open [Factrack format](https://github.com/cmgfender/factrack).
 ## Run it on Unraid (or any Docker host)
 
 Images are built for amd64 and arm64. `:latest` follows the newest release work; pin a version with
-`:0.3.1` (or `:0.3` to get its fixes).
+`:0.3.2` (or `:0.3` to get its fixes).
 
 ```bash
 docker run -d --name factrack -p 8642:8642 \
