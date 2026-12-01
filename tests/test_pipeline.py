@@ -806,6 +806,8 @@ def test_a_title_with_community_notes_your_notes_and_shares_over_time(tmp_path):
     from urllib.parse import parse_qs, urlparse
     sent = json.loads(parse_qs(urlparse(sh["links"][0]).query)["notes"][0])
     assert [n["text"] for n in sent] == [facts[3], facts[4]] and "id" not in sent[0]
+    rt = (store.load_track("movies/tt0000007").get("reference") or {}).get("runtime_ms")
+    assert not rt or parse_qs(urlparse(sh["links"][0]).query)["runtime"][0].startswith("0:")
 
     # 6a. The community merges them but hasn't reviewed them (not in its official list, so they wouldn't play):
     # your copies keep playing, the waiting ones don't double up, and they aren't offered for sharing again.
@@ -918,3 +920,67 @@ def test_other_web_sites_cant_press_buttons_or_read_settings(tmp_path):
     assert c.post("/api/ui/settings", json={"sub_prefix": "i "}).status_code == 200  # apps and Plex send no Origin
     assert "access-control-allow-origin" not in c.get("/api/ui/settings", headers=evil).headers
     assert c.get("/api/v1/tracks", headers=evil).headers.get("access-control-allow-origin") == "*"  # apps still can
+
+
+def test_an_optional_password_guards_the_pages_but_not_apps(tmp_path):
+    store, svc, c, video = _import_setup(tmp_path)
+    store.update_settings(setup_complete=True)
+    assert c.get("/api/ui/settings").status_code == 200  # no password yet
+    assert c.post("/api/ui/settings", json={"ui_password_hash": "x"}).status_code == 200
+    assert not store.settings.ui_password_hash  # can't be set through ordinary settings
+    assert c.post("/api/ui/password", json={"new": "short"}).status_code == 400
+    assert c.post("/api/ui/password", json={"new": "correct horse"}).status_code == 200
+    assert c.get("/api/ui/settings").json()["ui_password_set"] is True  # this browser is signed in
+    assert "correct horse" not in (tmp_path / "config" / "settings.json").read_text()
+
+    from fastapi.testclient import TestClient
+    from factrack.web.app import create_app
+    other = TestClient(create_app(store, svc, background=False))
+    assert other.get("/api/ui/settings").status_code == 401
+    r = other.get("/settings", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].startswith("/login")
+    assert other.get("/login").status_code == 200
+    assert other.get("/api/v1/tracks").status_code == 200  # apps keep working
+    assert other.get("/healthz").status_code == 200
+    assert other.post("/api/ui/login", json={"password": "wrong"}).status_code == 401
+    assert other.post("/api/ui/login", json={"password": "correct horse"}).status_code == 200
+    assert other.get("/api/ui/settings").status_code == 200
+    # A new password signs everyone else out; removing it needs the current one.
+    assert c.post("/api/ui/password", json={"current": "nope", "new": ""}).status_code == 403
+    assert c.post("/api/ui/password", json={"current": "correct horse", "new": "battery staple"}).status_code == 200
+    assert other.get("/api/ui/settings").status_code == 401
+    assert c.post("/api/ui/password", json={"current": "battery staple", "new": ""}).status_code == 200
+    assert other.get("/api/ui/settings").status_code == 200
+
+
+def test_backups_can_be_restored_and_restoring_is_undoable(tmp_path):
+    store, svc, c, video = _import_setup(tmp_path)
+    key = "movies/tt0000007"
+    first = {"format": "factrack/0.2", "title": "Film", "ids": {"imdb": "tt0000007"}, "license": "CC-BY-SA-4.0",
+             "reference": {"runtime_ms": 2_403_000}, "official": [], "notes": []}
+    store.save_track(key, first)
+    store.backup_track(key)
+    store.save_track(key, dict(first, title="Changed"))
+    bak = c.get("/api/ui/items/7/backups").json()
+    assert len(bak) == 1 and bak[0]["notes"] == 0
+    assert c.post("/api/ui/items/7/restore?backup=../x").status_code == 400
+    assert c.post(f"/api/ui/items/7/restore?backup={bak[0]['id']}").status_code == 200
+    assert store.load_track(key)["title"] == "Film"
+    assert len(c.get("/api/ui/items/7/backups").json()) == 2  # what was there is a backup now
+
+
+def test_no_community_notes_is_remembered_only_briefly(tmp_path):
+    store, svc, c, video = _import_setup(tmp_path)
+    calls = []
+    svc.community_sources = lambda: [("default", "https://x/dist")]
+    svc.fetch_community = lambda key, url=None: calls.append(key)  # not published yet: None
+    svc.community_bundles("movies/tt0000007")
+    svc.community_bundles("movies/tt0000007")
+    assert len(calls) == 1
+    k, (t, b) = next(iter(svc._community.items()))
+    svc._community[k] = (t - svc.MISSING_CACHE_S - 1, b)  # a few minutes later
+    svc.community_bundles("movies/tt0000007")
+    assert len(calls) == 2
+    svc.forget_community("movies/tt0000007")  # pressing a button reads it afresh
+    svc.community_bundles("movies/tt0000007")
+    assert len(calls) == 3

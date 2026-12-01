@@ -24,7 +24,7 @@ from .sources import fetch_wikipedia, number_sources
 from .srt import read_srt
 from .sync import sync_track
 from .render import to_combined_srt
-from .track import build_track, playable, track_to_srt
+from .track import build_track, playable, track_to_srt, write_replacing
 from .client import SOURCES, merge_bundles
 
 log = logging.getLogger("factrack")
@@ -147,10 +147,18 @@ class Service:
         return usable_bundle(track)
 
     COMMUNITY_CACHE_S = 3600
+    MISSING_CACHE_S = 300
+
+    def forget_community(self, track_key: str) -> None:
+        """Read a title's community notes afresh next time (pressing Make track or Send to Plex does this)."""
+        for k in [k for k in self._community if k[1] == track_key]:
+            self._community.pop(k, None)
 
     def _community_one(self, track_key: str, url: str) -> dict | None:
         hit = self._community.get((url, track_key))
-        if hit and time.time() - hit[0] < self.COMMUNITY_CACHE_S:
+        # "No notes for this title" is kept only a few minutes: newly published notes take a while to reach
+        # GitHub's servers, and a title shouldn't stay without them for an hour because it was checked too early.
+        if hit and time.time() - hit[0] < (self.COMMUNITY_CACHE_S if hit[1] is not None else self.MISSING_CACHE_S):
             return hit[1]
         try:
             bundle = self.fetch_community(track_key, url)
@@ -572,7 +580,7 @@ class Service:
         if s.sub_combined and cues and s.sub_combined_lang != s.sub_lang:
             self._refuse_to_replace(combined)
             dialogue = [(c.start_ms, c.end_ms, "\n".join(c.lines) or c.text) for c in cues]
-            combined.write_text(to_combined_srt(fitted, dialogue, s.sub_prefix), encoding="utf-8", newline="\n")
+            write_replacing(combined, to_combined_srt(fitted, dialogue, s.sub_prefix))
         elif combined.exists() and combined != dest and combined.read_text(encoding="utf-8", errors="ignore").count("\u24d8"):
             combined.unlink()  # setting turned off: remove the combined file we wrote earlier
         return dest, stats
@@ -634,6 +642,10 @@ class Service:
                 trigger = self._triggers.pop(key, None)
                 if trigger is None:  # a stale entry: never treat it as a press of the button (no AI limits)
                     continue
+                if trigger in ("manual", "regenerate"):  # you pressed a button: look at the community afresh
+                    item = self.items.get(key)
+                    if item and item.track_key:
+                        self.forget_community(item.track_key)
                 if trigger == "regenerate":  # Regenerate: new AI notes even when the community has some
                     self.process(key, force_generate=True, trigger="manual")
                 else:

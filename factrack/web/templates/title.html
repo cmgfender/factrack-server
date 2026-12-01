@@ -7,10 +7,14 @@
   <button class="btn" id="share-all" hidden title="Opens GitHub with every note of yours the community doesn't have yet, ready to submit">Share my notes</button>
   <button class="btn" id="imp-open">Import notes</button>
   <button class="btn" id="regen">Regenerate</button>
+  <button class="btn" id="bak-open" hidden title="Earlier versions of your notes, saved before Regenerate or Replace">Backups</button>
   <a class="btn" id="dl" download>Download all notes</a>
 </div>
 <div class="msg" id="msg" hidden></div>
 <div class="trackhelp" data-lang="{{ settings.sub_lang }}" data-combined-lang="{{ settings.sub_combined_lang }}" data-combined="{{ 'true' if settings.sub_combined else 'false' }}" style="margin-bottom:18px"></div>
+<div class="card stack" id="bak-card" hidden style="margin-bottom:18px"><h2>Backups</h2>
+  <p class="hint" style="margin:0">Your notes as they were before a Regenerate or Replace. Restoring one keeps what's there now as
+    another backup, so you can always go back.</p><div id="bak-list"></div></div>
 <div class="card stack" id="share-card" hidden style="margin-bottom:18px"><h2>Share my notes</h2><div id="share-links"></div></div>
 <div class="card stack" id="imp" hidden style="margin-bottom:18px">
   <h2>Import notes</h2>
@@ -142,6 +146,20 @@ $("#publish").onclick = async () => {
   show($("#msg"), "Sending to Plex…");
   try { const r = await api(`/api/ui/items/${KEY}/publish`, { method: "POST" }); show($("#msg"), r.message, r.status === "ready" ? "ok" : "bad"); load(); }
   catch (e) { show($("#msg"), e.message, "bad"); } };
+async function loadBackups() {
+  const list = await api(`/api/ui/items/${KEY}/backups`).catch(() => []);
+  $("#bak-open").hidden = !list.length; $("#bak-open").textContent = `Backups (${list.length})`;
+  $("#bak-list").innerHTML = list.map(b => `<div class="row" style="padding:6px 0;border-top:1px solid var(--line)">
+    <div class="grow">${esc(new Date(b.time * 1000).toLocaleString())} · ${b.notes} notes</div>
+    <button class="btn small" data-restore="${esc(b.id)}">Restore</button></div>`).join("");
+  $all("[data-restore]").forEach(el => el.onclick = async () => {
+    if (!confirm("Put these notes back? What's there now is kept as another backup.")) return;
+    try { const r = await api(`/api/ui/items/${KEY}/restore?backup=${el.dataset.restore}`, { method: "POST" });
+      show($("#msg"), "Restored. " + (r.message || ""), "ok"); load(); loadBackups(); }
+    catch (e) { show($("#msg"), e.message, "bad"); } });
+}
+loadBackups();
+$("#bak-open").onclick = () => { $("#bak-card").hidden = !$("#bak-card").hidden; };
 $("#imp-open").onclick = () => { $("#imp").hidden = !$("#imp").hidden; if (!$("#imp").hidden) $("#imp-text").focus(); };
 async function copyText(url, what) {
   try { const r = await fetch(url); const t = await r.text();
