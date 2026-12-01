@@ -40,8 +40,31 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     if not store.settings.client_id:
         store.update_settings(client_id=plexmod.new_client_id())
 
+    from .. import logs
+    logs.setup(store)
     app = FastAPI(title="Factrack", docs_url="/api/docs", redoc_url=None)
     app.state.store, app.state.service = store, service
+
+    @app.middleware("http")
+    async def log_requests(request: Request, call_next):
+        started = time.time()
+        try:
+            response = await call_next(request)
+        except Exception:
+            log.exception("%s %s failed", request.method, request.url.path)
+            raise
+        if response.status_code >= 500:
+            log.warning("%s %s -> %s (%d ms)", request.method, request.url.path, response.status_code,
+                        (time.time() - started) * 1000)
+        return response
+
+    from fastapi.exception_handlers import http_exception_handler
+
+    @app.exception_handler(HTTPException)
+    async def log_http_errors(request: Request, exc: HTTPException):
+        if exc.status_code >= 400 and exc.status_code != 404:  # 404s are ordinary for apps asking about any title
+            log.warning("%s %s -> %s: %s", request.method, request.url.path, exc.status_code, exc.detail)
+        return await http_exception_handler(request, exc)
     app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET"], allow_headers=["*"])
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
@@ -139,6 +162,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             service._community.clear()  # forget bundles fetched from the old place
         before = {k: getattr(store.settings, k) for k in RENDER_KEYS}
         store.update_settings(**changes)
+        log.info("Settings changed: %s", ", ".join(
+            f"{k}=(hidden)" if k in ("plex_token", "ai_api_key", "github_token") else f"{k}={changes[k]!r}" for k in changes))
         if any(getattr(store.settings, k) != v for k, v in before.items()):
             threading.Thread(target=service.rerender_all, daemon=True).start()
         return store.settings.public()
@@ -253,7 +278,27 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         """Check everything a first run depends on. No AI calls."""
         from .. import doctor
         checks = doctor.run(service)
-        return {"summary": doctor.summary(checks), "checks": checks}
+        summary = doctor.summary(checks)
+        log.info("Check setup: %s", summary)
+        for c in checks:
+            if c["status"] != "ok":
+                log.warning("Check setup: %s [%s] %s", c["name"], c["status"], c["detail"])
+        return {"summary": summary, "checks": checks}
+
+    @app.get("/api/ui/diagnostics")
+    def diagnostics():
+        """Logs, settings without secrets, the setup check and each title's status, as one zip to send for help."""
+        from .. import doctor
+        try:
+            checks = doctor.run(service)
+        except Exception:
+            log.exception("Check setup failed while making diagnostics")
+            checks = None
+        data = logs.diagnostics(store, service, checks)
+        name = "factrack-diagnostics-" + time.strftime("%Y%m%d-%H%M") + ".zip"
+        log.info("Diagnostics downloaded (%d KB)", len(data) // 1024)
+        return Response(data, media_type="application/zip",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
     @app.post("/api/ui/ai/test")
     def ai_test():
@@ -521,6 +566,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             return {"ok": False}
         meta = payload.get("Metadata") or {}
         key = str(meta.get("ratingKey", ""))
+        log.info("Plex webhook: %s for %s (%s)", payload.get("event"), meta.get("title"), key)
         if payload.get("event") == "library.new" and store.settings.auto_new_media:
             threading.Thread(target=_webhook_new, args=(key, meta), daemon=True).start()
         elif payload.get("event") in ("media.play", "media.resume") and store.settings.ai_when == "play":
@@ -578,7 +624,6 @@ def _nightly(store: Store, service: Service):
 
 def main():
     import uvicorn
-    logging.basicConfig(level=logging.INFO)
     uvicorn.run(create_app(), host=os.environ.get("FACTRACK_HOST", "0.0.0.0"),
                 port=int(os.environ.get("FACTRACK_PORT", "8642")))
 

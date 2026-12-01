@@ -462,3 +462,33 @@ def test_check_setup_names_each_problem_and_its_fix(tmp_path):
 
     store.update_settings(ai_provider="anthropic", ai_model="claude-x")
     assert by(doctor.run(svc))["AI"]["status"] == "fail"  # no key
+
+
+def test_logs_and_diagnostics_keep_secrets_out(tmp_path):
+    import io
+    import logging
+    import zipfile
+    from fastapi.testclient import TestClient
+    from factrack.config import Store
+    from factrack.service import Service
+    from factrack.web.app import create_app
+
+    store = Store(tmp_path / "config")
+    store.update_settings(plex_token="plexsecret123", ai_api_key="sk-ant-secret456", github_token="ghp_secret789",
+                          ai_provider="anthropic", ai_model="m")
+    app = create_app(store, Service(store), background=False)
+    logging.getLogger("factrack").warning("token in a message: plexsecret123 and sk-ant-secret456")
+    c = TestClient(app)
+    assert c.post("/api/ui/settings", json={"ai_api_key": "sk-ant-newkey000", "notes_level": "light"}).status_code == 200
+    r = c.get("/api/ui/diagnostics")
+    assert r.status_code == 200 and r.headers["content-type"] == "application/zip"
+    assert "factrack-diagnostics-" in r.headers["content-disposition"]
+    z = zipfile.ZipFile(io.BytesIO(r.content))
+    names = set(z.namelist())
+    assert {"README.txt", "about.json", "settings.json", "check-setup.json", "titles.json", "logs/factrack.log"} <= names
+    everything = b"".join(z.read(n) for n in names)
+    for secret in (b"plexsecret123", b"sk-ant-secret456", b"ghp_secret789", b"sk-ant-newkey000"):
+        assert secret not in everything
+    log_text = z.read("logs/factrack.log").decode()
+    assert "starting" in log_text and "[hidden]" in log_text and "notes_level='light'" in log_text
+    assert "ai_api_key=(hidden)" in log_text

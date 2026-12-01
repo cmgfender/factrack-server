@@ -1,0 +1,125 @@
+"""Logging: a rotating log file in the settings folder, secrets masked, and a diagnostics bundle to send for help."""
+
+from __future__ import annotations
+
+import io
+import json
+import logging
+import logging.handlers
+import platform
+import shutil
+import subprocess
+import sys
+import time
+import zipfile
+from pathlib import Path
+
+log = logging.getLogger("factrack")
+FORMAT = "%(asctime)s %(levelname)-7s %(name)s: %(message)s"
+SECRET_KEYS = ("plex_token", "ai_api_key", "github_token")
+
+
+def version() -> str:
+    try:
+        from importlib.metadata import version as v
+        return v("factrack-server")
+    except Exception:  # running from a checkout
+        return "dev"
+
+
+class _Redact(logging.Filter):
+    """Masks every saved secret (Plex token, AI key, GitHub token) wherever it would appear in a log line."""
+
+    def __init__(self, secrets):
+        super().__init__()
+        self.secrets = secrets
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        values = [s for s in self.secrets() if s and len(s) >= 6]
+        if values:
+            msg = record.getMessage()
+            for s in values:
+                msg = msg.replace(s, "[hidden]")
+            record.msg, record.args = msg, None
+            if record.exc_info and not record.exc_text:
+                record.exc_text = logging.Formatter().formatException(record.exc_info)
+            if record.exc_text:
+                for s in values:
+                    record.exc_text = record.exc_text.replace(s, "[hidden]")
+        return True
+
+
+def log_dir(root: Path) -> Path:
+    return Path(root) / "logs"
+
+
+def setup(store, level: int = logging.INFO) -> Path:
+    """Send factrack's logs (and uvicorn's) to {config}/logs/factrack.log, 5 files of 2 MB, plus the console.
+    Safe to call more than once."""
+    d = log_dir(store.root)
+    d.mkdir(parents=True, exist_ok=True)
+    path = d / "factrack.log"
+    redact = _Redact(lambda: [getattr(store.settings, k, "") for k in SECRET_KEYS])
+    for name in ("factrack", "uvicorn", "uvicorn.error"):
+        lg = logging.getLogger(name)
+        lg.setLevel(level)
+        for h in list(lg.handlers):
+            if getattr(h, "_factrack", False):
+                lg.removeHandler(h)
+        fh = logging.handlers.RotatingFileHandler(path, maxBytes=2_000_000, backupCount=4, encoding="utf-8")
+        fh.setFormatter(logging.Formatter(FORMAT))
+        fh.addFilter(redact)
+        fh._factrack = True
+        lg.addHandler(fh)
+        if name == "factrack":
+            ch = logging.StreamHandler(sys.stderr)
+            ch.setFormatter(logging.Formatter(FORMAT))
+            ch.addFilter(redact)
+            ch._factrack = True
+            lg.addHandler(ch)
+            lg.propagate = False
+    log.info("Factrack server %s starting (Python %s, %s); settings in %s",
+             version(), platform.python_version(), platform.platform(terse=True), store.root)
+    return path
+
+
+def _ffmpeg() -> str:
+    if not shutil.which("ffmpeg"):
+        return "not installed"
+    try:
+        out = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True, timeout=10).stdout
+        return out.splitlines()[0] if out else "installed"
+    except (OSError, subprocess.SubprocessError):
+        return "installed, but didn't answer"
+
+
+def diagnostics(store, service, checks: list[dict] | None) -> bytes:
+    """A zip to send when something's wrong: logs, settings without secrets, the setup check, each title's state.
+    Holds no tokens, keys or subtitle text."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("README.txt",
+                   "Factrack diagnostics, made " + time.strftime("%Y-%m-%d %H:%M:%S %Z") + ".\n"
+                   "Contains: logs, settings with every token and key removed, the setup check, and each title's status.\n"
+                   "It does not contain tokens, API keys, subtitles or notes.\n")
+        about = {"factrack_server": version(), "python": platform.python_version(),
+                 "platform": platform.platform(), "ffmpeg": _ffmpeg(), "settings_folder": str(store.root)}
+        z.writestr("about.json", json.dumps(about, indent=2))
+        z.writestr("settings.json", json.dumps(store.settings.public(), indent=2, ensure_ascii=False))
+        if checks is not None:
+            z.writestr("check-setup.json", json.dumps(checks, indent=2, ensure_ascii=False))
+        titles = []
+        for key, item in service.items.items():
+            st = dict(store.get_state(key))
+            st.pop("sync", None)
+            titles.append({"rating_key": key, "title": item.label, "kind": item.kind, "track_key": item.track_key,
+                           "files": item.files, **st})
+        z.writestr("titles.json", json.dumps(titles, indent=2, ensure_ascii=False, default=str))
+        try:
+            z.writestr("usage.json", json.dumps(store.usage(), indent=2, default=str))
+        except Exception:  # never let one part stop the download
+            pass
+        d = log_dir(store.root)
+        for p in sorted(d.glob("factrack.log*")):
+            z.write(p, f"logs/{p.name}")
+    return buf.getvalue()
