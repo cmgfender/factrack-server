@@ -83,6 +83,11 @@ function shareUrl(n) {
     origin: n.origin === "ai" ? "An AI, and I checked it against the proof" : "Me" });
   return `https://github.com/${SETTINGS.community_repo || "cmgfender/factrack"}/issues/new?${q}`;
 }
+function reportUrl(n) {
+  const q = new URLSearchParams({ template: "wrong-note.yml", labels: "bug", title: "Wrong note: " + n.text.slice(0, 60),
+    imdb: (T.ids || {}).imdb || "", note: `${n.id}: ${n.text}` });
+  return `https://github.com/${SETTINGS.community_repo || "cmgfender/factrack"}/issues/new?${q}`;
+}
 function nearestLine(ms) { let best = null; for (const c of SUBS) { if (c.start_ms <= ms + 500) best = c; else break; } return best; }
 // The same rule as import: the line spoken at or before the moment, within 30 seconds, else the next one within 30.
 function pinLine(ms) {
@@ -100,14 +105,19 @@ function render() {
   $("#notes-h").textContent = `Notes (${T.notes.length})`;
   $("#levels-hint").innerHTML = `Plex shows <b>${(LV[lvl] || []).length} of these ${T.notes.length}</b>, because your amount is set to ${esc(lvlName)} `
     + `(<a href="/settings">change it</a>). The best notes are at the top: press Move up on a note to make it more likely to show.`;
-  const todo = T.notes.filter(n => !n.reviewed).length;
+  // Community notes are checked by the community's reviewers, not here: you can hide one, or report it.
+  const mineToCheck = n => (D.from || {})[n.id] !== "community";
+  const todo = T.notes.filter(n => mineToCheck(n) && !n.reviewed).length;
+  const nComm = T.notes.filter(n => !mineToCheck(n)).length;
+  const commLine = nComm ? `<div class="hint" style="margin-top:6px">${nComm} note${nComm > 1 ? "s come" : " comes"} from the community, whose reviewers check them, so there's no box to tick.
+    If one is wrong, press <b>Report a problem</b> to get it fixed for everyone, or <b>Hide</b> to stop it showing on your server.</div>` : "";
   $("#guide").hidden = false;
-  $("#guide").innerHTML = todo ? `<b>${todo} of ${T.notes.length} notes still need checking.</b> For each one:
+  $("#guide").innerHTML = todo ? `<b>${todo === 1 ? "1 note still needs" : todo + " notes still need"} checking.</b> For each one:
       <ol><li>Read the note, then the <b>proof</b> under it (a quote from a source like Wikipedia). Click the source's name to see it.</li>
       <li>If the proof backs the note up, tick <b>This is right</b>. If it's wrong, press <b>Delete</b>, or fix the words.</li>
       <li>Press <b>Save changes</b> at the bottom when you're done. Plex picks up the change by itself.</li></ol>
-      <span class="hint">Notes you haven't checked still show in Plex. Checking them is how you make sure they're true.</span>`
-    : `<b>All ${T.notes.length} notes are checked.</b> <span class="hint">Nothing to do here. You can still fix a note, add your own, or share yours with everyone.</span>`;
+      <span class="hint">Notes you haven't checked still show in Plex. Checking them is how you make sure they're true.</span>` + commLine
+    : `<b>Nothing left to check.</b> <span class="hint">Nothing to do here. You can still fix a note, add your own, or share yours with everyone.</span>` + commLine;
   const end = (T.reference || {}).runtime_ms || T.reference_runtime_ms || Math.max(...T.notes.map(n => n.start_ms + n.duration_ms), 1);
   $("#tl").innerHTML = T.notes.map((n, i) => `<div class="tick ${n.reviewed ? "" : "unreviewed"}" data-i="${i}" style="left:${(n.start_ms / end * 100).toFixed(2)}%" title="${fmt(n.start_ms)}"></div>`).join("");
   $all(".tick").forEach(t => t.onclick = () => { const el = $(`#note-${t.dataset.i}`); el.scrollIntoView({ behavior: "smooth", block: "center" }); el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); });
@@ -115,9 +125,10 @@ function render() {
     const line = nearestLine(n.start_ms);
     const shownAt = ["Light", "Medium", "Heavy"].filter(l => (LV[l.toLowerCase()] || []).includes(n.id));
     const from = (D.from || {})[n.id];
-    return `<div class="note ${n.reviewed ? "" : "todo"}" id="note-${i}">
+    return `<div class="note ${n.reviewed || from === "community" ? "" : "todo"}" id="note-${i}">
       <div class="time"><label class="lbl" for="tm-${i}">Shows at</label><input type="text" id="tm-${i}" value="${fmt(n.start_ms)}" data-time="${i}" title="Type a time like 1:23:45 or 83m"></div>
-      <div><div class="badges">${n.reviewed ? `<span class="badge ok">✓ Checked</span>` : `<span class="badge todo">Needs checking</span>`}
+      <div><div class="badges">${from === "community" ? (n.reviewed ? `<span class="badge ok">✓ Checked by the community</span>` : `<span class="badge">Waiting for the community to check it</span>`)
+          : n.reviewed ? `<span class="badge ok">✓ Checked</span>` : `<span class="badge todo">Needs checking</span>`}
           <span class="badge">${(LV[lvl] || []).includes(n.id) ? "Plex shows it" : "Plex doesn't show it at " + esc(lvlName)}</span></div>
         <textarea data-text="${i}" rows="2" aria-label="Note text">${esc(n.text)}</textarea>
         ${line ? `<p class="ctx">Pops up when someone says “${esc(line.text)}”</p>` : ""}
@@ -133,7 +144,8 @@ function render() {
           ${shownAt.length === 3 ? "shows at every amount" : shownAt.length ? "shows at " + shownAt.join(" and ") : "too close to a better note to show at any amount"}
           · ${({ community: "from the community", edited: "a community note you changed" })[from] || (n.origin === "ai" ? "written by AI" : "written by a person")}</div></div>
       <div class="actions">
-        <label class="check"><input type="checkbox" data-rev="${i}" ${n.reviewed ? "checked" : ""}> This is right</label>
+        ${from === "community" ? `<a class="btn small" href="${reportUrl(n)}" target="_blank" rel="noopener" title="Tell the community's reviewers what's wrong. They fix it for everyone.">Report a problem</a>`
+          : `<label class="check"><input type="checkbox" data-rev="${i}" ${n.reviewed ? "checked" : ""}> This is right</label>`}
         <button class="btn small" data-up="${i}" title="Put it above the note before it, so shorter amounts (Light, Medium) are more likely to show it" ${T.official.indexOf(n.id) ? "" : "disabled"}>Move up</button>
         ${from === "yours" || !D.from ? `<a class="btn small" href="${shareUrl(n)}" target="_blank" rel="noopener" title="Opens a filled-in form on GitHub. Submit it and, once someone checks it, everyone using Factrack gets this note.">Share</a>` : ""}
         <button class="btn small danger" data-del="${i}" title="${from === "community" ? "Hide this community note on your server only" : "Remove this note (nothing is lost until you save)"}">${from === "community" ? "Hide" : "Delete"}</button></div></div>`;

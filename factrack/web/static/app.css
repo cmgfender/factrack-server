@@ -172,3 +172,4 @@ details.howto[open] > summary { margin-bottom: 8px; }
   .note .actions { flex-direction: row; flex-wrap: wrap; align-items: center; }
 }
 .savebar[hidden], .guide[hidden] { display: none; }
+[hidden] { display: none !important; }
