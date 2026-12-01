@@ -174,7 +174,7 @@ function plainReason(r) {
   r = String(r || "");
   if (/evidence not found/i.test(r)) return "the source doesn't say this (the AI may have made it up).";
   if (/quote not found in the subtitles/i.test(r)) return "nobody says the line it was meant to pop up on, so it can't be timed.";
-  return r.replace(/^fact-check failed:\s*/i, "the source says something different. ");
+  return r.replace(/^fact-check failed:\s*/i, "");
 }
 let unsaved = false, hideBar;
 function dirty() { unsaved = true; clearTimeout(hideBar); $("#savebar").hidden = false; $("#savebar").classList.remove("done");
