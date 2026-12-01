@@ -1,6 +1,6 @@
 # factrack-server
 
-Trivia pop-ups for your Plex movies and shows, like AMC's Story Notes. Every note carries its proof: the exact
+Trivia pop-ups for your Plex movies and shows, like the story notes some TV channels show. Every note carries its proof: the exact
 source passage and a link to the exact page version. Notes reach any player (Plex apps, Plezy, Infuse) as subtitle
 tracks today, and player apps can ask the server for notes timed to the exact file that's playing.
 
@@ -9,7 +9,7 @@ Built on the open [Factrack format](https://github.com/cmgfender/factrack).
 ## Run it on Unraid (or any Docker host)
 
 Images are built for amd64 and arm64. `:latest` follows the newest release work; pin a version with
-`:0.3.0` (or `:0.3` for its fixes).
+`:0.3.1` (or `:0.3` to get its fixes).
 
 ```bash
 docker run -d --name factrack -p 8642:8642 \
@@ -30,8 +30,8 @@ It runs as user 99, group 100 (Unraid's `nobody:users`), so the files it writes 
 `PUID` and `PGID` to change that (`-e PUID=1000 -e PGID=1000`), or `PUID=0` to run as root. On first start it takes
 over its settings folder from older versions that ran as root.
 
-**Password.** The pages have no password by default, so anyone on your network can open them. Set one in
-**Settings > Password**. Plex apps, the Plex webhook and apps using the public API (`/api/v1`) keep working without
+**Password.** The last step of setup asks for a password for the pages; without one, anyone on your network can
+open them. Set or change it any time in **Settings > Password**. Plex apps, the Plex webhook and apps using the public API (`/api/v1`) keep working without
 it. Forgot it? Stop the container, delete the `ui_password_hash` line from `settings.json` in the settings folder,
 and start it again. Either way, the server refuses changes sent from other web sites.
 

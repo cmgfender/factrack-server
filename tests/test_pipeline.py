@@ -924,6 +924,13 @@ def test_other_web_sites_cant_press_buttons_or_read_settings(tmp_path):
     assert c.get("/api/v1/tracks", headers=evil).headers.get("access-control-allow-origin") == "*"  # apps still can
 
 
+def test_setup_asks_for_a_password_and_names_no_other_product(tmp_path):
+    store, svc, c, video = _import_setup(tmp_path)
+    page = c.get("/setup").text
+    assert 'id="pw-new"' in page and "AMC" not in page
+    assert "Factrack " in c.get("/settings").text  # the footer shows the version
+
+
 def test_track_ids_cant_reach_files_outside_tracks(tmp_path):
     store, svc, c, video = _import_setup(tmp_path)
     (tmp_path / "config" / "secret.json").write_text('{"notes": [], "official": []}')

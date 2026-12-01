@@ -14,7 +14,7 @@
     <!-- 1: Plex -->
     <section class="step card stack" data-s="0">
       <div><h1>Welcome to Factrack</h1>
-      <p class="sub">Trivia pop-ups for your movies and shows, like AMC's Story Notes. Setup takes about five minutes.</p></div>
+      <p class="sub">Trivia that pops up while you watch, each note with its proof. Setup takes about five minutes.</p></div>
       <div id="plex-signed-out" class="stack">
         <button class="btn primary" id="plex-signin">Sign in with Plex</button>
         <div class="hint">Opens Plex in a new tab. Factrack only uses this to read your libraries and refresh titles.</div>
@@ -106,6 +106,13 @@
       <div id="try-results" class="stack"></div>
       <div class="msg" id="try-msg" hidden></div>
       <div id="try-notes"></div>
+      <div class="stack" id="pw-box">
+        <div><label for="pw-new">Password for these pages (recommended)</label>
+        <input type="password" id="pw-new" autocomplete="new-password" placeholder="At least 8 characters"></div>
+        <div class="hint">Without one, anyone on your network can open these pages and change settings. Plex apps and
+          player apps keep working without it. You can set or change it later in Settings.</div>
+      </div>
+      <div class="msg" id="finish-msg" hidden></div>
       <div class="step-actions"><button class="btn ghost" data-back>Back</button><button class="btn primary" id="finish">Finish setup</button></div>
     </section>
   </div>
@@ -134,7 +141,7 @@ async function init() {
   $("#ai-model").value = S.ai_model; $("#ai-url").value = S.ai_base_url; aiFields();
   const preset = ["zxx", "und", "mis"].includes(S.sub_lang);
   $("#sub-lang").value = preset ? S.sub_lang : "custom"; $("#sub-lang-custom").hidden = preset; $("#sub-lang-custom").value = preset ? "" : S.sub_lang;
-  $("#sub-prefix").value = S.sub_prefix; $("#level").value = S.notes_level; $("#set").value = S.notes_set;
+  $("#pw-box").hidden = !!S.ui_password_set; $("#sub-prefix").value = S.sub_prefix; $("#level").value = S.notes_level; $("#set").value = S.notes_set;
   $("#auto-new").checked = S.nightly_scan; $("#combined").checked = S.sub_combined; $("#combined-lang").value = S.sub_combined_lang; updatePreview();
   go(0);
 }
@@ -266,7 +273,14 @@ async function tryOne(key) {
     await new Promise(r => setTimeout(r, 1500));
   }
 }
-$("#finish").onclick = async () => { await api("/api/ui/setup/finish", { method: "POST" }); location = "/#check"; };
+$("#finish").onclick = async () => {
+  const pw = $("#pw-new").value;
+  if (pw) {
+    try { await api("/api/ui/password", { method: "POST", body: { new: pw } }); }
+    catch (e) { return show($("#finish-msg"), e.message, "bad"); }
+  }
+  await api("/api/ui/setup/finish", { method: "POST" }); location = "/#check";
+};
 init();
 </script>
 {% endblock %}
