@@ -857,3 +857,19 @@ def test_regenerate_replaces_only_the_ais_earlier_notes(tmp_path, monkeypatch):
     assert after == {"n01": "A storm machine soaked the cast for three days.",
                      "my-own-note": "Written by hand about the ferry scene here."}
     assert list((tmp_path).rglob("*.bak"))  # the old layer is kept
+
+
+def test_a_real_subtitle_file_is_never_overwritten(tmp_path):
+    store, svc, c, video = _import_setup(tmp_path)
+    real = video.parent / "Film (1999).en.srt"
+    before = real.read_text()
+    own = {"format": "factrack/0.2", "title": "Film", "ids": {"imdb": "tt0000007"}, "license": "CC-BY-SA-4.0",
+           "reference": {"runtime_ms": 2_403_000}, "official": [], "notes": []}
+    store.save_track("movies/tt0000007", own)
+    store.update_settings(sub_lang="en")
+    r = svc.publish("7")
+    assert r["status"] == "error" and "isn't a Factrack file" in r["message"]
+    assert real.read_text() == before
+    store.update_settings(sub_lang="zxx")
+    assert svc.publish("7")["status"] in ("ready", "empty")
+    assert real.read_text() == before

@@ -469,9 +469,13 @@ class Service:
         if not videos:
             return self.store.set_state(rating_key, status="error",
                                         message="Can't see the video file. Check folder mappings in Settings.")
-        srt, sync = self.write_sidecar(videos[0], track, cues, rating_key=rating_key)
-        for other in videos[1:]:  # other versions of the same title (4K, 1080p...) each get their own fit
-            self.write_sidecar(other, track, rating_key=rating_key)
+        try:
+            srt, sync = self.write_sidecar(videos[0], track, cues, rating_key=rating_key)
+            for other in videos[1:]:  # other versions of the same title (4K, 1080p...) each get their own fit
+                self.write_sidecar(other, track, rating_key=rating_key)
+        except FileExistsError as e:
+            log.warning("%s: %s", item.label, e)
+            return self.store.set_state(rating_key, status="error", message=str(e))
         try:
             self.plex().refresh(rating_key)
         except httpx.HTTPError:
@@ -499,6 +503,21 @@ class Service:
                         s.notes_categories if categories is None else categories,
                         s.notes_spoilers if spoilers is None else spoilers)
 
+    def _refuse_to_replace(self, path: Path) -> None:
+        """Never overwrite a subtitle file Factrack didn't write (say the language code was set to en and the film
+        has a real .en.srt next to it): that would destroy the viewer's subtitles, often the very dialogue we fit to."""
+        if not path.exists():
+            return
+        try:
+            head = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            return
+        prefix = (self.store.settings.sub_prefix or "").strip()
+        if "\u24d8" in head or (prefix and prefix in head) or not head.strip():
+            return
+        raise FileExistsError(f"{path.name} already exists and isn't a Factrack file, so it was left alone. "
+                              "Pick a subtitle language code that isn't a real language (zxx, mis or und) in Settings > Display.")
+
     def write_sidecar(self, video: Path, bundle: dict, cues=None, rating_key: str | None = None) -> tuple[Path, dict]:
         """Pick the notes for the chosen level, fit them to this copy using its dialogue, then write the
         trivia .srt (and the dialogue + trivia .srt) next to the video."""
@@ -512,9 +531,11 @@ class Service:
         fitted, stats = sync_track(track, cues) if cues else (
             track, {"notes": len(track["notes"]), "anchored": 0, "hidden": [], "speed": 1})
         dest = video.with_name(f"{video.stem}.{s.sub_lang}.srt")
+        self._refuse_to_replace(dest)
         track_to_srt(fitted, dest, prefix=s.sub_prefix)
         combined = video.with_name(f"{video.stem}.{s.sub_combined_lang}.srt")
         if s.sub_combined and cues and s.sub_combined_lang != s.sub_lang:
+            self._refuse_to_replace(combined)
             dialogue = [(c.start_ms, c.end_ms, "\n".join(c.lines) or c.text) for c in cues]
             combined.write_text(to_combined_srt(fitted, dialogue, s.sub_prefix), encoding="utf-8", newline="\n")
         elif combined.exists() and combined != dest and combined.read_text(encoding="utf-8", errors="ignore").count("\u24d8"):
