@@ -372,7 +372,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             p = store.track_path(it.track_key) if it.track_key else None
             if p and p.exists():
                 p.rename(p.with_suffix(f".{int(time.time())}.bak"))
-        service.enqueue(key, "manual")
+        service.enqueue(key, "regenerate" if regenerate else "manual")
         return store.get_state(key)
 
     @app.post("/api/ui/run-missing")
@@ -427,7 +427,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         store.save_track(it.track_key, track)
         video = service.local_video(it)
         if video:
-            service.write_sidecar(video, {k: v for k, v in track.items() if k != "rejected"}, rating_key=key)
+            shown_bundle = {k: v for k, v in track.items() if k != "rejected"}
+            if store.settings.notes_source != "server":  # keep the community notes alongside your edit
+                shown_bundle = service.bundle_for(it.track_key) or shown_bundle
+            service.write_sidecar(video, shown_bundle, rating_key=key)
             try:
                 service.plex().refresh(key)
             except httpx.HTTPError:
@@ -659,9 +662,17 @@ def _nightly(store: Store, service: Service):
             service.scan()
         except httpx.HTTPError:
             continue
-        for key in service.items:
-            if (store.get_state(key).get("status") or "new") in ("new", "missing"):
+        for key, item in list(service.items.items()):
+            state = store.get_state(key)
+            status = state.get("status") or "new"
+            if status in ("new", "missing"):
                 service.enqueue(key, "nightly")
+            elif status in ("ready", "empty") and item.track_key:
+                try:  # new or removed community notes: refit and rewrite the subtitles (no AI)
+                    if service.community_ids(item.track_key) != state.get("community_ids", []):
+                        service.enqueue(key, "nightly")
+                except Exception:
+                    log.warning("Nightly community check failed for %s", key, exc_info=True)
 
 
 def main():

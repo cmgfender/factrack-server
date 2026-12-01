@@ -114,7 +114,8 @@ $("#save").onclick = async () => {
     await api(`/api/ui/items/${KEY}/track`, { method: "PUT", body: T }); $("#dirty").textContent = "Saved. Plex is refreshing the title."; load();
   } catch (e) { show($("#msg"), "Not saved: " + e.message, "bad"); $("#dirty").textContent = "Not saved. See the message at the top."; $("#msg").scrollIntoView({ behavior: "smooth" }); }
 };
-$("#regen").onclick = async () => { await api(`/api/ui/items/${KEY}/run?regenerate=true`, { method: "POST" }); load(); };
+$("#regen").onclick = async () => {
+  if (!confirm("Have the AI write new notes for this title? This uses AI credits. Your current notes, including edits, are kept as a backup file, and community notes still come first.")) return; await api(`/api/ui/items/${KEY}/run?regenerate=true`, { method: "POST" }); load(); };
 load();
 </script>
 {% endblock %}

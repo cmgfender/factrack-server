@@ -241,7 +241,14 @@ class Service:
         own = self.store.load_track(track_key) if source != "community" else None
         if source == "server":
             return own
-        return self.merge_all(track_key, self.community_bundles(track_key), cues, own=own)
+        bundles = self.community_bundles(track_key)
+        merged = self.merge_all(track_key, bundles, cues, own=own)
+        return community_first(merged, bundles) if own is not None else merged
+
+    def community_ids(self, track_key: str) -> list[str]:
+        """Every note id the switched-on repositories have for a title: tells when new community notes arrive."""
+        return sorted({n["id"] for b in self.community_bundles(track_key) for n in b.get("notes") or []
+                       if isinstance(n, dict) and isinstance(n.get("id"), str)})
 
     # ---- The pipeline for one title ----
     def ai_permission(self, trigger: str) -> str | None:
@@ -353,6 +360,7 @@ class Service:
         msg = f"{shown} notes at {s.notes_level.title()} ({total} available, {origin})" + (
             f", {hidden} hidden: their scenes aren't in this copy" if hidden else "")
         return st(rating_key, status="ready" if shown else "empty", origin=origin, notes=shown, available=total,
+                  community_ids=self.community_ids(item.track_key),
                   subtitles=where, sidecar=str(srt), sync=sync, message=msg, finished=time.time())
 
     def playable(self, bundle: dict, which: str | None = None, level: str | None = None,
@@ -415,7 +423,7 @@ class Service:
 
     # ---- Queue ----
     def enqueue(self, rating_key: str, trigger: str = "manual") -> None:
-        """trigger: manual (one title, by you), bulk (Make missing tracks), new, nightly or play."""
+        """trigger: manual (one title, by you), regenerate (new AI notes on purpose), bulk (Make missing tracks), new, nightly or play."""
         self._triggers[rating_key] = trigger
         self.store.set_state(rating_key, status="queued", message="Waiting")
         self.queue.put(rating_key)
@@ -432,7 +440,11 @@ class Service:
             key = self.queue.get()
             self.current = key
             try:
-                self.process(key, trigger=self._triggers.pop(key, "manual"))
+                trigger = self._triggers.pop(key, "manual")
+                if trigger == "regenerate":  # Regenerate: new AI notes even when the community has some
+                    self.process(key, force_generate=True, trigger="manual")
+                else:
+                    self.process(key, trigger=trigger)
             except Exception as e:  # keep the worker alive, show the error on the item
                 log.error("processing %s failed: %s", key, traceback.format_exc())
                 self.store.set_state(key, status="error", message=f"{type(e).__name__}: {e}")
@@ -484,3 +496,37 @@ def usable_bundle(bundle) -> dict | None:
         return None
     ids = {n["id"] for n in notes}
     return dict(bundle, notes=notes, official=[i for i in bundle.get("official") or [] if i in ids])
+
+
+_WORD = re.compile(r"[a-z0-9]+")
+
+
+def _words(text: str) -> set[str]:
+    return {w for w in _WORD.findall(text.lower().replace("'", "")) if len(w) > 3}
+
+
+def same_fact(a: str, b: str) -> bool:
+    """Do two notes say the same thing? Most of the shorter note's longer words appear in the other."""
+    wa, wb = _words(a), _words(b)
+    short = min(len(wa), len(wb))
+    return short >= 4 and len(wa & wb) / short >= 0.5  # too few words to judge: treat as different
+
+
+def community_first(merged: dict | None, community: list[dict]) -> dict | None:
+    """This server's merge (Charles, 2026-12-01): reviewed community notes lead the ranking; this server's own notes
+    (usually AI-written) follow and fill the gaps, and an own note that repeats a community note is left out.
+    Own notes stay saved untouched; this only shapes what is shown."""
+    if not merged:
+        return merged
+    theirs = {n["id"] for b in community for n in b.get("notes") or [] if isinstance(n, dict) and "id" in n}
+    notes = merged.get("notes") or []
+    shared = [n for n in notes if n.get("id") in theirs]
+    if not shared:
+        return merged
+    keep = [n for n in notes if n.get("id") in theirs or not any(
+        same_fact(str(n.get("text") or ""), str(c.get("text") or "")) for c in shared)]
+    ids = {n.get("id") for n in keep}
+    official = [i for i in merged.get("official") or [] if i in ids]
+    out = dict(merged, notes=keep)
+    out["official"] = [i for i in official if i in theirs] + [i for i in official if i not in theirs]
+    return out
