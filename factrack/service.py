@@ -357,7 +357,7 @@ class Service:
         theirs = {n.get("id") for n in community}
         # Shared already (the community has the same fact, maybe still waiting for review): not offered again.
         return [shown[n["id"]] for n in own.get("notes") or [] if n["id"] in shown and n["id"] not in theirs
-                and not any(same_fact(str(n.get("text") or ""), str(c.get("text") or "")) for c in community)]
+                and not any(same_note_fact(n, c) for c in community)]
 
     def community_ids(self, track_key: str) -> list[str]:
         """Every note id the switched-on repositories have for a title: tells when new community notes arrive."""
@@ -449,14 +449,26 @@ class Service:
             log.info("%s: asking %s (%s) to write notes from %s", item.label, s.ai_provider, getattr(model, "model", "?"),
                      wiki.name if hasattr(wiki, "name") else "Wikipedia")
             started = time.time()
+            # What the title already has (the community's notes, and on Regenerate the ones of yours that stay):
+            # the AI is told to skip those facts, and anything that still repeats one is dropped below.
+            have = [n for b in self.community_bundles(item.track_key) for n in b.get("notes") or [] if isinstance(n, dict)]
+            if force_generate:
+                old = self.store.load_track(item.track_key) or {}
+                have += [n for n in old.get("notes") or [] if n.get("origin") != "ai" or str(n.get("id", "")).startswith("imp-")]
             try:
                 accepted, rejected = generate_notes(
                     model, item.label, cues, sources, max_notes=s.max_notes, verify=s.verify_notes,
                     min_gap_ms=s.min_gap_s * 1000, log=lambda m: st(rating_key, message=m),
+                    covered=[str(n.get("text") or "") for n in have if n.get("text")],
                 )
             except Exception as e:
                 log.exception("%s: the AI call failed", item.label)
                 return st(rating_key, status="error", message=llm_mod.explain(e))
+            repeats = [n for n in accepted if any(same_note_fact({"text": n.text, "start_ms": n.start_ms}, h) for h in have)]
+            for n in repeats:
+                n.rejected = "repeats a note this title already has"
+            accepted = [n for n in accepted if n not in repeats]
+            rejected = rejected + repeats
             log.info("%s: AI kept %d notes and dropped %d in %.0f s (%d calls)", item.label, len(accepted), len(rejected),
                      time.time() - started, model.calls)
             episode = {"season": item.season, "episode": item.episode} if item.kind == "episode" else None
@@ -493,7 +505,7 @@ class Service:
         new_ids = {n["id"] for n in fresh.get("notes") or []}
         keep = [n for n in keep if n.get("id") in theirs or (
             n.get("id") not in new_ids
-            and not any(same_fact(str(n.get("text") or ""), str(f.get("text") or "")) for f in fresh["notes"]))]
+            and not any(same_note_fact(n, f) for f in fresh["notes"]))]
         fresh = dict(fresh, notes=[n for n in fresh["notes"] if n["id"] not in {k["id"] for k in keep}] + keep)
         kept = {n["id"] for n in keep}
         fresh["official"] = [i for i in old.get("official") or [] if i in kept] + \
@@ -706,15 +718,40 @@ def usable_bundle(bundle) -> dict | None:
 _WORD = re.compile(r"[a-z0-9]+")
 
 
+_COMMON = {"that", "this", "with", "from", "were", "was", "have", "been", "they", "their", "there", "which", "when",
+           "what", "into", "about", "after", "before", "only", "also", "than", "then", "them", "film", "movie",
+           "scene", "here", "made", "came", "many", "more", "most", "some", "used", "while"}
+
+
 def _words(text: str) -> set[str]:
-    return {w for w in _WORD.findall(text.lower().replace("'", "")) if len(w) > 3}
+    out = set()
+    for w in _WORD.findall(text.lower().replace("'", "")):
+        if len(w) > 3 and w not in _COMMON:
+            out.add(w[:-1] if w.endswith("s") and len(w) > 4 else w)  # "giants" and "giant" are the same word
+    return out
 
 
-def same_fact(a: str, b: str) -> bool:
-    """Do two notes say the same thing? Most of the shorter note's longer words appear in the other."""
+NEAR_MS = 5 * 60_000
+
+
+def same_fact(a: str, b: str, near: bool = False) -> bool:
+    """Do two notes say the same thing? Most of the shorter note's telling words appear in the other; for two notes
+    within five minutes of each other (near), a third of them is enough, which catches paraphrases."""
     wa, wb = _words(a), _words(b)
     short = min(len(wa), len(wb))
-    return short >= 4 and len(wa & wb) / short >= 0.5  # too few words to judge: treat as different
+    if short < 3:
+        return False  # too few words to judge: treat as different
+    shared = len(wa & wb)
+    return (short >= 4 and shared / short >= 0.5) or (near and shared >= 3 and shared / short >= 0.3)
+
+
+def _near(a: dict, b: dict) -> bool:
+    x, y = a.get("start_ms"), b.get("start_ms")
+    return isinstance(x, int) and isinstance(y, int) and abs(x - y) <= NEAR_MS
+
+
+def same_note_fact(a: dict, b: dict) -> bool:
+    return same_fact(str(a.get("text") or ""), str(b.get("text") or ""), near=_near(a, b))
 
 
 def community_first(merged: dict | None, community: list[dict]) -> dict | None:
@@ -735,7 +772,7 @@ def community_first(merged: dict | None, community: list[dict]) -> dict | None:
     # that is where a note you shared sits while it waits for review.
     drop = set()
     for n in mine:
-        twins = [c for c in shared if same_fact(str(n.get("text") or ""), str(c.get("text") or ""))]
+        twins = [c for c in shared if same_note_fact(n, c)]
         if any(c["id"] in ranked for c in twins):
             drop.add(id(n))
         else:

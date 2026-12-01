@@ -113,10 +113,17 @@ def generate_notes(
     verify: bool = True,
     min_gap_ms: int = 60_000,
     log=print,
+    covered: list[str] | None = None,
 ) -> tuple[list[Note], list[Note]]:
-    """Return (accepted, rejected) notes."""
+    """Return (accepted, rejected) notes. covered: notes the title already has (the community's): the model is told
+    to skip those facts, even reworded, so its notes only fill the gaps."""
+    already = ""
+    if covered:
+        listed = "\n".join(f"- {t}" for t in covered[:80])
+        already = ("ALREADY COVERED (these notes exist for this title already; do NOT write a note about any of these "
+                   f"facts, even in other words or at another moment; find different facts):\n{listed}\n\n")
     user = (
-        f"TITLE: {title}\nWrite up to {max_notes} notes.\n\n"
+        f"TITLE: {title}\nWrite up to {max_notes} notes.\n\n{already}"
         f"SOURCES:\n{format_sources(sources)}\n\n"
         f"SUBTITLE CUES ([number] time text):\n{format_cues(cues)}"
     )
