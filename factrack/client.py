@@ -25,7 +25,7 @@ import urllib.request
 __all__ = [
     "DIST", "LEVELS", "SETS", "CATEGORIES", "CATEGORY_GROUPS", "expand_categories", "SOURCES", "COMMUNITY_REPO", "title_path", "contribute_url", "fetch_index", "fetch_bundle", "fetch_track", "compile_track",
     "languages", "note_text", "sync", "merge_bundles", "merge_all", "repo_base", "usable", "columns", "is_wide", "notes_at", "to_srt", "to_vtt", "to_combined_srt", "parse_srt", "parse_vtt", "normalize",
-    "similar",
+    "similar", "Session", "open_session", "TS_ZERO",
 ]
 
 COMMUNITY_REPO = "cmgfender/factrack"
@@ -137,11 +137,15 @@ def fetch_bundle(imdb: str, season: int | None = None, episode: int | None = Non
 def fetch_track(imdb: str, season: int | None = None, episode: int | None = None, set: str = DEFAULT_SET,
                 level: str = DEFAULT_LEVEL, lang: str = DEFAULT_LANG, base: str = DIST,
                 source: str = "community", server: str | None = None, extra=(), cues=None) -> dict | None:
-    """A ready-to-play track: one GET, nothing to compute (with `extra` repositories, built here from them all)."""
+    """A ready-to-play track: one GET, nothing to compute (with `extra` repositories, built here from them all).
+
+    Pass `cues` (this copy's dialogue, from parse_srt) to get it already fitted to this copy, from any source: the
+    same as calling sync on the result. Call sync yourself instead when you want its stats."""
     path = title_path(imdb, season, episode)
-    return _from(source, server, f"{path}?set={set}&level={level}&lang={lang}",
-                 lambda: _community(path, f"{set}-{level}.{lang}.json", base, extra, cues,
-                                    {"set": set, "level": level, "lang": lang}))
+    track = _from(source, server, f"{path}?set={set}&level={level}&lang={lang}",
+                  lambda: _community(path, f"{set}-{level}.{lang}.json", base, extra, cues,
+                                     {"set": set, "level": level, "lang": lang}))
+    return sync(track, cues)[0] if track is not None and cues else track
 
 
 AI_ORIGIN_ANSWER = "An AI, and I checked it against the proof"  # the issue form's wording
@@ -559,12 +563,40 @@ def _entity(m) -> str:
     return chr(cp) if 0 < cp <= 0x10FFFF and not 0xD800 <= cp <= 0xDFFF else m[0]
 
 
-def parse_srt(text: str) -> list[dict]:
-    """A copy's dialogue subtitles, SubRip or WebVTT, as [{start_ms, end_ms, text, lines}], tags removed."""
+_TS_MAP = re.compile(r"^X-TIMESTAMP-MAP=(.*)$")
+TS_ZERO = 900_000  # the MPEG-TS time (90 kHz) of the copy's start in HLS streams, Plex's included
+
+
+def _ts_shift(header: str, ts_zero: int) -> int:
+    """SPEC 6.1: the shift an HLS WebVTT segment's X-TIMESTAMP-MAP header gives its cue times."""
+    for ln in re.split(r"\r?\n", header):
+        m = _TS_MAP.match(_trim(ln))
+        if not m:
+            continue
+        local = mpegts = None
+        for part in m[1].split(","):
+            k, _, v = part.partition(":")
+            k, v = _trim(k), _trim(v)
+            if k == "LOCAL" and (t := _TIME.fullmatch(v)):
+                local = ((int(t[1] or 0) * 60 + int(t[2])) * 60 + int(t[3])) * 1000 + int(t[4].ljust(3, "0"))
+            elif k == "MPEGTS" and re.fullmatch(r"\d+", v):
+                mpegts = int(v)
+        if local is not None and mpegts is not None:
+            return (mpegts - ts_zero) // 90 - local
+    return 0
+
+
+def parse_srt(text: str, ts_zero: int = TS_ZERO) -> list[dict]:
+    """A copy's dialogue subtitles, SubRip or WebVTT, as [{start_ms, end_ms, text, lines}], tags removed.
+
+    An HLS WebVTT segment's X-TIMESTAMP-MAP header is applied, taking `ts_zero` as the MPEG-TS time of the
+    copy's start (SPEC 6.1)."""
     cues = []
     text = text[1:] if text.startswith("\ufeff") else text
     vtt = text.startswith("WEBVTT")
-    for block in _BLOCKS.split(_trim(text)):
+    blocks = _BLOCKS.split(_trim(text))
+    shift = _ts_shift(blocks[0], ts_zero) if vtt else 0
+    for block in blocks:
         lines = [ln for ln in re.split(r"\r?\n", block) if _trim(ln)]
         t = next((i for i, ln in enumerate(lines) if "-->" in ln), None)
         if t is None:
@@ -577,7 +609,8 @@ def parse_srt(text: str) -> list[dict]:
         body = [_TAGS.sub("", ln) for ln in lines[t + 1:]]
         body = [x for x in (_trim(_ENTITY.sub(_entity, b) if vtt else b) for b in body) if x]
         if body:
-            cues.append({"start_ms": start, "end_ms": end, "text": " ".join(body), "lines": body})
+            cues.append({"start_ms": max(0, start + shift), "end_ms": max(0, end + shift), "text": " ".join(body),
+                         "lines": body})
     return cues
 
 
@@ -700,6 +733,67 @@ def to_srt(track: dict, prefix: str = DEFAULT_PREFIX, position_top: bool = False
 
 
 parse_vtt = parse_srt  # reads WebVTT too
+
+
+class Session:
+    """A track fitted to this copy as its dialogue arrives (SPEC 6.5). open_session fetches one for what's playing.
+
+    Feed the copy's dialogue whenever you have it, a whole file or one HLS WebVTT segment at a time, with
+    add_subtitles or add_cues; each call fits again on all the dialogue so far. `track` is the track to show now:
+    the fitted notes up to the end of the dialogue received (later ones wait for theirs), or with no dialogue yet
+    the track as fetched (`fitted` is False). `stats` is the last fit's report (SPEC 6.4)."""
+
+    def __init__(self, track: dict | None, ts_zero: int = TS_ZERO, refetch=None):
+        self.unfitted = track
+        self.ts_zero = ts_zero
+        self._refetch = refetch
+        self.cues: list[dict] = []
+        self._fit()
+
+    def add_subtitles(self, text: str) -> "Session":
+        """SubRip or WebVTT text: a whole file, or one HLS segment (its X-TIMESTAMP-MAP is applied)."""
+        return self.add_cues(parse_srt(text, self.ts_zero))
+
+    def add_cues(self, cues: list[dict]) -> "Session":
+        seen = {(c["start_ms"], c["end_ms"], c["text"]) for c in self.cues}
+        for c in cues:  # HLS repeats a cue in every segment it spans
+            k = (c["start_ms"], c["end_ms"], c["text"])
+            if k not in seen:
+                seen.add(k)
+                self.cues.append(c)
+        self.cues.sort(key=lambda c: (c["start_ms"], c["end_ms"]))
+        self._fit()
+        return self
+
+    def change(self, set: str | None = None, level: str | None = None, lang: str | None = None) -> "Session":
+        """Another set, level or language: fetched again, then fitted on the dialogue so far."""
+        if self._refetch is None:
+            raise ValueError("this session wasn't opened with open_session, so it can't fetch another track")
+        self.unfitted = self._refetch({k: v for k, v in (("set", set), ("level", level), ("lang", lang)) if v})
+        self._fit()
+        return self
+
+    def _fit(self) -> None:
+        if self.unfitted is None or not self.cues:
+            self.track, self.fitted, self.stats = copy.deepcopy(self.unfitted), False, None
+            return
+        track, self.stats = sync(self.unfitted, self.cues)
+        end = max(c["end_ms"] for c in self.cues)
+        track["notes"] = [n for n in track["notes"] if n["start_ms"] <= end]
+        self.track, self.fitted = track, True
+
+
+def open_session(imdb: str, season: int | None = None, episode: int | None = None, ts_zero: int = TS_ZERO,
+                 **options) -> Session:
+    """Fetch the track for what's playing (options as for fetch_track: source, server, set, level, lang, base,
+    extra) and return a Session to feed this copy's dialogue to."""
+    options.pop("cues", None)
+    pick = {k: options.pop(k) for k in ("set", "level", "lang") if k in options}
+
+    def refetch(change: dict) -> dict | None:
+        pick.update(change)
+        return fetch_track(imdb, season, episode, **options, **pick)
+    return Session(refetch({}), ts_zero, refetch)
 
 
 def fmt_vtt(ms: int) -> str:

@@ -21,7 +21,8 @@ from fastapi.templating import Jinja2Templates
 from .. import plex as plexmod
 from ..config import Store
 from ..service import Service
-from ..client import CATEGORIES, CATEGORY_GROUPS, COMMUNITY_REPO, SOURCES, contribute_url, expand_categories
+from ..client import (CATEGORIES, CATEGORY_GROUPS, COMMUNITY_REPO, SOURCES, TS_ZERO, contribute_url,
+                      expand_categories, parse_srt, sync)
 from ..compile import LEVELS, SETS, languages
 from ..render import to_srt, to_vtt
 from ..sync import sync_track
@@ -29,6 +30,7 @@ from ..validate import validate_track
 
 HERE = Path(__file__).parent
 LEVELS_DEFAULT = "medium"
+MAX_DIALOGUE_BYTES = 5_000_000  # a feature film's dialogue is about 100 KB
 # settings that change what's in the subtitle files: changing one rewrites them for every title
 RENDER_KEYS = ("notes_source", "notes_categories", "notes_spoilers", "notes_set", "notes_level", "notes_lang", "sub_prefix", "sub_lang", "sub_combined", "sub_combined_lang")
 log = logging.getLogger("factrack")
@@ -65,6 +67,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if exc.status_code >= 400 and exc.status_code != 404:  # 404s are ordinary for apps asking about any title
             log.warning("%s %s -> %s: %s", request.method, request.url.path, exc.status_code, exc.detail)
         return await http_exception_handler(request, exc)
+    # POST /fit takes text/plain, which browsers send cross-origin without asking first, so only GET is listed.
     app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET"], allow_headers=["*"])
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
@@ -515,6 +518,22 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         body = to_vtt(service.playable(t, *_pick(set, level, lang, categories, spoilers)), store.settings.sub_prefix,
                       position_top=top)
         return Response(body, media_type="text/vtt; charset=utf-8")
+
+    @app.post("/api/v1/tracks/{track_id:path}/fit")
+    async def fit_track(track_id: str, request: Request, set: str | None = None, level: str | None = None,
+                        lang: str | None = None, source: str | None = None, categories: str | None = None,
+                        spoilers: bool | None = None, ts_zero: int = TS_ZERO):
+        """SPEC 10: the track fitted to the caller's copy. POST that copy's dialogue (SubRip or WebVTT, as
+        text/plain) and get {"track", "stats"} back, for players that would rather not fit notes themselves."""
+        body = await request.body()
+        if len(body) > MAX_DIALOGUE_BYTES:
+            raise HTTPException(413, "That subtitle file is too big: send at most 5 MB of SubRip or WebVTT text")
+        cues = parse_srt(body.decode("utf-8", errors="replace"), ts_zero)
+        if not cues:
+            raise HTTPException(400, "No subtitle lines found: send the copy's dialogue as SubRip or WebVTT text")
+        _, t = _find_track(track_id, source)
+        track, stats = sync(service.playable(t, *_pick(set, level, lang, categories, spoilers)), cues)
+        return {"track": track, "stats": stats}
 
     @app.get("/api/v1/tracks/{track_id:path}")
     def get_track(track_id: str, set: str | None = None, level: str | None = None, lang: str | None = None,

@@ -43,6 +43,7 @@ In any Plex app, pick one of those from the subtitles menu while playing.
 | `GET /api/v1/tracks/{imdb_id}` | The ready-to-play track (the server's chosen level) |
 | `GET /api/v1/tracks/{imdb_id}/bundle` | Every note plus the ranked official master, for apps that offer their own choices |
 | `GET /api/v1/tracks/{imdb_id}/notes?from_ms=&to_ms=` | Notes in a time window |
+| `POST /api/v1/tracks/{imdb_id}/fit` | Send your copy's subtitles (SubRip or WebVTT text) and get the track fitted to it, with stats |
 | `GET /api/v1/tracks/{imdb_id}.srt` | Subtitle rendering per the spec |
 
 Every endpoint except `/bundle` takes `?level=light|medium|heavy`, `?set=official|all` and `?lang=en`, so an app can

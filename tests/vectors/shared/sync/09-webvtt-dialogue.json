@@ -1,0 +1,211 @@
+{
+  "track": {
+    "format": "factrack/0.2",
+    "title": "Example",
+    "ids": {
+      "imdb": "tt0000001"
+    },
+    "reference": {
+      "runtime_ms": 523200
+    },
+    "license": "CC-BY-SA-4.0",
+    "language": "en",
+    "selection": {
+      "set": "all",
+      "level": "heavy"
+    },
+    "notes": [
+      {
+        "id": "v0",
+        "start_ms": 8000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "Welcome to Gull Rock, Mr. Hale.",
+          "cue_start_ms": 8000
+        },
+        "text": "Note 0",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "v3",
+        "start_ms": 110000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "Light the lamp before the ferry comes in.",
+          "cue_start_ms": 110000
+        },
+        "text": "Note 3",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "v6",
+        "start_ms": 240000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "Don't go down to the lower rooms.",
+          "cue_start_ms": 240000
+        },
+        "text": "Note 6",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "v9",
+        "start_ms": 395000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "Get to the boat. Now!",
+          "cue_start_ms": 395000
+        },
+        "text": "Note 9",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      }
+    ]
+  },
+  "dialogue_srt": "WEBVTT - a release's dialogue\n\nNOTE made by hand for this test\n\nSTYLE\n::cue { color: yellow }\n\ncue-0\n00:15.000 --> 00:18.200 align:start position:10%\n<c.dialogue>Welcome to Gull Rock, Mr.&nbsp; <v Keeper>Hale</v>.</c>\n\ncue-1\n00:42.000 --> 00:45.200 align:start position:10%\n<c.dialogue>The last keeper left in a hurry.</c>\n\ncue-2\n01:17.000 --> 01:20.200 align:start position:10%\n<c.dialogue>Nobody stays out here past October.</c>\n\ncue-3\n01:57.000 --> 02:00.200 align:start position:10%\n<c.dialogue>Light the lamp before the ferry comes in.</c>\n\ncue-4\n02:37.000 --> 02:40.200 align:start position:10%\n<c.dialogue>You hear that? The foghorn&apos;s off again.</c>\n\ncue-5\n03:22.000 --> 03:25.200 align:start position:10%\n<c.dialogue>My father built this tower in 1898.</c>\n\ncue-6\n04:07.000 --> 04:10.200 align:start position:10%\n<c.dialogue>Don&apos;t go down to the lower rooms.</c>\n\ncue-7\n04:57.000 --> 05:00.200 align:start position:10%\n<c.dialogue>The storm&apos;s coming in from the east.</c>\n\ncue-8\n05:47.000 --> 05:50.200 align:start position:10%\n<c.dialogue>I always knew the old map was a fake.</c>\n\ncue-9\n06:42.000 --> 06:45.200 align:start position:10%\n<c.dialogue>Get to the boat. Now!</c>\n\ncue-10\n07:37.000 --> 07:40.200 align:start position:10%\n<c.dialogue>The light is still burning.</c>\n\ncue-11\n08:47.000 --> 08:50.200 align:start position:10%\n<c.dialogue>Some say he&apos;s still out there, keeping watch.</c>\n",
+  "expected": {
+    "track": {
+      "format": "factrack/0.2",
+      "title": "Example",
+      "ids": {
+        "imdb": "tt0000001"
+      },
+      "reference": {
+        "runtime_ms": 530200
+      },
+      "license": "CC-BY-SA-4.0",
+      "language": "en",
+      "selection": {
+        "set": "all",
+        "level": "heavy"
+      },
+      "notes": [
+        {
+          "id": "v0",
+          "start_ms": 15000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "Welcome to Gull Rock, Mr. Hale.",
+            "cue_start_ms": 8000
+          },
+          "text": "Note 0",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        },
+        {
+          "id": "v3",
+          "start_ms": 117000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "Light the lamp before the ferry comes in.",
+            "cue_start_ms": 110000
+          },
+          "text": "Note 3",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        },
+        {
+          "id": "v6",
+          "start_ms": 247000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "Don't go down to the lower rooms.",
+            "cue_start_ms": 240000
+          },
+          "text": "Note 6",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        },
+        {
+          "id": "v9",
+          "start_ms": 402000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "Get to the boat. Now!",
+            "cue_start_ms": 395000
+          },
+          "text": "Note 9",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        }
+      ]
+    },
+    "stats": {
+      "notes": 4,
+      "anchored": 4,
+      "hidden": [],
+      "speed": 1.0
+    }
+  }
+}

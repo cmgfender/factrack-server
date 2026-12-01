@@ -1,0 +1,539 @@
+{
+  "track": {
+    "format": "factrack/0.2",
+    "title": "Example",
+    "ids": {
+      "imdb": "tt0000001"
+    },
+    "reference": {
+      "runtime_ms": 5300000
+    },
+    "license": "CC-BY-SA-4.0",
+    "language": "en",
+    "selection": {
+      "set": "all",
+      "level": "heavy"
+    },
+    "notes": [
+      {
+        "id": "d00",
+        "start_ms": 80000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "Welcome to Gull Rock, Mr. Hale.",
+          "cue_start_ms": 80000
+        },
+        "text": "Drift note 0",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "d01",
+        "start_ms": 350000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "The last keeper left in a hurry.",
+          "cue_start_ms": 350000
+        },
+        "text": "Drift note 1",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "d02",
+        "start_ms": 700000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "Nobody stays out here past October.",
+          "cue_start_ms": 700000
+        },
+        "text": "Drift note 2",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "d03",
+        "start_ms": 1100000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "Light the lamp before the ferry comes in.",
+          "cue_start_ms": 1100000
+        },
+        "text": "Drift note 3",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "d04",
+        "start_ms": 1500000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "You hear that? The foghorn's off again.",
+          "cue_start_ms": 1500000
+        },
+        "text": "Drift note 4",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "d05",
+        "start_ms": 1950000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "My father built this tower in 1898.",
+          "cue_start_ms": 1950000
+        },
+        "text": "Drift note 5",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "d06",
+        "start_ms": 2400000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "Don't go down to the lower rooms.",
+          "cue_start_ms": 2400000
+        },
+        "text": "Drift note 6",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "d07",
+        "start_ms": 2900000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "The storm's coming in from the east.",
+          "cue_start_ms": 2900000
+        },
+        "text": "Drift note 7",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "d08",
+        "start_ms": 3400000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "I always knew the old map was a fake.",
+          "cue_start_ms": 3400000
+        },
+        "text": "Drift note 8",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "d09",
+        "start_ms": 3950000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "Get to the boat. Now!",
+          "cue_start_ms": 3950000
+        },
+        "text": "Drift note 9",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "d10",
+        "start_ms": 4500000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "The light is still burning.",
+          "cue_start_ms": 4500000
+        },
+        "text": "Drift note 10",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "d11",
+        "start_ms": 5200000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "Some say he's still out there, keeping watch.",
+          "cue_start_ms": 5200000
+        },
+        "text": "Drift note 11",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      }
+    ]
+  },
+  "dialogue_srt": "1\n00:01:20,400 --> 00:01:23,600\nWelcome to Gull Rock, Mr. Hale.\n\n2\n00:05:50,200 --> 00:05:53,400\nThe last keeper left in a hurry.\n\n3\n00:11:39,600 --> 00:11:42,800\nNobody stays out here past October.\n\n4\n00:18:18,100 --> 00:18:21,300\nLight the lamp before the ferry comes in.\n\n5\n00:24:55,200 --> 00:24:58,400\nYou hear that? The foghorn's off again.\n\n6\n00:32:26,800 --> 00:32:30,000\nMy father built this tower in 1898.\n\n7\n00:39:54,300 --> 00:39:57,500\nDon't go down to the lower rooms.\n\n8\n00:48:14,000 --> 00:48:17,200\nThe storm's coming in from the east.\n\n9\n00:56:34,600 --> 00:56:37,800\nI always knew the old map was a fake.\n\n10\n01:05:44,500 --> 01:05:47,700\nGet to the boat. Now!\n\n11\n01:14:53,700 --> 01:14:56,900\nThe light is still burning.\n\n12\n01:26:33,800 --> 01:26:37,000\nSome say he's still out there, keeping watch.\n",
+  "expected": {
+    "track": {
+      "format": "factrack/0.2",
+      "title": "Example",
+      "ids": {
+        "imdb": "tt0000001"
+      },
+      "reference": {
+        "runtime_ms": 5197000
+      },
+      "license": "CC-BY-SA-4.0",
+      "language": "en",
+      "selection": {
+        "set": "all",
+        "level": "heavy"
+      },
+      "notes": [
+        {
+          "id": "d00",
+          "start_ms": 80400,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "Welcome to Gull Rock, Mr. Hale.",
+            "cue_start_ms": 80000
+          },
+          "text": "Drift note 0",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        },
+        {
+          "id": "d01",
+          "start_ms": 350200,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "The last keeper left in a hurry.",
+            "cue_start_ms": 350000
+          },
+          "text": "Drift note 1",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        },
+        {
+          "id": "d02",
+          "start_ms": 699600,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "Nobody stays out here past October.",
+            "cue_start_ms": 700000
+          },
+          "text": "Drift note 2",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        },
+        {
+          "id": "d03",
+          "start_ms": 1098100,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "Light the lamp before the ferry comes in.",
+            "cue_start_ms": 1100000
+          },
+          "text": "Drift note 3",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        },
+        {
+          "id": "d04",
+          "start_ms": 1495200,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "You hear that? The foghorn's off again.",
+            "cue_start_ms": 1500000
+          },
+          "text": "Drift note 4",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        },
+        {
+          "id": "d05",
+          "start_ms": 1946800,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "My father built this tower in 1898.",
+            "cue_start_ms": 1950000
+          },
+          "text": "Drift note 5",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        },
+        {
+          "id": "d06",
+          "start_ms": 2394300,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "Don't go down to the lower rooms.",
+            "cue_start_ms": 2400000
+          },
+          "text": "Drift note 6",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        },
+        {
+          "id": "d07",
+          "start_ms": 2894000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "The storm's coming in from the east.",
+            "cue_start_ms": 2900000
+          },
+          "text": "Drift note 7",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        },
+        {
+          "id": "d08",
+          "start_ms": 3394600,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "I always knew the old map was a fake.",
+            "cue_start_ms": 3400000
+          },
+          "text": "Drift note 8",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        },
+        {
+          "id": "d09",
+          "start_ms": 3944500,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "Get to the boat. Now!",
+            "cue_start_ms": 3950000
+          },
+          "text": "Drift note 9",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        },
+        {
+          "id": "d10",
+          "start_ms": 4493700,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "The light is still burning.",
+            "cue_start_ms": 4500000
+          },
+          "text": "Drift note 10",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        },
+        {
+          "id": "d11",
+          "start_ms": 5193800,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "Some say he's still out there, keeping watch.",
+            "cue_start_ms": 5200000
+          },
+          "text": "Drift note 11",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        }
+      ]
+    },
+    "stats": {
+      "notes": 12,
+      "anchored": 12,
+      "hidden": [],
+      "speed": 1.0
+    }
+  }
+}

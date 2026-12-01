@@ -1,0 +1,170 @@
+{
+  "track": {
+    "format": "factrack/0.2",
+    "title": "Example",
+    "ids": {
+      "imdb": "tt0000001"
+    },
+    "reference": {
+      "runtime_ms": 423200
+    },
+    "license": "CC-BY-SA-4.0",
+    "language": "en",
+    "selection": {
+      "set": "all",
+      "level": "heavy"
+    },
+    "notes": [
+      {
+        "id": "j0",
+        "start_ms": 10000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "ようこそ、ガル・ロックへ。",
+          "cue_start_ms": 10000
+        },
+        "text": "Note 0",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "j2",
+        "start_ms": 120000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "フェリーが来る前に灯りをつけろ。",
+          "cue_start_ms": 120000
+        },
+        "text": "Note 2",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "j4",
+        "start_ms": 300000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "嵐が東から来るぞ。",
+          "cue_start_ms": 300000
+        },
+        "text": "Note 4",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      }
+    ]
+  },
+  "dialogue_srt": "1\n00:00:18,000 --> 00:00:21,000\nようこそ、ガル・ロックへ。\n\n2\n00:01:08,000 --> 00:01:11,000\n前の灯台守は急いで出て行った。\n\n3\n00:02:08,000 --> 00:02:11,000\nフェリーが来る前に、灯りをつけるんだ。\n\n4\n00:03:28,000 --> 00:03:31,000\nこの塔は父が1898年に建てたんだ。\n\n5\n00:05:08,000 --> 00:05:11,000\n嵐が東から来るぞ。\n\n6\n00:07:08,000 --> 00:07:11,000\n灯りはまだ燃えている。\n",
+  "expected": {
+    "track": {
+      "format": "factrack/0.2",
+      "title": "Example",
+      "ids": {
+        "imdb": "tt0000001"
+      },
+      "reference": {
+        "runtime_ms": 431000
+      },
+      "license": "CC-BY-SA-4.0",
+      "language": "en",
+      "selection": {
+        "set": "all",
+        "level": "heavy"
+      },
+      "notes": [
+        {
+          "id": "j0",
+          "start_ms": 18000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "ようこそ、ガル・ロックへ。",
+            "cue_start_ms": 10000
+          },
+          "text": "Note 0",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        },
+        {
+          "id": "j2",
+          "start_ms": 128000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "フェリーが来る前に灯りをつけろ。",
+            "cue_start_ms": 120000
+          },
+          "text": "Note 2",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        },
+        {
+          "id": "j4",
+          "start_ms": 308000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "嵐が東から来るぞ。",
+            "cue_start_ms": 300000
+          },
+          "text": "Note 4",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        }
+      ]
+    },
+    "stats": {
+      "notes": 3,
+      "anchored": 3,
+      "hidden": [],
+      "speed": 1.0
+    }
+  }
+}
