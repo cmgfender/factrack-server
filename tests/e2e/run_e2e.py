@@ -36,7 +36,7 @@ BASE = f"http://127.0.0.1:{PORT}"
 def find_subtitles_check(video: Path) -> bool:
     from factrack.media import find_subtitles
     _, where = find_subtitles(video)
-    return "embedded" in where
+    return "inside the video" in where
 
 
 def main(root: Path) -> None:

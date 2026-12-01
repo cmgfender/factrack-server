@@ -12,7 +12,7 @@
   <section class="card stack"><h2>Plex</h2>
     <div class="row"><div class="grow">Connected to <b id="pn"></b> at <code id="pu"></code></div><a class="btn" href="/setup">Change server or libraries</a></div>
     <div><label>Webhook URL (optional, needs Plex Pass)</label><input type="text" readonly id="wh">
-      <div class="hint">Add this in Plex under Settings › Webhooks so new titles get a track right away, not just overnight.</div></div>
+      <div class="hint">Add this in Plex under Settings › Webhooks so new titles get a track right away, not just at the scheduled check below.</div></div>
   </section>
   <section class="card stack"><h2>Password</h2>
     <div class="hint">Optional. With a password, these pages and their settings need signing in (for 30 days per
@@ -31,8 +31,8 @@
         <option value="medium">Medium: about one every 5 minutes</option>
         <option value="heavy">Heavy: everything that fits</option></select></div>
       <div><label>Which notes</label><select data-k="notes_set">
-        <option value="official">Official master (checked and ranked by the community)</option>
-        <option value="all">Everything (adds community notes not yet in the master)</option></select></div>
+        <option value="official">Reviewed notes only (checked and ranked by the community)</option>
+        <option value="all">Everything (adds notes nobody has checked yet)</option></select></div>
       <div><label>Where notes come from</label><select data-k="notes_source">
         <option value="both">This server and the community (new community notes are added as they appear)</option>
         <option value="server">This server only</option>
@@ -96,7 +96,7 @@
       writes notes for titles the community hasn't covered yet, which is what costs money.</div>
     <label class="choice"><input type="radio" name="ai_when" value="new"><div><b>As soon as a title is added</b><span>Notes are ready before anyone presses play. Uses the most AI.</span></div></label>
     <label class="choice"><input type="radio" name="ai_when" value="play"><div><b>The first time someone plays it</b><span>Only titles people actually watch use AI. Notes appear about a minute in. Needs the Plex webhook (Plex Pass).</span></div></label>
-    <label class="choice"><input type="radio" name="ai_when" value="ask"><div><b>Only when I ask</b><span>Press Make notes on a title, or Make missing tracks in the Library.</span></div></label>
+    <label class="choice"><input type="radio" name="ai_when" value="ask"><div><b>Only when I ask</b><span>Press Make track on a title, or Make missing tracks in the Library.</span></div></label>
     <div class="grid2">
       <div><label>Most titles the AI writes per day</label><input type="number" min="0" data-k="ai_daily_limit"><div class="hint">0 means no limit. Applies to everything except a single title you start by hand.</div></div>
       <div><label>Most titles per month</label><input type="number" min="0" data-k="ai_monthly_limit"></div>
@@ -108,7 +108,7 @@
         <option value="1">hour</option><option value="6">6 hours</option><option value="12">12 hours</option>
         <option value="24">day</option><option value="168">week</option></select></div>
       <div><label>Starting at</label><select data-k="schedule_hour" data-num id="sched-hour"></select>
-        <div class="hint">Server time.</div></div>
+        <div class="hint" id="sched-clock">By the server's clock.</div></div>
     </div>
     <label class="choice"><input type="checkbox" data-k="nightly_scan"><div><b>Look for new titles</b><span>On each scheduled check. Whether the AI writes notes for them follows the choice above.</span></div></label>
     <label class="choice"><input type="checkbox" data-k="community_updates"><div><b>Bring in new community notes</b><span>On each scheduled check, titles that already have notes get community notes added since, and Plex is refreshed. Never uses the AI.</span></div></label>
@@ -165,6 +165,8 @@
   $("#ghtoken").placeholder = S.github_token_set ? "Saved. Type to replace." : "Not set";
   $("#sched-hour").innerHTML = Array.from({ length: 24 }, (_, h) =>
     `<option value="${h}">${h === 0 ? "12 AM" : h < 12 ? h + " AM" : h === 12 ? "12 PM" : (h - 12) + " PM"}</option>`).join("");
+  if (S.server_clock) { const [h, m] = S.server_clock.split(":").map(Number);
+    $("#sched-clock").textContent = `By the server's clock, which says ${h % 12 || 12}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"} now. If that's not your time, set TZ on the container.`; }
   $all("[data-k]").forEach(el => {
     const k = el.dataset.k;
     if (el.type === "checkbox") el.checked = !!S[k]; else if (k !== "ai_api_key" && k !== "github_token") el.value = S[k] ?? "";

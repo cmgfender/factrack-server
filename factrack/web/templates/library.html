@@ -13,28 +13,36 @@
   </div>
   <table class="items"><thead><tr><th>Title</th><th>Status</th><th>Notes</th><th></th></tr></thead>
   <tbody id="rows"><tr><td colspan="4" class="empty">Loading…</td></tr></tbody></table>
+  <div class="more-rows" id="more" hidden><button class="btn" id="show-more"></button></div>
 </div>
 {% endblock %}
 {% block scripts %}
 <script>
-let filter = "", timer;
+const PAGE = 200;  // drawing thousands of rows at once makes the page slow; more come on request
+let filter = "", timer, shown = PAGE;
 async function load() {
-  const r = await api(`/api/ui/items?q=${encodeURIComponent($("#q").value)}&status=${filter}`);
+  const r = await api(`/api/ui/items?q=${encodeURIComponent($("#q").value)}&status=${filter}&limit=${shown}`);
   const total = Object.values(r.counts).reduce((a, b) => a + b, 0);
   $("#summary").textContent = `${total} titles · ${r.counts.ready || 0} with trivia` + (r.queue || r.current ? ` · ${r.queue + (r.current ? 1 : 0)} in progress` : "");
   $("#counts").innerHTML = `<button class="pill ${filter ? "" : "on"}" data-f="">All ${total}</button>` +
     Object.entries(r.counts).map(([k, v]) => `<button class="pill ${k} ${filter === k ? "on" : ""}" data-f="${k}">${esc(STATUS[k] || k)} ${v}</button>`).join("");
-  $all("[data-f]").forEach(b => b.onclick = () => { filter = b.dataset.f; load(); });
+  $all("[data-f]").forEach(b => b.onclick = () => { filter = b.dataset.f; shown = PAGE; load(); });
   $("#rows").innerHTML = r.items.map(it => `<tr>
     <td class="t"><a href="/title/${it.rating_key}">${esc(it.label)}</a><div class="m">${esc(it.extra.library || "")}${it.track_key ? "" : " · no IMDb ID"}</div></td>
-    <td>${pill(it.state.status)}<div class="m">${esc(it.state.message || "")}</div></td>
+    <td>${pill(it.state.status)}<div class="m clip" title="${esc(it.state.message || "")}">${esc(it.state.message || "")}</div></td>
     <td>${it.state.notes ?? ""}</td>
-    <td style="text-align:right"><button class="btn small" data-run="${it.rating_key}" ${["queued","working"].includes(it.state.status) ? "disabled" : ""}>${it.state.status === "ready" ? "Redo" : "Make track"}</button></td>
+    <td style="text-align:right"><button class="btn small" data-run="${it.rating_key}" ${["queued","working"].includes(it.state.status) ? "disabled" : ""}>${it.state.status === "ready" ? "Update" : "Make track"}</button></td>
   </tr>`).join("") || `<tr><td colspan="4" class="empty">Nothing here.</td></tr>`;
   $all("[data-run]").forEach(b => b.onclick = async () => { b.disabled = true; await api(`/api/ui/items/${b.dataset.run}/run`, { method: "POST" }); load(); });
-  clearTimeout(timer); timer = setTimeout(load, (r.queue || r.current) ? 2000 : 15000);
+  const left = (r.matching ?? r.items.length) - r.items.length;
+  $("#more").hidden = left <= 0;
+  $("#show-more").textContent = `Show ${Math.min(left, PAGE)} more (${left} not shown)`;
+  // Check often only while something is being made; otherwise once a minute, and not while the tab is hidden.
+  clearTimeout(timer); timer = setTimeout(tick, (r.queue || r.current) ? 2000 : 60000);
 }
-$("#q").oninput = () => { clearTimeout(timer); timer = setTimeout(load, 250); };
+function tick() { if (document.hidden) timer = setTimeout(tick, 5000); else load(); }
+$("#show-more").onclick = () => { shown += PAGE; load(); };
+$("#q").oninput = () => { clearTimeout(timer); shown = PAGE; timer = setTimeout(load, 250); };
 $("#rescan").onclick = async () => { $("#rescan").disabled = true; try { await api("/api/ui/scan", { method: "POST" }); } finally { $("#rescan").disabled = false; load(); } };
 $("#run-missing").onclick = async () => {
   const r = await api("/api/ui/run-missing", { method: "POST" });

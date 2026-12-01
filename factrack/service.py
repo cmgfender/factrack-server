@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import logging
 import queue
 import re
@@ -47,6 +48,7 @@ class Service:
         self.current: str | None = None
         self._worker: threading.Thread | None = None
         self._community: dict[str, tuple[float, dict | None]] = {}
+        self._bundles: dict[tuple, tuple] = {}  # (track key, source) -> (what it depends on, when, bundle)
         self.community_down = 0.0  # when a repository last failed to answer
         for key, st in list(store.state.items()):  # the queue doesn't survive a restart: don't show it as running
             if isinstance(st, dict) and st.get("status") in ("queued", "working"):
@@ -246,7 +248,7 @@ class Service:
                 part.replace(dest)
             cues = read_srt(dest)
             if cues:
-                return cues, f"Plex subtitles ({s['title'] or s['lang']})"
+                return cues, f"the subtitles Plex downloaded ({s['title'] or s['lang']})"
         raise NoSubtitles("Plex has no English text subtitles for this file either")
 
     def dialogue_for(self, track_key: str) -> list:
@@ -261,7 +263,31 @@ class Service:
                         return []
         return []
 
+    BUNDLE_CACHE_S = 600
+
     def bundle_for(self, track_key: str, source: str | None = None, cues=None) -> dict | None:
+        """See _bundle_for. Kept for a few minutes, until this title's notes, hidden notes, community notes or
+        note settings change: fitting a title's notes to its dialogue takes most of a second, and pages ask often."""
+        if cues is not None:
+            return self._bundle_for(track_key, source, cues)
+        source = source or self.store.settings.notes_source
+        try:
+            path = self.store.track_path(track_key)
+        except KeyError:
+            return None
+        stamp = lambda p: p.stat().st_mtime_ns if p.exists() else 0  # noqa: E731
+        community = tuple((url, (self._community.get((url, track_key)) or (0,))[0]) for _, url in self.community_sources())
+        key = (track_key, source, stamp(path), stamp(path.with_suffix(".layer")), community)
+        hit = self._bundles.get((track_key, source))
+        if hit and hit[0] == key and time.time() - hit[1] < self.BUNDLE_CACHE_S:
+            return copy.deepcopy(hit[2])
+        out = self._bundle_for(track_key, source)
+        # The community fetch inside may have refreshed its cache: key on what it holds now.
+        community = tuple((url, (self._community.get((url, track_key)) or (0,))[0]) for _, url in self.community_sources())
+        self._bundles[(track_key, source)] = ((track_key, source, key[2], key[3], community), time.time(), copy.deepcopy(out))
+        return out
+
+    def _bundle_for(self, track_key: str, source: str | None = None, cues=None) -> dict | None:
         """The notes to use for a title, timed on this copy where its dialogue is known.
 
         Two layers: the community's notes, always read fresh from the repositories (never copied here), and this
@@ -372,9 +398,9 @@ class Service:
             return None  # you pressed the button for this title
         if trigger in ("new", "nightly") and s.ai_when != "new":
             return ("No community notes yet. The AI writes some the first time someone plays it."
-                    if s.ai_when == "play" else "No community notes yet. Press Make notes to have the AI write some.")
+                    if s.ai_when == "play" else "No community notes yet. Press Make track to have the AI write some.")
         if trigger == "play" and s.ai_when == "ask":
-            return "No community notes yet. Press Make notes to have the AI write some."
+            return "No community notes yet. Press Make track to have the AI write some."
         u = self.store.usage()
         if s.ai_daily_limit and u["auto_today"] >= s.ai_daily_limit:
             return f"Waiting: the AI has written {s.ai_daily_limit} titles today, your daily limit. More tomorrow."
@@ -539,8 +565,9 @@ class Service:
         total = len(track.get("notes", []))
         shown = sync["notes"]
         hidden = len(sync["hidden"])
-        msg = f"{shown} notes at {s.notes_level.title()} ({total} available, {origin})" + (
-            f", {hidden} hidden: their scenes aren't in this copy" if hidden else "")
+        msg = f"Showing {shown} of {total} notes ({s.notes_level.title()})" + (
+            f", {ORIGIN_WORDS[origin]}" if origin in ORIGIN_WORDS else "") + (
+            f". {hidden} left out: their scenes aren't in this copy" if hidden else "")
         log.info("%s: %s", item.label, msg)
         fields = dict(status="ready" if shown else "empty", origin=origin, notes=shown, available=total,
                       community_ids=self.community_ids(item.track_key), sidecar=str(srt), sync=sync, message=msg,
@@ -617,7 +644,7 @@ class Service:
             s = self.store.settings
             shown, total = stats["notes"], len(bundle.get("notes", []))
             self.store.set_state(key, status="ready" if shown else "empty", notes=shown, available=total, sync=stats,
-                                 message=f"{shown} notes at {s.notes_level.title()} ({total} available)")
+                                 message=f"Showing {shown} of {total} notes ({s.notes_level.title()})")
             done += 1
         return done
 
@@ -731,16 +758,22 @@ def _words(text: str) -> set[str]:
     return out
 
 
+# How a title's status line says where its notes came from.
+ORIGIN_WORDS = {"community": "from the community", "generated": "written by AI", "edited": "edited here",
+                "imported": "imported", "restored": "restored from a backup"}
+
 NEAR_MS = 5 * 60_000
 
 
 def same_fact(a: str, b: str, near: bool = False) -> bool:
     """Do two notes say the same thing? Most of the shorter note's telling words appear in the other; for two notes
     within five minutes of each other (near), a third of them is enough, which catches paraphrases."""
+    if " ".join(_WORD.findall(a.lower())) == " ".join(_WORD.findall(b.lower())):
+        return True  # the same words, however short
     wa, wb = _words(a), _words(b)
     short = min(len(wa), len(wb))
     if short < 3:
-        return False  # too few words to judge: treat as different
+        return False  # too few telling words to judge a rewording: treat as different
     shared = len(wa & wb)
     return (short >= 4 and shared / short >= 0.5) or (near and shared >= 3 and shared / short >= 0.3)
 

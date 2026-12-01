@@ -137,7 +137,7 @@ def find_subtitles(video: Path, workdir: Path | None = None, progress=None) -> t
     about slow steps, such as reading a subtitle track out of a large video file."""
     side = sidecar_candidates(video)
     if side:
-        return side[0], f"sidecar {side[0].name}"
+        return side[0], f"the subtitle file {side[0].name}"
     workdir = workdir or Path(tempfile.mkdtemp(prefix="factrack-"))
     workdir.mkdir(parents=True, exist_ok=True)
     tag = hashlib.sha1(str(video).encode("utf-8")).hexdigest()[:10]  # two "Pilot.mkv"s mustn't share a cache file
@@ -169,7 +169,7 @@ def find_subtitles(video: Path, workdir: Path | None = None, progress=None) -> t
                     dest = cached(workdir / f"{video.stem}.{tag}.{ext}.srt", other[0],
                               lambda d, src=other[0]: subprocess.run(
                                   ["ffmpeg", "-v", "error", "-y", "-i", str(src), "-f", "srt", str(d)], check=True))
-                    return dest, f"sidecar {other[0].name}"
+                    return dest, f"the subtitle file {other[0].name}"
                 except NoSubtitles:
                     continue
     streams = embedded_text_streams(video)
@@ -187,7 +187,7 @@ def find_subtitles(video: Path, workdir: Path | None = None, progress=None) -> t
                                  extract_stream(video, s["index"], d, lambda pct: say(
                                      f"Reading the subtitles inside the video file{size}: {pct}%")))[1])
         lang = (s.get("tags") or {}).get("language", "und")
-        return dest, f"embedded track #{s['index']} ({s['codec_name']}, {lang})"
+        return dest, f"the subtitles inside the video (track {s['index']}, {lang})"
     raise NoSubtitles(
         f"No English text subtitles found for {video.name}. "
         "Add an .srt next to it (image-based PGS subtitles can't be read yet)."
