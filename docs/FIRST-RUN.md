@@ -1,0 +1,68 @@
+# First run on your own server
+
+A checklist for the first real test, start to finish, with what you should see at each step. If something doesn't
+match, the step says where to look.
+
+## Before you start
+
+- **Plex** with at least one movie that has English subtitles. Text ones only: a `.srt` next to the file, a text
+  track inside it, or subtitles Plex downloaded (in Plex: play the movie, Subtitles > Search). Picture-based (PGS)
+  subtitles from Blu-ray rips can't be read.
+- **The Shawshank Redemption** in your library makes the best first test: it's the title with prepared notes.
+- **While the repositories are private**, two extra steps:
+  1. The Docker image is private too. On the server, sign in once:
+     `docker login ghcr.io -u cmgfender` and paste a GitHub token with `read:packages` as the password.
+  2. Make a fine-grained GitHub token with read-only **Contents** access to `cmgfender/factrack`. You'll paste it
+     into Settings so the server can read the notes repository.
+
+## 1. Start it
+
+```bash
+docker run -d --name factrack -p 8642:8642 \
+  -v /mnt/user/media:/media \
+  -v /mnt/user/appdata/factrack:/config \
+  ghcr.io/cmgfender/factrack-server:latest
+```
+
+Use the same media folder Plex uses, without `:ro`: the server writes subtitle files next to the videos.
+
+**You should see** the setup wizard at `http://YOUR-SERVER:8642`. If the page doesn't load: `docker logs factrack`.
+
+## 2. Setup wizard
+
+1. Sign in with Plex, and pick your server. Inside Docker, the server's LAN address works; `localhost` doesn't.
+2. Pick your movie library. The wizard suggests the folder mapping; it should show your movies as found.
+3. Trivia: start with **community tracks only** for the first test, so you see notes without spending anything.
+4. Make a track for one title from the wizard (pick Shawshank if you have it), then **Finish setup**.
+
+**You should see** the library page with a **Check setup** box at the top. Everything green, or only yellow, means
+ready. Each red line says what to fix. Before you go on, open **Settings**, paste the GitHub token under Trivia
+sources, and press **Check now**: the line for `cmgfender/factrack` should list the titles it has.
+
+## 3. Watch
+
+1. In any Plex app, play the movie and open the subtitles menu.
+2. Pick the track called **Unknown** or **zxx** (trivia only), or the one called **mis** (dialogue and trivia
+   together, so you don't have to choose).
+
+**You should see** notes starting with ⓘ, each a few seconds after the line it's about. On Apple TV and some smart
+TVs, the Plex app may need the subtitle style set to show the whole line.
+
+If the subtitle isn't in the menu: Plex picks up new subtitle files when it refreshes the movie. The server asks it
+to; if it hasn't, use *Refresh metadata* on the movie in Plex.
+
+## 4. Try the choices
+
+- Settings > How many notes: switch Light, Medium, Heavy. The subtitle files are rewritten straight away.
+- Settings > Show spoilers: off hides notes that give something away.
+- Open a title in the Factrack library to read every note with its proof, edit one, or share it.
+
+## 5. Then try the AI (optional)
+
+Add a provider in Settings > Trivia sources, press **Test**, and set *When notes are made* to **Only when I ask**.
+Open a title without notes and press **Make track**. Settings shows what it used today and this month.
+
+## If something's wrong
+
+Run **Settings > Check setup** and send a screenshot of it, plus the message next to the title in the library.
+`docker logs factrack` has the details.

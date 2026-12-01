@@ -23,6 +23,9 @@ When setup finishes, the server checks everything a first run depends on (Plex, 
 your video files, subtitles, note repositories, AI settings) and says what to fix. Run it again any time from
 **Settings > Check setup**.
 
+Trying it for the first time? [docs/FIRST-RUN.md](docs/FIRST-RUN.md) walks through it, with what you should see at
+each step.
+
 What it writes next to each video file (every version Plex has, each fitted to its own subtitles):
 
 | File | What it is |
