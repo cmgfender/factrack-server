@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from factrack.cli import sidecar_path
 from factrack.generate import contains_fuzzy, find_cue, generate_notes
 from factrack.sources import Source, number_sources
@@ -920,6 +922,16 @@ def test_other_web_sites_cant_press_buttons_or_read_settings(tmp_path):
     assert c.post("/api/ui/settings", json={"sub_prefix": "i "}).status_code == 200  # apps and Plex send no Origin
     assert "access-control-allow-origin" not in c.get("/api/ui/settings", headers=evil).headers
     assert c.get("/api/v1/tracks", headers=evil).headers.get("access-control-allow-origin") == "*"  # apps still can
+
+
+def test_track_ids_cant_reach_files_outside_tracks(tmp_path):
+    store, svc, c, video = _import_setup(tmp_path)
+    (tmp_path / "config" / "secret.json").write_text('{"notes": [], "official": []}')
+    for u in ("/api/v1/tracks/..%2Fsecret", "/api/v1/tracks/..%2Fsettings/bundle", "/api/v1/tracks/movies%2F..%2F..%2Fsecret",
+              "/api/v1/tracks/..%2F..%2Fetc%2Fpasswd.srt"):
+        assert c.get(u).status_code == 404, u
+    with pytest.raises(KeyError):
+        store.track_path("movies/../../settings")
 
 
 def test_an_optional_password_guards_the_pages_but_not_apps(tmp_path):
