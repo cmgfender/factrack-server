@@ -827,3 +827,33 @@ def test_servers_that_saved_a_copy_of_community_notes_let_go_of_it(tmp_path):
     store.save_track("movies/tt0000007", community)  # what older servers did
     svc.fetch_community = lambda key, url=None: community
     assert svc.process("7")["status"] == "ready" and store.load_track("movies/tt0000007") is None
+
+
+def test_regenerate_replaces_only_the_ais_earlier_notes(tmp_path, monkeypatch):
+    store, svc, c, video = _import_setup(tmp_path)
+    store.update_settings(ai_provider="anthropic")
+    svc.llm_factory = lambda: type("L", (), {"model": "m", "complete": lambda self, s, u: "{}"})()
+    import factrack.service as service_mod
+    monkeypatch.setattr(service_mod, "fetch_wikipedia",
+                        lambda *a, **k: type("W", (), {"name": "Wiki", "text": "x", "url": "https://x.org"})())
+    monkeypatch.setattr(service_mod, "number_sources", lambda s: s)
+    from factrack.generate import Note
+    texts = iter(["The lighthouse scenes were shot at Point Reyes.", "A storm machine soaked the cast for three days."])
+
+    def fake_generate(model, label, cues, sources, **kw):
+        src = type("S", (), {"proof": lambda self, e: {"name": "Wiki", "url": "https://en.wikipedia.org/wiki/F",
+                                                         "quote": "Filmed at Point Reyes lighthouse in 1998."}})()
+        return [Note(id="n01", cue=cues[1], quote="", text=next(texts), source=src, evidence="",
+                     category="location", start_ms=1_200_000)], []
+    monkeypatch.setattr(service_mod, "generate_notes", fake_generate)
+    assert svc.process("7", trigger="manual")["status"] == "ready"
+    own = store.load_track("movies/tt0000007")
+    mine = dict(own["notes"][0], id="my-own-note", origin="human", text="Written by hand about the ferry scene here.")
+    own["notes"].append(mine)
+    store.save_track("movies/tt0000007", own)
+
+    svc.process("7", force_generate=True, trigger="manual")
+    after = {n["id"]: n["text"] for n in store.load_track("movies/tt0000007")["notes"]}
+    assert after == {"n01": "A storm machine soaked the cast for three days.",
+                     "my-own-note": "Written by hand about the ferry scene here."}
+    assert list((tmp_path).rglob("*.bak"))  # the old layer is kept

@@ -426,6 +426,8 @@ class Service:
             self.store.add_usage(time=time.time(), key=rating_key, title=item.label, calls=model.calls,
                                  chars=model.chars, manual=trigger == "manual", model=model.model)
 
+            if force_generate:  # Regenerate replaces only the AI's earlier notes: yours, imports and edits stay
+                track = self._keep_yours(item.track_key, track)
         # Keep the bundle exactly as written (the shared reference); only the subtitle file is fitted to this copy.
         self.store.save_track(item.track_key, track)
         if origin == "generated" and not s.auto_publish:
@@ -434,6 +436,26 @@ class Service:
                       community_ids=self.community_ids(item.track_key), subtitles=where, finished=time.time(),
                       message=f"{total} new notes are ready to review. Press Send to Plex to show them.")
         return self.publish(rating_key, cues=cues, origin=origin, where=where)
+
+    def _keep_yours(self, track_key: str, fresh: dict) -> dict:
+        """Regenerate: the new AI notes, plus every note of the old layer the AI didn't write last time (written
+        here, imported, or an edit of a community note). The old layer is kept as a backup file."""
+        old = self.store.load_track(track_key)
+        if not old:
+            return fresh
+        self.store.backup_track(track_key)
+        theirs = self.community_ids(track_key)
+        keep = [n for n in old.get("notes") or [] if n.get("origin") != "ai" or n.get("id") in theirs
+                or str(n.get("id", "")).startswith("imp-")]
+        new_ids = {n["id"] for n in fresh.get("notes") or []}
+        keep = [n for n in keep if n.get("id") in theirs or (
+            n.get("id") not in new_ids
+            and not any(same_fact(str(n.get("text") or ""), str(f.get("text") or "")) for f in fresh["notes"]))]
+        fresh = dict(fresh, notes=[n for n in fresh["notes"] if n["id"] not in {k["id"] for k in keep}] + keep)
+        kept = {n["id"] for n in keep}
+        fresh["official"] = [i for i in old.get("official") or [] if i in kept] + \
+            [i for i in fresh.get("official") or [] if i not in kept]
+        return fresh
 
     def publish(self, rating_key: str, cues=None, origin: str | None = None, where: str | None = None) -> dict:
         """Write a title's notes (its own, plus community notes unless Source is Server) next to every copy of the

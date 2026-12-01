@@ -137,7 +137,7 @@ $("#save").onclick = async () => {
   } catch (e) { show($("#msg"), "Not saved: " + e.message, "bad"); $("#dirty").textContent = "Not saved. See the message at the top."; $("#msg").scrollIntoView({ behavior: "smooth" }); }
 };
 $("#regen").onclick = async () => {
-  if (!confirm("Have the AI write new notes for this title? This uses AI credits. Your current notes, including edits, are kept as a backup file, and community notes still come first.")) return; await api(`/api/ui/items/${KEY}/run?regenerate=true`, { method: "POST" }); load(); };
+  if (!confirm("Have the AI write new notes for this title? This uses AI credits. Only the notes the AI wrote before are replaced: notes you wrote or imported, and your edits, stay. A backup of the old notes is kept.")) return; await api(`/api/ui/items/${KEY}/run?regenerate=true`, { method: "POST" }); load(); };
 $("#publish").onclick = async () => {
   show($("#msg"), "Sending to Plex…");
   try { const r = await api(`/api/ui/items/${KEY}/publish`, { method: "POST" }); show($("#msg"), r.message, r.status === "ready" ? "ok" : "bad"); load(); }

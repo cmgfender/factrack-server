@@ -372,11 +372,6 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     def run_item(key: str, regenerate: bool = False):
         if key not in service.items:
             raise HTTPException(404)
-        if regenerate:
-            it = service.items[key]
-            p = store.track_path(it.track_key) if it.track_key else None
-            if p and p.exists():
-                p.rename(p.with_suffix(f".{int(time.time())}.bak"))
         service.enqueue(key, "regenerate" if regenerate else "manual")
         return store.get_state(key)
 
