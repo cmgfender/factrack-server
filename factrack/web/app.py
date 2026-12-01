@@ -510,6 +510,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         """Send to Plex: write this title's subtitle files now and ask Plex to refresh it."""
         if key not in service.items:
             raise HTTPException(404)
+        if service.items[key].track_key:
+            service.forget_community(service.items[key].track_key)
         return service.publish(key)
 
     def _import_context(key: str):

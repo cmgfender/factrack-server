@@ -967,3 +967,20 @@ def test_backups_can_be_restored_and_restoring_is_undoable(tmp_path):
     assert c.post(f"/api/ui/items/7/restore?backup={bak[0]['id']}").status_code == 200
     assert store.load_track(key)["title"] == "Film"
     assert len(c.get("/api/ui/items/7/backups").json()) == 2  # what was there is a backup now
+
+
+def test_no_community_notes_is_remembered_only_briefly(tmp_path):
+    store, svc, c, video = _import_setup(tmp_path)
+    calls = []
+    svc.community_sources = lambda: [("default", "https://x/dist")]
+    svc.fetch_community = lambda key, url=None: calls.append(key)  # not published yet: None
+    svc.community_bundles("movies/tt0000007")
+    svc.community_bundles("movies/tt0000007")
+    assert len(calls) == 1
+    k, (t, b) = next(iter(svc._community.items()))
+    svc._community[k] = (t - svc.MISSING_CACHE_S - 1, b)  # a few minutes later
+    svc.community_bundles("movies/tt0000007")
+    assert len(calls) == 2
+    svc.forget_community("movies/tt0000007")  # pressing a button reads it afresh
+    svc.community_bundles("movies/tt0000007")
+    assert len(calls) == 3
