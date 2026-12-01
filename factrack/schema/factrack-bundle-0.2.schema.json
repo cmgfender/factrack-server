@@ -273,6 +273,10 @@
           },
           "sync": {
             "type": "object"
+          },
+          "spoiler": {
+            "type": "boolean",
+            "description": "true if the note gives away something that happens later in the film or show. Players let viewers leave these out."
           }
         },
         "additionalProperties": false

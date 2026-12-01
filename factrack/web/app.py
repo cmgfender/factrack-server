@@ -126,6 +126,11 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 expand_categories(list(changes["notes_categories"] or []))
             except (TypeError, ValueError) as e:
                 raise HTTPException(400, f"notes_categories: {e}")
+        if "schedule_every_h" in changes and changes["schedule_every_h"] not in SCHEDULE_STEPS:
+            raise HTTPException(400, "Check every must be 1, 6, 12, 24 or 168 hours")
+        if "schedule_hour" in changes and (not isinstance(changes["schedule_hour"], int)
+                                           or not 0 <= changes["schedule_hour"] <= 23):
+            raise HTTPException(400, "Start hour must be 0 to 23")
         if changes.get("ai_when", "new") not in ("new", "play", "ask"):
             raise HTTPException(400, "ai_when must be new, play or ask")
         for k in ("ai_daily_limit", "ai_monthly_limit"):
@@ -400,8 +405,14 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if it is None:
             raise HTTPException(404)
         d = service.item_dict(it)
-        bundle = store.load_track(it.track_key) if it.track_key else None
+        bundle = service.bundle_for(it.track_key) if it.track_key else None
         d["track"] = bundle
+        if bundle:  # where each note comes from, so the page can label it and offer Share only for ours
+            theirs = set(service.community_ids(it.track_key))
+            own = {n["id"] for n in (store.load_track(it.track_key) or {}).get("notes") or []}
+            d["from"] = {n["id"]: ("edited" if n["id"] in own else "community") if n["id"] in theirs else "yours"
+                         for n in bundle.get("notes") or []}
+            d["to_share"] = len(service.to_share(it.track_key))
         if bundle:
             s = store.settings
             d["levels"] = {lv: [n["id"] for n in service.playable(bundle, level=lv)["notes"]] for lv in LEVELS}
@@ -424,22 +435,119 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         problems = validate_track({k: v for k, v in track.items() if k != "rejected"})
         if problems:
             raise HTTPException(400, "; ".join(problems[:5]))
-        store.save_track(it.track_key, track)
-        video = service.local_video(it)
-        if video:
-            shown_bundle = {k: v for k, v in track.items() if k != "rejected"}
-            if store.settings.notes_source != "server":  # keep the community notes alongside your edit
-                shown_bundle = service.bundle_for(it.track_key) or shown_bundle
-            service.write_sidecar(video, shown_bundle, rating_key=key)
-            try:
-                service.plex().refresh(key)
-            except httpx.HTTPError:
-                pass
-        shown = len(service.playable(track)["notes"])
-        store.set_state(key, status="ready" if shown else "empty", notes=shown, available=len(track["notes"]),
-                        message=f"{shown} notes at {store.settings.notes_level.title()} "
-                                f"({len(track['notes'])} available, edited)")
+        if store.settings.notes_source == "server":
+            store.save_track(it.track_key, track)
+        else:  # the page shows community notes too: keep only what's ours, and hide what was deleted
+            service.save_edits(it.track_key, track)
+        if service.local_video(it):
+            service.publish(key, origin="edited")
         return {"ok": True}
+
+    @app.post("/api/ui/items/{key}/publish")
+    def publish_item(key: str):
+        """Send to Plex: write this title's subtitle files now and ask Plex to refresh it."""
+        if key not in service.items:
+            raise HTTPException(404)
+        return service.publish(key)
+
+    def _import_context(key: str):
+        it = service.items.get(key)
+        if it is None or not it.track_key:
+            raise HTTPException(404)
+        from ..media import NoSubtitles
+        video = service.local_video(it)
+        if video is None:
+            raise HTTPException(400, "Can't see the video file. Check folder mappings in Settings.")
+        try:
+            cues = service.dialogue(video, key)[0]
+        except NoSubtitles as e:
+            raise HTTPException(400, f"{e} Imported notes are pinned to this copy's dialogue, so it needs subtitles.")
+        return it, cues
+
+    @app.get("/api/ui/items/{key}/import-template", response_class=PlainTextResponse)
+    def import_template(key: str, with_notes: bool = False):
+        """The prompt to hand an AI chat. with_notes: include every note shown now, with its id, so the answer
+        can fix them and add to them without repeats."""
+        from ..importer import template
+        it, cues = _import_context(key)
+        title = it.show_title if it.kind == "episode" else it.title
+        existing = service.bundle_for(it.track_key, cues=cues) if with_notes else None
+        return template(title or it.label, (it.show_imdb if it.kind == "episode" else it.imdb) or "",
+                        cues[-1].end_ms if cues else 0, store.settings.notes_lang, existing)
+
+    @app.get("/api/ui/items/{key}/export", response_class=PlainTextResponse)
+    def export_current(key: str):
+        """Every note shown for this title, in the paste format (ids kept, so a paste back updates them)."""
+        from ..importer import export_notes
+        it = service.items.get(key)
+        if it is None or not it.track_key:
+            raise HTTPException(404)
+        return export_notes(service.bundle_for(it.track_key) or {"notes": []})
+
+    @app.post("/api/ui/items/{key}/import")
+    def import_notes(key: str, body: dict = Body(...)):
+        """Paste JSON notes. apply=false only checks them. A note with the id of one already shown updates it
+        (an edit to a community note is kept as your change on top of it); others are added, unless they repeat
+        a fact already there. mode replace first sets your own notes aside (to a backup); community notes stay."""
+        from ..importer import parse
+        from ..track import FORMAT
+        text, mode, apply = str(body.get("text") or ""), body.get("mode", "add"), bool(body.get("apply"))
+        if mode not in ("add", "replace"):
+            raise HTTPException(400, "mode must be add or replace")
+        if not text.strip():
+            raise HTTPException(400, "Paste some JSON first.")
+        if len(text) > 2_000_000:
+            raise HTTPException(413, "That's too much to paste at once (2 MB at most).")
+        it, cues = _import_context(key)
+        own = store.load_track(it.track_key)
+        own_ids = {n["id"] for n in (own or {}).get("notes") or []}
+        shown = (service.bundle_for(it.track_key, cues=cues) or {}).get("notes") or []
+        existing = shown if mode == "add" else [n for n in shown if n["id"] not in own_ids]
+        result = parse(text, cues, existing, store.settings.notes_lang, cues[-1].end_ms if cues else 0)
+        result["applied"] = False
+        if not apply or not (result["notes"] or result["updates"]):
+            return result
+        title = it.show_title if it.kind == "episode" else it.title
+        fresh = {"format": FORMAT, "title": title or it.label,
+                 "ids": {k: v for k, v in {"imdb": it.show_imdb if it.kind == "episode" else it.imdb,
+                                           "tmdb": it.tmdb}.items() if v},
+                 "episode": {"season": it.season, "episode": it.episode} if it.kind == "episode" else None,
+                 "reference": {"runtime_ms": cues[-1].end_ms if cues else 0, "edition": None},
+                 "license": "CC-BY-SA-4.0", "official": [], "notes": []}
+        if own is not None and mode == "replace":
+            store.delete_track(it.track_key)  # kept as a backup file
+        base = own if own is not None and mode == "add" else fresh
+        notes = {n["id"]: n for n in base.get("notes") or []}
+        official = list(base.get("official") or [])
+        for n in result["updates"]:  # a note of ours: replaced; a community note: our change on top of it
+            notes[n["id"]] = n
+            if n["id"] not in official:
+                official.append(n["id"])
+        for n in result["notes"]:
+            notes[n["id"]] = n
+            official.append(n["id"])
+        track = dict(base, notes=sorted(notes.values(), key=lambda n: n["start_ms"]), official=official)
+        problems = validate_track({k: v for k, v in track.items() if k != "rejected"})
+        if problems:
+            raise HTTPException(400, "; ".join(problems[:5]))
+        store.save_track(it.track_key, track)
+        log.info("%s: imported %d new and %d updated notes (%s); %d repeats, %d with problems", it.label,
+                 len(result["notes"]), len(result["updates"]), mode, len(result["duplicates"]), len(result["problems"]))
+        service.publish(key, cues=cues, origin="imported")
+        result["applied"] = True
+        return result
+
+    @app.get("/api/ui/items/{key}/share")
+    def share_links(key: str):
+        """'Share my notes': links that open the community's several-notes form, filled in with every note of
+        ours the community doesn't have yet, split so each link stays short enough for a browser."""
+        it = service.items.get(key)
+        if it is None or not it.track_key:
+            raise HTTPException(404)
+        from ..importer import share_batches
+        notes = service.to_share(it.track_key)
+        bundle = service.bundle_for(it.track_key) or {}
+        return {"notes": len(notes), "links": share_batches(notes, bundle, store.settings.community_repo or COMMUNITY_REPO)}
 
     @app.get("/api/ui/items/{key}/subtitles")
     def item_subtitles(key: str):
@@ -646,33 +754,68 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     def health():
         return {"ok": True}
 
-    if background and store.settings.nightly_scan:
-        threading.Thread(target=_nightly, args=(store, service), daemon=True).start()
+    if background:
+        threading.Thread(target=_scheduler, args=(store, service), daemon=True).start()
     return app
 
 
-def _nightly(store: Store, service: Service):
+SCHEDULE_STEPS = (1, 6, 12, 24, 168)
+
+
+def next_run(now: datetime, every_h: int, hour: int) -> datetime:
+    """The next scheduled check after `now`: every `every_h` hours, counted from `hour` o'clock."""
+    every_h = every_h if every_h in SCHEDULE_STEPS else 24
+    anchor = now.replace(hour=min(23, max(0, hour)), minute=0, second=0, microsecond=0)
+    if anchor > now:
+        anchor -= timedelta(days=1)
+    step = timedelta(hours=every_h)
+    return anchor + step * (int((now - anchor) / step) + 1)
+
+
+def _scheduler(store: Store, service: Service):
+    target, when = None, None
     while True:
-        now = datetime.now()
-        nxt = (now + timedelta(days=1)).replace(hour=3, minute=0, second=0, microsecond=0)
-        time.sleep(max(60, (nxt - now).total_seconds()))
-        if not (store.settings.setup_complete and store.settings.nightly_scan):
+        s = store.settings
+        if (s.schedule_every_h, s.schedule_hour) != when or target is None:
+            when = (s.schedule_every_h, s.schedule_hour)
+            target = next_run(datetime.now(), *when)
+        wait = (target - datetime.now()).total_seconds()
+        if wait > 0:
+            time.sleep(min(300, max(1, wait)))  # wake often enough to notice a changed schedule
             continue
+        target = None
         try:
-            service.scan()
-        except httpx.HTTPError:
-            continue
-        for key, item in list(service.items.items()):
-            state = store.get_state(key)
-            status = state.get("status") or "new"
-            if status in ("new", "missing"):
-                service.enqueue(key, "nightly")
-            elif status in ("ready", "empty") and item.track_key:
-                try:  # new or removed community notes: refit and rewrite the subtitles (no AI)
-                    if service.community_ids(item.track_key) != state.get("community_ids", []):
-                        service.enqueue(key, "nightly")
-                except Exception:
-                    log.warning("Nightly community check failed for %s", key, exc_info=True)
+            run_scheduled(store, service)
+        except Exception:
+            log.exception("The scheduled check failed")
+
+
+def run_scheduled(store: Store, service: Service) -> list[str]:
+    """One scheduled check: new titles (if on), and community notes added or removed since a title was done (if on).
+    Neither uses the AI unless "AI writes notes" allows it for new titles. Returns the keys it queued."""
+    s = store.settings
+    if not s.setup_complete or not (s.nightly_scan or s.community_updates):
+        return []
+    try:
+        service.scan()
+    except httpx.HTTPError:
+        return []
+    queued = []
+    for key, item in list(service.items.items()):
+        state = store.get_state(key)
+        status = state.get("status") or "new"
+        if s.nightly_scan and status in ("new", "missing"):
+            service.enqueue(key, "nightly")
+            queued.append(key)
+        elif s.community_updates and status in ("ready", "empty") and item.track_key:
+            try:  # new or removed community notes: refit and rewrite the subtitles (no AI)
+                if service.community_ids(item.track_key) != state.get("community_ids", []):
+                    service.enqueue(key, "nightly")
+                    queued.append(key)
+            except Exception:
+                log.warning("Community check failed for %s", key, exc_info=True)
+    log.info("Scheduled check: %d titles queued", len(queued))
+    return queued
 
 
 def main():

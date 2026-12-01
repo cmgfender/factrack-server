@@ -15,6 +15,33 @@ function fmt(ms) { const s = Math.max(0, Math.round(ms / 1000)); const h = Math.
   return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0"); }
 function parseTime(t) { const p = String(t).trim().split(":").map(Number); if (p.some(isNaN)) return null;
   return p.reduce((a, v) => a * 60 + v, 0) * 1000; }
-const STATUS = { new: "Not started", queued: "Queued", working: "Working", ready: "Ready", missing: "No track yet",
+const STATUS = { new: "Not started", queued: "Queued", working: "Working", ready: "Ready", review: "Ready to review", missing: "No track yet",
   empty: "No notes", "no-subs": "No subtitles", "no-sources": "No sources", error: "Error", skipped: "Skipped" };
 function pill(status) { status = status || "new"; return `<span class="pill ${esc(status)}">${esc(STATUS[status] || status)}</span>`; }
+
+// Plex can't give a sidecar subtitle file its own title: every app names the track after its language code.
+// So say, in each app's words, which track is which.
+const TRACK_LABELS = { zxx: "No linguistic content", mis: "Uncoded language", und: "Unknown" };
+function trackLabel(code) {
+  code = String(code || "").trim().toLowerCase();
+  if (TRACK_LABELS[code]) return TRACK_LABELS[code];
+  try { const n = new Intl.DisplayNames(["en"], { type: "language" }).of(code); if (n && n.toLowerCase() !== code) return n; } catch (e) {}
+  return code || "?";
+}
+function trackHelp(lang, combinedLang, combinedOn) {
+  const row = (code, what) => `<li><b>${esc(trackLabel(code))}</b> <span class="code">${esc(String(code).toUpperCase())}</span>: ${what}</li>`;
+  const combined = combinedOn && combinedLang && combinedLang !== lang;
+  return `<b>Watching in Plex, Plezy and other apps.</b> Open the subtitles menu and pick the extra track:
+    <ul>${row(lang, "trivia only")}${combined ? row(combinedLang, "the film's dialogue with trivia mixed in, so you don't have to choose") : ""}</ul>
+    <span class="hint">The Plex app shows the name (e.g. "${esc(trackLabel(lang))} (SRT External)"), Plezy shows just the code
+    (${esc(String(lang).toUpperCase())}${combined ? " and " + esc(String(combinedLang).toUpperCase()) : ""}), and some apps say Unknown.
+    Why: Plex can't give a subtitle file its own name, so it names the track after its language code. Factrack uses codes
+    that aren't real languages so its tracks never replace your real subtitles. Not in the menu? In Plex, open the
+    title's ⋯ menu and choose Refresh Metadata, and make sure the library has "Use local assets" on.</span>`;
+}
+function renderTrackHelp(root = document) {
+  $all(".trackhelp", root).forEach(el => {
+    el.innerHTML = trackHelp(el.dataset.lang, el.dataset.combinedLang, el.dataset.combined === "true");
+  });
+}
+document.addEventListener("DOMContentLoaded", () => renderTrackHelp());

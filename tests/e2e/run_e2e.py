@@ -190,6 +190,16 @@ def main(root: Path) -> None:
         shot("09b-when-notes-are-made")
         ok("Settings: choose when the AI writes notes (added / first play / only when asked), set limits, see usage")
         store.update_settings(ai_when="new", ai_daily_limit=10)
+        page.locator('[data-k="schedule_every_h"]').select_option("6")
+        page.locator('[data-k="schedule_hour"]').select_option("22")
+        expect(page.locator("#msg")).to_contain_text("Saved", timeout=5000)
+        page.wait_for_timeout(300)
+        assert (store.settings.schedule_every_h, store.settings.schedule_hour) == (6, 22), store.settings
+        page.locator('[data-k="auto_publish"]').uncheck()
+        page.wait_for_timeout(300)
+        assert store.settings.auto_publish is False
+        store.update_settings(schedule_every_h=24, schedule_hour=3, auto_publish=True)
+        ok("Settings: how often the scheduled check runs, community updates, and holding new AI notes for review")
         page.locator("#docrun").click()
         expect(page.locator("#docout .checks li")).to_have_count(9, timeout=20000)
         expect(page.locator("#docout")).to_contain_text("Connected to")
@@ -206,6 +216,24 @@ def main(root: Path) -> None:
         mp.screenshot(path=str(shots / "10-review-phone.png"))
         assert mp.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), "horizontal scroll on phone"
         ok("review page fits a phone screen")
+
+        # 12. Paste notes from an AI chat
+        page.goto(BASE + "/title/101")
+        expect(page.locator(".note")).to_have_count(5, timeout=10000)
+        page.get_by_role("button", name="Import notes").click()
+        page.locator("#imp-text").fill(json.dumps({"notes": [{
+            "time": "0:00:09", "line": "Welcome to Gull Rock",
+            "text": "The keeper's cottage set was built from scratch beside the real lighthouse tower.",
+            "category": "production", "source": {"name": "Wikipedia", "url": "https://en.wikipedia.org/wiki/X",
+                                                 "quote": "A cottage set was constructed next to the tower for filming."}},
+            {"time": "0:00:20", "text": "This one has no proof."}]}))
+        page.get_by_role("button", name="Check", exact=True).click()
+        expect(page.locator("#imp-out")).to_contain_text("1 new, 0 updated of 2", timeout=10000)
+        expect(page.locator("#imp-out")).to_contain_text("Note 2 (“This one has no proof.”): No source.")
+        expect(page.get_by_role("button", name="Add to my notes")).to_be_enabled()
+        page.locator("#imp").scroll_into_view_if_needed()
+        shot("11-import")
+        ok("pasted JSON notes are checked before anything is added, each problem named")
         browser.close()
 
     # ---- check what landed on disk ----

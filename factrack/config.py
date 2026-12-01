@@ -50,7 +50,11 @@ class Settings:
     sub_combined_lang: str = "mis"
     sub_prefix: str = "ⓘ "
     auto_new_media: bool = True
-    nightly_scan: bool = True
+    nightly_scan: bool = True  # the scheduled check for new titles
+    schedule_every_h: int = 24  # how often the scheduled checks run: 1, 6, 12, 24 or 168 (weekly)
+    schedule_hour: int = 3  # the hour (0-23, server time) they start from
+    community_updates: bool = True  # the scheduled check also brings new community notes to finished titles
+    auto_publish: bool = True  # write new AI notes to Plex at once; off: they wait for "Send to Plex"
     # When the AI may write notes for a title the community hasn't covered (community notes are always free):
     # new (as soon as a title is added) | play (the first time someone plays it) | ask (only when you press the button)
     ai_when: str = "new"
@@ -148,6 +152,20 @@ class Store:
         p.parent.mkdir(parents=True, exist_ok=True)
         self._write_json(p, track)
         return p
+
+    def delete_track(self, track_key: str) -> None:
+        p = self.track_path(track_key)
+        if p.exists():
+            p.rename(p.with_suffix(f".{int(__import__('time').time())}.bak"))
+
+    def load_layer(self, track_key: str) -> dict:
+        """What this server changed about a title's community notes: {"hidden": [note ids]}."""
+        return self._read_json(self.track_path(track_key).with_suffix(".layer"), None) or {}
+
+    def save_layer(self, track_key: str, layer: dict) -> None:
+        p = self.track_path(track_key).with_suffix(".layer")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        self._write_json(p, layer)
 
     def all_tracks(self) -> dict[str, Path]:
         base = self.root / "tracks"

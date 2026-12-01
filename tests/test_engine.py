@@ -1,16 +1,9 @@
-import json
-import shutil
-import subprocess
 from pathlib import Path
 
-import httpx
-import pytest
 
-from factrack.media import NoSubtitles, find_subtitles, sidecar_candidates
-from factrack.plex import PlexServer, map_path, parse_guids, suggest_mapping
 from factrack.srt import Cue, read_srt
 from factrack.sync import sync_track
-from factrack.validate import validate_file, validate_track
+from factrack.validate import validate_track
 
 SAMPLE = Path(__file__).parent.parent / "examples" / "sample.en.srt"
 SRC = [{"name": "W", "url": "https://en.wikipedia.org/w/index.php?oldid=1", "quote": "A passage long enough to prove the note."}]

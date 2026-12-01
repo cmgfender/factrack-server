@@ -26,7 +26,6 @@ from .sync import sync_track
 from .render import to_combined_srt
 from .track import build_track, playable, track_to_srt
 from .client import SOURCES, merge_bundles
-from .validate import validate_track
 
 log = logging.getLogger("factrack")
 
@@ -233,8 +232,12 @@ class Service:
         return []
 
     def bundle_for(self, track_key: str, source: str | None = None, cues=None) -> dict | None:
-        """The notes to use for a title. server: only what's saved here. community: only the shared repository.
-        both: what's saved here plus community notes it doesn't have yet, fitted to this copy."""
+        """The notes to use for a title, timed on this copy where its dialogue is known.
+
+        Two layers: the community's notes, always read fresh from the repositories (never copied here), and this
+        server's own layer: notes written here (by a person, the AI or an import), edits to community notes (saved
+        under the community note's id) and community notes hidden here. server: the own layer only. community:
+        the repositories only. both: the community's notes first, then this server's, without repeats."""
         source = source or self.store.settings.notes_source
         if source not in SOURCES:
             raise ValueError(f"source must be one of {', '.join(SOURCES)}")
@@ -242,8 +245,86 @@ class Service:
         if source == "server":
             return own
         bundles = self.community_bundles(track_key)
+        if not bundles:
+            return own
+        hidden = set(self.store.load_layer(track_key).get("hidden", []))
+        if own is None and source == "both":  # nothing of our own: fit the community's onto this copy if we can
+            dialogue = cues if cues is not None else self.dialogue_for(track_key)
+            if dialogue:
+                end = max(c.end_ms if hasattr(c, "end_ms") else c["end_ms"] for c in dialogue)
+                own = {k: v for k, v in bundles[0].items() if k not in ("notes", "official", "rejected", "generated")}
+                own.update(notes=[], official=[], reference=dict(bundles[0].get("reference") or {}, runtime_ms=end))
+                cues = dialogue
         merged = self.merge_all(track_key, bundles, cues, own=own)
+        if merged and hidden and source == "both":
+            keep = [n for n in merged.get("notes") or [] if n.get("id") not in hidden]
+            merged = dict(merged, notes=keep, official=[i for i in merged.get("official") or []
+                                                        if i in {n.get("id") for n in keep}])
         return community_first(merged, bundles) if own is not None else merged
+
+    def save_edits(self, track_key: str, posted: dict, cues=None) -> dict:
+        """Save what someone did in the editor, which shows both layers: only notes written here, and community
+        notes they changed, go into this server's layer; community notes they deleted are hidden here. Notes of
+        ours the view leaves out (because the community now has the same fact, usually after we shared it) stay."""
+        shown = self.bundle_for(track_key, "both", cues) or {}
+        theirs = {n["id"]: n for b in self.community_bundles(track_key) for n in b.get("notes") or []
+                  if isinstance(n, dict) and "id" in n}
+        was = {n["id"]: n for n in shown.get("notes") or []}
+        own = self.store.load_track(track_key)
+        own_notes = {n["id"]: n for n in (own or {}).get("notes") or []}
+        keep = []
+        for n in posted.get("notes") or []:
+            if n.get("id") in theirs and n.get("id") not in own_notes and _same_note(n, was.get(n["id"])):
+                continue  # a community note left as it was: it keeps following the community
+            keep.append(n)
+        posted_ids = {n.get("id") for n in posted.get("notes") or []}
+        keep += [n for i, n in own_notes.items() if i not in was and i not in posted_ids]  # out of view, not deleted
+        layer = self.store.load_layer(track_key)
+        layer["hidden"] = sorted((set(layer.get("hidden", [])) | {i for i in was if i in theirs and i not in posted_ids})
+                                 - posted_ids)
+        self.store.save_layer(track_key, layer)
+        ids = {n["id"] for n in keep}
+        order = [i for i in posted.get("official") or [] if i in ids]
+        order += [i for i in (own or {}).get("official") or [] if i in ids and i not in order]
+        order += sorted(ids - set(order))
+        base = own or {k: v for k, v in posted.items() if k not in ("notes", "official", "rejected")}
+        track = dict(base, notes=sorted(keep, key=lambda n: n["start_ms"]), official=order)
+        if posted.get("reference"):
+            track["reference"] = posted["reference"]
+        if not keep and not (own or {}).get("generated"):
+            self.store.delete_track(track_key)  # nothing of our own left: just the community's notes
+            return track
+        self.store.save_track(track_key, track)
+        return track
+
+    def drop_old_copies(self, track_key: str) -> dict | None:
+        """Remove notes saved here that are unchanged copies of the community's, so they follow the community
+        again. Returns what's left of this server's own layer (None when nothing is)."""
+        own = self.store.load_track(track_key)
+        theirs = {n["id"]: n for b in self.community_bundles(track_key) for n in b.get("notes") or []
+                  if isinstance(n, dict) and "id" in n}
+        if own is None or not theirs:
+            return own
+        keep = [n for n in own.get("notes") or [] if not (n.get("id") in theirs and _same_note(n, theirs[n["id"]], timing=True))]
+        if len(keep) == len(own.get("notes") or []):
+            return own
+        if not keep:
+            self.store.delete_track(track_key)
+            return None
+        ids = {n["id"] for n in keep}
+        own = dict(own, notes=keep, official=[i for i in own.get("official") or [] if i in ids])
+        self.store.save_track(track_key, own)
+        return own
+
+    def to_share(self, track_key: str, cues=None) -> list[dict]:
+        """This server's own notes the community doesn't have yet: written here, not a community note's id, and
+        not the same fact as a community note (which is what a note becomes once its share is merged)."""
+        own = self.store.load_track(track_key)
+        if own is None:
+            return []
+        shown = {n["id"]: n for n in (self.bundle_for(track_key, "both", cues) or {}).get("notes") or []}
+        theirs = {n["id"] for b in self.community_bundles(track_key) for n in b.get("notes") or [] if isinstance(n, dict)}
+        return [shown[n["id"]] for n in own.get("notes") or [] if n["id"] in shown and n["id"] not in theirs]
 
     def community_ids(self, track_key: str) -> list[str]:
         """Every note id the switched-on repositories have for a title: tells when new community notes arrive."""
@@ -296,10 +377,12 @@ class Service:
 
         track = None if force_generate else self.store.load_track(item.track_key)
         origin = "saved"
+        if track is not None and not track.get("generated"):
+            track = self.drop_old_copies(item.track_key)  # servers before 0.3 saved a copy of the community's notes
         if track is None and not force_generate:
             st(rating_key, message="Checking community tracks")
-            track = self.community_bundle(item.track_key, cues)
-            origin = "community"
+            if self.community_bundle(item.track_key, cues) is not None:
+                return self.publish(rating_key, cues=cues, origin="community", where=where)
         if track is None:
             model = self.llm_factory()
             if model is None:
@@ -345,23 +428,45 @@ class Service:
 
         # Keep the bundle exactly as written (the shared reference); only the subtitle file is fitted to this copy.
         self.store.save_track(item.track_key, track)
-        if s.notes_source != "server":  # add community notes this copy doesn't have yet
-            track = self.bundle_for(item.track_key, cues=cues) or track
-        srt, sync = self.write_sidecar(video, track, cues)
+        if origin == "generated" and not s.auto_publish:
+            total = len(track.get("notes", []))
+            return st(rating_key, status="review", origin=origin, notes=0, available=total,
+                      community_ids=self.community_ids(item.track_key), subtitles=where, finished=time.time(),
+                      message=f"{total} new notes are ready to review. Press Send to Plex to show them.")
+        return self.publish(rating_key, cues=cues, origin=origin, where=where)
+
+    def publish(self, rating_key: str, cues=None, origin: str | None = None, where: str | None = None) -> dict:
+        """Write a title's notes (its own, plus community notes unless Source is Server) next to every copy of the
+        video, and ask Plex to pick them up."""
+        item = self.items[rating_key]
+        s = self.store.settings
+        track = self.bundle_for(item.track_key, cues=cues)
+        if track is None:
+            return self.store.set_state(rating_key, status="missing", message="No notes to send to Plex yet.")
+        videos = self.local_videos(item)
+        if not videos:
+            return self.store.set_state(rating_key, status="error",
+                                        message="Can't see the video file. Check folder mappings in Settings.")
+        srt, sync = self.write_sidecar(videos[0], track, cues, rating_key=rating_key)
         for other in videos[1:]:  # other versions of the same title (4K, 1080p...) each get their own fit
             self.write_sidecar(other, track, rating_key=rating_key)
         try:
             self.plex().refresh(rating_key)
         except httpx.HTTPError:
             pass
+        origin = origin or self.store.get_state(rating_key).get("origin") or "saved"
         total = len(track.get("notes", []))
         shown = sync["notes"]
         hidden = len(sync["hidden"])
         msg = f"{shown} notes at {s.notes_level.title()} ({total} available, {origin})" + (
             f", {hidden} hidden: their scenes aren't in this copy" if hidden else "")
-        return st(rating_key, status="ready" if shown else "empty", origin=origin, notes=shown, available=total,
-                  community_ids=self.community_ids(item.track_key),
-                  subtitles=where, sidecar=str(srt), sync=sync, message=msg, finished=time.time())
+        log.info("%s: %s", item.label, msg)
+        fields = dict(status="ready" if shown else "empty", origin=origin, notes=shown, available=total,
+                      community_ids=self.community_ids(item.track_key), sidecar=str(srt), sync=sync, message=msg,
+                      finished=time.time())
+        if where:
+            fields["subtitles"] = where
+        return self.store.set_state(rating_key, **fields)
 
     def playable(self, bundle: dict, which: str | None = None, level: str | None = None,
                  lang: str | None = None, categories: list | None = None, spoilers: bool | None = None) -> dict:
@@ -398,9 +503,11 @@ class Service:
         """Rewrite every title's subtitle files after a display setting changed. No AI, no network."""
         done = 0
         for key, item in list(self.items.items()):
-            bundle = self.store.load_track(item.track_key) if item.track_key else None
-            if bundle is not None and self.store.settings.notes_source != "server":
-                bundle = self.bundle_for(item.track_key) or bundle
+            if self.store.get_state(key).get("status") == "review":
+                continue  # waiting for "Send to Plex"
+            if not item.track_key or self.store.get_state(key).get("status") not in ("ready", "empty"):
+                continue
+            bundle = self.bundle_for(item.track_key)
             videos = self.local_videos(item) if bundle else []
             if not videos:
                 continue
@@ -530,3 +637,11 @@ def community_first(merged: dict | None, community: list[dict]) -> dict | None:
     out = dict(merged, notes=keep)
     out["official"] = [i for i in official if i in theirs] + [i for i in official if i not in theirs]
     return out
+
+
+def _same_note(a: dict | None, b: dict | None, timing: bool = False) -> bool:
+    """Is a note unchanged? Its words, kind, proof and spoiler flag (and, with timing, its moment)."""
+    if not a or not b:
+        return False
+    keys = ("text", "category", "sources", "spoiler", "lang", "translations") + (("start_ms", "anchor") if timing else ("start_ms",))
+    return all(a.get(k) == b.get(k) for k in keys)
