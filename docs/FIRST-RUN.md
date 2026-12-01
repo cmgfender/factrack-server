@@ -64,5 +64,9 @@ Open a title without notes and press **Make track**. Settings shows what it used
 
 ## If something's wrong
 
-Run **Settings > Check setup** and send a screenshot of it, plus the message next to the title in the library.
-`docker logs factrack` has the details.
+Open **Settings**, press **Download diagnostics** under Check setup, and send me the zip. It has the server's logs,
+your settings with every token and key removed, a fresh setup check and each title's status. It never contains
+subtitles, notes, tokens or keys.
+
+The logs are also in your settings folder, at `logs/factrack.log` (for example
+`/mnt/user/appdata/factrack/logs/factrack.log`), and `docker logs factrack` shows the same lines live.

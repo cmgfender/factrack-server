@@ -53,7 +53,8 @@ if (location.hash === "#check") (async () => {  // straight after setup: say pla
     box.innerHTML = `<div><b>${esc(r.summary)}</b></div>` + (bad.length ? `<ul class="checks">` + bad.map(c =>
       `<li class="${esc(c.status)}"><span class="mk">${c.status === "fail" ? "✕" : "!"}</span><div><b>${esc(c.name)}</b> ${esc(c.detail)}` +
       (c.fix ? `<div class="hint">${esc(c.fix)}</div>` : "") + `</div></li>`).join("") + "</ul>" : "") +
-      `<div class="hint"><a href="/settings#check">See every check</a> (also under Settings)</div>`;
+      `<div class="hint"><a href="/settings#check">See every check</a> (also under Settings) · ` +
+      `<a href="/api/ui/diagnostics" download>Download diagnostics</a> to send if something's wrong</div>`;
   } catch (e) { box.innerHTML = `<b>Couldn't run the setup check:</b> ${esc(e.message || e)}`; }
 })();
 </script>

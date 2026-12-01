@@ -68,6 +68,7 @@ class Service:
             st = self.store.get_state(key)
             if not st and it.track_key and self.store.load_track(it.track_key):
                 self.store.set_state(key, status="ready", message="Track on disk")
+        log.info("Scanned Plex: %d titles in %d chosen libraries", len(items), len(wanted))
         return len(items)
 
     def local_videos(self, item: PlexItem) -> list[Path]:
@@ -264,7 +265,13 @@ class Service:
         item = self.items.get(rating_key)
         if item is None:
             raise KeyError(rating_key)
-        st = self.store.set_state
+        def st(key, **fields):
+            if "status" in fields or "message" in fields:
+                lvl = logging.WARNING if fields.get("status") in ("error", "no-subs", "no-sources", "skipped") else logging.INFO
+                log.log(lvl, "%s: %s%s", item.label, f"[{fields['status']}] " if "status" in fields else "",
+                        fields.get("message", ""))
+            return self.store.set_state(key, **fields)
+        log.info("%s: starting (asked by %s; files: %s)", item.label, trigger, ", ".join(item.files) or "none")
         s = self.store.settings
         if not item.track_key:
             return st(rating_key, status="skipped", message="Plex has no IMDb ID for this title")
@@ -306,10 +313,19 @@ class Service:
                 return st(rating_key, status="no-sources", message="No Wikipedia article found")
             sources = number_sources([wiki])
             st(rating_key, message="Writing and checking notes")
-            accepted, rejected = generate_notes(
-                model, item.label, cues, sources, max_notes=s.max_notes, verify=s.verify_notes,
-                min_gap_ms=s.min_gap_s * 1000, log=lambda m: st(rating_key, message=m),
-            )
+            log.info("%s: asking %s (%s) to write notes from %s", item.label, s.ai_provider, getattr(model, "model", "?"),
+                     wiki.name if hasattr(wiki, "name") else "Wikipedia")
+            started = time.time()
+            try:
+                accepted, rejected = generate_notes(
+                    model, item.label, cues, sources, max_notes=s.max_notes, verify=s.verify_notes,
+                    min_gap_ms=s.min_gap_s * 1000, log=lambda m: st(rating_key, message=m),
+                )
+            except Exception as e:
+                log.exception("%s: the AI call failed", item.label)
+                return st(rating_key, status="error", message=f"The AI provider said: {type(e).__name__}: {str(e)[:200]}")
+            log.info("%s: AI kept %d notes and dropped %d in %.0f s (%d calls)", item.label, len(accepted), len(rejected),
+                     time.time() - started, model.calls)
             episode = {"season": item.season, "episode": item.episode} if item.kind == "episode" else None
             track = build_track(accepted, cues, item.show_imdb if episode else item.imdb, item.tmdb, title,
                                 getattr(model, "model", "unknown"), episode=episode)
