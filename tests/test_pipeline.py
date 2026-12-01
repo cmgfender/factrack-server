@@ -984,3 +984,35 @@ def test_no_community_notes_is_remembered_only_briefly(tmp_path):
     svc.forget_community("movies/tt0000007")  # pressing a button reads it afresh
     svc.community_bundles("movies/tt0000007")
     assert len(calls) == 3
+
+
+def test_the_ai_is_told_what_the_community_covers_and_repeats_are_dropped(tmp_path, monkeypatch):
+    store, svc, c, video = _import_setup(tmp_path)
+    store.update_settings(ai_provider="anthropic", community_enabled=True)
+    community = {"format": "factrack-bundle/0.2", "title": "Film", "ids": {"imdb": "tt0000007"},
+                 "license": "CC-BY-SA-4.0", "reference": {"runtime_ms": 2_403_000}, "official": ["c1"],
+                 "notes": [dict(_note("c1", 1_201_000, "I was fixing the old lighthouse lamp.", 1_200_000),
+                                text="The firelight in the midnight raid came from portable LEDs hidden on set.")]}
+    svc.fetch_community = lambda key, url=None: community
+    svc.llm_factory = lambda: type("L", (), {"model": "m", "complete": lambda self, s, u: "{}"})()
+    import factrack.service as service_mod
+    monkeypatch.setattr(service_mod, "fetch_wikipedia",
+                        lambda *a, **k: type("W", (), {"name": "Wiki", "text": "x", "url": "https://x.org"})())
+    monkeypatch.setattr(service_mod, "number_sources", lambda s: s)
+    from factrack.generate import Note
+    told = {}
+
+    def fake_generate(model, label, cues, sources, covered=None, **kw):
+        told["covered"] = covered
+        src = type("S", (), {"proof": lambda self, e: {"name": "Wiki", "url": "https://en.wikipedia.org/wiki/F",
+                                                         "quote": "Filmed at Point Reyes lighthouse in 1998."}})()
+        mk = lambda i, text, at: Note(id=i, cue=cues[1], quote="", text=text, source=src, evidence="",  # noqa: E731
+                                      category="production", start_ms=at)
+        return [mk("n01", "For the midnight raid, the crew rigged portable LEDs to stand in for firelight.", 1_260_000),
+                mk("n02", "The lighthouse scenes were shot at Point Reyes.", 600_000)], []
+    monkeypatch.setattr(service_mod, "generate_notes", fake_generate)
+    svc.process("7", force_generate=True, trigger="manual")
+    assert told["covered"] == ["The firelight in the midnight raid came from portable LEDs hidden on set."]
+    own = store.load_track("movies/tt0000007")
+    assert [n["text"] for n in own["notes"]] == ["The lighthouse scenes were shot at Point Reyes."]
+    assert any("repeats" in r["reason"] for r in own["rejected"])
