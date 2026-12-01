@@ -134,7 +134,7 @@ def test_source_both_adds_community_notes_fitted_to_this_copy(tmp_path):
     assert [n["id"] for n in svc.bundle_for("movies/tt1", "server", cues)["notes"]] == ["mine"]
     assert svc.bundle_for("movies/tt1", "community", cues) == community
     both = svc.bundle_for("movies/tt1", "both", cues)
-    assert both["official"] == ["mine", "c1", "c2"]
+    assert both["official"] == ["c1", "c2", "mine"]  # reviewed community notes lead, this server's fill the gaps
     assert {n["id"]: n["start_ms"] for n in both["notes"]} == {"mine": 252_000, "c1": 112_000, "c2": 412_000}
     # Without this copy's dialogue the community times can't be trusted, so nothing is added.
     assert [n["id"] for n in svc.bundle_for("movies/tt1", "both", [])["notes"]] == ["mine"]
@@ -181,12 +181,12 @@ def test_several_note_repositories_are_merged_and_fitted(tmp_path):
     assert merged["official"] == ["f1", "c1"]
     assert {n["id"]: n["start_ms"] for n in merged["notes"]} == {"f1": 412_000, "c1": 999_000}
 
-    # This server's own notes stay exactly as saved, with every repository added after them.
+    # This server's own notes stay exactly as saved; the repositories' notes lead the ranking.
     own = dict(base, reference={"runtime_ms": 1_012_000}, official=["mine"],
                notes=[_note("mine", 252_000, lines[1], 252_000)])
     store.save_track("movies/tt1", own)
     both = svc.bundle_for("movies/tt1", "both", cues)
-    assert both["official"] == ["mine", "f1", "c1"]
+    assert both["official"] == ["f1", "c1", "mine"]
     assert {n["id"]: n["start_ms"] for n in both["notes"]} == {"mine": 252_000, "f1": 412_000, "c1": 999_000}
 
 
@@ -587,3 +587,28 @@ def test_ai_test_says_when_model_or_key_belong_to_another_provider(tmp_path):
     store.update_settings(ai_base_url="https://openrouter.ai/api/v1", ai_model="anthropic/claude-opus-5-5")
     from factrack.llm import ai_mismatch
     assert ai_mismatch(store.settings) == ""  # other OpenAI-compatible services may serve Claude
+
+
+def test_community_notes_lead_and_repeated_facts_show_once(tmp_path):
+    from factrack.config import Store
+    from factrack.service import Service, same_fact
+
+    store = Store(tmp_path)
+    svc = Service(store)
+    base = {"format": "factrack-bundle/0.2", "title": "T", "ids": {"imdb": "tt1"}, "license": "CC-BY-SA-4.0",
+            "reference": {"runtime_ms": 1_000_000}}
+    community = dict(base, official=["c1"], notes=[dict(_note("c1", 100_000, "line", 100_000),
+                     text="Frank Darabont bought the rights to King's story in 1987, then waited five years.")])
+    own = dict(base, official=["a1", "a2"], notes=[
+        dict(_note("a1", 300_000, "line", 300_000), text="Darabont bought the film rights to Stephen King's novella in 1987."),
+        dict(_note("a2", 500_000, "line", 500_000), text="The prison yard scenes were shot at the Ohio State Reformatory.")])
+    store.save_track("movies/tt1", own)
+    assert svc.community_ids("movies/tt1") == []
+    svc.fetch_community = lambda key, url=None: community
+    svc._community.clear()  # the empty answer above is cached for an hour
+    assert svc.community_ids("movies/tt1") == ["c1"]
+
+    both = svc.bundle_for("movies/tt1", "both", [])
+    assert both["official"] == ["c1", "a2"] and {n["id"] for n in both["notes"]} == {"c1", "a2"}
+    assert [n["id"] for n in svc.bundle_for("movies/tt1", "server", [])["notes"]] == ["a1", "a2"]  # still saved
+    assert not same_fact("The prison yard scenes were shot in Ohio.", "Darabont bought the rights in 1987.")
