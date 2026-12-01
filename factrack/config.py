@@ -27,6 +27,8 @@ class Settings:
     community_repo: str = "cmgfender/factrack"  # where "Share with the community" sends notes
     # More note repositories, read after the default one: [{"name", "repo", "url", "enabled"}]
     community_extra: list = field(default_factory=list)
+    # GitHub token for reading private note repositories. Sent only to GitHub hosts.
+    github_token: str = ""
     ai_provider: str = "none"  # none | anthropic | openai | ollama
     ai_model: str = ""
     ai_base_url: str = ""
@@ -54,7 +56,7 @@ class Settings:
 
     def public(self) -> dict:
         d = asdict(self)
-        for secret in ("plex_token", "ai_api_key"):
+        for secret in ("plex_token", "ai_api_key", "github_token"):
             d[secret + "_set"] = bool(d.pop(secret))
         return d
 

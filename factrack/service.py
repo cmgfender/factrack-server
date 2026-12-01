@@ -104,6 +104,15 @@ class Service:
                 out.append((extra.get("name") or extra.get("repo") or extra["url"], extra["url"]))
         return out
 
+    GITHUB_HOSTS = ("raw.githubusercontent.com", "api.github.com", "github.com")
+
+    def repo_headers(self, url: str) -> dict:
+        """Auth for a private note repository: the GitHub token goes to GitHub hosts only, never anywhere else."""
+        token = self.store.settings.github_token
+        if token and httpx.URL(url).host in self.GITHUB_HOSTS and httpx.URL(url).scheme == "https":
+            return {"Authorization": f"token {token}"}
+        return {}
+
     def fetch_community(self, track_key: str, url: str | None = None) -> dict | None:
         """One repository's bundle for a title (the default repository unless `url` names another)."""
         if url is None:
@@ -113,7 +122,8 @@ class Service:
             url = sources[0][1]
         try:
             with httpx.Client(transport=self.http_transport, timeout=20, follow_redirects=True) as c:
-                r = c.get(f"{url.rstrip('/')}/{track_key}/bundle.json")
+                full = f"{url.rstrip('/')}/{track_key}/bundle.json"
+                r = c.get(full, headers=self.repo_headers(full))
             if r.status_code != 200:
                 return None
             track = r.json()

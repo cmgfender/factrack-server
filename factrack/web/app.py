@@ -86,7 +86,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     @app.post("/api/ui/settings")
     def post_settings(changes: dict = Body(...)):
-        for secret in ("plex_token", "ai_api_key"):
+        for secret in ("plex_token", "ai_api_key", "github_token"):
             if secret in changes and not changes[secret]:
                 changes.pop(secret)  # blank means "keep what's saved"
         if (changes.get("notes_level", LEVELS_DEFAULT) not in LEVELS or changes.get("notes_set", "official") not in SETS
@@ -231,9 +231,11 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             url = base.rstrip("/") + "/index.json"
             try:
                 with httpx.Client(transport=service.http_transport, timeout=20, follow_redirects=True) as c:
-                    r = c.get(url)
+                    r = c.get(url, headers=service.repo_headers(url))
                 if r.status_code == 404:
-                    lines.append(f"{name}: nothing published yet (the dist branch appears after the first merge to main)")
+                    private = "" if service.store.settings.github_token else (
+                        ". If the repository is private, add a GitHub token under Note repositories")
+                    lines.append(f"{name}: nothing published yet (the dist branch appears after the first merge to main){private}")
                     failed += 1
                     continue
                 r.raise_for_status()

@@ -45,6 +45,9 @@
       <div><label>Community tracks URL</label><input type="url" data-k="community_url" placeholder="https://raw.githubusercontent.com/cmgfender/factrack/dist">
         <div class="hint">Where the ready-made files are read from. Only change this for a mirror or your own host.</div></div>
     </div>
+    <div><label>GitHub token for private repositories</label><input type="password" data-k="github_token" id="ghtoken" autocomplete="off">
+      <div class="hint">Only needed when a note repository is private. A fine-grained token with read-only access to
+        Contents is enough. It is sent to GitHub only.</div></div>
     <div><label>More note repositories</label>
       <div class="hint">Read after the default, in this order. Their notes are added to the default's (a note already
         there is kept), fitted to your copy. Good for a friend's fork, a language group, or your own private notes.</div>
@@ -108,9 +111,10 @@
   }
   showUsage();
   $("#key").placeholder = S.ai_api_key_set ? "Saved. Type to replace." : "Not set";
+  $("#ghtoken").placeholder = S.github_token_set ? "Saved. Type to replace." : "Not set";
   $all("[data-k]").forEach(el => {
     const k = el.dataset.k;
-    if (el.type === "checkbox") el.checked = !!S[k]; else if (k !== "ai_api_key") el.value = S[k] ?? "";
+    if (el.type === "checkbox") el.checked = !!S[k]; else if (k !== "ai_api_key" && k !== "github_token") el.value = S[k] ?? "";
     el.onchange = async () => {
       let v = el.type === "checkbox" ? el.checked : el.type === "number" ? +el.value : el.value;
       try { const S2 = await api("/api/ui/settings", { method: "POST", body: { [k]: v } }); show($("#msg"), "Saved.", "ok");

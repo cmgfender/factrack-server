@@ -339,3 +339,28 @@ def test_ai_calls_survive_api_changes(monkeypatch):
     monkeypatch.setattr(anthropic, "Anthropic", messages(gone))
     with pytest.raises(RuntimeError, match="retired"):
         AnthropicLLM(model="claude-old", api_key="k").complete("s", "u")
+
+
+def test_private_note_repository_token_goes_to_github_only(tmp_path):
+    import httpx
+    from factrack.config import Store
+    from factrack.service import Service
+    seen = {}
+
+    def handler(request):
+        seen[request.url.host] = request.headers.get("authorization")
+        return httpx.Response(404)
+
+    store = Store(tmp_path)
+    store.update_settings(github_token="ghp_secret", community_extra=[{"repo": "friend/notes", "url": "https://notes.example.org/dist"}])
+    svc = Service(store)
+    svc.http_transport = httpx.MockTransport(handler)
+    svc.fetch_community("movies/tt0111161", "https://raw.githubusercontent.com/me/private/dist")
+    svc.fetch_community("movies/tt0111161", "https://notes.example.org/dist")
+    svc.fetch_community("movies/tt0111161", "http://raw.githubusercontent.com/me/private/dist")  # not over plain http
+    assert seen["raw.githubusercontent.com"] is None  # the last call, over http, carried nothing
+    assert seen["notes.example.org"] is None
+    seen.clear()
+    svc.fetch_community("movies/tt0111161", "https://raw.githubusercontent.com/me/private/dist")
+    assert seen["raw.githubusercontent.com"] == "token ghp_secret"
+    assert "github_token" not in store.settings.public() and store.settings.public()["github_token_set"] is True

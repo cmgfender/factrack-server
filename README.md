@@ -92,6 +92,8 @@ By default the server reads the shared repository, `cmgfender/factrack`. In **Se
   Leave it empty to go back. Shared notes go to whichever repository is the default.
 - **Add more repositories.** They are read after the default, in order. Each adds the notes the ones before it
   don't have, fitted to your copy of the film using its dialogue. Switch one off, remove it, or make it the default.
+- **Read a private repository.** Add a GitHub token (fine-grained, read-only Contents). It is sent to GitHub hosts
+  over HTTPS only, never to a mirror or another host.
 
 Your own notes (written or edited on this server) always come first and are never changed by a repository.
 
