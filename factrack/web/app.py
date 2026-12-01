@@ -13,7 +13,7 @@ from pathlib import Path
 
 import httpx
 from fastapi import Body, FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
+from fastapi.responses import JSONResponse, HTMLResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -37,6 +37,15 @@ RENDER_KEYS = ("notes_source", "notes_categories", "notes_spoilers", "notes_set"
 log = logging.getLogger("factrack")
 
 
+
+class _AppsOnlyCORS(CORSMiddleware):
+    """Apps on other origins may read the public API (/api/v1), never the settings pages' API."""
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and not scope.get("path", "").startswith("/api/v1"):
+            return await self.app(scope, receive, send)
+        return await super().__call__(scope, receive, send)
+
 def create_app(store: Store | None = None, service: Service | None = None, background: bool = True) -> FastAPI:
     store = store or Store()
     service = service or Service(store)
@@ -47,6 +56,23 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     logs.setup(store)
     app = FastAPI(title="Factrack", docs_url="/api/docs", redoc_url=None)
     app.state.store, app.state.service = store, service
+
+    @app.middleware("http")
+    async def same_site_only(request: Request, call_next):
+        """Another web site open in your browser must not be able to press buttons here (spend AI credits, change
+        where your Plex token or AI key is sent). Browsers say where a request comes from; Plex's webhook and
+        apps send no Origin, so they're unaffected."""
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            origin = request.headers.get("origin") or request.headers.get("referer")
+            if origin and origin != "null":
+                from urllib.parse import urlsplit
+                ours = {(request.headers.get(h) or "").lower() for h in ("host", "x-forwarded-host")}  # behind a proxy too
+                if urlsplit(origin).netloc.lower() not in ours:
+                    log.warning("Refused %s %s from another site (%s)", request.method, request.url.path, origin)
+                    return JSONResponse({"detail": "Refused: this request came from another web site."}, 403)
+            elif origin == "null":
+                return JSONResponse({"detail": "Refused: this request came from another web site."}, 403)
+        return await call_next(request)
 
     @app.middleware("http")
     async def log_requests(request: Request, call_next):
@@ -69,7 +95,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             log.warning("%s %s -> %s: %s", request.method, request.url.path, exc.status_code, exc.detail)
         return await http_exception_handler(request, exc)
     # POST /fit takes text/plain, which browsers send cross-origin without asking first, so only GET is listed.
-    app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET"], allow_headers=["*"])
+    app.add_middleware(_AppsOnlyCORS, allow_origins=["*"], allow_methods=["GET"], allow_headers=["*"])
     app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
 
@@ -400,7 +426,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if it is None:
             raise HTTPException(404)
         d = service.item_dict(it)
-        bundle = service.bundle_for(it.track_key) if it.track_key else None
+        # The editor always shows your layer, even with Source set to community only, so saving never drops it.
+        view = "server" if store.settings.notes_source == "server" else "both"
+        bundle = service.bundle_for(it.track_key, view) if it.track_key else None
         d["track"] = bundle
         if bundle:  # where each note comes from, so the page can label it and offer Share only for ours
             theirs = set(service.community_ids(it.track_key))

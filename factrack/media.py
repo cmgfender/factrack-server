@@ -148,14 +148,16 @@ def find_subtitles(video: Path, workdir: Path | None = None, progress=None) -> t
         except OSError:
             fresh = False
         if not fresh:
-            try:
-                make(dest)
+            part = dest.with_name(dest.name + ".part")  # only a finished file gets the real name: a restart
+            try:                                        # halfway must not leave half the dialogue cached
+                make(part)
+                part.replace(dest)
             except subprocess.TimeoutExpired as e:
-                dest.unlink(missing_ok=True)
+                part.unlink(missing_ok=True)
                 raise NoSubtitles(f"Reading the subtitles inside {source.name} took over {e.timeout // 60} minutes, so "
                                   "Factrack stopped. Put an .srt next to the video, or let Plex download one.") from e
             except (subprocess.CalledProcessError, OSError) as e:  # unreadable file: try the next option
-                dest.unlink(missing_ok=True)
+                part.unlink(missing_ok=True)
                 raise NoSubtitles(f"Couldn't read subtitles from {source.name}: {e}") from e
         return dest
 

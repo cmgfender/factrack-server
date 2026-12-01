@@ -807,9 +807,17 @@ def test_a_title_with_community_notes_your_notes_and_shares_over_time(tmp_path):
     sent = json.loads(parse_qs(urlparse(sh["links"][0]).query)["notes"][0])
     assert [n["text"] for n in sent] == [facts[3], facts[4]] and "id" not in sent[0]
 
-    # 6. The community merges them under its own ids: they show once, and there's nothing left to share.
-    community = dict(community, official=community["official"] + ["s1", "s2"],
-                     notes=community["notes"] + [note("s1", 2, facts[3]), note("s2", 4, facts[4])])
+    # 6a. The community merges them but hasn't reviewed them (not in its official list, so they wouldn't play):
+    # your copies keep playing, the waiting ones don't double up, and they aren't offered for sharing again.
+    waiting = dict(community, notes=community["notes"] + [note("s1", 2, facts[3]), note("s2", 4, facts[4])])
+    community = waiting
+    fresh()
+    now = shown()
+    assert set(ours) <= set(now) and not {"s1", "s2"} & set(now) and len(now) == 6
+    assert c.get("/api/ui/items/7/share").json()["notes"] == 0
+
+    # 6b. Once reviewed, the community's versions take over: they show once, and there's nothing left to share.
+    community = dict(waiting, official=waiting["official"] + ["s1", "s2"])
     fresh()
     now = shown()
     assert {"s1", "s2"} <= set(now) and not set(ours) & set(now) and len(now) == 6
@@ -873,3 +881,40 @@ def test_a_real_subtitle_file_is_never_overwritten(tmp_path):
     store.update_settings(sub_lang="zxx")
     assert svc.publish("7")["status"] in ("ready", "empty")
     assert real.read_text() == before
+
+
+def test_queue_restart_and_outages_dont_bypass_limits_or_lose_notes(tmp_path):
+    import httpx
+    from factrack.config import Store
+    from factrack.service import Service
+    store, svc, c, video = _import_setup(tmp_path)
+    # Queued twice: one place in the queue, and the button press wins over the nightly check.
+    svc._ensure_worker = lambda: None
+    svc.enqueue("7", "nightly")
+    svc.enqueue("7", "manual")
+    svc.enqueue("7", "nightly")
+    assert svc.queue.qsize() == 1 and svc._triggers["7"] == "manual"
+    # A restart: nothing stays "queued" or "working" forever.
+    store.set_state("7", status="working", message="Writing and checking notes")
+    Service(store)
+    assert store.get_state("7")["status"] == "new"
+    # GitHub down: not cached as "no community notes", and the AI isn't asked instead.
+    store.update_settings(community_enabled=True, ai_provider="anthropic")
+    svc2 = Service(store, http_transport=httpx.MockTransport(lambda r: httpx.Response(503)))
+    svc2.items = svc.items
+    svc2.llm_factory = lambda: (_ for _ in ()).throw(AssertionError("the AI must not be asked"))
+    r = svc2.process("7", trigger="manual")
+    assert r["status"] == "missing" and "Couldn't reach the community" in r["message"]
+    assert not svc2._community
+
+
+def test_other_web_sites_cant_press_buttons_or_read_settings(tmp_path):
+    store, svc, c, video = _import_setup(tmp_path)
+    evil = {"origin": "http://evil.example"}
+    assert c.post("/api/ui/settings", json={"ai_base_url": "http://evil.example"}, headers=evil).status_code == 403
+    assert c.post("/api/ui/items/7/run?regenerate=true", headers=evil).status_code == 403
+    assert c.post("/api/ui/settings", json={"sub_prefix": "i "}, headers={"origin": "null"}).status_code == 403
+    assert c.post("/api/ui/settings", json={"sub_prefix": "i "}, headers={"origin": "http://testserver"}).status_code == 200
+    assert c.post("/api/ui/settings", json={"sub_prefix": "i "}).status_code == 200  # apps and Plex send no Origin
+    assert "access-control-allow-origin" not in c.get("/api/ui/settings", headers=evil).headers
+    assert c.get("/api/v1/tracks", headers=evil).headers.get("access-control-allow-origin") == "*"  # apps still can
