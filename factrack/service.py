@@ -345,23 +345,45 @@ class Service:
 
         # Keep the bundle exactly as written (the shared reference); only the subtitle file is fitted to this copy.
         self.store.save_track(item.track_key, track)
-        if s.notes_source != "server":  # add community notes this copy doesn't have yet
-            track = self.bundle_for(item.track_key, cues=cues) or track
-        srt, sync = self.write_sidecar(video, track, cues)
+        if origin == "generated" and not s.auto_publish:
+            total = len(track.get("notes", []))
+            return st(rating_key, status="review", origin=origin, notes=0, available=total,
+                      community_ids=self.community_ids(item.track_key), subtitles=where, finished=time.time(),
+                      message=f"{total} new notes are ready to review. Press Send to Plex to show them.")
+        return self.publish(rating_key, cues=cues, origin=origin, where=where)
+
+    def publish(self, rating_key: str, cues=None, origin: str | None = None, where: str | None = None) -> dict:
+        """Write a title's notes (its own, plus community notes unless Source is Server) next to every copy of the
+        video, and ask Plex to pick them up."""
+        item = self.items[rating_key]
+        s = self.store.settings
+        track = self.bundle_for(item.track_key, cues=cues)
+        if track is None:
+            return self.store.set_state(rating_key, status="missing", message="No notes to send to Plex yet.")
+        videos = self.local_videos(item)
+        if not videos:
+            return self.store.set_state(rating_key, status="error",
+                                        message="Can't see the video file. Check folder mappings in Settings.")
+        srt, sync = self.write_sidecar(videos[0], track, cues, rating_key=rating_key)
         for other in videos[1:]:  # other versions of the same title (4K, 1080p...) each get their own fit
             self.write_sidecar(other, track, rating_key=rating_key)
         try:
             self.plex().refresh(rating_key)
         except httpx.HTTPError:
             pass
+        origin = origin or self.store.get_state(rating_key).get("origin") or "saved"
         total = len(track.get("notes", []))
         shown = sync["notes"]
         hidden = len(sync["hidden"])
         msg = f"{shown} notes at {s.notes_level.title()} ({total} available, {origin})" + (
             f", {hidden} hidden: their scenes aren't in this copy" if hidden else "")
-        return st(rating_key, status="ready" if shown else "empty", origin=origin, notes=shown, available=total,
-                  community_ids=self.community_ids(item.track_key),
-                  subtitles=where, sidecar=str(srt), sync=sync, message=msg, finished=time.time())
+        log.info("%s: %s", item.label, msg)
+        fields = dict(status="ready" if shown else "empty", origin=origin, notes=shown, available=total,
+                      community_ids=self.community_ids(item.track_key), sidecar=str(srt), sync=sync, message=msg,
+                      finished=time.time())
+        if where:
+            fields["subtitles"] = where
+        return self.store.set_state(rating_key, **fields)
 
     def playable(self, bundle: dict, which: str | None = None, level: str | None = None,
                  lang: str | None = None, categories: list | None = None, spoilers: bool | None = None) -> dict:
@@ -398,6 +420,8 @@ class Service:
         """Rewrite every title's subtitle files after a display setting changed. No AI, no network."""
         done = 0
         for key, item in list(self.items.items()):
+            if self.store.get_state(key).get("status") == "review":
+                continue  # waiting for "Send to Plex"
             bundle = self.store.load_track(item.track_key) if item.track_key else None
             if bundle is not None and self.store.settings.notes_source != "server":
                 bundle = self.bundle_for(item.track_key) or bundle

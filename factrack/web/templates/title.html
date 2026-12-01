@@ -3,10 +3,25 @@
 <p><a href="/" class="hint">← Library</a></p>
 <div class="row" style="margin-bottom:18px">
   <div class="grow"><h1 id="t">…</h1><p class="sub" style="margin:0" id="meta"></p></div>
+  <button class="btn" id="publish" title="Write this title's subtitle files now and ask Plex to refresh it">Send to Plex</button>
+  <button class="btn" id="imp-open">Import notes</button>
   <button class="btn" id="regen">Regenerate</button>
   <a class="btn" id="dl" download>Download all notes</a>
 </div>
 <div class="msg" id="msg" hidden></div>
+<div class="card stack" id="imp" hidden style="margin-bottom:18px">
+  <h2>Import notes</h2>
+  <p class="hint" style="margin:0">1. Copy the template and give it to any AI chat (or write notes yourself).
+    2. Paste its JSON answer here. 3. Check it, then add the notes to this title. Each note needs a time or a line of
+    dialogue, and a source with a quote that proves it. Imported notes stay on this server unless you Share them.</p>
+  <div class="row"><button class="btn small" id="imp-copy">Copy template</button><span class="hint" id="imp-copied"></span></div>
+  <textarea id="imp-text" rows="10" placeholder='{"notes": [{"time": "0:12:34", "text": "…", "source": {"name": "…", "url": "https://…", "quote": "…"}}]}'
+    spellcheck="false" style="font-family:ui-monospace,monospace;font-size:13px"></textarea>
+  <div class="row"><button class="btn" id="imp-check">Check</button>
+    <button class="btn primary" id="imp-add" disabled>Add to my notes</button>
+    <button class="btn" id="imp-replace" disabled title="Your current notes for this title are kept in a backup file">Replace my notes</button></div>
+  <div id="imp-out"></div>
+</div>
 <div class="card" id="editor" hidden>
   <div class="row"><h2 class="grow">Notes</h2><button class="btn small" id="add">Add note</button></div>
   <p class="hint" id="levels-hint" style="margin-top:0"></p>
@@ -116,6 +131,36 @@ $("#save").onclick = async () => {
 };
 $("#regen").onclick = async () => {
   if (!confirm("Have the AI write new notes for this title? This uses AI credits. Your current notes, including edits, are kept as a backup file, and community notes still come first.")) return; await api(`/api/ui/items/${KEY}/run?regenerate=true`, { method: "POST" }); load(); };
+$("#publish").onclick = async () => {
+  show($("#msg"), "Sending to Plex…");
+  try { const r = await api(`/api/ui/items/${KEY}/publish`, { method: "POST" }); show($("#msg"), r.message, r.status === "ready" ? "ok" : "bad"); load(); }
+  catch (e) { show($("#msg"), e.message, "bad"); } };
+$("#imp-open").onclick = () => { $("#imp").hidden = !$("#imp").hidden; if (!$("#imp").hidden) $("#imp-text").focus(); };
+$("#imp-copy").onclick = async () => {
+  try { const r = await fetch(`/api/ui/items/${KEY}/import-template`); const t = await r.text();
+    if (!r.ok) { let d = t; try { d = JSON.parse(t).detail; } catch (e) {} throw new Error(d); }
+    try { await navigator.clipboard.writeText(t); $("#imp-copied").textContent = "Copied. Paste it into your AI chat."; }
+    catch (e) { $("#imp-text").value = t; $("#imp-copied").textContent = "Your browser blocked copying, so it's in the box below: copy it from there."; }
+  } catch (e) { $("#imp-copied").textContent = e.message; } };
+$("#imp-text").oninput = () => { $("#imp-add").disabled = $("#imp-replace").disabled = true; $("#imp-out").innerHTML = ""; };
+async function importNotes(apply, mode = "add") {
+  const out = $("#imp-out");
+  if (apply && mode === "replace" && !confirm("Replace this title's notes with the imported ones? The current notes go to a backup file. Community notes are not affected.")) return;
+  try {
+    const r = await api(`/api/ui/items/${KEY}/import`, { method: "POST", body: { text: $("#imp-text").value, mode, apply } });
+    const list = (items, f) => items.length ? `<ul>${items.map(f).join("")}</ul>` : "";
+    out.innerHTML = `<p><b>${apply ? (r.applied ? `Added ${r.notes.length} notes` : "Nothing added") : `${r.notes.length} of ${r.total} notes ready to add`}</b>` +
+      (r.duplicates.length ? ` · ${r.duplicates.length} already here (skipped)` : "") +
+      (r.problems.length ? ` · ${r.problems.length} with problems (skipped)` : "") + "</p>" +
+      (r.problems.length ? "<p class='hint'>Problems:</p>" + list(r.problems, p => `<li>${p.n ? `Note ${p.n}` : "The paste"}${p.text ? ` (“${esc(p.text)}”)` : ""}: ${esc(p.why)}</li>`) : "") +
+      (r.duplicates.length ? "<p class='hint'>Already here:</p>" + list(r.duplicates, d => `<li>Note ${d.n}: “${esc(d.text)}”</li>`) : "");
+    $("#imp-add").disabled = $("#imp-replace").disabled = apply || !r.notes.length;
+    if (apply && r.applied) { $("#imp-text").value = ""; load(); }
+  } catch (e) { out.innerHTML = `<p class="msg bad">${esc(e.message)}</p>`; }
+}
+$("#imp-check").onclick = () => importNotes(false);
+$("#imp-add").onclick = () => importNotes(true, "add");
+$("#imp-replace").onclick = () => importNotes(true, "replace");
 load();
 </script>
 {% endblock %}
