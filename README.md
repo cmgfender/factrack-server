@@ -19,6 +19,13 @@ Open `http://YOUR-SERVER:8642`. The setup wizard walks through signing in with P
 media folders automatically), choosing where trivia comes from (community tracks only, Claude, any OpenAI-compatible
 API, or Ollama), how it shows up, and making a first track. An Unraid template is in [`unraid/`](unraid/factrack.xml).
 
+When setup finishes, the server checks everything a first run depends on (Plex, that it can see and write next to
+your video files, subtitles, note repositories, AI settings) and says what to fix. Run it again any time from
+**Settings > Check setup**.
+
+Trying it for the first time? [docs/FIRST-RUN.md](docs/FIRST-RUN.md) walks through it, with what you should see at
+each step.
+
 What it writes next to each video file (every version Plex has, each fitted to its own subtitles):
 
 | File | What it is |
@@ -32,10 +39,19 @@ In any Plex app, pick one of those from the subtitles menu while playing.
 
 | Endpoint | Returns |
 | --- | --- |
-| `GET /api/v1/plex/{ratingKey}/notes` | Notes already timed to that exact file. The easiest integration |
-| `GET /api/v1/tracks/{imdb_id}` | The Factrack as written |
+| `GET /api/v1/plex/{ratingKey}/notes` | Notes already picked and timed to that exact file. The easiest integration |
+| `GET /api/v1/tracks/{imdb_id}` | The ready-to-play track (the server's chosen level) |
+| `GET /api/v1/tracks/{imdb_id}/bundle` | Every note plus the ranked official master, for apps that offer their own choices |
 | `GET /api/v1/tracks/{imdb_id}/notes?from_ms=&to_ms=` | Notes in a time window |
 | `GET /api/v1/tracks/{imdb_id}.srt` | Subtitle rendering per the spec |
+
+Every endpoint except `/bundle` takes `?level=light|medium|heavy`, `?set=official|all` and `?lang=en`, so an app can
+just show the master or let its users choose. Every endpoint also takes `?categories=` (kinds of notes, e.g. `goofs` or `trivia,details`) and `?source=server|community|both`: only this
+server's notes, only the community's, or this server's plus every community note it doesn't have yet, fitted to this
+copy. Without it, the server uses its own setting (Settings › How many notes › Where notes come from; default `both`).
+
+Apps don't need this server at all to show Factrack: the [libraries](https://github.com/cmgfender/factrack#show-factrack-in-your-app)
+read the community directly by default, and take `source: "server"` or `"both"` plus this server's address to use it.
 
 Interactive docs at `/api/docs`. Plex Pass owners can point a Plex webhook at `/api/v1/plex/webhook` to get tracks
 for new titles right away.
@@ -44,7 +60,8 @@ for new titles right away.
 
 ## How it works
 
-1. Reads the movie's own subtitle file. That's the timeline notes get pinned to.
+1. Reads the movie's own English subtitles: a file next to it, a text track inside it, or the subtitles Plex downloaded
+   for it. That's the timeline notes get pinned to.
 2. Gathers sources: the Wikipedia article (found exactly via the IMDb ID) plus any text files you add.
 3. Asks an AI for notes. Every note must quote a subtitle line and copy its evidence word for word from a source.
 4. Code throws out any note whose quote isn't in the subtitles or whose evidence isn't in the source.
@@ -74,6 +91,19 @@ Save any page's text to a `.txt` file and pass it with `--source`. An optional f
 where it came from. For IMDb, open the title's trivia page in your browser, copy the text into `imdb-trivia.txt`,
 and run with `--source imdb-trivia.txt`. (factrack doesn't scrape IMDb itself; their terms don't allow it.)
 Notes are always rewritten in the AI's own words, never copied.
+
+## Where notes come from
+
+By default the server reads the shared repository, `cmgfender/factrack`. In **Settings > Trivia sources** you can:
+
+- **Change the default** to a fork, your group's repository, or a mirror (any host serving the same `dist` files).
+  Leave it empty to go back. Shared notes go to whichever repository is the default.
+- **Add more repositories.** They are read after the default, in order. Each adds the notes the ones before it
+  don't have, fitted to your copy of the film using its dialogue. Switch one off, remove it, or make it the default.
+- **Read a private repository.** Add a GitHub token (fine-grained, read-only Contents). It is sent to GitHub hosts
+  over HTTPS only, never to a mirror or another host.
+
+Your own notes (written or edited on this server) always come first and are never changed by a repository.
 
 ## Other AI providers
 

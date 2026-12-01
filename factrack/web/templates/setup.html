@@ -82,8 +82,14 @@
           <div class="hint">Makes trivia easy to tell apart from dialogue.</div></div>
       </div>
       <div class="grid2">
-        <div><label>Notes per title (max)</label><input type="number" id="max-notes" min="1" max="60"></div>
-        <div><label>Minimum seconds between notes</label><input type="number" id="min-gap" min="10" max="900"></div>
+        <div><label>How many notes</label><select id="level">
+          <option value="light">Light: a few of the best</option>
+          <option value="medium">Medium: about one every 5 minutes</option>
+          <option value="heavy">Heavy: everything that fits</option></select>
+          <div class="hint">You can change this any time without making new notes.</div></div>
+        <div><label>Which notes</label><select id="set">
+          <option value="official">Official master</option>
+          <option value="all">Everything from the community</option></select></div>
       </div>
       <label class="choice"><input type="checkbox" id="combined"><div><b>Also make a "dialogue + trivia" track</b><span>One track with the film's subtitles and the notes together, so you don't have to choose. Uses the code below.</span></div></label>
       <div><label>Code for the dialogue + trivia track</label><input type="text" id="combined-lang" style="max-width:200px"></div>
@@ -127,7 +133,7 @@ async function init() {
   $("#ai-model").value = S.ai_model; $("#ai-url").value = S.ai_base_url; aiFields();
   const preset = ["zxx", "und", "mis"].includes(S.sub_lang);
   $("#sub-lang").value = preset ? S.sub_lang : "custom"; $("#sub-lang-custom").hidden = preset; $("#sub-lang-custom").value = preset ? "" : S.sub_lang;
-  $("#sub-prefix").value = S.sub_prefix; $("#max-notes").value = S.max_notes; $("#min-gap").value = S.min_gap_s;
+  $("#sub-prefix").value = S.sub_prefix; $("#level").value = S.notes_level; $("#set").value = S.notes_set;
   $("#auto-new").checked = S.nightly_scan; $("#combined").checked = S.sub_combined; $("#combined-lang").value = S.sub_combined_lang; updatePreview();
   go(0);
 }
@@ -224,7 +230,7 @@ $("#sub-lang").onchange = () => { $("#sub-lang-custom").hidden = $("#sub-lang").
 $("#next-3").onclick = async () => {
   const lang = $("#sub-lang").value === "custom" ? $("#sub-lang-custom").value.trim() : $("#sub-lang").value;
   await api("/api/ui/settings", { method: "POST", body: { sub_lang: lang || "zxx", sub_prefix: $("#sub-prefix").value,
-    max_notes: +$("#max-notes").value, min_gap_s: +$("#min-gap").value, nightly_scan: $("#auto-new").checked,
+    notes_level: $("#level").value, notes_set: $("#set").value, nightly_scan: $("#auto-new").checked,
     auto_new_media: $("#auto-new").checked, sub_combined: $("#combined").checked,
     sub_combined_lang: $("#combined-lang").value.trim() || "mis" } });
   go(4); search();
@@ -255,7 +261,7 @@ async function tryOne(key) {
     await new Promise(r => setTimeout(r, 1500));
   }
 }
-$("#finish").onclick = async () => { await api("/api/ui/setup/finish", { method: "POST" }); location = "/"; };
+$("#finish").onclick = async () => { await api("/api/ui/setup/finish", { method: "POST" }); location = "/#check"; };
 init();
 </script>
 {% endblock %}

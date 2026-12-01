@@ -1,4 +1,8 @@
-"""Check a Factrack file: the JSON Schema plus rules a schema can't express."""
+"""Check Factrack data: the JSON Schemas plus rules a schema can't express.
+
+Mirrors tools/validate.py in the factrack repo. Accepts a playable track (factrack/0.2), a note, a title or a
+bundle; an old factrack/0.1 track is upgraded to a bundle first.
+"""
 
 from __future__ import annotations
 
@@ -11,65 +15,70 @@ import jsonschema
 
 from .generate import copied_from
 
+KINDS = {
+    "factrack-note/0.2": "factrack-note-0.2",
+    "factrack-title/0.2": "factrack-title-0.2",
+    "factrack-bundle/0.2": "factrack-bundle-0.2",
+    "factrack/0.2": "factrack-0.2",
+}
+MAX_CPS = 20
 
-def load_schema() -> dict:
-    return json.loads(resources.files("factrack").joinpath("schema/factrack-0.1.schema.json").read_text())
+
+def load_schema(kind: str = "factrack-bundle-0.2") -> dict:
+    return json.loads(resources.files("factrack").joinpath(f"schema/{kind}.schema.json").read_text())
+
+
+def note_problems(n: dict, runtime: int | None = None) -> list[str]:
+    out, nid = [], n.get("id")
+    dur = n.get("duration_ms") or 0
+    texts = [(n.get("lang", "en"), str(n.get("text", "")))]
+    texts += [(lang, str(t.get("text", ""))) for lang, t in (n.get("translations") or {}).items() if isinstance(t, dict)]
+    for lang, text in texts:
+        if re.search(r"https?://", text):
+            out.append(f"note {nid} ({lang}): put links in sources, not in the note text")
+        if dur and len(text) * 1000 / dur > MAX_CPS:
+            out.append(f"note {nid} ({lang}): too fast to read ({len(text)} characters in {dur / 1000:g} s; "
+                       f"allow at least {-(-len(text) * 1000 // MAX_CPS) / 1000:g} s)")
+    for src in n.get("sources") or []:
+        if isinstance(src, dict) and copied_from(texts[0][1], str(src.get("quote", ""))):
+            out.append(f"note {nid}: reword it; it copies the source sentence")
+    if runtime and isinstance(n.get("start_ms"), int) and n["start_ms"] > runtime:
+        out.append(f"note {nid} starts after the end of the film")
+    return out
 
 
 def validate_track(track: dict, path: Path | None = None) -> list[str]:
     """Return a list of plain-English problems (empty means valid)."""
+    if track.get("format") == "factrack/0.1":
+        from .track import as_bundle
+        track = as_bundle(track)
+    kind = KINDS.get(track.get("format"))
+    if kind is None:
+        return [f"format must be one of: {', '.join(KINDS)}"]
     problems = []
-    validator = jsonschema.Draft202012Validator(load_schema())
-    for err in sorted(validator.iter_errors(track), key=lambda e: list(e.path)):
+    for err in sorted(jsonschema.Draft202012Validator(load_schema(kind)).iter_errors(track), key=lambda e: list(e.path)):
         where = "/".join(str(p) for p in err.path) or "(top level)"
         problems.append(f"{where}: {err.message}")
-    notes = track.get("notes") if isinstance(track.get("notes"), list) else []
-
-    ids = [n.get("id") for n in notes if isinstance(n, dict)]
-    dupes = sorted({i for i in ids if ids.count(i) > 1})
+    if kind == "factrack-note-0.2":
+        return problems + note_problems(track)
+    notes = [n for n in track.get("notes") or [] if isinstance(n, dict)]
+    ids = [n.get("id") for n in notes]
+    dupes = sorted({str(i) for i in ids if ids.count(i) > 1})
     if dupes:
-        problems.append(f"duplicate note ids: {', '.join(map(str, dupes))}")
-
-    ordered = sorted((n for n in notes if isinstance(n, dict) and "start_ms" in n), key=lambda n: n["start_ms"])
-    for a, b in zip(ordered, ordered[1:]):
-        if a["start_ms"] + a.get("duration_ms", 0) > b["start_ms"]:
-            problems.append(f"notes {a.get('id')} and {b.get('id')} overlap on screen")
-    runtime = track.get("reference_runtime_ms")
-    for n in ordered:
-        if runtime and n["start_ms"] > runtime:
-            problems.append(f"note {n.get('id')} starts after the end of the film")
-        text = str(n.get("text", ""))
-        nid = n.get("id")
-        if re.search(r"https?://", text):
-            problems.append(f"note {nid}: put links in sources, not in the note text")
-        dur = n.get("duration_ms") or 0
-        if dur and len(text) * 1000 / dur > 20:
-            problems.append(f"note {nid}: too fast to read ({len(text)} characters in {dur / 1000:g} s; "
-                            f"allow at least {-(-len(text) * 1000 // 20) / 1000:g} s)")
-        for src in n.get("sources") or []:
-            if isinstance(src, dict) and copied_from(text, str(src.get("quote", ""))):
-                problems.append(f"note {nid}: reword it; it copies the source sentence")
-
-    if path is not None:
-        problems += _check_path(track, path)
+        problems.append(f"duplicate note ids: {', '.join(dupes)}")
+    runtime = (track.get("reference") or {}).get("runtime_ms")
+    for n in notes:
+        problems += note_problems(n, runtime)
+    if kind == "factrack-bundle-0.2":
+        missing = [i for i in track.get("official", []) if i not in ids]
+        if missing:
+            problems.append(f"official list names notes that don't exist: {', '.join(missing)}")
+    if kind == "factrack-0.2":
+        ordered = sorted(notes, key=lambda n: n.get("start_ms", 0))
+        for a, b in zip(ordered, ordered[1:]):
+            if a["start_ms"] + a.get("duration_ms", 0) > b["start_ms"]:
+                problems.append(f"notes {a.get('id')} and {b.get('id')} overlap on screen")
     return problems
-
-
-def _check_path(track: dict, path: Path) -> list[str]:
-    imdb = (track.get("ids") or {}).get("imdb")
-    ep = track.get("episode")
-    parts = path.as_posix().split("/")
-    if "tracks" not in parts:
-        return []
-    rel = "/".join(parts[parts.index("tracks") + 1 :])
-    suffix = ""
-    if ep:
-        expected = f"tv/{imdb}/s{ep['season']:02}e{ep['episode']:02}{suffix}.json"
-    else:
-        expected = f"movies/{imdb}{suffix}.json"
-    if imdb and rel != expected:
-        return [f"file should be at tracks/{expected} (it's at tracks/{rel})"]
-    return []
 
 
 def validate_file(path: str | Path) -> list[str]:

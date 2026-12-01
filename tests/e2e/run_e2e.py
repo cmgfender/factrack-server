@@ -20,6 +20,7 @@ from playwright.sync_api import expect, sync_playwright
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from factrack.compile import compile_track  # noqa: E402
 from factrack.config import Store  # noqa: E402
 from factrack.render import to_srt  # noqa: E402
 from factrack.service import Service  # noqa: E402
@@ -119,7 +120,7 @@ def main(root: Path) -> None:
 
         # 5. Display
         expect(page.get_by_role("heading", name="How it shows up")).to_be_visible()
-        page.locator("#min-gap").fill("45")
+        page.locator("#level").select_option("heavy")
         shot("05-display")
         page.locator("section[data-s='3']").get_by_role("button", name="Continue").click()
 
@@ -132,7 +133,10 @@ def main(root: Path) -> None:
         shot("06-try-one", full=True)
         ok("made a track for one title from inside the wizard")
         page.get_by_role("button", name="Finish setup").click()
-        page.wait_for_url(BASE + "/")
+        page.wait_for_url(BASE + "/#check")
+        expect(page.locator("#firstcheck")).to_contain_text("Ready", timeout=20000)
+        shot("06b-first-check")
+        ok("finishing setup checks everything at once and says plainly what, if anything, needs fixing")
 
         # 7. Library: make the rest
         expect(page.get_by_role("heading", name="Library")).to_be_visible()
@@ -152,6 +156,13 @@ def main(root: Path) -> None:
         expect(page.locator("#rej")).to_contain_text("cult following")
         shot("08-review", full=True)
         ok("review page shows proof for each note and why rejected notes were dropped")
+        from urllib.parse import parse_qs, urlparse
+        share = page.get_by_role("link", name="Share").first.get_attribute("href")
+        q = {k: v[0] for k, v in parse_qs(urlparse(share).query).items()}
+        assert share.startswith("https://github.com/cmgfender/factrack/issues/new?"), share
+        assert q["template"] == "note.yml" and q["imdb"] == "tt9000001" and q["time"] == "0:00:08", q
+        assert q["line"] == "Welcome to Gull Rock, Mr. Hale." and q["quote"].startswith("Principal photography"), q
+        ok("Share opens the community's note form already filled in with the note, its moment and its proof")
 
         # 9. Edit a note and save
         first = page.locator("[data-text='0']")
@@ -169,6 +180,23 @@ def main(root: Path) -> None:
         page.goto(BASE + "/settings")
         expect(page.get_by_role("heading", name="Settings")).to_be_visible()
         shot("09-settings", full=True)
+        page.get_by_text("Only when I ask").click()
+        page.locator('[data-k="ai_daily_limit"]').fill("3")
+        page.locator('[data-k="ai_daily_limit"]').dispatch_event("change")
+        expect(page.locator("#usage")).to_contain_text("of 3", timeout=5000)
+        expect(page.locator("#usage")).to_contain_text("about")
+        assert store.settings.ai_when == "ask" and store.settings.ai_daily_limit == 3
+        page.locator(".usage").scroll_into_view_if_needed()
+        shot("09b-when-notes-are-made")
+        ok("Settings: choose when the AI writes notes (added / first play / only when asked), set limits, see usage")
+        store.update_settings(ai_when="new", ai_daily_limit=10)
+        page.locator("#docrun").click()
+        expect(page.locator("#docout .checks li")).to_have_count(9, timeout=20000)
+        expect(page.locator("#docout")).to_contain_text("Connected to")
+        expect(page.locator("#docout")).to_contain_text("Can write next to videos")
+        page.locator("#doctor").scroll_into_view_if_needed()
+        shot("09c-check-setup")
+        ok("Check setup: Plex, folders, writing, subtitles, note repositories and AI, each with how to fix it")
 
         # 11. Phone width
         mobile = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2)
@@ -203,7 +231,7 @@ def main(root: Path) -> None:
     assert validate_track({k: v for k, v in track.items() if k != "rejected"}) == []
     assert track["notes"][0]["reviewed"] is True
     assert track["notes"][0]["sources"][0]["url"] == "https://en.wikipedia.org/w/index.php?oldid=1188000123"
-    assert a_srt.read_text(encoding="utf-8") == to_srt(track, store.settings.sub_prefix)
+    assert a_srt.read_text(encoding="utf-8") == to_srt(compile_track(track, "official", "heavy", "en"), store.settings.sub_prefix)
     ok("saved track passes validation, proof links the exact Wikipedia revision, .srt matches the spec renderer")
     assert set(world.refreshed) >= {"101", "102"}
     ok("asked Plex to refresh both titles")
@@ -218,7 +246,71 @@ def main(root: Path) -> None:
 
     fitted = httpx.get(BASE + "/api/v1/plex/102/notes").json()
     assert fitted["fitted_to_file"] and [n["start_ms"] for n in fitted["notes"]] == [47000, 302000], fitted
-    ok("player-app endpoint returns notes already timed to the user's exact file")
+    assert all(n["contribute_url"].startswith("https://github.com/cmgfender/factrack/issues/new?template=note.yml")
+               for n in fitted["notes"]), fitted
+    ok("player-app endpoint returns notes already timed to the user's exact file, each with a ready-filled contribute link")
+
+    # Light / Medium / Heavy: switching rewrites every subtitle file from the saved notes, no AI involved
+    calls_before = ai.calls
+    httpx.post(BASE + "/api/ui/settings", json={"notes_level": "light"}).raise_for_status()
+    for _ in range(50):
+        if sum("\u24d8" in c.text for c in read_srt(a_srt)) == 1 and len(read_srt(b_srt)) == 1:
+            break
+        time.sleep(0.1)
+    light = read_srt(a_srt)
+    starts = [c for c in light if "\u24d8" in c.text]  # each note's first page carries the prefix
+    assert len(starts) == 1 and "Gull Rock" in starts[0].text, light  # 12 min spacing: one note in a 9.5 min film
+    assert [c.start_ms for c in read_srt(b_srt)] == [302000], read_srt(b_srt)  # the master ranks c2 first
+    assert ai.calls == calls_before
+    heavy = httpx.get(BASE + "/api/v1/tracks/tt9000001", params={"level": "heavy"}).json()
+    assert len(heavy["notes"]) == 5 and heavy["selection"] == {"set": "official", "level": "heavy"}
+    bundle = httpx.get(BASE + "/api/v1/tracks/tt9000001/bundle").json()
+    assert bundle["format"] == "factrack-bundle/0.2" and len(bundle["official"]) == 5
+    ok("switching to Light rewrote the subtitles from the ranked master; apps can still ask for any level or the full bundle")
+
+    # Kinds of notes, and a different community
+    every = httpx.get(BASE + "/api/v1/tracks/tt9000001", params={"level": "heavy"}).json()["notes"]
+    kinds = {n.get("category", "other") for n in every}
+    pick = sorted(kinds)[0]
+    only = httpx.get(BASE + "/api/v1/tracks/tt9000001", params={"level": "heavy", "categories": pick}).json()
+    assert only["notes"] and all(n.get("category", "other") == pick for n in only["notes"]), only
+    assert only["selection"]["categories"] == [pick]
+    assert httpx.get(BASE + "/api/v1/tracks/tt9000001", params={"categories": "bloopers"}).status_code == 400
+    goofs = httpx.get(BASE + "/api/v1/tracks/tt9000001", params={"level": "heavy", "categories": "goofs"}).json()
+    assert all(n["category"] in ("continuity", "factual-error", "crew-visible", "anachronism", "revealing-mistake")
+               for n in goofs["notes"])
+    s1 = httpx.post(BASE + "/api/ui/settings", json={"community_repo": "someone/factrack-fork"}).json()
+    assert s1["community_url"] == "https://raw.githubusercontent.com/someone/factrack-fork/dist", s1
+    assert httpx.post(BASE + "/api/ui/settings", json={"community_repo": "not a repo"}).status_code == 400
+    s2 = httpx.post(BASE + "/api/ui/settings", json={"community_repo": ""}).json()
+    assert s2["community_repo"] == "cmgfender/factrack" and s2["community_url"].endswith("/cmgfender/factrack/dist"), s2
+    ok("kinds of notes (?categories=goofs) and a different community repository are the user's choice")
+
+    vtt = httpx.get(BASE + "/api/v1/tracks/tt9000001.vtt", params={"level": "heavy"})
+    assert vtt.headers["content-type"].startswith("text/vtt") and vtt.text.startswith("WEBVTT\n\n1\n00:00:"), vtt.text[:80]
+    nospoil = httpx.get(BASE + "/api/v1/tracks/tt9000001", params={"level": "heavy", "spoilers": "false"}).json()
+    assert nospoil["selection"].get("spoilers") is False, nospoil["selection"]
+    wk = httpx.get(BASE + "/.well-known/factrack").json()
+    assert wk["factrack"] == "0.2" and wk["api"] == "/api/v1" and "vtt" in wk["formats"], wk
+    ok("WebVTT for browsers and Apple players, a no-spoilers switch, and a discovery address for apps")
+
+    # More than one note repository: a friend's is merged after the default and fitted to this copy
+    s3 = httpx.post(BASE + "/api/ui/settings", json={"community_extra": [{"name": "Friend", "repo": "friend/notes"}]}).json()
+    assert s3["community_extra"] == [{"name": "Friend", "repo": "friend/notes", "enabled": True,
+                                      "url": "https://raw.githubusercontent.com/friend/notes/dist"}], s3
+    assert httpx.post(BASE + "/api/ui/settings", json={"community_extra": [{"repo": "not a repo"}]}).status_code == 400
+    tested = httpx.post(BASE + "/api/ui/community/test").json()
+    assert "cmgfender/factrack: 1 title" in tested["message"] and "Friend: 1 title" in tested["message"], tested
+    many = httpx.get(BASE + "/api/v1/plex/102/notes", params={"source": "community", "level": "heavy"}).json()
+    got = {n["id"]: (n["start_ms"], n["text"]) for n in many["notes"]}
+    assert {k: v[0] for k, v in got.items()} == {"c1": 47000, "f1": 162000, "c2": 302000}, got
+    assert got["c2"][1].startswith("The cast wore wetsuits"), got  # the default repository wins a shared id
+    off = httpx.post(BASE + "/api/ui/settings", json={"community_extra": [dict(s3["community_extra"][0], enabled=False)]})
+    off.raise_for_status()
+    few = httpx.get(BASE + "/api/v1/plex/102/notes", params={"source": "community", "level": "heavy"}).json()
+    assert [n["id"] for n in few["notes"]] == ["c1", "c2"], few
+    httpx.post(BASE + "/api/ui/settings", json={"community_extra": []}).raise_for_status()
+    ok("more than one note repository: each merged after the default, fitted to this copy, and switchable")
 
     states = {k: store.get_state(k)["status"] for k in ("101", "102", "103")}
     assert states == {"101": "ready", "102": "ready", "103": "no-subs"}, states

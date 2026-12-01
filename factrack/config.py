@@ -8,7 +8,7 @@ import threading
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-DEFAULT_COMMUNITY = "https://raw.githubusercontent.com/cmgfender/factrack/main"
+DEFAULT_COMMUNITY = "https://raw.githubusercontent.com/cmgfender/factrack/dist"  # built from main by CI
 
 
 @dataclass
@@ -24,12 +24,23 @@ class Settings:
     media_roots: list[str] = field(default_factory=lambda: ["/media"])
     community_enabled: bool = True
     community_url: str = DEFAULT_COMMUNITY
+    community_repo: str = "cmgfender/factrack"  # where "Share with the community" sends notes
+    # More note repositories, read after the default one: [{"name", "repo", "url", "enabled"}]
+    community_extra: list = field(default_factory=list)
+    # GitHub token for reading private note repositories. Sent only to GitHub hosts.
+    github_token: str = ""
     ai_provider: str = "none"  # none | anthropic | openai | ollama
     ai_model: str = ""
     ai_base_url: str = ""
     ai_api_key: str = ""
-    max_notes: int = 20
-    min_gap_s: int = 60
+    notes_set: str = "official"  # official (the ranked master) | all (every community note)
+    notes_level: str = "medium"  # light | medium | heavy
+    notes_lang: str = "en"
+    notes_categories: list = field(default_factory=list)  # categories or groups to show (trivia, goofs, details, other); empty: all
+    notes_spoilers: bool = True  # False leaves out notes that give away something later in the film
+    notes_source: str = "both"  # server (only this server's notes) | both (plus new community notes) | community
+    max_notes: int = 40  # how many notes the AI may write per title; levels then pick from them
+    min_gap_s: int = 30
     verify_notes: bool = True
     sub_lang: str = "zxx"  # trivia-only track
     sub_combined: bool = True  # also write a dialogue + trivia track
@@ -37,10 +48,15 @@ class Settings:
     sub_prefix: str = "ⓘ "
     auto_new_media: bool = True
     nightly_scan: bool = True
+    # When the AI may write notes for a title the community hasn't covered (community notes are always free):
+    # new (as soon as a title is added) | play (the first time someone plays it) | ask (only when you press the button)
+    ai_when: str = "new"
+    ai_daily_limit: int = 10  # most titles the AI writes on its own per day; 0 means no limit
+    ai_monthly_limit: int = 100  # per calendar month; 0 means no limit
 
     def public(self) -> dict:
         d = asdict(self)
-        for secret in ("plex_token", "ai_api_key"):
+        for secret in ("plex_token", "ai_api_key", "github_token"):
             d[secret + "_set"] = bool(d.pop(secret))
         return d
 
@@ -72,6 +88,29 @@ class Store:
             self.save_settings()
             return self.settings
 
+    # AI usage: one entry per title the AI wrote notes for
+    def add_usage(self, **entry) -> None:
+        with self._lock:
+            log = self._read_json(self.root / "usage.json", [])
+            log.append(entry)
+            self._write_json(self.root / "usage.json", log[-5000:])
+
+    def usage(self, now: float | None = None) -> dict:
+        import time as _t
+        now = now or _t.time()
+        log = self._read_json(self.root / "usage.json", [])
+        day = _t.strftime("%Y-%m-%d", _t.localtime(now))
+        month = day[:7]
+        def total(rows):
+            return {"titles": len(rows), "calls": sum(r.get("calls", 0) for r in rows),
+                    "tokens": sum(r.get("chars", 0) for r in rows) // 4}  # about 4 characters a token
+        today = [r for r in log if _t.strftime("%Y-%m-%d", _t.localtime(r["time"])) == day]
+        this_month = [r for r in log if _t.strftime("%Y-%m", _t.localtime(r["time"])) == month]
+        auto = lambda rows: sum(1 for r in rows if not r.get("manual"))  # noqa: E731
+        return {"today": total(today), "month": total(this_month), "auto_today": auto(today),
+                "auto_month": auto(this_month), "recent": log[-20:][::-1],
+                "daily_limit": self.settings.ai_daily_limit, "monthly_limit": self.settings.ai_monthly_limit}
+
     # per-item status (keyed by Plex ratingKey)
     def set_state(self, rating_key: str, **fields) -> dict:
         with self._lock:
@@ -88,8 +127,11 @@ class Store:
         return self.root / "tracks" / f"{track_key}.json"
 
     def load_track(self, track_key: str) -> dict | None:
+        """The title's bundle (older single-file tracks are upgraded as they're read)."""
+        from .track import as_bundle
         p = self.track_path(track_key)
-        return self._read_json(p, None) if p.exists() else None
+        t = self._read_json(p, None) if p.exists() else None
+        return as_bundle(t) if t else None
 
     def save_track(self, track_key: str, track: dict) -> Path:
         p = self.track_path(track_key)

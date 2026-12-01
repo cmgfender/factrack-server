@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/cmgfender/factrack/schema/factrack-title-0.2.schema.json",
+  "title": "Factrack title 0.2",
+  "type": "object",
+  "required": [
+    "format",
+    "title",
+    "ids",
+    "license",
+    "official"
+  ],
+  "properties": {
+    "format": {
+      "const": "factrack-title/0.2"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1
+    },
+    "ids": {
+      "type": "object",
+      "minProperties": 1,
+      "properties": {
+        "imdb": {
+          "type": "string",
+          "pattern": "^tt[0-9]{7,9}$"
+        },
+        "tmdb": {
+          "type": "integer"
+        },
+        "tvdb": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": false
+    },
+    "episode": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "season",
+        "episode"
+      ],
+      "properties": {
+        "season": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "episode": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "reference": {
+      "type": "object",
+      "properties": {
+        "runtime_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "edition": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "release": {
+          "type": "string",
+          "description": "Which release the times were made on, e.g. 'Blu-ray 1080p'"
+        }
+      },
+      "additionalProperties": false
+    },
+    "license": {
+      "type": "string"
+    },
+    "official": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9-]{0,47}$",
+        "description": "Short slug, unique within the title; also the file name"
+      },
+      "uniqueItems": true,
+      "description": "The official master: note ids, best first"
+    }
+  },
+  "additionalProperties": false
+}

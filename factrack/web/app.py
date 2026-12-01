@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import threading
 import time
 from datetime import datetime, timedelta
@@ -12,7 +13,7 @@ from pathlib import Path
 
 import httpx
 from fastapi import Body, FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -20,11 +21,16 @@ from fastapi.templating import Jinja2Templates
 from .. import plex as plexmod
 from ..config import Store
 from ..service import Service
-from ..render import to_srt
+from ..client import CATEGORIES, CATEGORY_GROUPS, COMMUNITY_REPO, SOURCES, contribute_url, expand_categories
+from ..compile import LEVELS, SETS, languages
+from ..render import to_srt, to_vtt
 from ..sync import sync_track
 from ..validate import validate_track
 
 HERE = Path(__file__).parent
+LEVELS_DEFAULT = "medium"
+# settings that change what's in the subtitle files: changing one rewrites them for every title
+RENDER_KEYS = ("notes_source", "notes_categories", "notes_spoilers", "notes_set", "notes_level", "notes_lang", "sub_prefix", "sub_lang", "sub_combined", "sub_combined_lang")
 log = logging.getLogger("factrack")
 
 
@@ -80,10 +86,61 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     @app.post("/api/ui/settings")
     def post_settings(changes: dict = Body(...)):
-        for secret in ("plex_token", "ai_api_key"):
+        for secret in ("plex_token", "ai_api_key", "github_token"):
             if secret in changes and not changes[secret]:
                 changes.pop(secret)  # blank means "keep what's saved"
+        if (changes.get("notes_level", LEVELS_DEFAULT) not in LEVELS or changes.get("notes_set", "official") not in SETS
+                or changes.get("notes_source", "both") not in SOURCES):
+            raise HTTPException(400, "Unknown level, set or source")
+        if "notes_spoilers" in changes and not isinstance(changes["notes_spoilers"], bool):
+            raise HTTPException(400, "notes_spoilers must be true or false")
+        if "notes_categories" in changes:
+            try:
+                expand_categories(list(changes["notes_categories"] or []))
+            except (TypeError, ValueError) as e:
+                raise HTTPException(400, f"notes_categories: {e}")
+        if changes.get("ai_when", "new") not in ("new", "play", "ask"):
+            raise HTTPException(400, "ai_when must be new, play or ask")
+        for k in ("ai_daily_limit", "ai_monthly_limit"):
+            if k in changes:
+                try:
+                    changes[k] = max(0, int(changes[k] or 0))
+                except (TypeError, ValueError):
+                    raise HTTPException(400, f"{k} must be a whole number")
+        if "community_repo" in changes:  # a different community: its files and its note form move together
+            repo = (changes["community_repo"] or "").strip().strip("/") or COMMUNITY_REPO
+            if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+                raise HTTPException(400, "Community repository should look like owner/name")
+            changes["community_repo"] = repo
+            changes.setdefault("community_url", f"https://raw.githubusercontent.com/{repo}/dist")
+        if "community_url" in changes:
+            url = (changes["community_url"] or "").strip().rstrip("/")
+            if url and not re.match(r"^https?://", url):
+                raise HTTPException(400, "Community tracks URL should start with https://")
+            changes["community_url"] = url or f"https://raw.githubusercontent.com/{store.settings.community_repo}/dist"
+        if "community_extra" in changes:  # more note repositories, read after the default one
+            extras = []
+            for e in changes["community_extra"] or []:
+                if not isinstance(e, dict):
+                    raise HTTPException(400, "community_extra must be a list of repositories")
+                repo = (e.get("repo") or "").strip().strip("/")
+                url = (e.get("url") or "").strip().rstrip("/")
+                if repo and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+                    raise HTTPException(400, f"{repo!r} should look like owner/name")
+                if url and not re.match(r"^https?://", url):
+                    raise HTTPException(400, f"{url!r} should start with https://")
+                if not (repo or url):
+                    continue
+                extras.append({"name": (e.get("name") or repo or url).strip(), "repo": repo,
+                               "url": url or f"https://raw.githubusercontent.com/{repo}/dist",
+                               "enabled": e.get("enabled", True) is not False})
+            changes["community_extra"] = extras
+        if any(k.startswith("community_") for k in changes):
+            service._community.clear()  # forget bundles fetched from the old place
+        before = {k: getattr(store.settings, k) for k in RENDER_KEYS}
         store.update_settings(**changes)
+        if any(getattr(store.settings, k) != v for k, v in before.items()):
+            threading.Thread(target=service.rerender_all, daemon=True).start()
         return store.settings.public()
 
     # ---------------- UI API: Plex ----------------
@@ -163,6 +220,41 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         return {"items": count}
 
     # ---------------- UI API: AI ----------------
+    @app.post("/api/ui/community/test")
+    def community_test():
+        """Read every note repository's index.json and say how each one did."""
+        sources = service.community_sources()
+        if not sources:
+            raise HTTPException(400, "No note repositories are switched on.")
+        lines, failed = [], 0
+        for name, base in sources:
+            url = base.rstrip("/") + "/index.json"
+            try:
+                with httpx.Client(transport=service.http_transport, timeout=20, follow_redirects=True) as c:
+                    r = c.get(url, headers=service.repo_headers(url))
+                if r.status_code == 404:
+                    private = "" if service.store.settings.github_token else (
+                        ". If the repository is private, add a GitHub token under Note repositories")
+                    lines.append(f"{name}: nothing published yet (the dist branch appears after the first merge to main){private}")
+                    failed += 1
+                    continue
+                r.raise_for_status()
+                n = len(r.json().get("titles", []))
+                lines.append(f"{name}: {n} title{'' if n == 1 else 's'}")
+            except (httpx.HTTPError, ValueError) as e:
+                lines.append(f"{name}: couldn't read {url} ({type(e).__name__})")
+                failed += 1
+        if failed == len(sources):
+            raise HTTPException(502, " · ".join(lines))
+        return {"ok": True, "message": "Connected. " + " · ".join(lines)}
+
+    @app.post("/api/ui/doctor")
+    def check_setup():
+        """Check everything a first run depends on. No AI calls."""
+        from .. import doctor
+        checks = doctor.run(service)
+        return {"summary": doctor.summary(checks), "checks": checks}
+
     @app.post("/api/ui/ai/test")
     def ai_test():
         model = service.llm_factory()
@@ -209,17 +301,26 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             p = store.track_path(it.track_key) if it.track_key else None
             if p and p.exists():
                 p.rename(p.with_suffix(f".{int(time.time())}.bak"))
-        service.enqueue(key)
+        service.enqueue(key, "manual")
         return store.get_state(key)
 
     @app.post("/api/ui/run-missing")
     def run_missing():
+        """Every title without notes: community notes first (free); the AI only within your limits."""
         n = 0
         for key in service.items:
             if (store.get_state(key).get("status") or "new") in ("new", "missing", "error"):
-                service.enqueue(key)
+                service.enqueue(key, "bulk")
                 n += 1
-        return {"queued": n}
+        u = store.usage()
+        s = store.settings
+        left = [lim - used for lim, used in ((s.ai_daily_limit, u["auto_today"]), (s.ai_monthly_limit, u["auto_month"]))
+                if lim]
+        return {"queued": n, "ai_left": max(0, min(left)) if left else None}
+
+    @app.get("/api/ui/usage")
+    def usage():
+        return store.usage()
 
     @app.get("/api/ui/items/{key}")
     def item_detail(key: str):
@@ -228,7 +329,12 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if it is None:
             raise HTTPException(404)
         d = service.item_dict(it)
-        d["track"] = store.load_track(it.track_key) if it.track_key else None
+        bundle = store.load_track(it.track_key) if it.track_key else None
+        d["track"] = bundle
+        if bundle:
+            s = store.settings
+            d["levels"] = {lv: [n["id"] for n in service.playable(bundle, level=lv)["notes"]] for lv in LEVELS}
+            d["choice"] = {"set": s.notes_set, "level": s.notes_level, "lang": s.notes_lang}
         video = service.local_video(it)
         d["video"] = str(video) if video else None
         return d
@@ -238,36 +344,42 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         it = service.items.get(key)
         if it is None or not it.track_key:
             raise HTTPException(404)
+        from ..track import as_bundle
+        track = as_bundle(track)
         track["notes"] = sorted(track.get("notes", []), key=lambda n: n["start_ms"])
+        ids = {n["id"] for n in track["notes"]}
+        official = [i for i in track.get("official", []) if i in ids]
+        track["official"] = official + sorted(ids - set(official))  # new notes join the end of the ranking
         problems = validate_track({k: v for k, v in track.items() if k != "rejected"})
         if problems:
             raise HTTPException(400, "; ".join(problems[:5]))
         store.save_track(it.track_key, track)
         video = service.local_video(it)
         if video:
-            service.write_sidecar(video, {k: v for k, v in track.items() if k != "rejected"})
+            service.write_sidecar(video, {k: v for k, v in track.items() if k != "rejected"}, rating_key=key)
             try:
                 service.plex().refresh(key)
             except httpx.HTTPError:
                 pass
-        store.set_state(key, status="ready" if track["notes"] else "empty", notes=len(track["notes"]),
-                        message=f"{len(track['notes'])} notes (edited)")
+        shown = len(service.playable(track)["notes"])
+        store.set_state(key, status="ready" if shown else "empty", notes=shown, available=len(track["notes"]),
+                        message=f"{shown} notes at {store.settings.notes_level.title()} "
+                                f"({len(track['notes'])} available, edited)")
         return {"ok": True}
 
     @app.get("/api/ui/items/{key}/subtitles")
     def item_subtitles(key: str):
         """The dialogue around the notes, for the review page's context."""
-        from ..media import NoSubtitles, find_subtitles
-        from ..srt import read_srt
+        from ..media import NoSubtitles
         it = service.items.get(key)
         video = service.local_video(it) if it else None
         if not video:
             return []
         try:
-            subs, _ = find_subtitles(video, store.root / "cache")
+            cues, _ = service.dialogue(video, key)
         except NoSubtitles:
             return []
-        return [{"start_ms": c.start_ms, "text": c.text} for c in read_srt(subs)]
+        return [{"start_ms": c.start_ms, "text": c.text} for c in cues]
 
     @app.post("/api/ui/setup/finish")
     def setup_finish():
@@ -275,60 +387,129 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         return {"ok": True}
 
     # ---------------- Public API v1 ----------------
-    def _find_track(track_id: str) -> tuple[str, dict]:
+    def _find_track(track_id: str, source: str | None = "server") -> tuple[str, dict]:
+        """source: server (saved here), community, or both; None means the server's setting."""
+        if source is not None and source not in SOURCES:
+            raise HTTPException(400, f"source must be one of {', '.join(SOURCES)}")
         tid = track_id.strip("/")
         candidates = [tid, f"movies/{tid}", f"movies/tmdb-{tid}"]
         for c in candidates:
-            t = store.load_track(c)
+            t = service.bundle_for(c, source)
             if t:
                 return c, t
         raise HTTPException(404, "No track for that ID")
 
+    def _pick(which: str | None, level: str | None, lang: str | None, categories: str | None = None,
+              spoilers: bool | None = None) -> tuple:
+        if which and which not in SETS:
+            raise HTTPException(400, f"set must be one of {', '.join(SETS)}")
+        if level and level not in LEVELS:
+            raise HTTPException(400, f"level must be one of {', '.join(LEVELS)}")
+        if lang is not None and not re.fullmatch(r"[a-z]{2,3}(-[A-Z]{2})?", lang):
+            raise HTTPException(400, "lang must be a language tag like en, es or pt-BR")
+        cats = None
+        if categories is not None:  # ?categories=goofs,music ; an empty value means every category
+            cats = [c.strip() for c in categories.split(",") if c.strip()]
+            try:
+                expand_categories(cats)
+            except ValueError as e:
+                raise HTTPException(400, str(e))
+        return which, level, lang, cats, spoilers
+
+    @app.get("/.well-known/factrack")
+    def well_known():
+        """SPEC 10.1: lets an app that was given only this server's address find out what it offers."""
+        return {"factrack": "0.2", "name": store.settings.plex_name or "factrack-server", "api": "/api/v1",
+                "classes": ["Server", "Reader", "Merger", "Fitter", "Renderer"],
+                "sources": list(SOURCES), "formats": ["json", "srt", "vtt"],
+                "repositories": [{"name": n, "url": u} for n, u in service.community_sources()]}
+
     @app.get("/api/v1/tracks")
     def list_tracks():
-        return {"tracks": sorted(store.all_tracks())}
+        out = []
+        for key in sorted(store.all_tracks()):
+            b = store.load_track(key)
+            if b:
+                out.append({"id": key, "title": b.get("title"), "ids": b.get("ids"), "languages": languages(b),
+                            "notes": len(b.get("notes", [])), "official": len(b.get("official", []))})
+        return {"tracks": out, "levels": list(LEVELS), "sets": list(SETS),
+                "sources": list(SOURCES), "category_groups": CATEGORY_GROUPS, "categories": CATEGORIES,
+                "default": {"spoilers": store.settings.notes_spoilers, "categories": store.settings.notes_categories, "source": store.settings.notes_source, "set": store.settings.notes_set, "level": store.settings.notes_level,
+                            "lang": store.settings.notes_lang}}
+
+    @app.get("/api/v1/tracks/{track_id:path}/bundle")
+    def track_bundle(track_id: str, source: str | None = None):
+        """Everything: the title, its ranked master and every note with translations, for apps that offer
+        their own choices. Compile it with the reference compiler (tools/factrack_compile.py)."""
+        _, t = _find_track(track_id, source)
+        return {k: v for k, v in t.items() if k != "rejected"}
 
     @app.get("/api/v1/tracks/{track_id:path}/notes")
-    def track_notes(track_id: str, from_ms: int = 0, to_ms: int | None = None):
-        _, t = _find_track(track_id)
-        notes = [n for n in t["notes"] if n["start_ms"] + n["duration_ms"] >= from_ms
-                 and (to_ms is None or n["start_ms"] <= to_ms)]
+    def track_notes(track_id: str, from_ms: int = 0, to_ms: int | None = None, set: str | None = None,
+                    level: str | None = None, lang: str | None = None, source: str | None = None,
+                    categories: str | None = None, spoilers: bool | None = None):
+        _, t = _find_track(track_id, source)
+        notes = [n for n in service.playable(t, *_pick(set, level, lang, categories, spoilers))["notes"]
+                 if n["start_ms"] + n["duration_ms"] >= from_ms and (to_ms is None or n["start_ms"] <= to_ms)]
         return {"notes": notes}
 
     @app.get("/api/v1/tracks/{track_id:path}.srt", response_class=PlainTextResponse)
-    def track_srt(track_id: str, top: bool = False):
-        _, t = _find_track(track_id)
-        return to_srt(t, store.settings.sub_prefix, position_top=top)
+    def track_srt(track_id: str, top: bool = False, set: str | None = None, level: str | None = None,
+                  lang: str | None = None, source: str | None = None, categories: str | None = None,
+                  spoilers: bool | None = None):
+        _, t = _find_track(track_id, source)
+        return to_srt(service.playable(t, *_pick(set, level, lang, categories, spoilers)), store.settings.sub_prefix,
+                      position_top=top)
+
+    @app.get("/api/v1/tracks/{track_id:path}.vtt")
+    def track_vtt(track_id: str, top: bool = False, set: str | None = None, level: str | None = None,
+                  lang: str | None = None, source: str | None = None, categories: str | None = None,
+                  spoilers: bool | None = None):
+        """The track as WebVTT, for browsers, HLS and Apple players."""
+        _, t = _find_track(track_id, source)
+        body = to_vtt(service.playable(t, *_pick(set, level, lang, categories, spoilers)), store.settings.sub_prefix,
+                      position_top=top)
+        return Response(body, media_type="text/vtt; charset=utf-8")
 
     @app.get("/api/v1/tracks/{track_id:path}")
-    def get_track(track_id: str):
-        _, t = _find_track(track_id)
-        return {k: v for k, v in t.items() if k != "rejected"}
+    def get_track(track_id: str, set: str | None = None, level: str | None = None, lang: str | None = None,
+                  source: str | None = None, categories: str | None = None, spoilers: bool | None = None):
+        """The ready-to-play track: the server's chosen set/level/language/source/categories unless you pass
+        ?set=&level=&lang=&source=&categories= (source: server, community or both; categories: e.g. goofs,music)."""
+        _, t = _find_track(track_id, source)
+        return service.playable(t, *_pick(set, level, lang, categories, spoilers))
 
     @app.get("/api/v1/plex/{rating_key}/notes")
-    def plex_item_notes(rating_key: str):
-        """Notes for one Plex item, already timed to that exact file. The easiest way for a player app to
-        show Factrack: it knows the ratingKey of what's playing; the server does the matching."""
+    def plex_item_notes(rating_key: str, set: str | None = None, level: str | None = None, lang: str | None = None,
+                        source: str | None = None, categories: str | None = None, spoilers: bool | None = None):
+        """Notes for one Plex item, already picked and timed to that exact file. The easiest way for a player
+        app to show Factrack: it knows the ratingKey of what's playing; the server does the matching."""
         ensure_scanned()
         it = service.items.get(rating_key)
         if it is None or not it.track_key:
             raise HTTPException(404, "Not in Factrack's libraries")
-        track = store.load_track(it.track_key)
-        if track is None:
+        if source is not None and source not in SOURCES:
+            raise HTTPException(400, f"source must be one of {', '.join(SOURCES)}")
+        bundle = service.bundle_for(it.track_key, source)
+        if bundle is None:
             raise HTTPException(404, "No track for this title yet")
-        track = {k: v for k, v in track.items() if k != "rejected"}
+        track = service.playable(bundle, *_pick(set, level, lang, categories, spoilers))
         video = service.local_video(it)
         cues = []
         if video:
-            from ..media import NoSubtitles, find_subtitles
-            from ..srt import read_srt
+            from ..media import NoSubtitles
             try:
-                cues = read_srt(find_subtitles(video, store.root / "cache")[0])
+                cues = service.dialogue(video, it.rating_key)[0]
             except NoSubtitles:
                 pass
-        fitted, stats = sync_track(track, cues) if cues else (track, {"anchored": 0, "hidden": [], "scale": 1})
-        return {"title": it.label, "ids": track.get("ids"), "fitted_to_file": bool(cues), "sync": stats,
-                "notes": [{k: v for k, v in n.items() if k != "sync"} for n in fitted["notes"]]}
+        fitted, stats = sync_track(track, cues) if cues else (track, {"anchored": 0, "hidden": [], "speed": 1})
+        as_written = {n["id"]: n for n in track["notes"]}  # contributions carry the times the notes were written on
+        repo = store.settings.community_repo or COMMUNITY_REPO
+        return {"title": it.label, "ids": track.get("ids"), "language": track["language"],
+                "selection": track["selection"], "fitted_to_file": bool(cues), "sync": stats,
+                "notes": [dict({k: v for k, v in n.items() if k != "sync"},
+                               contribute_url=contribute_url(as_written[n["id"]], track, repo))
+                          for n in fitted["notes"]]}
 
     @app.post("/api/v1/plex/webhook")
     async def plex_webhook(request: Request):
@@ -338,19 +519,37 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             payload = json.loads(form.get("payload", "{}"))
         except json.JSONDecodeError:
             return {"ok": False}
+        meta = payload.get("Metadata") or {}
+        key = str(meta.get("ratingKey", ""))
         if payload.get("event") == "library.new" and store.settings.auto_new_media:
-            key = str((payload.get("Metadata") or {}).get("ratingKey", ""))
-            threading.Thread(target=_webhook_new, args=(key,), daemon=True).start()
+            threading.Thread(target=_webhook_new, args=(key, meta), daemon=True).start()
+        elif payload.get("event") in ("media.play", "media.resume") and store.settings.ai_when == "play":
+            _webhook_play(key)
         return {"ok": True}
 
-    def _webhook_new(key: str):
+    def _webhook_play(key: str):
+        """Someone started watching: write notes now if the title has none (and the limits allow)."""
+        if key in service.items and (store.get_state(key).get("status") or "new") in ("new", "missing"):
+            service.enqueue(key, "play")
+
+    def _webhook_new(key: str, meta: dict | None = None):
         time.sleep(30)  # give Plex a moment to finish matching the item
         try:
             service.scan()
         except httpx.HTTPError:
             return
+        meta = meta or {}
         if key in service.items:
-            service.enqueue(key)
+            keys = [key]
+        else:  # several episodes at once: Plex sends one event for the show (or season), not one per episode
+            show = meta.get("title") if meta.get("type") == "show" else meta.get("parentTitle") \
+                if meta.get("type") == "season" else None
+            season = meta.get("index") if meta.get("type") == "season" else None
+            keys = [k for k, it in service.items.items() if show and it.kind == "episode" and it.show_title == show
+                    and (season is None or it.season == season)]
+        for k in keys:
+            if (store.get_state(k).get("status") or "new") in ("new", "missing"):
+                service.enqueue(k, "new")
 
     @app.get("/healthz")
     def health():
@@ -374,7 +573,7 @@ def _nightly(store: Store, service: Service):
             continue
         for key in service.items:
             if (store.get_state(key).get("status") or "new") in ("new", "missing"):
-                service.enqueue(key)
+                service.enqueue(key, "nightly")
 
 
 def main():

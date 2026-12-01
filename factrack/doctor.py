@@ -1,0 +1,196 @@
+"""Check setup: every thing a first run depends on, each with what's wrong and how to fix it.
+
+Read-only apart from one empty test file next to a video, which is removed straight away. No AI calls (those
+cost money); Settings has its own AI test.
+"""
+
+from __future__ import annotations
+
+import shutil
+import uuid
+from pathlib import Path
+
+import httpx
+
+from .media import embedded_text_streams, sidecar_candidates
+from .plex import map_path, plex_subtitle_streams
+
+OK, WARN, FAIL = "ok", "warn", "fail"
+
+
+def _check(name: str, status: str, detail: str, fix: str = "") -> dict:
+    return {"name": name, "status": status, "detail": detail, "fix": fix}
+
+
+def _sample(items: list, n: int) -> list:
+    """Up to n items spread across the list, so one odd folder doesn't decide the answer."""
+    if len(items) <= n:
+        return list(items)
+    step = len(items) / n
+    return [items[int(i * step)] for i in range(n)]
+
+
+def run(service, sample: int = 12) -> list[dict]:
+    s = service.store.settings
+    out: list[dict] = []
+
+    # Settings folder
+    try:
+        probe = service.store.root / f".write-test-{uuid.uuid4().hex[:6]}"
+        probe.write_text("x")
+        probe.unlink()
+        out.append(_check("Settings folder", OK, f"{service.store.root} is writable"))
+    except OSError as e:
+        out.append(_check("Settings folder", FAIL, f"Can't write to {service.store.root}: {e.strerror}",
+                          "Map a writable folder to /config, e.g. -v /mnt/user/appdata/factrack:/config"))
+
+    # Tools in the image
+    missing = [t for t in ("ffmpeg", "ffprobe") if not shutil.which(t)]
+    out.append(_check("ffmpeg", WARN if missing else OK,
+                      f"Not installed: {', '.join(missing)}. Subtitles inside video files can't be read." if missing
+                      else "Installed: subtitles inside video files can be read",
+                      "Use the Docker image, which includes it" if missing else ""))
+
+    # Plex
+    if not (s.plex_url and s.plex_token):
+        out.append(_check("Plex", FAIL, "Not signed in", "Run the setup wizard"))
+        return out
+    try:
+        ident = service.plex().identity()
+        out.append(_check("Plex", OK, f"Connected to {ident.get('name') or s.plex_url} (Plex {ident.get('version')})"))
+    except httpx.HTTPStatusError as e:
+        code = e.response.status_code
+        out.append(_check("Plex", FAIL, f"{s.plex_url} answered {code}",
+                          "Sign in again in the setup wizard" if code in (401, 403) else "Check the Plex address in Settings"))
+        return out
+    except httpx.HTTPError as e:
+        out.append(_check("Plex", FAIL, f"Can't reach {s.plex_url} ({type(e).__name__})",
+                          "Check the address. Inside Docker, use the server's LAN IP rather than localhost."))
+        return out
+
+    # Libraries
+    if not s.libraries:
+        out.append(_check("Libraries", FAIL, "No libraries chosen", "Pick at least one in Settings"))
+        return out
+    try:
+        service.scan()
+    except httpx.HTTPError as e:
+        out.append(_check("Libraries", FAIL, f"Couldn't list titles ({type(e).__name__})", "Try again in a minute"))
+        return out
+    items = list(service.items.values())
+    no_id = sum(1 for it in items if not it.track_key)
+    out.append(_check("Libraries", OK if items else WARN,
+                      f"{len(items)} title{'' if len(items) == 1 else 's'} in {len(s.libraries)} "
+                      f"librar{'y' if len(s.libraries) == 1 else 'ies'}"
+                      + (f"; {no_id} without an IMDb, TMDB or TVDB id, which will be skipped" if no_id else ""),
+                      "" if items else "Check the chosen libraries have titles"))
+    if not items:
+        return out
+
+    # Video files visible to this container
+    picked = _sample(items, sample)
+    seen, unseen = [], []
+    for it in picked:
+        (seen if service.local_video(it) else unseen).append(it)
+    if not seen:
+        it = unseen[0]
+        plex_file = it.files[0] if it.files else "(no file)"
+        mapped = map_path(plex_file, s.path_mappings) if it.files else None
+        out.append(_check("Video files", FAIL,
+                          f"None of {len(picked)} sampled titles can be found. Plex has \"{plex_file}\", "
+                          f"which here would be \"{mapped}\", and that doesn't exist.",
+                          "Give the container the same media folder Plex uses (-v /mnt/user/media:/media), then "
+                          "set the folder mapping in Settings"))
+        return out
+    out.append(_check("Video files", OK if not unseen else WARN,
+                      f"Found {len(seen)} of {len(picked)} sampled titles"
+                      + (f". Missing, e.g. {unseen[0].label}: \"{unseen[0].files[0] if unseen[0].files else ''}\""
+                         if unseen else ""),
+                      "Add a folder mapping in Settings for the missing folder" if unseen else ""))
+
+    # Writing next to videos
+    folder = service.local_video(seen[0]).parent
+    try:
+        probe = folder / f".factrack-write-test-{uuid.uuid4().hex[:6]}"
+        probe.write_text("")
+        probe.unlink()
+        out.append(_check("Writing subtitles", OK, f"Can write next to videos (tested in {folder})"))
+    except OSError as e:
+        out.append(_check("Writing subtitles", FAIL, f"Can't write in {folder}: {e.strerror}",
+                          "Mount the media folder read-write (no :ro on the -v line), and check its owner"))
+
+    # Dialogue subtitles: the timeline notes are pinned to
+    have, where = [], {}
+    for it in seen[:6]:
+        video = service.local_video(it)
+        kind = None
+        if sidecar_candidates(video) or any(sidecar_candidates(video, e) for e in ("ass", "ssa", "vtt")):
+            kind = "file next to the video"
+        elif embedded_text_streams(video):
+            kind = "inside the video"
+        else:
+            try:
+                if plex_subtitle_streams(service.plex().item(it.rating_key)):
+                    kind = "downloaded by Plex"
+            except httpx.HTTPError:
+                pass
+        if kind:
+            have.append(it)
+            where[kind] = where.get(kind, 0) + 1
+        else:
+            where.setdefault("_missing", []).append(it.label)
+    n = len(seen[:6])
+    detail = f"{len(have)} of {n} sampled titles have English subtitles to time notes with"
+    kinds = {k: v for k, v in where.items() if k != "_missing"}
+    if kinds:
+        detail += " (" + ", ".join(f"{v} {k}" for k, v in kinds.items()) + ")"
+    missing_titles = where.get("_missing", [])
+    out.append(_check("Dialogue subtitles", OK if len(have) == n else WARN if have else FAIL,
+                      detail + (f". None for: {', '.join(missing_titles[:3])}" if missing_titles else ""),
+                      "" if not missing_titles else "In Plex, open the title, pick Subtitles > Search and choose "
+                      "an English one, or put an .srt next to the video. Picture-based (PGS) subtitles can't be read."))
+
+    # Note repositories
+    sources = service.community_sources()
+    if not sources:
+        out.append(_check("Note repositories", WARN, "Switched off: only this server's own notes will be used"))
+    for name, base in sources:
+        url = base.rstrip("/") + "/index.json"
+        try:
+            with httpx.Client(transport=service.http_transport, timeout=20, follow_redirects=True) as c:
+                r = c.get(url, headers=service.repo_headers(url))
+            if r.status_code == 404:
+                out.append(_check(f"Notes: {name}", WARN, "Nothing published there yet",
+                                  "If the repository is private, add a GitHub token in Settings" if
+                                  not s.github_token and "github" in url else ""))
+                continue
+            r.raise_for_status()
+            titles = r.json().get("titles", [])
+            ours = {it.track_key for it in items if it.track_key}
+            overlap = sum(1 for t in titles if t.get("path") in ours or t.get("key") in ours)
+            out.append(_check(f"Notes: {name}", OK, f"{len(titles)} title{'' if len(titles) == 1 else 's'}"
+                              + (f", {overlap} of them in your libraries" if titles else "")))
+        except (httpx.HTTPError, ValueError) as e:
+            out.append(_check(f"Notes: {name}", WARN, f"Couldn't read {url} ({type(e).__name__})",
+                              "Check the address in Settings, or this server's internet access"))
+
+    # AI
+    if s.ai_provider == "none":
+        out.append(_check("AI", WARN, "Off: titles without community notes will stay empty",
+                          "Add a provider in Settings if you want notes written for them"))
+    else:
+        has_key = bool(s.ai_api_key) or s.ai_provider == "ollama"
+        out.append(_check("AI", OK if has_key and s.ai_model else FAIL,
+                          f"{s.ai_provider}, model {s.ai_model or '(none)'}" + ("" if has_key else ", no API key"),
+                          "" if has_key and s.ai_model else "Add the key and model in Settings, then press Test"))
+    return out
+
+
+def summary(checks: list[dict]) -> str:
+    fails = [c for c in checks if c["status"] == FAIL]
+    warns = [c for c in checks if c["status"] == WARN]
+    if fails:
+        return f"{len(fails)} problem{'' if len(fails) == 1 else 's'} to fix first"
+    if warns:
+        return f"Ready, with {len(warns)} thing{'' if len(warns) == 1 else 's'} to look at"
+    return "Everything looks right"

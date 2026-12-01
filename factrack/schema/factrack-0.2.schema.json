@@ -1,18 +1,18 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/cmgfender/factrack/schema/factrack-0.1.schema.json",
-  "title": "Factrack 0.1",
+  "$id": "https://github.com/cmgfender/factrack/schema/factrack-0.2.schema.json",
+  "title": "Factrack 0.2 playable track (one set, level and language)",
   "type": "object",
   "required": [
     "format",
     "title",
     "ids",
-    "license",
+    "language",
     "notes"
   ],
   "properties": {
     "format": {
-      "const": "factrack/0.1"
+      "const": "factrack/0.2"
     },
     "title": {
       "type": "string",
@@ -55,24 +55,75 @@
         }
       }
     },
-    "edition": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "reference_runtime_ms": {
-      "type": [
-        "integer",
-        "null"
-      ],
-      "minimum": 0
+    "reference": {
+      "type": "object",
+      "properties": {
+        "runtime_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "edition": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "release": {
+          "type": "string",
+          "description": "Which release the times were made on, e.g. 'Blu-ray 1080p'"
+        }
+      },
+      "additionalProperties": false
     },
     "license": {
       "type": "string"
     },
-    "generated": {
-      "type": "object"
+    "language": {
+      "type": "string",
+      "pattern": "^[a-z]{2,3}(-[A-Z]{2})?$",
+      "description": "ISO 639 language code, e.g. en, es, pt-BR"
+    },
+    "selection": {
+      "type": "object",
+      "properties": {
+        "set": {
+          "enum": [
+            "official",
+            "all"
+          ]
+        },
+        "level": {
+          "enum": [
+            "light",
+            "medium",
+            "heavy"
+          ]
+        },
+        "categories": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "production",
+              "cast",
+              "music",
+              "location",
+              "adaptation",
+              "history",
+              "reception",
+              "continuity",
+              "factual-error",
+              "crew-visible",
+              "anachronism",
+              "revealing-mistake",
+              "easter-egg",
+              "reference",
+              "quote",
+              "other"
+            ]
+          },
+          "description": "Only notes of these categories were picked (absent: every category)"
+        }
+      }
     },
     "notes": {
       "type": "array",
@@ -91,7 +142,8 @@
         "properties": {
           "id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,32}$"
+            "pattern": "^[a-z0-9][a-z0-9-]{0,47}$",
+            "description": "Short slug, unique within the title; also the file name"
           },
           "start_ms": {
             "type": "integer",
@@ -114,8 +166,31 @@
               },
               "cue_start_ms": {
                 "type": "integer"
+              },
+              "near": {
+                "type": "array",
+                "maxItems": 4,
+                "description": "Nearby subtitle lines, used when another release words the anchor line differently",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "text",
+                    "cue_start_ms"
+                  ],
+                  "properties": {
+                    "text": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "cue_start_ms": {
+                      "type": "integer"
+                    }
+                  },
+                  "additionalProperties": false
+                }
               }
-            }
+            },
+            "additionalProperties": false
           },
           "text": {
             "type": "string",
@@ -130,8 +205,17 @@
               "cast",
               "music",
               "location",
-              "reception",
+              "adaptation",
               "history",
+              "reception",
+              "continuity",
+              "factual-error",
+              "crew-visible",
+              "anachronism",
+              "revealing-mistake",
+              "easter-egg",
+              "reference",
+              "quote",
               "other"
             ]
           },
@@ -177,15 +261,22 @@
           "reviewed": {
             "type": "boolean"
           },
+          "author": {
+            "type": "string",
+            "description": "Who wrote it (e.g. a GitHub username). Optional."
+          },
+          "translated_from": {
+            "type": "string",
+            "pattern": "^[a-z]{2,3}(-[A-Z]{2})?$",
+            "description": "ISO 639 language code, e.g. en, es, pt-BR"
+          },
           "sync": {
             "type": "object"
           }
         },
         "additionalProperties": false
       }
-    },
-    "rejected": {
-      "type": "array"
     }
-  }
+  },
+  "additionalProperties": false
 }

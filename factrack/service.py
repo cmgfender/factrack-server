@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import logging
 import queue
+import re
+import shutil
+import subprocess
 import threading
 import time
 import traceback
@@ -16,12 +19,13 @@ from . import llm as llm_mod
 from .config import Store
 from .generate import generate_notes
 from .media import NoSubtitles, find_subtitles
-from .plex import PlexItem, PlexServer, map_path
+from .plex import PlexItem, PlexServer, _files, map_path, plex_subtitle_streams
 from .sources import fetch_wikipedia, number_sources
 from .srt import read_srt
 from .sync import sync_track
 from .render import to_combined_srt
-from .track import build_track, track_to_srt
+from .track import build_track, playable, track_to_srt
+from .client import SOURCES, merge_bundles
 from .validate import validate_track
 
 log = logging.getLogger("factrack")
@@ -39,6 +43,8 @@ class Service:
         self.queue: queue.Queue[str] = queue.Queue()
         self.current: str | None = None
         self._worker: threading.Thread | None = None
+        self._community: dict[str, tuple[float, dict | None]] = {}
+        self._triggers: dict[str, str] = {}  # queued key -> what asked for it (manual, bulk, new, nightly, play)
 
     # ---- Plex ----
     def plex(self) -> PlexServer:
@@ -89,23 +95,172 @@ class Service:
         return llm_mod.OpenAICompatibleLLM(model=s.ai_model, base_url=base, api_key=s.ai_api_key or None)
 
     # ---- Community ----
-    def fetch_community(self, track_key: str) -> dict | None:
+    def community_sources(self) -> list[tuple[str, str]]:
+        """(name, files URL) of every note repository to read, the default first."""
         s = self.store.settings
-        if not s.community_enabled or not s.community_url:
-            return None
-        url = f"{s.community_url.rstrip('/')}/tracks/{track_key}.json"
+        out = []
+        if s.community_enabled and s.community_url:
+            out.append((s.community_repo or "community", s.community_url))
+        for extra in s.community_extra or []:
+            if isinstance(extra, dict) and extra.get("enabled", True) and extra.get("url"):
+                out.append((extra.get("name") or extra.get("repo") or extra["url"], extra["url"]))
+        return out
+
+    GITHUB_HOSTS = ("raw.githubusercontent.com", "api.github.com", "github.com")
+
+    def repo_headers(self, url: str) -> dict:
+        """Auth for a private note repository: the GitHub token goes to GitHub hosts only, never anywhere else."""
+        token = self.store.settings.github_token
+        if token and httpx.URL(url).host in self.GITHUB_HOSTS and httpx.URL(url).scheme == "https":
+            return {"Authorization": f"token {token}"}
+        return {}
+
+    def fetch_community(self, track_key: str, url: str | None = None) -> dict | None:
+        """One repository's bundle for a title (the default repository unless `url` names another)."""
+        if url is None:
+            sources = self.community_sources()
+            if not sources or sources[0][1] != self.store.settings.community_url:
+                return None
+            url = sources[0][1]
         try:
-            with httpx.Client(transport=self.http_transport, timeout=20) as c:
-                r = c.get(url)
+            with httpx.Client(transport=self.http_transport, timeout=20, follow_redirects=True) as c:
+                full = f"{url.rstrip('/')}/{track_key}/bundle.json"
+                r = c.get(full, headers=self.repo_headers(full))
             if r.status_code != 200:
                 return None
             track = r.json()
         except (httpx.HTTPError, ValueError):
             return None
-        return track if not validate_track(track) else None
+        return usable_bundle(track)
+
+    COMMUNITY_CACHE_S = 3600
+
+    def _community_one(self, track_key: str, url: str) -> dict | None:
+        hit = self._community.get((url, track_key))
+        if hit and time.time() - hit[0] < self.COMMUNITY_CACHE_S:
+            return hit[1]
+        bundle = self.fetch_community(track_key, url)
+        self._community[(url, track_key)] = (time.time(), bundle)
+        return bundle
+
+    def community_bundles(self, track_key: str) -> list[dict]:
+        """Every switched-on note repository's bundle for this title, the default first. Fetched at most once an
+        hour per repository and title."""
+        if not re.match(r"^(movies|tv)/", track_key):
+            return []
+        return [b for b in (self._community_one(track_key, url) for _, url in self.community_sources()) if b]
+
+    def community_bundle(self, track_key: str, cues=None) -> dict | None:
+        """Every note repository's notes for a title, merged (see merge_all)."""
+        bundles = self.community_bundles(track_key)
+        return self.merge_all(track_key, bundles, cues)
+
+    def merge_all(self, track_key: str, bundles: list[dict], cues=None, own: dict | None = None) -> dict | None:
+        """Bundles in priority order, merged into one: each adds the notes the ones before it don't have, and the
+        rankings follow one another. `own` (this server's saved notes, already timed on this copy) comes first and
+        is kept exactly. Bundles timed on a different copy are fitted to this copy using its dialogue; without that
+        dialogue, only bundles timed like the first one add notes, because the others' times would be wrong."""
+        bundles = [b for b in bundles if b]
+        runtime = lambda b: (b.get("reference") or {}).get("runtime_ms")  # noqa: E731
+        if own is None and len(bundles) <= 1:
+            return bundles[0] if bundles else None
+        base = own if own is not None else bundles[0]
+        if all(runtime(b) == runtime(base) for b in bundles):
+            dialogue = []
+        else:
+            dialogue = _cue_dicts(cues if cues is not None else self.dialogue_for(track_key))
+        if own is None and dialogue:
+            # No notes of our own: start from an empty bundle timed on this copy and fit every repository onto it.
+            base = {k: v for k, v in bundles[0].items() if k not in ("notes", "official", "rejected")}
+            base.update(notes=[], official=[], reference=dict(bundles[0].get("reference") or {},
+                                                              runtime_ms=dialogue[-1]["end_ms"]))
+        else:
+            bundles = bundles if own is not None else bundles[1:]
+        merged = base
+        for b in bundles:
+            merged = merge_bundles(merged, b, dialogue)
+        return merged if merged.get("notes") or own is not None else (bundles[0] if bundles else merged)
+
+    def dialogue(self, video: Path, rating_key: str | None = None) -> tuple[list, str]:
+        """The dialogue of one video file, and where it came from: a sidecar or embedded track first, then the
+        subtitles Plex itself downloaded for that file. Raises NoSubtitles when there are none."""
+        try:
+            subs, where = find_subtitles(video, self.store.root / "cache")
+            return read_srt(subs), where
+        except NoSubtitles as first:
+            if not rating_key:
+                raise
+            try:
+                return self.plex_dialogue(video, rating_key)
+            except (NoSubtitles, httpx.HTTPError, OSError, ValueError, subprocess.CalledProcessError):
+                raise first
+
+    def plex_dialogue(self, video: Path, rating_key: str) -> tuple[list, str]:
+        px = self.plex()
+        meta = px.item(rating_key)
+        mappings = self.store.settings.path_mappings
+        plex_file = next((f for f in _files(meta) if map_path(f, mappings) == video), None)
+        cache = self.store.root / "cache"
+        cache.mkdir(parents=True, exist_ok=True)
+        for s in plex_subtitle_streams(meta, plex_file):
+            dest = cache / f"plex-{rating_key}-{s['id']}.srt"
+            if not (dest.exists() and dest.stat().st_size > 0):
+                data = px.download(s["key"])
+                if s["ext"] == "srt":
+                    dest.write_bytes(data)
+                else:
+                    if not shutil.which("ffmpeg"):
+                        continue
+                    raw = cache / f"plex-{rating_key}-{s['id']}.{s['ext']}"
+                    raw.write_bytes(data)
+                    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(raw), "-f", "srt", str(dest)], check=True)
+            cues = read_srt(dest)
+            if cues:
+                return cues, f"Plex subtitles ({s['title'] or s['lang']})"
+        raise NoSubtitles("Plex has no English text subtitles for this file either")
+
+    def dialogue_for(self, track_key: str) -> list:
+        """The dialogue of this server's copy of a title (what its saved notes were timed on)."""
+        for item in self.items.values():
+            if item.track_key == track_key:
+                video = self.local_video(item)
+                if video:
+                    try:
+                        return self.dialogue(video, item.rating_key)[0]
+                    except NoSubtitles:
+                        return []
+        return []
+
+    def bundle_for(self, track_key: str, source: str | None = None, cues=None) -> dict | None:
+        """The notes to use for a title. server: only what's saved here. community: only the shared repository.
+        both: what's saved here plus community notes it doesn't have yet, fitted to this copy."""
+        source = source or self.store.settings.notes_source
+        if source not in SOURCES:
+            raise ValueError(f"source must be one of {', '.join(SOURCES)}")
+        own = self.store.load_track(track_key) if source != "community" else None
+        if source == "server":
+            return own
+        return self.merge_all(track_key, self.community_bundles(track_key), cues, own=own)
 
     # ---- The pipeline for one title ----
-    def process(self, rating_key: str, force_generate: bool = False) -> dict:
+    def ai_permission(self, trigger: str) -> str | None:
+        """None if the AI may write notes now for this trigger, else why not (shown on the title)."""
+        s = self.store.settings
+        if trigger == "manual":
+            return None  # you pressed the button for this title
+        if trigger in ("new", "nightly") and s.ai_when != "new":
+            return ("No community notes yet. The AI writes some the first time someone plays it."
+                    if s.ai_when == "play" else "No community notes yet. Press Make notes to have the AI write some.")
+        if trigger == "play" and s.ai_when == "ask":
+            return "No community notes yet. Press Make notes to have the AI write some."
+        u = self.store.usage()
+        if s.ai_daily_limit and u["auto_today"] >= s.ai_daily_limit:
+            return f"Waiting: the AI has written {s.ai_daily_limit} titles today, your daily limit. More tomorrow."
+        if s.ai_monthly_limit and u["auto_month"] >= s.ai_monthly_limit:
+            return f"Waiting: the AI has written {s.ai_monthly_limit} titles this month, your monthly limit."
+        return None
+
+    def process(self, rating_key: str, force_generate: bool = False, trigger: str = "manual") -> dict:
         item = self.items.get(rating_key)
         if item is None:
             raise KeyError(rating_key)
@@ -120,27 +275,33 @@ class Service:
                       message="Can't see the video file. Check folder mappings in Settings.")
         st(rating_key, status="working", message="Finding subtitles", started=time.time())
         try:
-            subs, where = find_subtitles(video, self.store.root / "cache")
+            cues, where = self.dialogue(video, rating_key)
         except NoSubtitles as e:
-            return st(rating_key, status="no-subs", message=str(e))
-        cues = read_srt(subs)
+            return st(rating_key, status="no-subs", message=str(e) + " Plex can download them: open the title in Plex, "
+                      "choose the subtitles menu, then Search, and pick an English one.")
 
         track = None if force_generate else self.store.load_track(item.track_key)
         origin = "saved"
         if track is None and not force_generate:
             st(rating_key, message="Checking community tracks")
-            track = self.fetch_community(item.track_key)
+            track = self.community_bundle(item.track_key, cues)
             origin = "community"
         if track is None:
             model = self.llm_factory()
             if model is None:
                 return st(rating_key, status="missing",
                           message="No community track yet. Add an AI provider in Settings to generate one.")
+            why_not = self.ai_permission(trigger)
+            if why_not:
+                return st(rating_key, status="missing", message=why_not)
+            model = _Metered(model)
             st(rating_key, message="Gathering sources")
             title = item.show_title if item.kind == "episode" else item.title
-            wiki = fetch_wikipedia(item.imdb if item.kind == "movie" else None,
-                                   f"{item.title} {item.show_title or ''}".strip(),
-                                   client=self._http_client())
+            episode_info = {"show": item.show_title or "", "title": item.title, "season": item.season,
+                            "show_imdb": item.show_imdb} if item.kind == "episode" else None
+            with self._http_client() as http:
+                wiki = fetch_wikipedia(item.imdb if item.kind == "movie" else None, item.title, client=http,
+                                       episode=episode_info)
             if wiki is None:
                 return st(rating_key, status="no-sources", message="No Wikipedia article found")
             sources = number_sources([wiki])
@@ -156,32 +317,49 @@ class Service:
                 {"text": n.text, "reason": n.rejected, "evidence": n.evidence} for n in rejected
             ]
             origin = "generated"
+            self.store.add_usage(time=time.time(), key=rating_key, title=item.label, calls=model.calls,
+                                 chars=model.chars, manual=trigger == "manual", model=model.model)
 
-        # Keep the track exactly as written (the shared reference); only the subtitle file is fitted to this copy.
+        # Keep the bundle exactly as written (the shared reference); only the subtitle file is fitted to this copy.
         self.store.save_track(item.track_key, track)
+        if s.notes_source != "server":  # add community notes this copy doesn't have yet
+            track = self.bundle_for(item.track_key, cues=cues) or track
         srt, sync = self.write_sidecar(video, track, cues)
         for other in videos[1:]:  # other versions of the same title (4K, 1080p...) each get their own fit
-            self.write_sidecar(other, track)
+            self.write_sidecar(other, track, rating_key=rating_key)
         try:
             self.plex().refresh(rating_key)
         except httpx.HTTPError:
             pass
-        n = len(track.get("notes", []))
+        total = len(track.get("notes", []))
+        shown = sync["notes"]
         hidden = len(sync["hidden"])
-        msg = f"{n} notes ({origin})" + (f", {hidden} hidden: their scenes aren't in this copy" if hidden else "")
-        return st(rating_key, status="ready" if n else "empty", origin=origin, notes=n, subtitles=where,
-                  sidecar=str(srt), sync=sync, message=msg, finished=time.time())
+        msg = f"{shown} notes at {s.notes_level.title()} ({total} available, {origin})" + (
+            f", {hidden} hidden: their scenes aren't in this copy" if hidden else "")
+        return st(rating_key, status="ready" if shown else "empty", origin=origin, notes=shown, available=total,
+                  subtitles=where, sidecar=str(srt), sync=sync, message=msg, finished=time.time())
 
-    def write_sidecar(self, video: Path, track: dict, cues=None) -> tuple[Path, dict]:
-        """Fit the track to this copy using its dialogue, then write the trivia .srt next to the video."""
+    def playable(self, bundle: dict, which: str | None = None, level: str | None = None,
+                 lang: str | None = None, categories: list | None = None, spoilers: bool | None = None) -> dict:
+        """What a player shows: the server's chosen set, level, language, categories and spoiler choice unless the
+        caller picks."""
         s = self.store.settings
+        return playable(bundle, which or s.notes_set, level or s.notes_level, lang or s.notes_lang,
+                        s.notes_categories if categories is None else categories,
+                        s.notes_spoilers if spoilers is None else spoilers)
+
+    def write_sidecar(self, video: Path, bundle: dict, cues=None, rating_key: str | None = None) -> tuple[Path, dict]:
+        """Pick the notes for the chosen level, fit them to this copy using its dialogue, then write the
+        trivia .srt (and the dialogue + trivia .srt) next to the video."""
+        s = self.store.settings
+        track = self.playable(bundle)
         if cues is None:
             try:
-                subs, _ = find_subtitles(video, self.store.root / "cache")
-                cues = read_srt(subs)
+                cues = self.dialogue(video, rating_key)[0]
             except NoSubtitles:
                 cues = []
-        fitted, stats = sync_track(track, cues) if cues else (track, {"anchored": 0, "hidden": [], "scale": 1})
+        fitted, stats = sync_track(track, cues) if cues else (
+            track, {"notes": len(track["notes"]), "anchored": 0, "hidden": [], "speed": 1})
         dest = video.with_name(f"{video.stem}.{s.sub_lang}.srt")
         track_to_srt(fitted, dest, prefix=s.sub_prefix)
         combined = video.with_name(f"{video.stem}.{s.sub_combined_lang}.srt")
@@ -192,13 +370,37 @@ class Service:
             combined.unlink()  # setting turned off: remove the combined file we wrote earlier
         return dest, stats
 
+    def rerender_all(self) -> int:
+        """Rewrite every title's subtitle files after a display setting changed. No AI, no network."""
+        done = 0
+        for key, item in list(self.items.items()):
+            bundle = self.store.load_track(item.track_key) if item.track_key else None
+            if bundle is not None and self.store.settings.notes_source != "server":
+                bundle = self.bundle_for(item.track_key) or bundle
+            videos = self.local_videos(item) if bundle else []
+            if not videos:
+                continue
+            try:
+                stats = [self.write_sidecar(v, bundle, rating_key=key)[1] for v in videos][0]
+            except Exception:  # one bad title shouldn't stop the rest
+                log.error("re-rendering %s failed: %s", key, traceback.format_exc())
+                continue
+            s = self.store.settings
+            shown, total = stats["notes"], len(bundle.get("notes", []))
+            self.store.set_state(key, status="ready" if shown else "empty", notes=shown, available=total, sync=stats,
+                                 message=f"{shown} notes at {s.notes_level.title()} ({total} available)")
+            done += 1
+        return done
+
     def _http_client(self) -> httpx.Client:
         from .sources import USER_AGENT
         return httpx.Client(transport=self.http_transport, headers={"User-Agent": USER_AGENT}, timeout=30,
                             follow_redirects=True)
 
     # ---- Queue ----
-    def enqueue(self, rating_key: str) -> None:
+    def enqueue(self, rating_key: str, trigger: str = "manual") -> None:
+        """trigger: manual (one title, by you), bulk (Make missing tracks), new, nightly or play."""
+        self._triggers[rating_key] = trigger
         self.store.set_state(rating_key, status="queued", message="Waiting")
         self.queue.put(rating_key)
         self._ensure_worker()
@@ -214,7 +416,7 @@ class Service:
             key = self.queue.get()
             self.current = key
             try:
-                self.process(key)
+                self.process(key, trigger=self._triggers.pop(key, "manual"))
             except Exception as e:  # keep the worker alive, show the error on the item
                 log.error("processing %s failed: %s", key, traceback.format_exc())
                 self.store.set_state(key, status="error", message=f"{type(e).__name__}: {e}")
@@ -226,3 +428,43 @@ class Service:
         d = asdict(item)
         d.update(label=item.label, track_key=item.track_key, state=self.store.get_state(item.rating_key))
         return d
+
+
+class _Metered:
+    """Counts what the AI is asked and answers, for the usage panel and limits."""
+
+    def __init__(self, llm):
+        self.llm, self.calls, self.chars = llm, 0, 0
+        self.model = getattr(llm, "model", "unknown")
+
+    def complete(self, system: str, user: str) -> str:
+        reply = self.llm.complete(system, user)
+        self.calls += 1
+        self.chars += len(system) + len(user) + len(reply or "")
+        return reply
+
+
+def _cue_dicts(cues) -> list[dict]:
+    """Cues from read_srt as the reference library wants them."""
+    return [c if isinstance(c, dict) else
+            {"start_ms": c.start_ms, "end_ms": c.end_ms, "text": c.text, "lines": list(c.lines) or [c.text]}
+            for c in cues or []]
+
+
+def usable_bundle(bundle) -> dict | None:
+    """Read a community bundle the way a reader should: tolerantly. Fields this server doesn't know (from a newer
+    0.x format) are kept and ignored, and a note that can't be shown is dropped rather than losing the whole
+    title. Only something that isn't a Factrack bundle at all is refused."""
+    if not isinstance(bundle, dict) or not str(bundle.get("format", "")).startswith("factrack-bundle/0."):
+        return None
+    def ok(n):
+        a = n.get("anchor") if isinstance(n, dict) else None
+        return (isinstance(n, dict) and isinstance(n.get("id"), str) and isinstance(n.get("text"), str)
+                and n["text"].strip() and isinstance(n.get("start_ms"), int) and n["start_ms"] >= 0
+                and isinstance(n.get("duration_ms"), int) and n["duration_ms"] > 0
+                and isinstance(a, dict) and isinstance(a.get("text"), str))
+    notes = [n for n in bundle.get("notes") or [] if ok(n)]
+    if not notes:
+        return None
+    ids = {n["id"] for n in notes}
+    return dict(bundle, notes=notes, official=[i for i in bundle.get("official") or [] if i in ids])

@@ -83,81 +83,28 @@ def test_valid_track_passes():
 def test_validation_messages_are_readable():
     t = make_track()
     t["notes"][1]["sources"] = []
-    t["notes"][2]["start_ms"] = 191000  # overlaps n02
     t["notes"][0]["text"] = "see https://example.com"
     problems = " | ".join(validate_track(t))
-    assert "sources" in problems and "overlap" in problems and "links in sources" in problems
+    assert "sources" in problems and "links in sources" in problems
 
 
-def test_validation_checks_file_location(tmp_path):
-    d = tmp_path / "tracks" / "movies"
-    d.mkdir(parents=True)
-    (d / "tt9999999.json").write_text(json.dumps(make_track()))
-    assert any("tracks/movies/tt0111161.json" in p for p in validate_file(d / "tt9999999.json"))
-    (d / "tt0111161.json").write_text(json.dumps(make_track()))
-    assert validate_file(d / "tt0111161.json") == []
+def test_overlap_is_fine_in_a_bundle_but_not_in_a_playable_track():
+    from factrack.track import as_bundle
+    t = as_bundle(make_track())
+    t["notes"][2]["start_ms"] = t["notes"][1]["start_ms"] + 1000  # two contributors picked the same moment
+    assert validate_track(t) == []
+    playable = {**{k: v for k, v in t.items() if k in ("title", "ids", "license")},
+                "format": "factrack/0.2", "language": "en", "notes": t["notes"]}
+    assert any("overlap" in p for p in validate_track(playable))
 
 
-# ---------- media ----------
-
-def test_sidecar_preference(tmp_path):
-    v = tmp_path / "Movie (1994).mkv"
-    v.touch()
-    for name in ["Movie (1994).zxx.srt", "Movie (1994).en.forced.srt", "Movie (1994).srt", "Movie (1994).en.srt", "Movie (1994).fr.srt"]:
-        (tmp_path / name).write_text("1\n00:00:01,000 --> 00:00:02,000\nhi\n")
-    assert [p.name for p in sidecar_candidates(v)] == ["Movie (1994).en.srt", "Movie (1994).srt"]
-
-
-@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
-def test_extracts_embedded_subtitles(tmp_path):
-    v = tmp_path / "Lighthouse (1994).mkv"
-    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=64x36:r=1:d=310", "-i", str(SAMPLE),
-                    "-map", "0", "-map", "1", "-c:s", "srt", "-metadata:s:s:0", "language=eng", str(v)], check=True)
-    path, where = find_subtitles(v, tmp_path / "cache")
-    assert "embedded" in where
-    cues = read_srt(path)
-    assert len(cues) == 4 and cues[2].text.startswith("Light the lamp")
-
-
-def test_no_subtitles(tmp_path):
-    v = tmp_path / "x.mkv"
-    v.write_bytes(b"not a video")
-    with pytest.raises(NoSubtitles):
-        find_subtitles(v)
-
-
-# ---------- plex ----------
-
-def test_parse_guids():
-    assert parse_guids({"Guid": [{"id": "imdb://tt0111161"}, {"id": "tmdb://278"}]}) == {"imdb": "tt0111161", "tmdb": "278"}
-    assert parse_guids({"guid": "com.plexapp.agents.imdb://tt0111161?lang=en"}) == {"imdb": "tt0111161"}
-
-
-def test_path_mapping(tmp_path):
-    (tmp_path / "media" / "Movies").mkdir(parents=True)
-    assert suggest_mapping("/data/Movies", [str(tmp_path / "media")]) == str(tmp_path / "media" / "Movies")
-    assert suggest_mapping("/nope/elsewhere", [str(tmp_path / "media")]) is None
-    m = {"/data/Movies": "/media/Movies"}
-    assert map_path("/data/Movies/A (1994)/A.mkv", m) == Path("/media/Movies/A (1994)/A.mkv")
-    assert map_path("/data/MoviesX/a.mkv", m) == Path("/data/MoviesX/a.mkv")
-
-
-def test_plex_movies_and_episodes():
-    def handler(req: httpx.Request):
-        assert req.headers["X-Plex-Token"] == "tok"
-        p, q = req.url.path, dict(req.url.params)
-        if p == "/library/sections/1/all":
-            return httpx.Response(200, json={"MediaContainer": {"Metadata": [{
-                "ratingKey": "10", "title": "The Shawshank Redemption", "year": 1994,
-                "Guid": [{"id": "imdb://tt0111161"}], "Media": [{"Part": [{"file": "/movies/S/S.mkv"}]}]}]}})
-        if p == "/library/sections/2/all" and q.get("type") == "2":
-            return httpx.Response(200, json={"MediaContainer": {"Metadata": [{"ratingKey": "50", "title": "Show", "Guid": [{"id": "imdb://tt0903747"}]}]}})
-        if p == "/library/sections/2/all" and q.get("type") == "4":
-            return httpx.Response(200, json={"MediaContainer": {"Metadata": [{"ratingKey": "51", "title": "Pilot", "grandparentRatingKey": 50,
-                "parentIndex": 1, "index": 1, "Media": [{"Part": [{"file": "/tv/Show/S01E01.mkv"}]}]}]}})
-        return httpx.Response(404)
-    px = PlexServer("http://plex", "tok", "cid", transport=httpx.MockTransport(handler))
-    m = px.items({"key": "1", "type": "movie"})[0]
-    assert m.track_key == "movies/tt0111161" and m.label == "The Shawshank Redemption (1994)"
-    e = px.items({"key": "2", "type": "show"})[0]
-    assert e.track_key == "tv/tt0903747/s01e01" and e.label == "Show S01E01 · Pilot"
+def test_levels_pick_from_the_ranked_master():
+    from factrack.compile import compile_track
+    from factrack.track import as_bundle
+    b = as_bundle(make_track())
+    starts = {n["id"]: n["start_ms"] for n in b["notes"]}
+    b["official"] = list(reversed(b["official"]))  # rank the last note first
+    heavy = [n["id"] for n in compile_track(b, "official", "heavy")["notes"]]
+    assert heavy == sorted(starts, key=starts.get)
+    light = [n["id"] for n in compile_track(b, "official", "light")["notes"]]
+    assert light[0] == b["official"][0] and len(light) <= len(heavy)

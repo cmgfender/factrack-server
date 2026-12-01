@@ -41,13 +41,31 @@ class AnthropicLLM:
         if self.model.startswith("claude-"):
             # If a safety classifier declines, retry on a fallback model server-side.
             kwargs.update(betas=["server-side-fallback-2026-07-01"], fallbacks="default")
-        with client.beta.messages.stream(**kwargs) as stream:
-            msg = stream.get_final_message()
+        try:
+            msg = _stream(client.beta.messages, kwargs)
+        except anthropic.NotFoundError:
+            raise RuntimeError(f"The model {self.model!r} isn't available (it may have been retired). "
+                               "Pick another model in Settings.") from None
+        except anthropic.BadRequestError:
+            # Newer request options (effort, server-side fallback) can be refused by an older model, a proxy or a
+            # future API. Retry with the plainest request every Messages API understands.
+            plain = {k: v for k, v in kwargs.items() if k not in ("betas", "fallbacks", "output_config")}
+            plain["max_tokens"] = 32000
+            try:
+                msg = _stream(client.messages, plain)
+            except anthropic.NotFoundError:
+                raise RuntimeError(f"The model {self.model!r} isn't available (it may have been retired). "
+                                   "Pick another model in Settings.") from None
         if msg.stop_reason == "refusal":
             raise RuntimeError("The model declined this request.")
         if msg.stop_reason == "max_tokens":
             raise RuntimeError("The model ran out of output room; try fewer notes.")
         return "".join(b.text for b in msg.content if b.type == "text")
+
+
+def _stream(messages, kwargs):
+    with messages.stream(**kwargs) as stream:
+        return stream.get_final_message()
 
 
 @dataclass
@@ -68,8 +86,11 @@ class OpenAICompatibleLLM:
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
             },
         )
+        if r.status_code == 404:
+            raise RuntimeError(f"{self.base_url} has no model {self.model!r} (or no chat endpoint). "
+                               "Check the model and base URL in Settings.")
         r.raise_for_status()
-        return r.json()["choices"][0]["message"]["content"]
+        return r.json()["choices"][0]["message"]["content"] or ""
 
 
 def from_env(provider: str | None = None, model: str | None = None, base_url: str | None = None) -> LLM:

@@ -122,6 +122,31 @@ def _files(meta: dict) -> list[str]:
     return [p["file"] for m in meta.get("Media") or [] for p in m.get("Part") or [] if p.get("file")]
 
 
+PLEX_SUB_CODECS = {"srt": "srt", "subrip": "srt", "ass": "ass", "ssa": "ssa", "vtt": "vtt", "webvtt": "vtt"}
+
+
+def plex_subtitle_streams(meta: dict, plex_file: str | None = None) -> list[dict]:
+    """English text subtitles Plex keeps for a file outside the video (its own downloads, e.g. from OpenSubtitles,
+    and sidecars it has indexed), best first. Embedded tracks have no key and are read with ffprobe instead.
+    Only English-tagged ones count: Factrack's own tracks are tagged zxx/mis, and untagged ones could be anything."""
+    out = []
+    for m in meta.get("Media") or []:
+        for p in m.get("Part") or []:
+            if plex_file and p.get("file") != plex_file:
+                continue
+            for s in p.get("Stream") or []:
+                codec = str(s.get("codec") or "").lower()
+                lang = str(s.get("languageCode") or s.get("languageTag") or "").lower()
+                title = str(s.get("title") or s.get("displayTitle") or "").lower()
+                if (s.get("streamType") != 3 or not s.get("key") or codec not in PLEX_SUB_CODECS
+                        or s.get("forced") or "forced" in title or "trivia" in title
+                        or lang.split("-")[0] not in ("en", "eng")):
+                    continue
+                out.append({"id": str(s.get("id") or s["key"].rsplit("/", 1)[-1]), "key": s["key"],
+                            "ext": PLEX_SUB_CODECS[codec], "lang": lang, "title": s.get("displayTitle") or ""})
+    return out
+
+
 class PlexServer:
     def __init__(self, url: str, token: str, client_id: str, transport: httpx.BaseTransport | None = None,
                  verify: bool = True):
@@ -179,6 +204,11 @@ class PlexServer:
     def item(self, rating_key: str) -> dict:
         md = self._get(f"/library/metadata/{rating_key}").get("Metadata", [])
         return md[0] if md else {}
+
+    def download(self, path: str) -> bytes:
+        r = self.client.get(path)
+        r.raise_for_status()
+        return r.content
 
     def refresh(self, rating_key: str) -> None:
         self.client.put(f"/library/metadata/{rating_key}/refresh").raise_for_status()

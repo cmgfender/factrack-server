@@ -101,3 +101,364 @@ def test_sidecar_naming():
     assert sidecar_path(Path("/m/Movie (1994).en.srt"), "zxx").name == "Movie (1994).zxx.srt"
     assert sidecar_path(Path("/m/Movie (1994).eng.sdh.srt"), "zxx").name == "Movie (1994).zxx.srt"
     assert sidecar_path(Path("/m/Movie (1994).srt"), "zxx").name == "Movie (1994).zxx.srt"
+
+
+def _note(i, start, line, cue_ms):
+    return {"format": "factrack-note/0.2", "id": i, "start_ms": start, "duration_ms": 5000,
+            "anchor": {"text": line, "cue_start_ms": cue_ms}, "lang": "en", "text": f"Note {i}.",
+            "sources": [{"name": "x", "url": "https://example.org", "quote": "a quote long enough to count"}],
+            "origin": "human", "reviewed": True}
+
+
+def test_source_both_adds_community_notes_fitted_to_this_copy(tmp_path):
+    from factrack.config import Store
+    from factrack.service import Service
+    from factrack.srt import Cue
+
+    store = Store(tmp_path)
+    svc = Service(store)
+    lines = ["The storm rolled in at dusk tonight.", "Light the lamp before the ship arrives.",
+             "Nobody has kept this light for years."]
+    # The community timed its notes on a copy 12 s shorter at the start than this server's copy.
+    community = {"format": "factrack-bundle/0.2", "title": "T", "ids": {"imdb": "tt1"},
+                 "reference": {"runtime_ms": 1_000_000}, "license": "CC-BY-SA-4.0",
+                 "official": ["c1", "c2"],
+                 "notes": [_note("c1", 100_000, lines[0], 100_000), _note("c2", 400_000, lines[2], 400_000)]}
+    own = dict(community, reference={"runtime_ms": 1_012_000}, official=["mine"],
+               notes=[_note("mine", 252_000, lines[1], 252_000)])
+    store.save_track("movies/tt1", own)
+    svc.fetch_community = lambda key, url=None: community
+    cues = [Cue(1, 112_000, 115_000, lines[0]), Cue(2, 252_000, 255_000, lines[1]),
+            Cue(3, 412_000, 415_000, lines[2]), Cue(4, 1_010_000, 1_012_000, "The end of the film, at last.")]
+
+    assert [n["id"] for n in svc.bundle_for("movies/tt1", "server", cues)["notes"]] == ["mine"]
+    assert svc.bundle_for("movies/tt1", "community", cues) == community
+    both = svc.bundle_for("movies/tt1", "both", cues)
+    assert both["official"] == ["mine", "c1", "c2"]
+    assert {n["id"]: n["start_ms"] for n in both["notes"]} == {"mine": 252_000, "c1": 112_000, "c2": 412_000}
+    # Without this copy's dialogue the community times can't be trusted, so nothing is added.
+    assert [n["id"] for n in svc.bundle_for("movies/tt1", "both", [])["notes"]] == ["mine"]
+
+
+def test_several_note_repositories_are_merged_and_fitted(tmp_path):
+    from factrack.config import Store
+    from factrack.service import Service
+    from factrack.srt import Cue
+
+    store = Store(tmp_path)
+    svc = Service(store)
+    lines = ["The storm rolled in at dusk tonight.", "Light the lamp before the ship arrives.",
+             "Nobody has kept this light for years."]
+    cues = [Cue(1, 112_000, 115_000, lines[0]), Cue(2, 252_000, 255_000, lines[1]),
+            Cue(3, 412_000, 415_000, lines[2]), Cue(4, 1_010_000, 1_012_000, "The end of the film, at last.")]
+    base = {"format": "factrack-bundle/0.2", "title": "T", "ids": {"imdb": "tt1"}, "license": "CC-BY-SA-4.0"}
+    # The default repository timed on a copy 12 s shorter; a friend's repository timed on this very copy.
+    default = dict(base, reference={"runtime_ms": 1_000_000}, official=["c1"],
+                   notes=[_note("c1", 100_000, lines[0], 100_000)])
+    friend = dict(base, reference={"runtime_ms": 1_012_000}, official=["f1", "c1"],
+                  notes=[_note("f1", 412_000, lines[2], 412_000), _note("c1", 999_000, lines[0], 999_000)])
+    repos = {"https://raw.githubusercontent.com/cmgfender/factrack/dist": default,
+             "https://example.org/friend": friend}
+    svc.fetch_community = lambda key, url=None: repos.get(url)
+    store.update_settings(community_extra=[{"name": "Friend", "url": "https://example.org/friend", "enabled": True}])
+
+    assert [name for name, _ in svc.community_sources()] == ["cmgfender/factrack", "Friend"]
+    merged = svc.bundle_for("movies/tt1", "community", cues)
+    # The default repository wins a duplicate id, and every note lands on this copy's times.
+    assert {n["id"]: n["start_ms"] for n in merged["notes"]} == {"c1": 112_000, "f1": 412_000}
+    assert merged["official"] == ["c1", "f1"]
+
+    # Switch the friend off: only the default repository is read.
+    store.update_settings(community_extra=[{"name": "Friend", "url": "https://example.org/friend", "enabled": False}])
+    svc._community.clear()
+    assert svc.bundle_for("movies/tt1", "community", cues) == default
+
+    # Make the friend the default and the old default an extra: the friend's notes and ranking now come first.
+    store.update_settings(community_url="https://example.org/friend", community_repo="friend/notes",
+                          community_extra=[{"name": "Old", "url": "https://raw.githubusercontent.com/cmgfender/factrack/dist"}])
+    svc._community.clear()
+    merged = svc.bundle_for("movies/tt1", "community", cues)
+    assert merged["official"] == ["f1", "c1"]
+    assert {n["id"]: n["start_ms"] for n in merged["notes"]} == {"f1": 412_000, "c1": 999_000}
+
+    # This server's own notes stay exactly as saved, with every repository added after them.
+    own = dict(base, reference={"runtime_ms": 1_012_000}, official=["mine"],
+               notes=[_note("mine", 252_000, lines[1], 252_000)])
+    store.save_track("movies/tt1", own)
+    both = svc.bundle_for("movies/tt1", "both", cues)
+    assert both["official"] == ["mine", "f1", "c1"]
+    assert {n["id"]: n["start_ms"] for n in both["notes"]} == {"mine": 252_000, "f1": 412_000, "c1": 999_000}
+
+
+def test_ai_runs_only_when_and_as_much_as_allowed(tmp_path):
+    import time
+    from factrack.config import Store
+    from factrack.service import Service, _Metered
+
+    store = Store(tmp_path)
+    svc = Service(store)
+    store.update_settings(ai_when="new", ai_daily_limit=2, ai_monthly_limit=3)
+    assert svc.ai_permission("new") is None and svc.ai_permission("nightly") is None
+    store.update_settings(ai_when="play")
+    assert "plays it" in svc.ai_permission("new") and svc.ai_permission("play") is None
+    store.update_settings(ai_when="ask")
+    assert "Make notes" in svc.ai_permission("play") and "Make notes" in svc.ai_permission("nightly")
+    assert svc.ai_permission("bulk") is None and svc.ai_permission("manual") is None
+
+    store.update_settings(ai_when="new")
+    for _ in range(2):
+        store.add_usage(time=time.time(), key="1", title="A", calls=2, chars=4000, manual=False)
+    store.add_usage(time=time.time(), key="2", title="B", calls=2, chars=4000, manual=True)  # by hand: not counted
+    assert "daily limit" in svc.ai_permission("new") and "daily limit" in svc.ai_permission("bulk")
+    assert svc.ai_permission("manual") is None  # one title you asked for always runs
+    u = store.usage()
+    assert (u["auto_today"], u["today"]["titles"], u["today"]["tokens"]) == (2, 3, 3000)
+    store.update_settings(ai_daily_limit=0)
+    store.add_usage(time=time.time() - 86400 * 1.5 if time.localtime().tm_mday > 2 else time.time(), key="3",
+                    title="C", calls=1, chars=0, manual=False)
+    assert "monthly limit" in svc.ai_permission("new")
+    store.update_settings(ai_monthly_limit=0)
+    assert svc.ai_permission("new") is None
+
+    m = _Metered(type("L", (), {"model": "x", "complete": lambda self, s, u: "ok"})())
+    m.complete("sys", "user")
+    assert (m.calls, m.chars, m.model) == (1, 9, "x")
+
+
+def test_webhook_for_a_whole_show_queues_its_new_episodes(tmp_path, monkeypatch):
+    import json as _json
+    from fastapi.testclient import TestClient
+    from factrack.config import Store
+    from factrack.plex import PlexItem
+    from factrack.service import Service
+    import factrack.web.app as appmod
+
+    store = Store(tmp_path)
+    svc = Service(store)
+    eps = {str(k): PlexItem(str(k), f"Ep {k}", 2008, "episode", [], show_title="Breaking Bad", show_imdb="tt0903747",
+                            season=1 + k // 10, episode=k % 10) for k in (1, 2, 11)}
+    other = PlexItem("99", "Other", 2000, "movie", [], imdb="tt1")
+    svc.scan = lambda: svc.items.update({**eps, "99": other}) or len(svc.items)
+    queued = []
+    svc.enqueue = lambda key, trigger="manual": queued.append((key, trigger))
+    store.set_state("2", status="ready")
+    monkeypatch.setattr(appmod.time, "sleep", lambda s: None)
+    threads = []
+    monkeypatch.setattr(appmod.threading, "Thread",
+                        lambda target, args, daemon: threads.append((target, args)) or type("T", (), {"start": lambda self: None})())
+    client = TestClient(appmod.create_app(store, svc, background=False))
+
+    def hook(meta):
+        queued.clear()
+        threads.clear()
+        client.post("/api/v1/plex/webhook", data={"payload": _json.dumps({"event": "library.new", "Metadata": meta})})
+        for target, args in threads:
+            target(*args)
+        return sorted(queued)
+
+    assert hook({"type": "show", "title": "Breaking Bad", "ratingKey": "500"}) == [("1", "new"), ("11", "new")]
+    assert hook({"type": "season", "parentTitle": "Breaking Bad", "index": 2, "ratingKey": "501"}) == [("11", "new")]
+    assert hook({"type": "movie", "ratingKey": "99"}) == [("99", "new")]
+
+
+def test_episode_sources_never_pick_an_unrelated_article():
+    import httpx
+    from factrack.sources import episode_page
+
+    def handler(hits):
+        def h(request):
+            q = request.url.params.get("srsearch", "")
+            title = next((v for k, v in hits.items() if k in q), None)
+            return httpx.Response(200, json={"query": {"search": [{"title": title}] if title else []}})
+        return h
+
+    c = httpx.Client(transport=httpx.MockTransport(handler({"Pilot (Breaking Bad": "Pilot (Breaking Bad)"})))
+    assert episode_page(c, "Breaking Bad", "Pilot", 1, None) == "Pilot (Breaking Bad)"
+    c = httpx.Client(transport=httpx.MockTransport(handler({"Grilled": "Grilled cheese", "season 2": "Breaking Bad season 2"})))
+    assert episode_page(c, "Breaking Bad", "Grilled", 2, None) == "Breaking Bad season 2"
+    c = httpx.Client(transport=httpx.MockTransport(handler({"Grilled": "Grilled cheese", "TV series": "Breaking Bad"})))
+    assert episode_page(c, "Breaking Bad", "Grilled", None, None) == "Breaking Bad"
+
+
+def test_community_bundles_are_read_tolerantly():
+    from factrack.service import usable_bundle
+    good = {"id": "a", "start_ms": 1000, "duration_ms": 5000, "text": "A fact.", "anchor": {"text": "Hi."},
+            "a_field_from_the_future": {"x": 1}, "category": "a-category-from-the-future"}
+    bad = {"id": "b", "start_ms": "soon", "duration_ms": 5000, "text": "Broken.", "anchor": {"text": "Hi."}}
+    b = {"format": "factrack-bundle/0.3", "title": "T", "official": ["b", "a"], "notes": [good, bad], "new_top": 1}
+    out = usable_bundle(b)
+    assert [n["id"] for n in out["notes"]] == ["a"] and out["official"] == ["a"] and out["new_top"] == 1
+    assert usable_bundle({"format": "factrack-bundle/1.0", "notes": [good]}) is None  # a breaking version
+    assert usable_bundle({"format": "factrack-bundle/0.2", "notes": [bad]}) is None
+    assert usable_bundle("not json object") is None
+
+
+def test_ai_calls_survive_api_changes(monkeypatch):
+    import anthropic
+    import httpx
+    import pytest
+    from factrack.llm import AnthropicLLM
+
+    req = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+    seen = []
+
+    class Msg:
+        stop_reason = "end_turn"
+        content = [type("B", (), {"type": "text", "text": "hi"})()]
+
+    class Stream:
+        def __init__(self, fail):
+            self.fail = fail
+        def __enter__(self):
+            if self.fail:
+                raise self.fail
+            return self
+        def __exit__(self, *a):
+            return False
+        def get_final_message(self):
+            return Msg()
+
+    def messages(fail_beta, fail_plain=None):
+        class M:
+            def __init__(self, beta):
+                self.beta = beta
+            def stream(self, **kw):
+                seen.append(("beta" if self.beta else "plain", sorted(kw)))
+                return Stream(fail_beta if self.beta else fail_plain)
+        class C:
+            def __init__(self, **kw):
+                self.messages = M(False)
+                self.beta = type("Beta", (), {"messages": M(True)})()
+        return C
+
+    bad = anthropic.BadRequestError("betas not supported", response=httpx.Response(400, request=req), body=None)
+    gone = anthropic.NotFoundError("model not found", response=httpx.Response(404, request=req), body=None)
+    monkeypatch.setattr(anthropic, "Anthropic", messages(bad))
+    assert AnthropicLLM(api_key="k").complete("s", "u") == "hi"
+    assert seen[-1] == ("plain", ["max_tokens", "messages", "model", "system"])
+    monkeypatch.setattr(anthropic, "Anthropic", messages(gone))
+    with pytest.raises(RuntimeError, match="retired"):
+        AnthropicLLM(model="claude-old", api_key="k").complete("s", "u")
+
+
+def test_private_note_repository_token_goes_to_github_only(tmp_path):
+    import httpx
+    from factrack.config import Store
+    from factrack.service import Service
+    seen = {}
+
+    def handler(request):
+        seen[request.url.host] = request.headers.get("authorization")
+        return httpx.Response(404)
+
+    store = Store(tmp_path)
+    store.update_settings(github_token="ghp_secret", community_extra=[{"repo": "friend/notes", "url": "https://notes.example.org/dist"}])
+    svc = Service(store)
+    svc.http_transport = httpx.MockTransport(handler)
+    svc.fetch_community("movies/tt0111161", "https://raw.githubusercontent.com/me/private/dist")
+    svc.fetch_community("movies/tt0111161", "https://notes.example.org/dist")
+    svc.fetch_community("movies/tt0111161", "http://raw.githubusercontent.com/me/private/dist")  # not over plain http
+    assert seen["raw.githubusercontent.com"] is None  # the last call, over http, carried nothing
+    assert seen["notes.example.org"] is None
+    seen.clear()
+    svc.fetch_community("movies/tt0111161", "https://raw.githubusercontent.com/me/private/dist")
+    assert seen["raw.githubusercontent.com"] == "token ghp_secret"
+    assert "github_token" not in store.settings.public() and store.settings.public()["github_token_set"] is True
+
+
+def test_subtitles_plex_downloaded_are_used_when_none_sit_next_to_the_video(tmp_path):
+    import httpx
+    from factrack.config import Store
+    from factrack.service import Service
+    from factrack.media import NoSubtitles
+    import pytest
+
+    video = tmp_path / "media" / "Film (1999).mkv"
+    video.parent.mkdir()
+    video.write_bytes(b"")
+    (video.parent / "Film (1999).zxx.srt").write_text("1\n00:00:01,000 --> 00:00:02,000\nⓘ Our own trivia.\n\n")
+    srt = "1\n00:00:01,000 --> 00:00:03,000\nHello there.\n\n2\n00:00:05,000 --> 00:00:07,000\nGeneral Kenobi.\n\n"
+    stream = lambda **kw: {"streamType": 3, "codec": "srt", **kw}
+    meta = {"Metadata": [{"ratingKey": "7", "Media": [{"Part": [{"file": "/movies/Film (1999).mkv", "Stream": [
+        stream(id=1, key="/library/streams/1", languageCode="zxx"),            # our own track: never dialogue
+        stream(id=2, key="/library/streams/2", languageCode="eng", forced=True),  # forced: only foreign bits
+        stream(id=3, languageCode="eng"),                                       # embedded: no key
+        stream(id=4, key="/library/streams/4", languageCode="eng", displayTitle="English (SRT External)"),
+    ]}]}]}]}
+    asked = []
+
+    def plex(request):
+        asked.append(request.url.path)
+        if request.url.path == "/library/metadata/7":
+            return httpx.Response(200, json={"MediaContainer": meta})
+        if request.url.path == "/library/streams/4":
+            return httpx.Response(200, content=srt.encode())
+        return httpx.Response(404)
+
+    store = Store(tmp_path / "config")
+    store.update_settings(plex_url="http://plex:32400", plex_token="t", path_mappings={"/movies": str(video.parent)})
+    svc = Service(store, plex_transport=httpx.MockTransport(plex))
+    cues, where = svc.dialogue(video, "7")
+    assert [c.text for c in cues] == ["Hello there.", "General Kenobi."] and "Plex subtitles" in where
+    assert "/library/streams/1" not in asked and "/library/streams/2" not in asked
+    asked.clear()
+    assert len(svc.dialogue(video, "7")[0]) == 2 and "/library/streams/4" not in asked  # cached after the first time
+    with pytest.raises(NoSubtitles):
+        svc.dialogue(video)  # without the Plex item there's nothing to ask
+    meta["Metadata"][0]["Media"][0]["Part"][0]["Stream"] = [stream(id=9, key="/library/streams/9", languageCode="fre")]
+    with pytest.raises(NoSubtitles):
+        svc.dialogue(video, "7")  # a cached English file is per stream id; a French-only title has none
+
+
+def test_check_setup_names_each_problem_and_its_fix(tmp_path):
+    import httpx
+    from factrack import doctor
+    from factrack.config import Store
+    from factrack.service import Service
+
+    media = tmp_path / "media" / "Movies"
+    media.mkdir(parents=True)
+    (media / "Film (1999).mkv").write_bytes(b"")
+    (media / "Film (1999).en.srt").write_text("1\n00:00:01,000 --> 00:00:02,000\nHi.\n\n")
+    (media / "Other (2001).mkv").write_bytes(b"")
+    movie = lambda k, f: {"ratingKey": k, "title": f, "Guid": [{"id": f"imdb://tt000000{k}"}],
+                          "Media": [{"Part": [{"file": f"/movies/{f}.mkv"}]}]}
+
+    def plex(request):
+        p = request.url.path
+        if p == "/":
+            return httpx.Response(200, json={"MediaContainer": {"friendlyName": "Den", "version": "1.41"}})
+        if p == "/library/sections":
+            return httpx.Response(200, json={"MediaContainer": {"Directory": [
+                {"key": "1", "title": "Movies", "type": "movie", "Location": [{"path": "/movies"}]}]}})
+        if p == "/library/sections/1/all":
+            return httpx.Response(200, json={"MediaContainer": {"Metadata": [
+                movie("1", "Film (1999)"), movie("2", "Other (2001)")]}})
+        if p.startswith("/library/metadata/"):
+            return httpx.Response(200, json={"MediaContainer": {"Metadata": [{"Media": []}]}})
+        return httpx.Response(404)
+
+    def web(request):
+        return httpx.Response(200, json={"titles": [{"path": "movies/tt0000001"}]})
+
+    store = Store(tmp_path / "config")
+    store.update_settings(plex_url="http://plex:32400", plex_token="t", libraries=["1"],
+                          path_mappings={"/movies": str(tmp_path / "nowhere")})
+    svc = Service(store, plex_transport=httpx.MockTransport(plex), http_transport=httpx.MockTransport(web))
+    by = lambda checks: {c["name"]: c for c in checks}
+    c = by(doctor.run(svc))
+    assert c["Plex"]["status"] == "ok" and "Den" in c["Plex"]["detail"]
+    assert c["Video files"]["status"] == "fail" and "/movies/" in c["Video files"]["detail"] and "-v" in c["Video files"]["fix"]
+    assert doctor.summary(list(c.values())).startswith("1 problem")
+
+    store.update_settings(path_mappings={"/movies": str(media)})
+    c = by(doctor.run(svc))
+    assert c["Video files"]["status"] == "ok" and c["Writing subtitles"]["status"] == "ok"
+    assert c["Dialogue subtitles"]["status"] == "warn" and "Other (2001)" in c["Dialogue subtitles"]["detail"]
+    assert "Subtitles > Search" in c["Dialogue subtitles"]["fix"]
+    assert c["Notes: cmgfender/factrack"]["detail"] == "1 title, 1 of them in your libraries"
+    assert c["AI"]["status"] == "warn"
+    assert not list(media.glob(".factrack-write-test*"))  # the write test cleans up after itself
+
+    store.update_settings(ai_provider="anthropic", ai_model="claude-x")
+    assert by(doctor.run(svc))["AI"]["status"] == "fail"  # no key

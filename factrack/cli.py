@@ -18,7 +18,8 @@ from .sync import sync_track
 from .validate import validate_file
 from .sources import fetch_wikipedia, load_file_source, number_sources
 from .srt import format_time, read_srt
-from .track import build_track, track_to_srt, write_track
+from .compile import LEVELS, SETS, compile_track, load_bundle
+from .track import as_bundle, build_track, track_to_srt, write_track
 
 
 def sidecar_path(subs: Path, lang: str) -> Path:
@@ -84,7 +85,8 @@ def cmd_generate(a: argparse.Namespace) -> int:
         srt_path = subs.with_name(f"{subs.stem}.{a.lang}.srt")
     else:
         srt_path = sidecar_path(subs, a.lang) if not a.out else out_dir / sidecar_path(subs, a.lang).name
-    track_to_srt(track, srt_path)
+    track_to_srt(compile_track(track, "official", a.level, track["notes"][0]["lang"] if track["notes"] else "en"),
+                 srt_path)
 
     report = out_dir / f"{base}.report.txt"
     lines = [f"Accepted {len(accepted)} notes, rejected {len(rejected)}.", "", "ACCEPTED"]
@@ -100,15 +102,24 @@ def cmd_generate(a: argparse.Namespace) -> int:
     return 0
 
 
+def _load_playable(a: argparse.Namespace) -> dict:
+    """A title folder, a bundle or an old track -> the playable track for --set/--level/--lang."""
+    src = Path(a.track)
+    obj = load_bundle(src) if src.is_dir() else json.loads(src.read_text(encoding="utf-8"))
+    if obj.get("format") == "factrack/0.2":
+        return obj
+    return compile_track(as_bundle(obj), a.set, a.level, a.lang)
+
+
 def cmd_sync(a: argparse.Namespace) -> int:
-    track = json.loads(Path(a.track).read_text(encoding="utf-8"))
+    track = _load_playable(a)
     if a.video:
         subs, where = find_subtitles(Path(a.video))
         print(f"Dialogue from {where}")
     else:
         subs = Path(a.subs)
     synced, stats = sync_track(track, read_srt(subs))
-    speed = "" if stats["scale"] == 1 else f", speed ratio {stats['scale']}"
+    speed = "" if stats["speed"] == 1 else f", playback speed {stats['speed']}"
     print(f"Matched {stats['anchored']} of {stats['notes']} notes by their dialogue line{speed}.")
     track_to_srt(synced, a.out)
     print(f"Wrote {a.out}")
@@ -139,10 +150,16 @@ def cmd_serve(a: argparse.Namespace) -> int:
 
 
 def cmd_render(a: argparse.Namespace) -> int:
-    track = json.loads(Path(a.track).read_text(encoding="utf-8"))
+    track = _load_playable(a)
     track_to_srt(track, a.out)
     print(f"Wrote {a.out}")
     return 0
+
+
+def _pick_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--set", default="official", choices=list(SETS), help="official master or every note")
+    p.add_argument("--level", default="medium", choices=list(LEVELS))
+    p.add_argument("--lang", default="en", help="language of the notes (default en)")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -158,8 +175,9 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--edition", help="e.g. theatrical, extended")
     g.add_argument("--source", action="append", help="extra source text file (repeatable), e.g. a saved IMDb trivia page")
     g.add_argument("--no-wikipedia", action="store_true")
-    g.add_argument("--max-notes", type=int, default=20)
-    g.add_argument("--min-gap", type=int, default=60, help="minimum seconds between notes")
+    g.add_argument("--max-notes", type=int, default=40, help="most notes to write; levels pick from them")
+    g.add_argument("--min-gap", type=int, default=30, help="minimum seconds between notes")
+    g.add_argument("--level", default="medium", choices=list(LEVELS), help="how many notes the .srt shows")
     g.add_argument("--no-verify", action="store_true", help="skip the second fact-check pass")
     g.add_argument("--lang", default="zxx", help="language code for the trivia subtitle file (default zxx)")
     g.add_argument("--out", help="output folder (default: next to the subtitle file)")
@@ -169,7 +187,8 @@ def main(argv: list[str] | None = None) -> int:
     g.set_defaults(func=cmd_generate)
 
     sy = sub.add_parser("sync", help="line a shared track up with your copy and write an .srt")
-    sy.add_argument("track")
+    sy.add_argument("track", help="a title folder, bundle or track file")
+    _pick_args(sy)
     sy.add_argument("out")
     src = sy.add_mutually_exclusive_group(required=True)
     src.add_argument("--subs")
@@ -186,8 +205,9 @@ def main(argv: list[str] | None = None) -> int:
     sv.set_defaults(func=cmd_serve)
 
     r = sub.add_parser("render", help="turn a .factrack.json into an .srt")
-    r.add_argument("track")
+    r.add_argument("track", help="a title folder, bundle or track file")
     r.add_argument("out")
+    _pick_args(r)
     r.set_defaults(func=cmd_render)
 
     a = p.parse_args(argv)
