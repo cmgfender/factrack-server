@@ -724,3 +724,107 @@ def test_scheduled_checks_follow_the_settings(tmp_path):
     assert run_scheduled(store, svc) == ["7"] and queued == [("7", "nightly")]
     store.update_settings(community_updates=False)
     assert run_scheduled(store, svc) == []
+
+
+def test_a_title_with_community_notes_your_notes_and_shares_over_time(tmp_path):
+    """Charles's timeline: community notes, then 20 of yours, then the community adds 10, then you share."""
+    import json
+    from factrack.web.app import run_scheduled
+
+    store, svc, c, video = _import_setup(tmp_path)
+    store.update_settings(community_enabled=True, setup_complete=True)
+    lines = ["Where were you on the night of the storm?", "I was fixing the old lighthouse lamp.",
+             "Nobody has kept this light for years.", "Then who rang the bell at midnight?"]
+    facts = ["The storm used two wind machines and a rain tower borrowed from a studio.",
+             "The lighthouse lamp is a real Fresnel lens lent by the coast guard museum.",
+             "The keeper's logbook prop was filled in by hand by the art department.",
+             "The midnight bell was recorded at a church in Portland, Maine.",
+             "Night scenes were shot day-for-night on the first week of the production.",
+             "The cast spent three weeks living near the lighthouse before filming began."]
+    base = {"format": "factrack-bundle/0.2", "title": "Film", "ids": {"imdb": "tt0000007"}, "license": "CC-BY-SA-4.0",
+            "reference": {"runtime_ms": 2_403_000}}
+
+    def note(i, k, text):
+        n = dict(_note(i, 600_000 * k + 1000, lines[k - 1], 600_000 * k), text=text)
+        n.pop("format")  # notes inside a bundle carry no format of their own
+        return n
+
+    community = dict(base, official=["c1", "c2", "c3"],
+                     notes=[note("c1", 1, facts[0]), note("c2", 2, facts[1]), note("c3", 3, facts[2])])
+    svc.fetch_community = lambda key, url=None: community
+
+    def fresh():
+        svc._community.clear()
+
+    shown = lambda: {n["id"]: n["text"] for n in c.get("/api/ui/items/7").json()["track"]["notes"]}  # noqa: E731
+
+    # 1. Community notes arrive: shown and written for Plex, nothing copied into this server's own notes.
+    assert svc.process("7")["status"] == "ready" and store.load_track("movies/tt0000007") is None
+    assert set(shown()) == {"c1", "c2", "c3"}
+
+    # 2. You add notes of your own (pasted from an AI chat that was given the current notes).
+    t = c.get("/api/ui/items/7/import-template?with_notes=true").text
+    assert '"id": "c2"' in t and facts[1] in t
+    src = {"name": "Wikipedia: Film", "url": "https://en.wikipedia.org/wiki/Film",
+           "quote": "A quote from the article that is long enough to count as proof."}
+    mine = [{"time": "0:20:05", "text": facts[3], "source": src}, {"time": "0:40:01", "text": facts[4], "source": src},
+            {"time": "0:10:30", "text": facts[0].replace("two", "a pair of"), "source": src}]  # a repeat of c1
+    r = c.post("/api/ui/items/7/import", json={"text": json.dumps(mine), "apply": True}).json()
+    assert (len(r["notes"]), len(r["duplicates"]), r["applied"]) == (2, 1, True), r["problems"]
+    ours = [n["id"] for n in store.load_track("movies/tt0000007")["notes"]]
+    assert len(ours) == 2 and len(shown()) == 5
+
+    # 3. You edit a community note and hide another in the editor.
+    track = c.get("/api/ui/items/7").json()["track"]
+    for n in track["notes"]:
+        if n["id"] == "c2":
+            n["text"] = "The lamp is a real Fresnel lens, on loan from the coast guard museum in Rockland."
+    track["notes"] = [n for n in track["notes"] if n["id"] != "c3"]
+    assert c.put("/api/ui/items/7/track", json=track).status_code == 200
+    saved = {n["id"] for n in store.load_track("movies/tt0000007")["notes"]}
+    assert saved == set(ours) | {"c2"} and store.load_layer("movies/tt0000007")["hidden"] == ["c3"]
+
+    # 4. The community fixes c1 and adds two notes: they arrive on the scheduled check, no Run needed.
+    community = dict(community, official=["c1", "c2", "c3", "c4", "c5"], notes=[
+        note("c1", 1, facts[0] + " It took a week."), note("c2", 2, facts[1]), note("c3", 3, facts[2]),
+        note("c4", 4, facts[5]), note("c5", 3, "A second unit filmed the coastline from a fishing boat for two days.")])
+    fresh()
+    queued = []
+    svc.scan = lambda: 1  # Plex itself isn't part of this test
+    svc.enqueue, real_enqueue = (lambda key, trigger="manual": queued.append(key)), svc.enqueue
+    assert run_scheduled(store, svc) == ["7"]
+    svc.enqueue = real_enqueue
+    svc.process("7", trigger="nightly")
+    now = shown()
+    assert now["c1"].endswith("It took a week.")  # their fix flows in
+    assert now["c2"].endswith("in Rockland.")  # your change stays
+    assert "c3" not in now and {"c4", "c5"} <= set(now)  # still hidden; new ones in
+    assert set(ours) <= set(now) and len(now) == 6
+
+    # 5. Share: only your two notes, in one link, never the community's own or your edit of theirs.
+    sh = c.get("/api/ui/items/7/share").json()
+    assert sh["notes"] == 2 and len(sh["links"]) == 1 and "template=notes.yml" in sh["links"][0]
+    from urllib.parse import parse_qs, urlparse
+    sent = json.loads(parse_qs(urlparse(sh["links"][0]).query)["notes"][0])
+    assert [n["text"] for n in sent] == [facts[3], facts[4]] and "id" not in sent[0]
+
+    # 6. The community merges them under its own ids: they show once, and there's nothing left to share.
+    community = dict(community, official=community["official"] + ["s1", "s2"],
+                     notes=community["notes"] + [note("s1", 2, facts[3]), note("s2", 4, facts[4])])
+    fresh()
+    now = shown()
+    assert {"s1", "s2"} <= set(now) and not set(ours) & set(now) and len(now) == 6
+    assert c.get("/api/ui/items/7/share").json()["notes"] == 0
+    assert set(ours) <= {n["id"] for n in store.load_track("movies/tt0000007")["notes"]}  # still saved here
+
+
+def test_servers_that_saved_a_copy_of_community_notes_let_go_of_it(tmp_path):
+    store, svc, c, video = _import_setup(tmp_path)
+    store.update_settings(community_enabled=True)
+    community = {"format": "factrack-bundle/0.2", "title": "Film", "ids": {"imdb": "tt0000007"},
+                 "license": "CC-BY-SA-4.0", "reference": {"runtime_ms": 2_403_000}, "official": ["c1"],
+                 "notes": [dict(_note("c1", 601_000, "Where were you on the night of the storm?", 600_000),
+                                text="The storm used two wind machines and a rain tower.")]}
+    store.save_track("movies/tt0000007", community)  # what older servers did
+    svc.fetch_community = lambda key, url=None: community
+    assert svc.process("7")["status"] == "ready" and store.load_track("movies/tt0000007") is None

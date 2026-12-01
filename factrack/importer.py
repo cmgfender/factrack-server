@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+import urllib.parse
 
 from .generate import reading_time
 from .srt import Cue
@@ -22,8 +23,9 @@ CATEGORIES = ["production", "cast", "music", "location", "adaptation", "history"
 MAX_IMPORT = 500
 
 
-def template(title: str, imdb: str, runtime_ms: int, lang: str = "en") -> str:
-    """What to hand an AI chat: the instructions, then the exact shape to answer in."""
+def template(title: str, imdb: str, runtime_ms: int, lang: str = "en", existing: dict | None = None) -> str:
+    """What to hand an AI chat: the instructions, then the exact shape to answer in. With `existing` (a bundle),
+    the notes already there come along with their ids, so the answer can keep, fix or add to them."""
     h, m = divmod(runtime_ms // 60000, 60)
     example = {
         "film": title, "imdb": imdb,
@@ -48,8 +50,61 @@ def template(title: str, imdb: str, runtime_ms: int, lang: str = "en") -> str:
         "- spoiler: true if it gives away something that happens later in the film.\n"
         "- source: a real page you are sure of, and a quote from it of at least 25 characters that proves the note.\n"
         "- Space notes at least 30 seconds apart. Reply with the JSON only.\n\n"
+        + (("These notes are already there. Keep each one's \"id\" if you return it (changed or not), and give new "
+            "notes no id. Don't repeat a fact that's already covered.\n\n" + export_notes(existing) + "\n\n"
+            "Answer in the same format, with the new notes (and any you corrected):\n")
+           if existing and existing.get("notes") else "")
         + json.dumps(example, indent=2, ensure_ascii=False) + "\n"
     )
+
+
+def hms(ms: int) -> str:
+    return f"{ms // 3_600_000}:{ms // 60_000 % 60:02}:{ms // 1000 % 60:02}"
+
+
+def export_note(n: dict) -> dict:
+    """A note in the paste format (what the template asks for), keeping its id so a paste back updates it."""
+    src = (n.get("sources") or [{}])[0]
+    out = {"id": n["id"], "time": hms(n["start_ms"]), "line": (n.get("anchor") or {}).get("text", ""),
+           "text": n["text"], "category": n.get("category") or "other", "spoiler": bool(n.get("spoiler")),
+           "origin": n.get("origin", "human"),
+           "source": {k: src[k] for k in ("name", "url", "quote") if src.get(k)}}
+    return out
+
+
+def export_notes(bundle: dict) -> str:
+    return json.dumps({"film": bundle.get("title", ""), "imdb": (bundle.get("ids") or {}).get("imdb", ""),
+                       "notes": [export_note(n) for n in sorted(bundle.get("notes") or [], key=lambda n: n["start_ms"])]},
+                      indent=2, ensure_ascii=False)
+
+
+SHARE_URL_MAX = 6500  # browsers and GitHub cope with longer, but some proxies and phones don't
+
+
+def share_batches(notes: list[dict], bundle: dict, repo: str) -> list[str]:
+    """Links to the community's "Add several notes" form, each filled with as many notes as fit."""
+    ep = bundle.get("episode") or None
+    base = {"template": "notes.yml", "labels": "note", "imdb": (bundle.get("ids") or {}).get("imdb", ""),
+            "film": bundle.get("title", ""), "episode": f"S{ep['season']:02}E{ep['episode']:02}" if ep else "",
+            "lang": next((n.get("lang") for n in notes if n.get("lang")), "en")}
+    links, batch = [], []
+
+    def link(items, part=None):
+        q = dict(base, title=f"Notes: {bundle.get('title', '')} ({len(items)})" + (f", part {part}" if part else ""),
+                 notes=json.dumps([{**{k: v for k, v in export_note(n).items() if k != "id"},
+                                   **({"lang": n["lang"]} if n.get("lang") and n["lang"] != base["lang"] else {})}
+                                  for n in items],
+                                  indent=1, ensure_ascii=False))
+        return f"https://github.com/{repo}/issues/new?" + urllib.parse.urlencode(q)
+
+    for n in sorted(notes, key=lambda n: n["start_ms"]):
+        if batch and len(link(batch + [n])) > SHARE_URL_MAX:
+            links.append(batch)
+            batch = []
+        batch.append(n)
+    if batch:
+        links.append(batch)
+    return [link(b, i + 1 if len(links) > 1 else None) for i, b in enumerate(links)]
 
 
 def _time(v) -> int | None:
@@ -137,14 +192,16 @@ def parse(text: str, cues: list[Cue], existing: list[dict], lang: str = "en", ru
         except json.JSONDecodeError:
             data = None
         if data is None:
-            return {"notes": [], "duplicates": [], "total": 0,
+            return {"notes": [], "updates": [], "unchanged": [], "duplicates": [], "total": 0,
                     "problems": [{"n": 0, "text": "", "why": f"That isn't valid JSON ({e.msg}, line {e.lineno})."}]}
     raw = data.get("notes") if isinstance(data, dict) else data
     if not isinstance(raw, list):
-        return {"notes": [], "duplicates": [], "total": 0,
+        return {"notes": [], "updates": [], "unchanged": [], "duplicates": [], "total": 0,
                 "problems": [{"n": 0, "text": "", "why": "Expected a list of notes, or an object with \"notes\"."}]}
     raw = raw[:MAX_IMPORT]
-    taken = {n.get("id") for n in existing}
+    by_id = {n["id"]: n for n in existing if isinstance(n.get("id"), str)}
+    taken = set(by_id)
+    updates, same = [], []
     seen_texts = [str(n.get("text") or "") for n in existing]
     notes, dupes, problems = [], [], []
     for i, r in enumerate(raw, 1):
@@ -180,16 +237,27 @@ def parse(text: str, cues: list[Cue], existing: list[dict], lang: str = "en", ru
         if any(not re.match(r"^https?://[^/\s]+\.[^\s]+$", str(x.get("url") or "")) for x in sources):
             why("The source needs a full link starting with https://.")
             continue
-        if any(same_fact(words, t) for t in seen_texts):
+        given = r.get("id") if isinstance(r.get("id"), str) else None
+        if given and given in by_id:  # a note that's already there, sent back: an update, or nothing to do
+            old = by_id[given]
+            if (old.get("text"), old.get("category") or "other", bool(old.get("spoiler")), (old.get("sources") or [{}])[0].get("quote")) == (
+                    words, r.get("category") if r.get("category") in CATEGORIES else "other", bool(r.get("spoiler")),
+                    sources[0].get("quote")) and abs(old["start_ms"] - at) < 1000:
+                same.append({"n": i, "text": words[:80]})
+                continue
+        elif any(same_fact(words, t) for t in seen_texts):
             dupes.append({"n": i, "text": words[:80]})
             continue
         category = r.get("category") if r.get("category") in CATEGORIES else "other"
-        nid = re.sub(r"[^a-z0-9]+", "-", words.lower())[:32].strip("-") or "note"
-        base, k = f"imp-{nid}", 1
-        nid = base
-        while nid in taken:
-            k += 1
-            nid = f"{base}-{k}"
+        if given and given in by_id:
+            nid = given
+        else:
+            nid = re.sub(r"[^a-z0-9]+", "-", words.lower())[:32].strip("-") or "note"
+            base, k = f"imp-{nid}", 1
+            nid = base
+            while nid in taken:
+                k += 1
+                nid = f"{base}-{k}"
         note = {
             "id": nid, "start_ms": at,
             "duration_ms": r["duration_ms"] if isinstance(r.get("duration_ms"), int) and r["duration_ms"] > 0
@@ -207,7 +275,12 @@ def parse(text: str, cues: list[Cue], existing: list[dict], lang: str = "en", ru
         if issues:
             why("; ".join(dict.fromkeys(issues))[:300])
             continue
+        if nid in by_id:
+            note["origin"] = by_id[nid].get("origin", note["origin"]) if r.get("origin") not in ("ai", "human") else note["origin"]
+            updates.append(note)
+            continue
         taken.add(nid)
         seen_texts.append(words)
         notes.append(note)
-    return {"notes": notes, "duplicates": dupes, "problems": problems, "total": len(raw)}
+    return {"notes": notes, "updates": updates, "unchanged": same, "duplicates": dupes, "problems": problems,
+            "total": len(raw)}

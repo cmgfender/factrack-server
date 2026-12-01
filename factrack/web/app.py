@@ -405,8 +405,14 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if it is None:
             raise HTTPException(404)
         d = service.item_dict(it)
-        bundle = store.load_track(it.track_key) if it.track_key else None
+        bundle = service.bundle_for(it.track_key) if it.track_key else None
         d["track"] = bundle
+        if bundle:  # where each note comes from, so the page can label it and offer Share only for ours
+            theirs = set(service.community_ids(it.track_key))
+            own = {n["id"] for n in (store.load_track(it.track_key) or {}).get("notes") or []}
+            d["from"] = {n["id"]: ("edited" if n["id"] in own else "community") if n["id"] in theirs else "yours"
+                         for n in bundle.get("notes") or []}
+            d["to_share"] = len(service.to_share(it.track_key))
         if bundle:
             s = store.settings
             d["levels"] = {lv: [n["id"] for n in service.playable(bundle, level=lv)["notes"]] for lv in LEVELS}
@@ -429,21 +435,12 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         problems = validate_track({k: v for k, v in track.items() if k != "rejected"})
         if problems:
             raise HTTPException(400, "; ".join(problems[:5]))
-        store.save_track(it.track_key, track)
-        video = service.local_video(it)
-        if video:
-            shown_bundle = {k: v for k, v in track.items() if k != "rejected"}
-            if store.settings.notes_source != "server":  # keep the community notes alongside your edit
-                shown_bundle = service.bundle_for(it.track_key) or shown_bundle
-            service.write_sidecar(video, shown_bundle, rating_key=key)
-            try:
-                service.plex().refresh(key)
-            except httpx.HTTPError:
-                pass
-        shown = len(service.playable(track)["notes"])
-        store.set_state(key, status="ready" if shown else "empty", notes=shown, available=len(track["notes"]),
-                        message=f"{shown} notes at {store.settings.notes_level.title()} "
-                                f"({len(track['notes'])} available, edited)")
+        if store.settings.notes_source == "server":
+            store.save_track(it.track_key, track)
+        else:  # the page shows community notes too: keep only what's ours, and hide what was deleted
+            service.save_edits(it.track_key, track)
+        if service.local_video(it):
+            service.publish(key, origin="edited")
         return {"ok": True}
 
     @app.post("/api/ui/items/{key}/publish")
@@ -468,17 +465,30 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         return it, cues
 
     @app.get("/api/ui/items/{key}/import-template", response_class=PlainTextResponse)
-    def import_template(key: str):
+    def import_template(key: str, with_notes: bool = False):
+        """The prompt to hand an AI chat. with_notes: include every note shown now, with its id, so the answer
+        can fix them and add to them without repeats."""
         from ..importer import template
         it, cues = _import_context(key)
         title = it.show_title if it.kind == "episode" else it.title
+        existing = service.bundle_for(it.track_key, cues=cues) if with_notes else None
         return template(title or it.label, (it.show_imdb if it.kind == "episode" else it.imdb) or "",
-                        cues[-1].end_ms if cues else 0, store.settings.notes_lang)
+                        cues[-1].end_ms if cues else 0, store.settings.notes_lang, existing)
+
+    @app.get("/api/ui/items/{key}/export", response_class=PlainTextResponse)
+    def export_current(key: str):
+        """Every note shown for this title, in the paste format (ids kept, so a paste back updates them)."""
+        from ..importer import export_notes
+        it = service.items.get(key)
+        if it is None or not it.track_key:
+            raise HTTPException(404)
+        return export_notes(service.bundle_for(it.track_key) or {"notes": []})
 
     @app.post("/api/ui/items/{key}/import")
     def import_notes(key: str, body: dict = Body(...)):
-        """Paste JSON notes. apply=false only checks them; apply=true adds them (mode add) or replaces this
-        server's own notes with them (mode replace; the old ones go to a backup file)."""
+        """Paste JSON notes. apply=false only checks them. A note with the id of one already shown updates it
+        (an edit to a community note is kept as your change on top of it); others are added, unless they repeat
+        a fact already there. mode replace first sets your own notes aside (to a backup); community notes stay."""
         from ..importer import parse
         from ..track import FORMAT
         text, mode, apply = str(body.get("text") or ""), body.get("mode", "add"), bool(body.get("apply"))
@@ -490,35 +500,54 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             raise HTTPException(413, "That's too much to paste at once (2 MB at most).")
         it, cues = _import_context(key)
         own = store.load_track(it.track_key)
-        shown = service.bundle_for(it.track_key, cues=cues) or {}
-        existing = (shown.get("notes") or []) if mode == "add" else [
-            n for n in shown.get("notes") or [] if n.get("id") not in {m.get("id") for m in (own or {}).get("notes") or []}]
+        own_ids = {n["id"] for n in (own or {}).get("notes") or []}
+        shown = (service.bundle_for(it.track_key, cues=cues) or {}).get("notes") or []
+        existing = shown if mode == "add" else [n for n in shown if n["id"] not in own_ids]
         result = parse(text, cues, existing, store.settings.notes_lang, cues[-1].end_ms if cues else 0)
         result["applied"] = False
-        if not apply or not result["notes"]:
+        if not apply or not (result["notes"] or result["updates"]):
             return result
         title = it.show_title if it.kind == "episode" else it.title
-        base = own if own is not None and mode == "add" else {
-            "format": FORMAT, "title": title or it.label,
-            "ids": {k: v for k, v in {"imdb": it.show_imdb if it.kind == "episode" else it.imdb,
-                                      "tmdb": it.tmdb}.items() if v},
-            "episode": {"season": it.season, "episode": it.episode} if it.kind == "episode" else None,
-            "reference": {"runtime_ms": cues[-1].end_ms if cues else 0, "edition": None},
-            "license": "CC-BY-SA-4.0", "official": [], "notes": []}
+        fresh = {"format": FORMAT, "title": title or it.label,
+                 "ids": {k: v for k, v in {"imdb": it.show_imdb if it.kind == "episode" else it.imdb,
+                                           "tmdb": it.tmdb}.items() if v},
+                 "episode": {"season": it.season, "episode": it.episode} if it.kind == "episode" else None,
+                 "reference": {"runtime_ms": cues[-1].end_ms if cues else 0, "edition": None},
+                 "license": "CC-BY-SA-4.0", "official": [], "notes": []}
         if own is not None and mode == "replace":
-            p = store.track_path(it.track_key)
-            p.rename(p.with_suffix(f".{int(time.time())}.bak"))
-        track = dict(base, notes=sorted((base.get("notes") or []) + result["notes"], key=lambda n: n["start_ms"]),
-                     official=list(base.get("official") or []) + [n["id"] for n in result["notes"]])
+            store.delete_track(it.track_key)  # kept as a backup file
+        base = own if own is not None and mode == "add" else fresh
+        notes = {n["id"]: n for n in base.get("notes") or []}
+        official = list(base.get("official") or [])
+        for n in result["updates"]:  # a note of ours: replaced; a community note: our change on top of it
+            notes[n["id"]] = n
+            if n["id"] not in official:
+                official.append(n["id"])
+        for n in result["notes"]:
+            notes[n["id"]] = n
+            official.append(n["id"])
+        track = dict(base, notes=sorted(notes.values(), key=lambda n: n["start_ms"]), official=official)
         problems = validate_track({k: v for k, v in track.items() if k != "rejected"})
         if problems:
             raise HTTPException(400, "; ".join(problems[:5]))
         store.save_track(it.track_key, track)
-        log.info("%s: imported %d notes (%s), %d duplicates, %d with problems", it.label, len(result["notes"]), mode,
-                 len(result["duplicates"]), len(result["problems"]))
+        log.info("%s: imported %d new and %d updated notes (%s); %d repeats, %d with problems", it.label,
+                 len(result["notes"]), len(result["updates"]), mode, len(result["duplicates"]), len(result["problems"]))
         service.publish(key, cues=cues, origin="imported")
         result["applied"] = True
         return result
+
+    @app.get("/api/ui/items/{key}/share")
+    def share_links(key: str):
+        """'Share my notes': links that open the community's several-notes form, filled in with every note of
+        ours the community doesn't have yet, split so each link stays short enough for a browser."""
+        it = service.items.get(key)
+        if it is None or not it.track_key:
+            raise HTTPException(404)
+        from ..importer import share_batches
+        notes = service.to_share(it.track_key)
+        bundle = service.bundle_for(it.track_key) or {}
+        return {"notes": len(notes), "links": share_batches(notes, bundle, store.settings.community_repo or COMMUNITY_REPO)}
 
     @app.get("/api/ui/items/{key}/subtitles")
     def item_subtitles(key: str):

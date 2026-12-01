@@ -228,7 +228,7 @@ def main(root: Path) -> None:
                                                  "quote": "A cottage set was constructed next to the tower for filming."}},
             {"time": "0:00:20", "text": "This one has no proof."}]}))
         page.get_by_role("button", name="Check", exact=True).click()
-        expect(page.locator("#imp-out")).to_contain_text("1 of 2 notes ready to add", timeout=10000)
+        expect(page.locator("#imp-out")).to_contain_text("1 new, 0 updated of 2", timeout=10000)
         expect(page.locator("#imp-out")).to_contain_text("Note 2 (“This one has no proof.”): No source.")
         expect(page.get_by_role("button", name="Add to my notes")).to_be_enabled()
         page.locator("#imp").scroll_into_view_if_needed()

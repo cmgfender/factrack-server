@@ -153,6 +153,20 @@ class Store:
         self._write_json(p, track)
         return p
 
+    def delete_track(self, track_key: str) -> None:
+        p = self.track_path(track_key)
+        if p.exists():
+            p.rename(p.with_suffix(f".{int(__import__('time').time())}.bak"))
+
+    def load_layer(self, track_key: str) -> dict:
+        """What this server changed about a title's community notes: {"hidden": [note ids]}."""
+        return self._read_json(self.track_path(track_key).with_suffix(".layer"), None) or {}
+
+    def save_layer(self, track_key: str, layer: dict) -> None:
+        p = self.track_path(track_key).with_suffix(".layer")
+        p.parent.mkdir(parents=True, exist_ok=True)
+        self._write_json(p, layer)
+
     def all_tracks(self) -> dict[str, Path]:
         base = self.root / "tracks"
         return {str(p.relative_to(base))[:-5]: p for p in base.rglob("*.json")}

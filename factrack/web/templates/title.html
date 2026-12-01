@@ -4,17 +4,22 @@
 <div class="row" style="margin-bottom:18px">
   <div class="grow"><h1 id="t">…</h1><p class="sub" style="margin:0" id="meta"></p></div>
   <button class="btn" id="publish" title="Write this title's subtitle files now and ask Plex to refresh it">Send to Plex</button>
+  <button class="btn" id="share-all" hidden title="Opens GitHub with every note of yours the community doesn't have yet, ready to submit">Share my notes</button>
   <button class="btn" id="imp-open">Import notes</button>
   <button class="btn" id="regen">Regenerate</button>
   <a class="btn" id="dl" download>Download all notes</a>
 </div>
 <div class="msg" id="msg" hidden></div>
+<div class="card stack" id="share-card" hidden style="margin-bottom:18px"><h2>Share my notes</h2><div id="share-links"></div></div>
 <div class="card stack" id="imp" hidden style="margin-bottom:18px">
   <h2>Import notes</h2>
   <p class="hint" style="margin:0">1. Copy the template and give it to any AI chat (or write notes yourself).
     2. Paste its JSON answer here. 3. Check it, then add the notes to this title. Each note needs a time or a line of
     dialogue, and a source with a quote that proves it. Imported notes stay on this server unless you Share them.</p>
-  <div class="row"><button class="btn small" id="imp-copy">Copy template</button><span class="hint" id="imp-copied"></span></div>
+  <div class="row" style="flex-wrap:wrap"><button class="btn small" id="imp-copy">Copy blank template</button>
+    <button class="btn small" id="imp-copy-notes" title="The template plus every note shown now, with ids, so the AI can fix them and add new ones without repeats">Copy template with current notes</button>
+    <button class="btn small" id="imp-export" title="Just the notes shown now, in the same format">Copy current notes</button>
+    <span class="hint" id="imp-copied"></span></div>
   <textarea id="imp-text" rows="10" placeholder='{"notes": [{"time": "0:12:34", "text": "…", "source": {"name": "…", "url": "https://…", "quote": "…"}}]}'
     spellcheck="false" style="font-family:ui-monospace,monospace;font-size:13px"></textarea>
   <div class="row"><button class="btn" id="imp-check">Check</button>
@@ -47,6 +52,7 @@ async function load() {
   $("#meta").innerHTML = `${pill(D.state.status)} ${esc(D.state.message || "")}` + (D.state.subtitles ? ` · dialogue from ${esc(D.state.subtitles)}` : "");
   if (D.track_key) $("#dl").href = `/api/v1/tracks/${D.track_key}/bundle`;
   if (["queued", "working"].includes(D.state.status)) { $("#editor").hidden = true; return setTimeout(load, 1500); }
+  $("#share-all").hidden = !D.to_share; $("#share-all").textContent = `Share my notes (${D.to_share || 0})`;
   if (!T) { show($("#msg"), "No track yet. Use Regenerate to make one.", ""); return; }
   show($("#msg"), "");
   try { SUBS = await api(`/api/ui/items/${KEY}/subtitles`); } catch (e) {}
@@ -88,12 +94,12 @@ function render() {
             <textarea data-pquote="${i}" rows="2" placeholder="Paste the sentence from that page that proves the note">${esc((n.sources[0] || {}).quote || "")}</textarea>
           </div></details>
         <div class="src">Rank ${T.official.indexOf(n.id) + 1} · ${((a) => a.length === 3 ? "shown at every amount" : a.length ? "shown at " + a.join(" and ") : "not shown at any amount")(["Light", "Medium", "Heavy"].filter(l => (LV[l.toLowerCase()] || []).includes(n.id)))}
-          · ${n.origin === "ai" ? "Written by AI" : "Written by a person"}${n.reviewed ? " · checked" : " · not checked yet"}</div></div>
+          · ${({ community: "From the community", edited: "Community note, changed here" })[(D.from || {})[n.id]] || (n.origin === "ai" ? "Written by AI here" : "Written here")}${n.reviewed ? " · checked" : " · not checked yet"}</div></div>
       <div class="actions">
         <label class="row" style="margin:0;font-weight:500"><input type="checkbox" data-rev="${i}" ${n.reviewed ? "checked" : ""}> Checked</label>
         <button class="btn small" data-up="${i}" title="Rank higher, so lighter levels show it" ${T.official.indexOf(n.id) ? "" : "disabled"}>Rank up</button>
-        <a class="btn small" href="${shareUrl(n)}" target="_blank" rel="noopener" title="Opens a ready-filled form on GitHub. Submitting it makes a pull request for you.">Share</a>
-        <button class="btn small danger" data-del="${i}">Delete</button></div></div>`;
+        ${(D.from || {})[n.id] === "yours" || !D.from ? `<a class="btn small" href="${shareUrl(n)}" target="_blank" rel="noopener" title="Opens a ready-filled form on GitHub. Submitting it makes a pull request for you.">Share</a>` : ""}
+        <button class="btn small danger" data-del="${i}" ${(D.from || {})[n.id] === "community" ? `title="Hide this community note on this server"` : ""}>${(D.from || {})[n.id] === "community" ? "Hide" : "Delete"}</button></div></div>`;
   }).join("") || `<div class="empty">No notes. Add one, or regenerate.</div>`;
   $all("[data-text]").forEach(el => el.oninput = () => { T.notes[+el.dataset.text].text = el.value; dirty(); });
   $all("[data-time]").forEach(el => el.onchange = () => { const ms = parseTime(el.value);
@@ -136,12 +142,24 @@ $("#publish").onclick = async () => {
   try { const r = await api(`/api/ui/items/${KEY}/publish`, { method: "POST" }); show($("#msg"), r.message, r.status === "ready" ? "ok" : "bad"); load(); }
   catch (e) { show($("#msg"), e.message, "bad"); } };
 $("#imp-open").onclick = () => { $("#imp").hidden = !$("#imp").hidden; if (!$("#imp").hidden) $("#imp-text").focus(); };
-$("#imp-copy").onclick = async () => {
-  try { const r = await fetch(`/api/ui/items/${KEY}/import-template`); const t = await r.text();
+async function copyText(url, what) {
+  try { const r = await fetch(url); const t = await r.text();
     if (!r.ok) { let d = t; try { d = JSON.parse(t).detail; } catch (e) {} throw new Error(d); }
-    try { await navigator.clipboard.writeText(t); $("#imp-copied").textContent = "Copied. Paste it into your AI chat."; }
+    try { await navigator.clipboard.writeText(t); $("#imp-copied").textContent = `Copied ${what}.`; }
     catch (e) { $("#imp-text").value = t; $("#imp-copied").textContent = "Your browser blocked copying, so it's in the box below: copy it from there."; }
-  } catch (e) { $("#imp-copied").textContent = e.message; } };
+  } catch (e) { $("#imp-copied").textContent = e.message; } }
+$("#imp-copy").onclick = () => copyText(`/api/ui/items/${KEY}/import-template`, "the template. Paste it into your AI chat");
+$("#imp-copy-notes").onclick = () => copyText(`/api/ui/items/${KEY}/import-template?with_notes=true`, "the template with the current notes. Paste it into your AI chat");
+$("#imp-export").onclick = () => copyText(`/api/ui/items/${KEY}/export`, "the current notes");
+$("#share-all").onclick = async () => {
+  try { const r = await api(`/api/ui/items/${KEY}/share`); $("#share-card").hidden = false;
+    $("#share-links").innerHTML = r.links.length ? `<p class="hint" style="margin:0">${r.notes} notes of yours aren't in the community yet. ` +
+      (r.links.length > 1 ? `They're split into ${r.links.length} parts so each link works in any browser. Open and submit each one.` : "Open the form, tick the licence box and submit.") +
+      ` A bot checks them and opens one pull request per part. Once merged, they show here as community notes, not twice.</p><div class="row" style="flex-wrap:wrap">` +
+      r.links.map((u, i) => `<a class="btn small" target="_blank" rel="noopener" href="${esc(u)}">Open ${r.links.length > 1 ? "part " + (i + 1) : "the form"}</a>`).join("") + "</div>"
+      : `<p class="hint" style="margin:0">Nothing to share: the community already has every note shown here.</p>`;
+    $("#share-card").scrollIntoView({ behavior: "smooth" });
+  } catch (e) { show($("#msg"), e.message, "bad"); } };
 $("#imp-text").oninput = () => { $("#imp-add").disabled = $("#imp-replace").disabled = true; $("#imp-out").innerHTML = ""; };
 async function importNotes(apply, mode = "add") {
   const out = $("#imp-out");
@@ -149,12 +167,13 @@ async function importNotes(apply, mode = "add") {
   try {
     const r = await api(`/api/ui/items/${KEY}/import`, { method: "POST", body: { text: $("#imp-text").value, mode, apply } });
     const list = (items, f) => items.length ? `<ul>${items.map(f).join("")}</ul>` : "";
-    out.innerHTML = `<p><b>${apply ? (r.applied ? `Added ${r.notes.length} notes` : "Nothing added") : `${r.notes.length} of ${r.total} notes ready to add`}</b>` +
-      (r.duplicates.length ? ` · ${r.duplicates.length} already here (skipped)` : "") +
+    out.innerHTML = `<p><b>${apply ? (r.applied ? `Added ${r.notes.length} and updated ${r.updates.length}` : "Nothing changed") : `${r.notes.length} new, ${r.updates.length} updated`}</b> of ${r.total}` +
+      (r.unchanged.length ? ` · ${r.unchanged.length} unchanged` : "") +
+      (r.duplicates.length ? ` · ${r.duplicates.length} repeat a note already here (skipped)` : "") +
       (r.problems.length ? ` · ${r.problems.length} with problems (skipped)` : "") + "</p>" +
       (r.problems.length ? "<p class='hint'>Problems:</p>" + list(r.problems, p => `<li>${p.n ? `Note ${p.n}` : "The paste"}${p.text ? ` (“${esc(p.text)}”)` : ""}: ${esc(p.why)}</li>`) : "") +
       (r.duplicates.length ? "<p class='hint'>Already here:</p>" + list(r.duplicates, d => `<li>Note ${d.n}: “${esc(d.text)}”</li>`) : "");
-    $("#imp-add").disabled = $("#imp-replace").disabled = apply || !r.notes.length;
+    $("#imp-add").disabled = $("#imp-replace").disabled = apply || !(r.notes.length || r.updates.length);
     if (apply && r.applied) { $("#imp-text").value = ""; load(); }
   } catch (e) { out.innerHTML = `<p class="msg bad">${esc(e.message)}</p>`; }
 }
