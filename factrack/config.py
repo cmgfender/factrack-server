@@ -50,7 +50,11 @@ class Settings:
     sub_combined_lang: str = "mis"
     sub_prefix: str = "ⓘ "
     auto_new_media: bool = True
-    nightly_scan: bool = True
+    nightly_scan: bool = True  # the scheduled check for new titles
+    schedule_every_h: int = 24  # how often the scheduled checks run: 1, 6, 12, 24 or 168 (weekly)
+    schedule_hour: int = 3  # the hour (0-23, server time) they start from
+    community_updates: bool = True  # the scheduled check also brings new community notes to finished titles
+    auto_publish: bool = True  # write new AI notes to Plex at once; off: they wait for "Send to Plex"
     # When the AI may write notes for a title the community hasn't covered (community notes are always free):
     # new (as soon as a title is added) | play (the first time someone plays it) | ask (only when you press the button)
     ai_when: str = "new"

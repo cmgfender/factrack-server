@@ -15,6 +15,6 @@ function fmt(ms) { const s = Math.max(0, Math.round(ms / 1000)); const h = Math.
   return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0"); }
 function parseTime(t) { const p = String(t).trim().split(":").map(Number); if (p.some(isNaN)) return null;
   return p.reduce((a, v) => a * 60 + v, 0) * 1000; }
-const STATUS = { new: "Not started", queued: "Queued", working: "Working", ready: "Ready", missing: "No track yet",
+const STATUS = { new: "Not started", queued: "Queued", working: "Working", ready: "Ready", review: "Ready to review", missing: "No track yet",
   empty: "No notes", "no-subs": "No subtitles", "no-sources": "No sources", error: "Error", skipped: "Skipped" };
 function pill(status) { status = status || "new"; return `<span class="pill ${esc(status)}">${esc(STATUS[status] || status)}</span>`; }

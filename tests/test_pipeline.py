@@ -612,3 +612,115 @@ def test_community_notes_lead_and_repeated_facts_show_once(tmp_path):
     assert both["official"] == ["c1", "a2"] and {n["id"] for n in both["notes"]} == {"c1", "a2"}
     assert [n["id"] for n in svc.bundle_for("movies/tt1", "server", [])["notes"]] == ["a1", "a2"]  # still saved
     assert not same_fact("The prison yard scenes were shot in Ohio.", "Darabont bought the rights in 1987.")
+
+
+def _import_setup(tmp_path):
+    import httpx
+    from fastapi.testclient import TestClient
+    from factrack.config import Store
+    from factrack.plex import PlexItem
+    from factrack.service import Service
+    from factrack.web.app import create_app
+
+    video = tmp_path / "media" / "Film (1999).mkv"
+    video.parent.mkdir()
+    video.write_bytes(b"")
+    lines = ["Where were you on the night of the storm?", "I was fixing the old lighthouse lamp.",
+             "Nobody has kept this light for years.", "Then who rang the bell at midnight?"]
+    (video.parent / "Film (1999).en.srt").write_text("".join(
+        f"{i}\n00:{10 * i:02d}:00,000 --> 00:{10 * i:02d}:03,000\n{t}\n\n" for i, t in enumerate(lines, 1)))
+    store = Store(tmp_path / "config")
+    store.update_settings(plex_url="http://plex:32400", plex_token="t", path_mappings={"/movies": str(video.parent)},
+                          community_enabled=False)
+    svc = Service(store, plex_transport=httpx.MockTransport(lambda r: httpx.Response(200, json={})))
+    svc.items["7"] = PlexItem("7", "Film", 1999, "movie", ["/movies/Film (1999).mkv"], imdb="tt0000007")
+    return store, svc, TestClient(create_app(store, svc, background=False)), video
+
+
+def test_pasted_json_notes_are_checked_then_added(tmp_path):
+    import json
+    store, svc, c, video = _import_setup(tmp_path)
+    t = c.get("/api/ui/items/7/import-template")
+    assert t.status_code == 200 and '"notes"' in t.text and "tt0000007" in t.text and "0:40:00" in t.text
+
+    src = {"name": "Wikipedia: Film", "url": "https://en.wikipedia.org/wiki/Film",
+           "quote": "The lighthouse scenes were filmed at Point Reyes in 1998."}
+    paste = "Here you go:\n```json\n" + json.dumps({"notes": [
+        {"time": "0:20:01", "text": "The lighthouse scenes were shot at Point Reyes, California, in 1998.", "source": src},
+        {"line": "who rang the bell at midnight", "text": "The bell was a real 1890s ship's bell lent by a museum.",
+         "category": "production", "spoiler": True, "source": dict(src, quote="The bell came from a maritime museum collection.")},
+        {"time": "0:20:30", "text": "Point Reyes in California is where the lighthouse scenes were filmed in 1998.",
+         "source": src},  # says the same as the first
+        {"time": "2:00:00", "text": "Far from any dialogue.", "source": src},
+        {"time": "0:30:00", "text": "No proof for this one."},
+    ]}) + "\n```"
+    r = c.post("/api/ui/items/7/import", json={"text": paste}).json()
+    assert (len(r["notes"]), len(r["duplicates"]), len(r["problems"]), r["applied"]) == (2, 1, 2, False), r["problems"]
+    assert store.load_track("movies/tt0000007") is None  # only checked
+    bell = r["notes"][1]
+    assert bell["start_ms"] == 2_400_000 and bell["anchor"]["text"].startswith("Then who rang") and bell["spoiler"]
+    assert {p["n"] for p in r["problems"]} == {4, 5}
+
+    r = c.post("/api/ui/items/7/import", json={"text": paste, "apply": True}).json()
+    assert r["applied"] and len(store.load_track("movies/tt0000007")["notes"]) == 2
+    assert "ⓘ" in (video.parent / "Film (1999).zxx.srt").read_text() and store.get_state("7")["status"] == "ready"
+    again = c.post("/api/ui/items/7/import", json={"text": paste, "apply": True}).json()
+    assert not again["applied"] and len(again["duplicates"]) == 3  # nothing twice
+
+    one = json.dumps([{"time": "0:10:02", "text": "The storm was made with rain towers and two wind machines.",
+                       "source": dict(src, quote="Rain towers and two wind machines made the storm.")}])
+    r = c.post("/api/ui/items/7/import", json={"text": one, "mode": "replace", "apply": True}).json()
+    assert r["applied"] and [n["start_ms"] for n in store.load_track("movies/tt0000007")["notes"]] == [602_000]
+    assert list((store.root / "tracks").rglob("*.bak"))
+    bad = c.post("/api/ui/items/7/import", json={"text": "{not json"}).json()
+    assert "isn't valid JSON" in bad["problems"][0]["why"]
+
+
+def test_new_ai_notes_can_wait_for_send_to_plex(tmp_path):
+    store, svc, c, video = _import_setup(tmp_path)
+    store.update_settings(ai_provider="anthropic", auto_publish=False)
+    accepted = []
+    svc.llm_factory = lambda: type("L", (), {"model": "m", "complete": lambda self, s, u: "{}"})()
+    import factrack.service as service_mod
+    service_mod.fetch_wikipedia = lambda *a, **k: type("W", (), {"name": "Wiki", "text": "x", "url": "https://x.org"})()
+    service_mod.number_sources = lambda s: s
+    from factrack.generate import Note
+    from factrack.srt import Cue
+
+    def fake_generate(model, label, cues, sources, **kw):
+        src = type("S", (), {"proof": lambda self, e: {"name": "Wiki", "url": "https://en.wikipedia.org/wiki/F",
+                                                         "quote": "Filmed at Point Reyes lighthouse in 1998."}})()
+        n = Note(id="n01", cue=cues[1], quote="", text="The lighthouse scenes were shot at Point Reyes.", source=src,
+                 evidence="", category="location", start_ms=1_200_000)
+        return [n], []
+    service_mod.generate_notes = fake_generate
+    r = svc.process("7", trigger="manual")
+    assert r["status"] == "review" and not (video.parent / "Film (1999).zxx.srt").exists()
+    assert svc.rerender_all() == 0  # a display change doesn't publish it either
+    r = c.post("/api/ui/items/7/publish").json()
+    assert r["status"] == "ready" and (video.parent / "Film (1999).zxx.srt").exists()
+
+
+def test_scheduled_checks_follow_the_settings(tmp_path):
+    from datetime import datetime
+    from factrack.web.app import next_run, run_scheduled
+
+    now = datetime(2026, 12, 1, 13, 5)
+    assert next_run(now, 24, 3) == datetime(2026, 12, 2, 3, 0)
+    assert next_run(now, 6, 3) == datetime(2026, 12, 1, 15, 0)
+    assert next_run(now, 1, 3) == datetime(2026, 12, 1, 14, 0)
+    assert next_run(datetime(2026, 12, 1, 2, 0), 24, 3) == datetime(2026, 12, 1, 3, 0)
+    assert next_run(now, 168, 3) == datetime(2026, 12, 8, 3, 0)
+
+    store, svc, c, video = _import_setup(tmp_path)
+    assert c.post("/api/ui/settings", json={"schedule_every_h": 5}).status_code == 400
+    assert c.post("/api/ui/settings", json={"schedule_every_h": 6, "schedule_hour": 22}).status_code == 200
+    svc.scan = lambda: 1
+    queued = []
+    svc.enqueue = lambda key, trigger="manual": queued.append((key, trigger))
+    store.update_settings(setup_complete=True)
+    store.set_state("7", status="ready", community_ids=[])
+    svc.community_ids = lambda key: ["c1"]
+    assert run_scheduled(store, svc) == ["7"] and queued == [("7", "nightly")]
+    store.update_settings(community_updates=False)
+    assert run_scheduled(store, svc) == []
