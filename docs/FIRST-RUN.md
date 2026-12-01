@@ -9,11 +9,6 @@ match, the step says where to look.
   track inside it, or subtitles Plex downloaded (in Plex: play the movie, Subtitles > Search). Picture-based (PGS)
   subtitles from Blu-ray rips can't be read.
 - **The Shawshank Redemption** in your library makes the best first test: it's the title with prepared notes.
-- **While the repositories are private**, two extra steps:
-  1. The Docker image is private too. On the server, sign in once:
-     `docker login ghcr.io -u cmgfender` and paste a GitHub token with `read:packages` as the password.
-  2. Make a fine-grained GitHub token with read-only **Contents** access to `cmgfender/factrack`. You'll paste it
-     into Settings so the server can read the notes repository.
 
 ## 1. Start it
 
@@ -31,13 +26,14 @@ Use the same media folder Plex uses, without `:ro`: the server writes subtitle f
 ## 2. Setup wizard
 
 1. Sign in with Plex, and pick your server. Inside Docker, the server's LAN address works; `localhost` doesn't.
-2. Pick your movie library. The wizard suggests the folder mapping; it should show your movies as found.
+2. Pick your movie library. The wizard suggests the folder mapping; it should show your movies as found. In Plex,
+   make sure the library uses local media assets, so it picks up the subtitle files Factrack writes.
 3. Trivia: start with **community tracks only** for the first test, so you see notes without spending anything.
 4. Make a track for one title from the wizard (pick Shawshank if you have it), then **Finish setup**.
 
 **You should see** the library page with a **Check setup** box at the top. Everything green, or only yellow, means
-ready. Each red line says what to fix. Before you go on, open **Settings**, paste the GitHub token under Trivia
-sources, and press **Check now**: the line for `cmgfender/factrack` should list the titles it has.
+ready. Each red line says what to fix. The line for `cmgfender/factrack` should list the titles it has (Shawshank and
+Christmas Vacation to start with).
 
 ## 3. Watch
 
