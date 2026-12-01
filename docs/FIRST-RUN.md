@@ -59,7 +59,9 @@ assets* on.
 
 - Settings > How many notes: switch Light, Medium, Heavy. The subtitle files are rewritten straight away.
 - Settings > Show spoilers: off hides notes that give something away.
-- Open a title in the Factrack library to read every note with its proof, edit one, or share it.
+- Open a title in the Factrack library to read every note with its proof, edit one, hide a community note, share
+  yours (**Share my notes**), or paste in notes an AI wrote (**Import notes**). See "Your notes and the community's"
+  in the README.
 
 ## 5. Then try the AI (optional)
 
