@@ -93,6 +93,7 @@
       </div>
       <label class="choice"><input type="checkbox" id="combined"><div><b>Also make a "dialogue + trivia" track</b><span>One track with the film's subtitles and the notes together, so you don't have to choose. Uses the code below.</span></div></label>
       <div><label>Code for the dialogue + trivia track</label><input type="text" id="combined-lang" style="max-width:200px"></div>
+      <div class="trackhelp" id="trackhelp"></div>
       <label class="choice"><input type="checkbox" id="auto-new"><div><b>Make tracks for new titles automatically</b><span>Nightly at 3 AM. Plex Pass owners can also add the webhook in Settings for instant pickup.</span></div></label>
       <div class="step-actions"><button class="btn ghost" data-back>Back</button><button class="btn primary" id="next-3">Continue</button></div>
     </section>
@@ -224,9 +225,13 @@ $("#ai-test").onclick = async () => { show($("#ai-msg"), "Testing…");
 $("#next-2").onclick = async () => { try { await saveAI(); go(3); } catch (e) { show($("#ai-msg"), e.message, "bad"); } };
 
 // ---- step 4
-function updatePreview() { $("#prev-cap").textContent = $("#sub-prefix").value + "Morgan Freeman's character was written as an Irish redhead in the original novella."; }
+function updatePreview() { $("#prev-cap").textContent = $("#sub-prefix").value + "Morgan Freeman's character was written as an Irish redhead in the original novella.";
+  const h = $("#trackhelp"); h.dataset.lang = ($("#sub-lang").value === "custom" ? $("#sub-lang-custom").value.trim() : $("#sub-lang").value) || "zxx";
+  h.dataset.combinedLang = $("#combined-lang").value.trim() || "mis"; h.dataset.combined = String($("#combined").checked); renderTrackHelp(); }
 $("#sub-prefix").oninput = updatePreview;
-$("#sub-lang").onchange = () => { $("#sub-lang-custom").hidden = $("#sub-lang").value !== "custom"; };
+["#sub-lang-custom", "#combined-lang"].forEach(s => $(s).addEventListener("input", updatePreview));
+$("#combined").addEventListener("change", updatePreview);
+$("#sub-lang").onchange = () => { $("#sub-lang-custom").hidden = $("#sub-lang").value !== "custom"; updatePreview(); };
 $("#next-3").onclick = async () => {
   const lang = $("#sub-lang").value === "custom" ? $("#sub-lang-custom").value.trim() : $("#sub-lang").value;
   await api("/api/ui/settings", { method: "POST", body: { sub_lang: lang || "zxx", sub_prefix: $("#sub-prefix").value,

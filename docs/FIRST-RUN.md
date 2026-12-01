@@ -38,14 +38,22 @@ Christmas Vacation to start with).
 ## 3. Watch
 
 1. In any Plex app, play the movie and open the subtitles menu.
-2. Pick the track called **Unknown** or **zxx** (trivia only), or the one called **mis** (dialogue and trivia
-   together, so you don't have to choose).
+2. Pick the extra track. Plex can't give a subtitle file its own name, so apps name it after its language code:
+
+   | Track | Plex app shows | Plezy shows | Other apps |
+   |---|---|---|---|
+   | Trivia only (`.zxx.srt`) | No linguistic content (SRT External) | ZXX | the code, or Unknown |
+   | Dialogue and trivia together (`.mis.srt`) | Uncoded language (SRT External) | MIS | the code, or Unknown |
+
+   Factrack uses these codes because they aren't real languages, so its tracks never replace your real subtitles.
+   You can change both codes in Settings > Display, and the server's title pages show the names for your codes.
 
 **You should see** notes starting with ⓘ, each a few seconds after the line it's about. On Apple TV and some smart
 TVs, the Plex app may need the subtitle style set to show the whole line.
 
 If the subtitle isn't in the menu: Plex picks up new subtitle files when it refreshes the movie. The server asks it
-to; if it hasn't, use *Refresh metadata* on the movie in Plex.
+to; if it hasn't, open the movie's ⋯ menu in Plex and choose *Refresh Metadata*, and check the library has *Use local
+assets* on.
 
 ## 4. Try the choices
 

@@ -28,12 +28,14 @@ each step.
 
 What it writes next to each video file (every version Plex has, each fitted to its own subtitles):
 
-| File | What it is |
-| --- | --- |
-| `Movie (Year).zxx.srt` | Trivia only |
-| `Movie (Year).mis.srt` | The film's own dialogue and the trivia together, so you don't have to choose |
+| File | What it is | Plex app shows | Plezy shows |
+| --- | --- | --- | --- |
+| `Movie (Year).zxx.srt` | Trivia only | No linguistic content | ZXX |
+| `Movie (Year).mis.srt` | The film's own dialogue and the trivia together, so you don't have to choose | Uncoded language | MIS |
 
-In any Plex app, pick one of those from the subtitles menu while playing.
+In any Plex app, pick one of those from the subtitles menu while playing. Plex can't give a subtitle file its own
+name, so apps name the track after its language code (some just say Unknown). The codes aren't real languages, so
+Factrack's tracks never replace your real subtitles.
 
 ## For app developers
 
@@ -81,7 +83,9 @@ factrack generate \
 ```
 
 This writes `The Shawshank Redemption (1994).zxx.srt` next to the video. In Plex, refresh the movie's metadata, then
-pick the extra subtitle track (it shows under the `zxx` code, "No linguistic content" or similar depending on the app).
+pick the extra subtitle track. Plex can't give a subtitle file its own name, so apps name it after the language code:
+the Plex app shows "No linguistic content" (`.zxx`, trivia only) and "Uncoded language" (`.mis`, dialogue and trivia),
+Plezy shows ZXX and MIS, and some apps say Unknown. The codes aren't real languages, so they never replace real subtitles.
 Read `tt0111161.report.txt` to see every note, its evidence, and what was rejected.
 
 Use `--out ./out` to write somewhere else while testing.

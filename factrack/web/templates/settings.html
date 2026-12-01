@@ -79,6 +79,7 @@
       <div><label>Most notes the AI writes per title</label><input type="number" data-k="max_notes"></div>
       <div><label>Minimum seconds between notes</label><input type="number" data-k="min_gap_s"></div>
     </div>
+    <div class="trackhelp" data-lang="{{ settings.sub_lang }}" data-combined-lang="{{ settings.sub_combined_lang }}" data-combined="{{ 'true' if settings.sub_combined else 'false' }}" id="trackhelp"></div>
   </section>
   <section class="card stack"><h2>When notes are made</h2>
     <div class="hint">Community notes are always fetched first, and they're free. These choices only decide when the AI
@@ -153,7 +154,9 @@
         if (k === "ai_provider" || k === "ai_api_key") {  // each provider keeps its own model, URL and key
           $('[data-k="ai_model"]').value = S2.ai_model; $('[data-k="ai_base_url"]').value = S2.ai_base_url;
           $("#key").value = ""; $("#key").placeholder = S2.ai_api_key_set ? "Saved. Type to replace." : "Not set";
-          show($("#tmsg"), ""); } }
+          show($("#tmsg"), ""); }
+        if (k.startsWith("sub_")) { const h = $("#trackhelp"); h.dataset.lang = S2.sub_lang; h.dataset.combinedLang = S2.sub_combined_lang;
+          h.dataset.combined = String(!!S2.sub_combined); renderTrackHelp(); } }
       catch (e) { show($("#msg"), e.message, "bad"); }
     };
   });
