@@ -1,0 +1,211 @@
+{
+  "track": {
+    "format": "factrack/0.2",
+    "title": "Example",
+    "ids": {
+      "imdb": "tt0000001"
+    },
+    "reference": {
+      "runtime_ms": 263200
+    },
+    "license": "CC-BY-SA-4.0",
+    "language": "en",
+    "selection": {
+      "set": "all",
+      "level": "heavy"
+    },
+    "notes": [
+      {
+        "id": "r0",
+        "start_ms": 40000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "Hope is a good thing.",
+          "cue_start_ms": 40000
+        },
+        "text": "Note 0",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "r2",
+        "start_ms": 150000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "Zihuatanejo.",
+          "cue_start_ms": 150000
+        },
+        "text": "Note 2",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "r3",
+        "start_ms": 200000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "A little place on the Pacific.",
+          "cue_start_ms": 200000
+        },
+        "text": "Note 3",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "r4",
+        "start_ms": 260000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "Get busy living.",
+          "cue_start_ms": 260000
+        },
+        "text": "Note 4",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      }
+    ]
+  },
+  "dialogue_srt": "1\n00:01:10,000 --> 00:01:13,200\nHope is a good thing.\n\n2\n00:02:10,000 --> 00:02:13,200\nZihuatanejo.\n\n3\n00:03:00,000 --> 00:03:03,200\nZihuatanejo.\n\n4\n00:03:50,000 --> 00:03:53,200\nA little place on the Pacific.\n\n5\n00:04:50,000 --> 00:04:53,200\nGet busy living.\n",
+  "expected": {
+    "track": {
+      "format": "factrack/0.2",
+      "title": "Example",
+      "ids": {
+        "imdb": "tt0000001"
+      },
+      "reference": {
+        "runtime_ms": 293200
+      },
+      "license": "CC-BY-SA-4.0",
+      "language": "en",
+      "selection": {
+        "set": "all",
+        "level": "heavy"
+      },
+      "notes": [
+        {
+          "id": "r0",
+          "start_ms": 70000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "Hope is a good thing.",
+            "cue_start_ms": 40000
+          },
+          "text": "Note 0",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        },
+        {
+          "id": "r2",
+          "start_ms": 180000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "Zihuatanejo.",
+            "cue_start_ms": 150000
+          },
+          "text": "Note 2",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "neighbour"
+          }
+        },
+        {
+          "id": "r3",
+          "start_ms": 230000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "A little place on the Pacific.",
+            "cue_start_ms": 200000
+          },
+          "text": "Note 3",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        },
+        {
+          "id": "r4",
+          "start_ms": 290000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "Get busy living.",
+            "cue_start_ms": 260000
+          },
+          "text": "Note 4",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        }
+      ]
+    },
+    "stats": {
+      "notes": 4,
+      "anchored": 3,
+      "hidden": [],
+      "speed": 1.0
+    }
+  }
+}

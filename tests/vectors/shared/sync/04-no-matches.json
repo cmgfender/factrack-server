@@ -1,0 +1,438 @@
+{
+  "track": {
+    "format": "factrack/0.2",
+    "title": "Example",
+    "ids": {
+      "imdb": "tt0000001"
+    },
+    "reference": {
+      "runtime_ms": 523200
+    },
+    "license": "CC-BY-SA-4.0",
+    "language": "en",
+    "selection": {
+      "set": "all",
+      "level": "heavy"
+    },
+    "notes": [
+      {
+        "id": "n00",
+        "start_ms": 8000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "Welcome to Gull Rock, Mr. Hale.",
+          "cue_start_ms": 8000,
+          "near": [
+            {
+              "text": "The last keeper left in a hurry.",
+              "cue_start_ms": 35000
+            }
+          ]
+        },
+        "text": "Note at Welcome to Gull Rock, Mr. Hale.",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "n03",
+        "start_ms": 110000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "Light the lamp before the ferry comes in.",
+          "cue_start_ms": 110000,
+          "near": [
+            {
+              "text": "Nobody stays out here past October.",
+              "cue_start_ms": 70000
+            },
+            {
+              "text": "You hear that? The foghorn's off again.",
+              "cue_start_ms": 150000
+            }
+          ]
+        },
+        "text": "Note at Light the lamp before the ferry comes in.",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "n05",
+        "start_ms": 195000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "My father built this tower in 1898.",
+          "cue_start_ms": 195000,
+          "near": [
+            {
+              "text": "You hear that? The foghorn's off again.",
+              "cue_start_ms": 150000
+            },
+            {
+              "text": "Don't go down to the lower rooms.",
+              "cue_start_ms": 240000
+            }
+          ]
+        },
+        "text": "Note at My father built this tower in 1898.",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "n-unanchored",
+        "start_ms": 215000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "zzz qqq xxx www",
+          "cue_start_ms": 215000
+        },
+        "text": "A note whose line no copy has.",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "n07",
+        "start_ms": 290000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "The storm's coming in from the east.",
+          "cue_start_ms": 290000,
+          "near": [
+            {
+              "text": "Don't go down to the lower rooms.",
+              "cue_start_ms": 240000
+            },
+            {
+              "text": "I always knew the old map was a fake.",
+              "cue_start_ms": 340000
+            }
+          ]
+        },
+        "text": "Note at The storm's coming in from the east.",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "n09",
+        "start_ms": 395000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "Get to the boat. Now!",
+          "cue_start_ms": 395000,
+          "near": [
+            {
+              "text": "I always knew the old map was a fake.",
+              "cue_start_ms": 340000
+            },
+            {
+              "text": "The light is still burning.",
+              "cue_start_ms": 450000
+            }
+          ]
+        },
+        "text": "Note at Get to the boat. Now!",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "n11",
+        "start_ms": 520000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "Some say he's still out there, keeping watch.",
+          "cue_start_ms": 520000,
+          "near": [
+            {
+              "text": "The light is still burning.",
+              "cue_start_ms": 450000
+            }
+          ]
+        },
+        "text": "Note at Some say he's still out there, keeping watch.",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      }
+    ]
+  },
+  "dialogue_srt": "1\n00:00:11,000 --> 00:00:14,200\nBonjour tout le monde, ceci est une autre langue.\n\n2\n00:00:38,000 --> 00:00:41,200\nBonjour tout le monde, ceci est une autre langue.\n\n3\n00:01:13,000 --> 00:01:16,200\nBonjour tout le monde, ceci est une autre langue.\n\n4\n00:01:53,000 --> 00:01:56,200\nBonjour tout le monde, ceci est une autre langue.\n\n5\n00:02:33,000 --> 00:02:36,200\nBonjour tout le monde, ceci est une autre langue.\n\n6\n00:03:18,000 --> 00:03:21,200\nBonjour tout le monde, ceci est une autre langue.\n\n7\n00:04:03,000 --> 00:04:06,200\nBonjour tout le monde, ceci est une autre langue.\n\n8\n00:04:53,000 --> 00:04:56,200\nBonjour tout le monde, ceci est une autre langue.\n\n9\n00:05:43,000 --> 00:05:46,200\nBonjour tout le monde, ceci est une autre langue.\n\n10\n00:06:38,000 --> 00:06:41,200\nBonjour tout le monde, ceci est une autre langue.\n\n11\n00:07:33,000 --> 00:07:36,200\nBonjour tout le monde, ceci est une autre langue.\n\n12\n00:08:43,000 --> 00:08:46,200\nBonjour tout le monde, ceci est une autre langue.\n",
+  "expected": {
+    "track": {
+      "format": "factrack/0.2",
+      "title": "Example",
+      "ids": {
+        "imdb": "tt0000001"
+      },
+      "reference": {
+        "runtime_ms": 526200
+      },
+      "license": "CC-BY-SA-4.0",
+      "language": "en",
+      "selection": {
+        "set": "all",
+        "level": "heavy"
+      },
+      "notes": [
+        {
+          "id": "n00",
+          "start_ms": 8000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "Welcome to Gull Rock, Mr. Hale.",
+            "cue_start_ms": 8000,
+            "near": [
+              {
+                "text": "The last keeper left in a hurry.",
+                "cue_start_ms": 35000
+              }
+            ]
+          },
+          "text": "Note at Welcome to Gull Rock, Mr. Hale.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "scaled"
+          }
+        },
+        {
+          "id": "n03",
+          "start_ms": 110000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "Light the lamp before the ferry comes in.",
+            "cue_start_ms": 110000,
+            "near": [
+              {
+                "text": "Nobody stays out here past October.",
+                "cue_start_ms": 70000
+              },
+              {
+                "text": "You hear that? The foghorn's off again.",
+                "cue_start_ms": 150000
+              }
+            ]
+          },
+          "text": "Note at Light the lamp before the ferry comes in.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "scaled"
+          }
+        },
+        {
+          "id": "n05",
+          "start_ms": 195000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "My father built this tower in 1898.",
+            "cue_start_ms": 195000,
+            "near": [
+              {
+                "text": "You hear that? The foghorn's off again.",
+                "cue_start_ms": 150000
+              },
+              {
+                "text": "Don't go down to the lower rooms.",
+                "cue_start_ms": 240000
+              }
+            ]
+          },
+          "text": "Note at My father built this tower in 1898.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "scaled"
+          }
+        },
+        {
+          "id": "n-unanchored",
+          "start_ms": 215000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "zzz qqq xxx www",
+            "cue_start_ms": 215000
+          },
+          "text": "A note whose line no copy has.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "scaled"
+          }
+        },
+        {
+          "id": "n07",
+          "start_ms": 290000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "The storm's coming in from the east.",
+            "cue_start_ms": 290000,
+            "near": [
+              {
+                "text": "Don't go down to the lower rooms.",
+                "cue_start_ms": 240000
+              },
+              {
+                "text": "I always knew the old map was a fake.",
+                "cue_start_ms": 340000
+              }
+            ]
+          },
+          "text": "Note at The storm's coming in from the east.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "scaled"
+          }
+        },
+        {
+          "id": "n09",
+          "start_ms": 395000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "Get to the boat. Now!",
+            "cue_start_ms": 395000,
+            "near": [
+              {
+                "text": "I always knew the old map was a fake.",
+                "cue_start_ms": 340000
+              },
+              {
+                "text": "The light is still burning.",
+                "cue_start_ms": 450000
+              }
+            ]
+          },
+          "text": "Note at Get to the boat. Now!",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "scaled"
+          }
+        },
+        {
+          "id": "n11",
+          "start_ms": 520000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "Some say he's still out there, keeping watch.",
+            "cue_start_ms": 520000,
+            "near": [
+              {
+                "text": "The light is still burning.",
+                "cue_start_ms": 450000
+              }
+            ]
+          },
+          "text": "Note at Some say he's still out there, keeping watch.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "scaled"
+          }
+        }
+      ]
+    },
+    "stats": {
+      "notes": 7,
+      "anchored": 0,
+      "hidden": [],
+      "speed": 1.0
+    }
+  }
+}
