@@ -39,6 +39,14 @@ def find_subtitles_check(video: Path) -> bool:
     return "inside the video" in where
 
 
+def wait_until(ok, what, seconds=10):
+    end = time.time() + seconds
+    while not ok():
+        if time.time() > end:
+            raise AssertionError(what() if callable(what) else what)
+        time.sleep(0.1)
+
+
 def main(root: Path) -> None:
     if (root / "config").exists():
         shutil.rmtree(root / "config")
@@ -193,12 +201,11 @@ def main(root: Path) -> None:
         page.locator("#advanced > summary").click()  # the schedule lives under Advanced settings
         page.locator('[data-k="schedule_every_h"]').select_option("6")
         page.locator('[data-k="schedule_hour"]').select_option("22")
-        expect(page.locator("#msg")).to_contain_text("Saved", timeout=5000)
-        page.wait_for_timeout(300)
-        assert (store.settings.schedule_every_h, store.settings.schedule_hour) == (6, 22), store.settings
+        # Each change saves on its own; wait for the saved values themselves, not a "Saved" message that an
+        # earlier change may already be showing.
+        wait_until(lambda: (store.settings.schedule_every_h, store.settings.schedule_hour) == (6, 22), store.settings)
         page.locator('[data-k="auto_publish"]').uncheck()
-        page.wait_for_timeout(300)
-        assert store.settings.auto_publish is False
+        wait_until(lambda: store.settings.auto_publish is False, "auto_publish still on")
         store.update_settings(schedule_every_h=24, schedule_hour=3, auto_publish=True)
         ok("Settings: how often the scheduled check runs, community updates, and holding new AI notes for review")
         page.locator("#docrun").click()
