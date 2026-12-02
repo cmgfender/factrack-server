@@ -110,8 +110,16 @@ function render() {
   const LV = D.levels || {}, CH = D.choice || {};
   const lvl = (CH.level || "medium"), lvlName = lvl.replace(/^./, c => c.toUpperCase());
   $("#notes-h").textContent = `Notes (${T.notes.length})`;
+  const G = D.gaps || [], mins = Math.max(1, Math.round((D.fill_every_s || 120) / 60));
+  const gapLine = !G.length ? "" : lvl === "maximalist"
+    ? ` <b>${G.length} stretch${G.length > 1 ? "es" : ""}</b> (shaded) go ${mins}+ minutes without a note. <a href="#" id="fill">Fill the gaps</a> has the AI write notes for them, with proof.`
+    : ` ${G.length} stretch${G.length > 1 ? "es" : ""} (shaded) go ${mins}+ minutes without a note. The Maximalist amount fills them.`;
   $("#levels-hint").innerHTML = `Plex shows <b>${(LV[lvl] || []).length} of these ${T.notes.length}</b>, because your amount is set to ${esc(lvlName)} `
-    + `(<a href="/settings">change it</a>). The best notes are at the top: press Move up on a note to make it more likely to show.`;
+    + `(<a href="/settings">change it</a>). The best notes are at the top: press Move up on a note to make it more likely to show.` + gapLine;
+  const fillLink = $("#fill");
+  if (fillLink) fillLink.onclick = async e => { e.preventDefault();
+    if (!confirm("Have the AI write notes for the empty stretches? This uses AI credits. Every note this title has stays.")) return;
+    await api(`/api/ui/items/${KEY}/run?fill=true`, { method: "POST" }); load(); };
   // Community notes are checked by the community's reviewers, not here: you can hide one, or report it.
   const mineToCheck = n => (D.from || {})[n.id] !== "community";
   const todo = T.notes.filter(n => mineToCheck(n) && !n.reviewed).length;
@@ -126,7 +134,7 @@ function render() {
       <span class="hint">Notes you haven't checked still show in Plex. Checking them is how you make sure they're true.</span>` + commLine
     : `<b>Nothing left to check.</b> <span class="hint">Nothing to do here. You can still fix a note, add your own, or share yours with everyone.</span>` + commLine;
   const end = (T.reference || {}).runtime_ms || T.reference_runtime_ms || Math.max(...T.notes.map(n => n.start_ms + n.duration_ms), 1);
-  $("#tl").innerHTML = T.notes.map((n, i) => `<div class="tick ${n.reviewed ? "" : "unreviewed"}" data-i="${i}" style="left:${(n.start_ms / end * 100).toFixed(2)}%" title="${fmt(n.start_ms)}"></div>`).join("");
+  $("#tl").innerHTML = G.map(([a, b]) => `<div class="gap" style="left:${(a / end * 100).toFixed(2)}%;width:${((b - a) / end * 100).toFixed(2)}%" title="No note from ${fmt(a)} to ${fmt(b)}"></div>`).join("") + T.notes.map((n, i) => `<div class="tick ${n.reviewed ? "" : "unreviewed"}" data-i="${i}" style="left:${(n.start_ms / end * 100).toFixed(2)}%" title="${fmt(n.start_ms)}"></div>`).join("");
   $all(".tick").forEach(t => t.onclick = () => { const el = $(`#note-${t.dataset.i}`); el.scrollIntoView({ behavior: "smooth", block: "center" }); el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); });
   $("#notes").innerHTML = T.notes.map((n, i) => {
     const line = nearestLine(n.start_ms);

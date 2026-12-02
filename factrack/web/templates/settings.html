@@ -14,7 +14,14 @@
       <div><label>Amount</label><select data-k="notes_level">
         <option value="light">Light: a few of the best, at least 12 minutes apart</option>
         <option value="medium">Medium: about one every 5 minutes</option>
-        <option value="heavy">Heavy: everything that fits</option></select></div>
+        <option value="heavy">Heavy: everything that fits</option>
+        <option value="maximalist">Maximalist: every note, and the AI fills empty stretches</option></select></div>
+      <div><label>Maximalist: fill any stretch without a note for</label><select data-k="fill_every_s" data-num>
+        <option value="60">1 minute</option><option value="120">2 minutes</option>
+        <option value="180">3 minutes</option><option value="300">5 minutes</option></select>
+        <div class="hint">Only with the Amount at Maximalist. The AI writes notes for those stretches from the same
+          sources, with proof, and it counts toward your AI limits. "Which notes" doesn't apply: Maximalist shows
+          every note, checked or not.</div></div>
       <div><label>Which notes</label><select data-k="notes_set">
         <option value="official">Reviewed notes only (checked and ranked by the community)</option>
         <option value="all">Everything (adds notes nobody has checked yet)</option></select></div>

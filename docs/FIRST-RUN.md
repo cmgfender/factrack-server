@@ -57,7 +57,7 @@ assets* on.
 
 ## 4. Try the choices
 
-- Settings > How many notes: switch Light, Medium, Heavy. The subtitle files are rewritten straight away.
+- Settings > How many notes: switch Light, Medium, Heavy or Maximalist. The subtitle files are rewritten straight away. Maximalist also has the AI write notes for any stretch of dialogue without one (2 minutes by default), using your AI limits; the title page shades those stretches and has a Fill the gaps link.
 - Settings > Show spoilers: off hides notes that give something away.
 - Open a title in the Factrack library to read every note with its proof, edit one, hide a community note, share
   yours (**Share my notes**), or paste in notes an AI wrote (**Import notes**). See "Your notes and the community's"
