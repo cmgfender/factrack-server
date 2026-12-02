@@ -31,6 +31,31 @@ from .client import SOURCES, merge_bundles
 
 log = logging.getLogger("factrack")
 
+# An app asked for notes for a title someone is about to watch: the AI writes the stretch from where they start
+# first (this long), saves those notes so the player can show them, then writes the rest of the title.
+LIVE_FIRST_MS = 20 * 60_000
+
+
+class _Queue(queue.Queue):
+    """The work queue, plus a way to put a title at the front (someone is waiting to watch it)."""
+
+    def put_front(self, item) -> None:
+        with self.not_full:
+            try:
+                self.queue.remove(item)  # already waiting further back: move it
+            except ValueError:
+                self.unfinished_tasks += 1
+            self.queue.appendleft(item)
+            self.not_empty.notify()
+
+    def position(self, item) -> int | None:
+        """1 for the next title to run, None when it isn't waiting."""
+        with self.mutex:
+            try:
+                return list(self.queue).index(item) + 1
+            except ValueError:
+                return None
+
 
 
 class CommunityDown(Exception):
@@ -45,7 +70,7 @@ class Service:
         self.llm_factory = llm_factory or self._llm_from_settings
         self.items: dict[str, PlexItem] = {}
         self.libraries: list[dict] = []
-        self.queue: queue.Queue[str] = queue.Queue()
+        self.queue: _Queue = _Queue()
         self.current: str | None = None
         self._worker: threading.Thread | None = None
         self._community: dict[str, tuple[float, dict | None]] = {}
@@ -55,7 +80,8 @@ class Service:
             if isinstance(st, dict) and st.get("status") in ("queued", "working"):
                 store.set_state(key, status="new", message="Stopped by a restart. It runs again at the next "
                                 "scheduled check, or press Get notes.")
-        self._triggers: dict[str, str] = {}  # queued key -> what asked for it (manual, bulk, new, nightly, play)
+        self._triggers: dict[str, str] = {}  # queued key -> what asked for it (manual, bulk, new, nightly, play, app)
+        self._from_ms: dict[str, int] = {}  # queued by an app: where the viewer starts watching
 
     # ---- Plex ----
     def plex(self) -> PlexServer:
@@ -409,6 +435,9 @@ class Service:
                     if s.ai_when == "play" else "No community notes yet. Press Get notes to have the AI write some.")
         if trigger == "play" and s.ai_when == "ask":
             return "No community notes yet. Press Get notes to have the AI write some."
+        if trigger == "app" and not s.app_generate:
+            return ("This server doesn't let apps ask the AI for notes. Turn on \"Let apps ask for notes\" in the "
+                    "server's Settings.")
         u = self.store.usage()
         if s.ai_daily_limit and u["auto_today"] >= s.ai_daily_limit:
             return f"Waiting: the AI has written {s.ai_daily_limit} titles today, your daily limit. More tomorrow."
@@ -427,6 +456,7 @@ class Service:
                         fields.get("message", ""))
             return self.store.set_state(key, **fields)
         log.info("%s: starting (asked by %s; files: %s)", item.label, trigger, ", ".join(item.files) or "none")
+        from_ms = self._from_ms.pop(rating_key, None) if trigger == "app" else None
         s = self.store.settings
         if not item.track_key:
             return st(rating_key, status="skipped", message=item.unmatched_reason())
@@ -435,7 +465,8 @@ class Service:
         if video is None:
             return st(rating_key, status="error",
                       message="Can't see the video file. Check folder mappings in Settings.")
-        st(rating_key, status="working", message="Finding subtitles", started=time.time())
+        st(rating_key, status="working", message="Finding subtitles", started=time.time(), progress=0.05, live=None,
+           trigger=trigger)
         cues = None
         for v in videos:  # any version with dialogue will do (the first may be the one without subtitles)
             try:
@@ -469,7 +500,7 @@ class Service:
             if why_not:
                 return st(rating_key, status="missing", message=why_not)
             model = _Metered(model)
-            st(rating_key, message="Gathering sources")
+            st(rating_key, message="Gathering sources", progress=0.1)
             title = item.show_title if item.kind == "episode" else item.title
             episode_info = {"show": item.show_title or "", "title": item.title, "season": item.season,
                             "show_imdb": item.show_imdb} if item.kind == "episode" else None
@@ -479,7 +510,7 @@ class Service:
             if wiki is None:
                 return st(rating_key, status="no-sources", message="No Wikipedia article found")
             sources = number_sources([wiki])
-            st(rating_key, message="Writing and checking notes")
+            st(rating_key, message="Writing and checking notes", progress=0.2)
             log.info("%s: asking %s (%s) to write notes from %s", item.label, s.ai_provider, getattr(model, "model", "?"),
                      wiki.name if hasattr(wiki, "name") else "Wikipedia")
             started = time.time()
@@ -489,27 +520,53 @@ class Service:
             if force_generate:
                 old = self.store.load_track(item.track_key) or {}
                 have += [n for n in old.get("notes") or [] if n.get("origin") != "ai" or str(n.get("id", "")).startswith("imp-")]
+            episode = {"season": item.season, "episode": item.episode} if item.kind == "episode" else None
+
+            def bundle(notes, ranked_ids=None):
+                return build_track(notes, cues, item.show_imdb if episode else item.imdb,
+                                   item.show_tmdb if episode else item.tmdb, title,
+                                   getattr(model, "model", "unknown"), episode=episode,
+                                   tvdb=item.show_tvdb if episode else None, ranked_ids=ranked_ids)
+
+            parts = live_parts(cues, from_ms, "episode" if episode else "film")
+            accepted, rejected, ranks, covered = [], [], [], []
             try:
-                accepted, rejected = generate_notes(
-                    model, item.label, cues, sources, max_notes=s.max_notes, verify=s.verify_notes,
-                    min_gap_ms=s.min_gap_s * 1000, log=lambda m: st(rating_key, message=m),
-                    covered=[str(n.get("text") or "") for n in have if n.get("text")],
-                )
+                for i, (part_cues, part, share, span) in enumerate(parts):
+                    base, step = 0.2 + 0.75 * i / len(parts), 0.75 / len(parts)
+                    budget = s.max_notes if len(parts) == 1 else \
+                        max(3, round(s.max_notes * share)) if i == 0 else max(1, s.max_notes - ranks[0][1])
+                    def progress(m, base=base, step=step):
+                        st(rating_key, message=(f"Part {i + 1} of {len(parts)}: " if len(parts) > 1 else "") + m,
+                           progress=round(base + (step / 2 if m.startswith("Fact-checking") else 0), 2))
+                    got, bad = generate_notes(
+                        model, item.label, part_cues, sources, max_notes=budget, verify=s.verify_notes,
+                        min_gap_ms=s.min_gap_s * 1000, log=progress,
+                        covered=[str(n.get("text") or "") for n in have if n.get("text")] + [n.text for n in accepted],
+                        part=part, first_id=len(accepted) + len(rejected) + 1, placed_ms=[n.start_ms for n in accepted],
+                    )
+                    repeats = [n for n in got if any(same_note_fact({"text": n.text, "start_ms": n.start_ms}, h) for h in have)]
+                    for n in repeats:
+                        n.rejected = "repeats a note this title already has"
+                    got = [n for n in got if n not in repeats]
+                    accepted, rejected = accepted + got, rejected + bad + repeats
+                    ranks.append(([n.id for n in sorted(got, key=lambda n: n.id)], budget))
+                    covered.append(span)
+                    if len(parts) > 1 and i < len(parts) - 1:  # show these now: the viewer may be watching already
+                        self.store.save_track(item.track_key, bundle(accepted, interleave([r for r, _ in ranks])))
+                        st(rating_key, progress=round(base + step, 2),
+                           live={"notes": len(accepted), "covered": covered, "parts": len(parts), "done": i + 1},
+                           message=f"{len(accepted)} notes ready from {clock(span[0])} to {clock(span[1])}. "
+                                   "Writing notes for the rest now.")
             except Exception as e:
                 log.exception("%s: the AI call failed", item.label)
-                return st(rating_key, status="error", message=llm_mod.explain(e))
-            repeats = [n for n in accepted if any(same_note_fact({"text": n.text, "start_ms": n.start_ms}, h) for h in have)]
-            for n in repeats:
-                n.rejected = "repeats a note this title already has"
-            accepted = [n for n in accepted if n not in repeats]
-            rejected = rejected + repeats
+                if model.calls:  # what was spent counts toward the limits, finished or not
+                    self.store.add_usage(time=time.time(), key=rating_key, title=item.label, calls=model.calls,
+                                         chars=model.chars, manual=trigger == "manual", model=model.model)
+                kept = f" The {len(accepted)} notes written before that are kept." if accepted else ""
+                return st(rating_key, status="error", message=llm_mod.explain(e) + kept, live=None)
             log.info("%s: AI kept %d notes and dropped %d in %.0f s (%d calls)", item.label, len(accepted), len(rejected),
                      time.time() - started, model.calls)
-            episode = {"season": item.season, "episode": item.episode} if item.kind == "episode" else None
-            track = build_track(accepted, cues, item.show_imdb if episode else item.imdb,
-                                item.show_tmdb if episode else item.tmdb, title,
-                                getattr(model, "model", "unknown"), episode=episode,
-                                tvdb=item.show_tvdb if episode else None)
+            track = bundle(accepted, interleave([r for r, _ in ranks]) if len(parts) > 1 else None)
             track["rejected"] = [
                 {"text": n.text, "reason": n.rejected, "evidence": n.evidence} for n in rejected
             ]
@@ -523,7 +580,7 @@ class Service:
         self.store.save_track(item.track_key, track)
         if origin == "generated" and not s.auto_publish:
             total = len(track.get("notes", []))
-            return st(rating_key, status="review", origin=origin, notes=0, available=total,
+            return st(rating_key, status="review", progress=1, live=None, origin=origin, notes=0, available=total,
                       community_ids=self.community_ids(item.track_key), subtitles=where, finished=time.time(),
                       message=f"{total} new notes are ready to review. Press Send to Plex to show them.")
         return self.publish(rating_key, cues=cues, origin=origin, where=where)
@@ -664,17 +721,25 @@ class Service:
                             follow_redirects=True)
 
     # ---- Queue ----
-    def enqueue(self, rating_key: str, trigger: str = "manual") -> None:
-        """trigger: manual (one title, by you), regenerate (new AI notes on purpose), bulk (Get notes for every title), new, nightly or play."""
+    def enqueue(self, rating_key: str, trigger: str = "manual", from_ms: int | None = None) -> None:
+        """trigger: manual (one title, by you), regenerate (new AI notes on purpose), bulk (Get notes for every title),
+        new, nightly, play, or app (an app asked, for someone about to watch it from from_ms: it goes first)."""
         rank = {"regenerate": 2, "manual": 1}
         waiting = self._triggers.get(rating_key)
+        if trigger == "app" and from_ms is not None:
+            self._from_ms[rating_key] = max(0, int(from_ms))
         if waiting is not None:  # already in the queue: keep one place, with the stronger reason
-            if rank.get(trigger, 0) > rank.get(waiting, 0):
+            if rank.get(trigger, 0) > rank.get(waiting, 0) or (trigger == "app" and waiting not in rank):
                 self._triggers[rating_key] = trigger
+            if trigger == "app":
+                self.queue.put_front(rating_key)
             return
         self._triggers[rating_key] = trigger
-        self.store.set_state(rating_key, status="queued", message="Waiting")
-        self.queue.put(rating_key)
+        self.store.set_state(rating_key, status="queued", message="Waiting", progress=0, live=None)
+        if trigger == "app":
+            self.queue.put_front(rating_key)
+        else:
+            self.queue.put(rating_key)
         self._ensure_worker()
 
     def _ensure_worker(self) -> None:
@@ -728,6 +793,39 @@ class _Metered:
         self.calls += 1
         self.chars += len(system) + len(user) + len(reply or "")
         return reply
+
+
+def clock(ms: int) -> str:
+    """0:20 style (hours:minutes), for messages a viewer reads."""
+    m = max(0, ms) // 60_000
+    return f"{m // 60}:{m % 60:02d}"
+
+
+def live_parts(cues, from_ms: int | None, kind: str = "film") -> list[tuple]:
+    """How to write a title: [(cues, what to tell the model, share of the dialogue, (from_ms, to_ms))].
+    One part normally. When someone is about to watch from from_ms: the next LIVE_FIRST_MS from there first, then
+    the rest, unless that first stretch is most of the title anyway."""
+    end = cues[-1].end_ms if cues else 0
+    whole = [(cues, "", 1.0, (0, end))]
+    if from_ms is None or not cues:
+        return whole
+    start = min(max(0, from_ms), max(0, end - LIVE_FIRST_MS))
+    stop = start + LIVE_FIRST_MS
+    first = [c for c in cues if start <= c.start_ms < stop]
+    rest = [c for c in cues if not start <= c.start_ms < stop]
+    if not first or len(rest) < len(cues) // 4:
+        return whole
+    return [(first, f"These subtitle cues are only {clock(start)} to {clock(stop)} of the {kind}, the part someone is "
+                    "about to watch. Write notes for this stretch only.", len(first) / len(cues), (start, stop)),
+            (rest, f"These subtitle cues are the rest of the {kind}: notes for {clock(start)} to {clock(stop)} are "
+                   "already written. Write notes for these cues only.", len(rest) / len(cues), (0, end))]
+
+
+def interleave(parts: list[list[str]]) -> list[str]:
+    """One best-first ranking from several best-first lists, each spread evenly through it (so a light level
+    isn't all from the first part written)."""
+    scored = [((i + 0.5) / len(p), k, nid) for k, p in enumerate(parts) for i, nid in enumerate(p)]
+    return [nid for _, _, nid in sorted(scored)]
 
 
 def _cue_dicts(cues) -> list[dict]:

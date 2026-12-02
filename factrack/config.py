@@ -66,6 +66,8 @@ class Settings:
     ai_when: str = "new"
     ai_daily_limit: int = 10  # most titles the AI writes on its own per day; 0 means no limit
     ai_monthly_limit: int = 100  # per calendar month; 0 means no limit
+    app_generate: bool = True  # apps (like Factrack for Apple TV) may ask the AI to write notes for a title someone
+    # is about to watch; it counts toward the limits above
     ui_password_hash: str = ""  # optional password for these pages (pbkdf2); empty: no password
     session_secret: str = ""  # signs the sign-in cookie; made when a password is first set
     webhook_key: str = ""  # the secret part of the Plex webhook address; made at first start
