@@ -78,11 +78,17 @@ def _get_json(url: str, timeout: float = 20):
     req = urllib.request.Request(url, headers={"User-Agent": "factrack-client"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read().decode("utf-8"))
+            body = r.read()
     except urllib.error.HTTPError as e:
         if e.code == 404:
             return None
-        raise
+        raise OSError(f"Factrack: {url} answered {e.code}") from e
+    except (urllib.error.URLError, OSError) as e:  # refused, no such host, timed out
+        raise OSError(f"Factrack: couldn't reach {url} ({getattr(e, 'reason', e)})") from e
+    try:
+        return json.loads(body.decode("utf-8"))
+    except (ValueError, RecursionError) as e:
+        raise OSError(f"Factrack: {url} didn't send Factrack data (is the address right?)") from e
 
 
 def fetch_index(base: str = DIST) -> dict:
@@ -163,6 +169,16 @@ AI_ORIGIN_ANSWER = "An AI, and I checked it against the proof"  # the issue form
 SPOILER_ANSWER = "Yes, it gives away something later"
 
 
+def _title_key(title: dict) -> str:
+    """SPEC 2: the IMDb id, else tmdb-{id}, else (a show) tvdb-{id}; the form's ID field takes any of them."""
+    ids = title.get("ids") if isinstance(title.get("ids"), dict) else {}
+    if ids.get("imdb"):
+        return str(ids["imdb"])
+    if ids.get("tmdb"):
+        return f"tmdb-{ids['tmdb']}"
+    return f"tvdb-{ids['tvdb']}" if ids.get("tvdb") and title.get("episode") else ""
+
+
 def contribute_params(note: dict, title: dict) -> list[tuple[str, str]]:
     """The fields of the community's "Add a trivia note" form, filled in from a note (see contribute_url)."""
     ms = note["start_ms"]
@@ -170,7 +186,7 @@ def contribute_params(note: dict, title: dict) -> list[tuple[str, str]]:
     ep = title.get("episode") or None
     return [
         ("template", "note.yml"), ("labels", "note"), ("title", "Note: " + note["text"][:60]),
-        ("imdb", (title.get("ids") or {}).get("imdb", "")), ("film", title.get("title", "")),
+        ("imdb", _title_key(title)), ("film", title.get("title", "")),
         ("episode", f"S{ep['season']:02}E{ep['episode']:02}" if ep else ""),
         ("time", f"{ms // 3_600_000}:{ms // 60_000 % 60:02}:{ms // 1000 % 60:02}"),
         ("line", (note.get("anchor") or {}).get("text", "")), ("text", note["text"]),

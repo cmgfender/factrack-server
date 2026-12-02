@@ -78,19 +78,21 @@ async function load() {
   try { SUBS = await api(`/api/ui/items/${KEY}/subtitles`); } catch (e) {}
   render();
 }
+// The form's ID field takes the title's key: tt…, or tmdb-…/tvdb-… for titles with no IMDb page.
+function titleKey() { return (D.track_key || "").split("/")[1] || (T.ids || {}).imdb || ""; }
 function shareUrl(n) {
   const ms = n.start_ms, t = `${Math.floor(ms / 3600000)}:${String(Math.floor(ms / 60000) % 60).padStart(2, "0")}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`;
   const src = (n.sources || [])[0] || {};
   const ep = D.kind === "episode" ? `S${String(D.season).padStart(2, "0")}E${String(D.episode).padStart(2, "0")}` : "";
   const q = new URLSearchParams({ template: "note.yml", labels: "note", title: "Note: " + n.text.slice(0, 60),
-    imdb: (T.ids || {}).imdb || "", film: T.title || "", episode: ep, time: t, line: (n.anchor || {}).text || "", text: n.text,
+    imdb: titleKey(), film: T.title || "", episode: ep, time: t, line: (n.anchor || {}).text || "", text: n.text,
     source: src.name || "", url: src.url || "", quote: src.quote || "", category: n.category || "other", lang: n.lang || "en",
     origin: n.origin === "ai" ? "An AI, and I checked it against the proof" : "Me" });
   return `https://github.com/${SETTINGS.community_repo || "cmgfender/factrack"}/issues/new?${q}`;
 }
 function reportUrl(n) {
   const q = new URLSearchParams({ template: "wrong-note.yml", labels: "bug", title: "Wrong note: " + n.text.slice(0, 60),
-    imdb: (T.ids || {}).imdb || "", note: `${n.id}: ${n.text}` });
+    imdb: titleKey(), note: `${n.id}: ${n.text}` });
   return `https://github.com/${SETTINGS.community_repo || "cmgfender/factrack"}/issues/new?${q}`;
 }
 function nearestLine(ms) { let best = null; for (const c of SUBS) { if (c.start_ms <= ms + 500) best = c; else break; } return best; }

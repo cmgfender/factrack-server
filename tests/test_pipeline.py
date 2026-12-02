@@ -1179,6 +1179,8 @@ def test_tv_episodes_work_like_movies_from_plex_to_notes(tmp_path):
     notes = c.get("/api/v1/plex/101/notes").json()
     assert [n["start_ms"] for n in notes["notes"]] == [1_201_000]
     assert "S01E02" in notes["notes"][0]["contribute_url"] and "tmdb" not in notes["notes"][0]["contribute_url"].split("imdb=")[0]
+    assert "imdb=tmdb-4242" in notes["notes"][0]["contribute_url"]  # a show with no IMDb page can still be shared
+    assert all("imdb=tmdb-4242" in u for u in c.get("/api/ui/items/101/share").json()["links"])
     assert c.get("/api/v1/tracks/tv/tmdb-4242/s01e02").status_code == 200
     assert c.get("/api/v1/tracks/tv/tmdb-4242/s01e02.srt").text.startswith("1\n")
     assert c.get("/api/v1/tracks/tv/tmdb-4242/../../settings").status_code == 404
@@ -1222,3 +1224,28 @@ def test_damaged_or_odd_files_on_disk_never_lose_data(tmp_path, caplog):
         st.backup_track(key)
     assert len(st.backups(key)) == Store.KEEP_BACKUPS
     assert not list(st.track_path(key).parent.glob("*.tmp"))
+
+
+def test_web_players_on_other_sites_get_what_the_spec_promises(tmp_path):
+    """SPEC 10 from a browser app on another site: discovery and fit are readable, bad values are plain 400s."""
+    store, svc, c, video = _import_setup(tmp_path)
+    store.save_track("movies/tt0111161", {"format": "factrack-bundle/0.2", "title": "T", "ids": {"imdb": "tt0111161"},
+                                          "reference": {"runtime_ms": 7_200_000}, "license": "CC-BY-SA-4.0", "official": ["a"],
+                                          "notes": [{"id": "a", "start_ms": 60_000, "duration_ms": 8000, "lang": "en",
+                                                     "text": "A fact about this film's shoot.", "origin": "human", "reviewed": True,
+                                                     "anchor": {"text": "Hello there.", "cue_start_ms": 60_000},
+                                                     "sources": [{"name": "W", "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                                                                  "quote": "A passage long enough to count as proof."}]}]})
+    site = {"Origin": "https://player.example"}
+    assert c.get("/.well-known/factrack", headers=site).headers.get("access-control-allow-origin") == "*"
+    r = c.post("/api/v1/tracks/movies/tt0111161/fit", content="1\n00:01:00,000 --> 00:01:03,000\nHello there.\n",
+               headers={"content-type": "text/plain", **site})
+    assert r.status_code == 200 and r.headers.get("access-control-allow-origin") == "*" and r.json()["stats"]["anchored"] == 1
+    for url, said in (("/api/v1/tracks/movies/tt0111161?spoilers=maybe", "spoilers must be true or false"),
+                      ("/api/v1/tracks/movies/tt0111161.srt?top=sideways", "top must be true or false"),
+                      ("/api/v1/tracks/movies/tt0111161/notes?from_ms=abc", "from_ms must be a whole number")):
+        r = c.get(url)
+        assert r.status_code == 400 and r.json() == {"detail": said}, (url, r.text)
+    # the settings pages' own API still refuses other sites
+    assert c.post("/api/ui/settings", json={"max_notes": 5}, headers=site).status_code == 403
+    assert c.post("/api/v1/plex/webhook", data={"payload": "{}"}, headers=site).status_code == 403

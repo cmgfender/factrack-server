@@ -58,7 +58,7 @@ class _AppsOnlyCORS(CORSMiddleware):
     """Apps on other origins may read the public API (/api/v1), never the settings pages' API."""
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http" and not scope.get("path", "").startswith("/api/v1"):
+        if scope["type"] == "http" and not scope.get("path", "").startswith(("/api/v1", "/.well-known/")):
             return await self.app(scope, receive, send)
         return await super().__call__(scope, receive, send)
 
@@ -113,7 +113,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         """Another web site open in your browser must not be able to press buttons here (spend AI credits, change
         where your Plex token or AI key is sent). Browsers say where a request comes from; Plex's webhook and
         apps send no Origin, so they're unaffected."""
-        if request.method not in ("GET", "HEAD", "OPTIONS"):
+        # /fit only computes (nothing is saved or spent), so web players on other sites may call it (SPEC 10).
+        if request.method not in ("GET", "HEAD", "OPTIONS") and not (
+                request.url.path.startswith("/api/v1/tracks/") and request.url.path.endswith("/fit")):
             origin = request.headers.get("origin") or request.headers.get("referer")
             if origin and origin != "null":
                 from urllib.parse import urlsplit
@@ -138,15 +140,27 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                         (time.time() - started) * 1000)
         return response
 
-    from fastapi.exception_handlers import http_exception_handler
+    from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
+    from fastapi.exceptions import RequestValidationError
+
+    @app.exception_handler(RequestValidationError)
+    async def plain_bad_request(request: Request, exc: RequestValidationError):
+        """SPEC 10: a bad value is a 400 with one sentence, e.g. "spoilers must be true or false"."""
+        if not request.url.path.startswith("/api/v1"):
+            return await request_validation_exception_handler(request, exc)
+        e = (exc.errors() or [{}])[0]
+        name = str((e.get("loc") or ["", "value"])[-1])
+        kind = {"bool_parsing": "true or false", "int_parsing": "a whole number", "float_parsing": "a number"}.get(
+            e.get("type", ""), "in the right form")
+        return JSONResponse({"detail": f"{name} must be {kind}"}, 400)
 
     @app.exception_handler(HTTPException)
     async def log_http_errors(request: Request, exc: HTTPException):
         if exc.status_code >= 400 and exc.status_code != 404:  # 404s are ordinary for apps asking about any title
             log.warning("%s %s -> %s: %s", request.method, request.url.path, exc.status_code, exc.detail)
         return await http_exception_handler(request, exc)
-    # POST /fit takes text/plain, which browsers send cross-origin without asking first, so only GET is listed.
-    app.add_middleware(_AppsOnlyCORS, allow_origins=["*"], allow_methods=["GET"], allow_headers=["*"])
+    # Web players on any site may read the public API and send dialogue to /fit (it computes, never saves).
+    app.add_middleware(_AppsOnlyCORS, allow_origins=["*"], allow_methods=["GET", "POST"], allow_headers=["*"])
     # Big lists (a Library of thousands of titles) go out compressed; a phone on Wi-Fi notices.
     app.add_middleware(GZipMiddleware, minimum_size=1024)
     app.mount("/static", _CachedStatic(directory=HERE / "static"), name="static")
@@ -587,7 +601,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         it, cues, where = _import_context(key)
         title = it.show_title if it.kind == "episode" else it.title
         existing = service.bundle_for(it.track_key, cues=cues) if with_notes else None
-        return template(title or it.label, (it.show_imdb if it.kind == "episode" else it.imdb) or "",
+        return template(title or it.label, (it.track_key or "/").split("/")[1],
                         cues[-1].end_ms if cues else 0, store.settings.notes_lang, existing)
 
     @app.get("/api/ui/items/{key}/export", response_class=PlainTextResponse)
