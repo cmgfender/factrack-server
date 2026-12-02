@@ -1322,3 +1322,94 @@ def test_sign_in_cookie_is_secure_on_https(tmp_path):
     # a cookie with odd characters is just "not signed in", never a server error
     fresh = TestClient(appmod.create_app(store, Service(store), background=False))
     assert fresh.get("/api/ui/settings", headers={"cookie": b"factrack_session=\xe9\xff"}).status_code == 401
+
+
+def test_an_app_can_have_notes_written_and_follow_along_as_they_arrive(tmp_path, monkeypatch):
+    """Factrack for Apple TV's "Generate notes" button: the stretch the viewer is about to watch is written first and
+    can be shown while the rest is written; progress reads plainly; the limits and the owner's switch still apply."""
+    import time
+    import factrack.service as service_mod
+    from factrack.generate import Note
+    store, svc, c, video = _import_setup(tmp_path)
+    monkeypatch.setattr(svc, "_ensure_worker", lambda: None)  # run the queue by hand below
+    svc.llm_factory = lambda: type("L", (), {"model": "m", "complete": lambda self, s, u: "{}"})()
+
+    assert c.get("/.well-known/factrack").json()["generate"] is False
+    r = c.post("/api/v1/plex/7/generate").json()
+    assert not r["started"] and not r["can_start"] and "no AI" in r["reason"]
+    store.update_settings(ai_provider="anthropic", ai_when="ask", ai_daily_limit=1)
+    assert c.get("/.well-known/factrack").json()["generate"] is True
+    assert c.get("/api/v1/plex/7/generate").json()["state"] == "idle"
+    assert c.post("/api/v1/plex/404/generate").status_code == 404
+    assert c.post("/api/v1/plex/7/generate?from_ms=-1").status_code == 400
+
+    monkeypatch.setattr(service_mod, "fetch_wikipedia",
+                        lambda *a, **k: type("W", (), {"name": "Wiki", "text": "x", "url": "https://x.org"})())
+    monkeypatch.setattr(service_mod, "number_sources", lambda s: s)
+    src = type("S", (), {"proof": lambda self, e: {"name": "Wiki", "url": "https://en.wikipedia.org/wiki/F",
+                                                     "quote": "Filmed at Point Reyes lighthouse in 1998."}})()
+    calls = []
+
+    def fake_generate(model, label, cues, sources, max_notes=20, part="", first_id=1, placed_ms=None, covered=None, **kw):
+        calls.append((part, [q.start_ms for q in cues], max_notes, first_id, list(placed_ms or [])))
+        kw["log"]("Asking the model for notes...")
+        if len(calls) == 2:  # while the rest is being written, the first stretch's notes can already be shown
+            mid = c.get("/api/v1/plex/7/generate").json()
+            assert mid["state"] == "working" and mid["notes"] == 1 and mid["unreviewed"], mid
+            assert mid["covered"] == [[0, 1_200_000]] and 0.5 <= mid["progress"] < 1
+            assert "Part 2 of 2" in mid["message"]
+            shown = c.get("/api/v1/plex/7/notes").json()["notes"]
+            assert [n["text"] for n in shown] == ["The lighthouse lamp was a real 1890s lens."]
+            assert shown[0]["sources"][0]["quote"] and shown[0]["reviewed"] is False
+        cue = cues[0]
+        return [Note(id=f"n{first_id:02}", cue=cue, quote="", source=src, evidence="", category="production",
+                     start_ms=cue.start_ms, text=["The lighthouse lamp was a real 1890s lens.",
+                                                  "The storm took three nights to film."][len(calls) - 1])], []
+    monkeypatch.setattr(service_mod, "generate_notes", fake_generate)
+
+    other = svc.items["7"].__class__("8", "Other", 2001, "movie", [], imdb="tt0000008")
+    svc.items["8"] = other
+    svc.enqueue("8", "nightly")
+    r = c.post("/api/v1/plex/7/generate").json()
+    assert r["started"] and r["state"] == "queued" and r["queue_position"] == 1  # ahead of the nightly check
+    again = c.post("/api/v1/plex/7/generate").json()
+    assert not again["started"] and again["state"] == "queued" and svc.queue.qsize() == 2
+    key = svc.queue.get()
+    assert key == "7"
+    svc.process(key, trigger=svc._triggers.pop(key))
+    assert [p[1] for p in calls] == [[600_000], [1_200_000, 1_800_000, 2_400_000]]
+    assert "only 0:00 to 0:20" in calls[0][0] and "rest of the film" in calls[1][0]
+    assert calls[1][3] == 2 and calls[1][4] == [600_000]  # ids stay unique; new notes keep clear of the first ones
+    done = c.get("/api/v1/plex/7/generate").json()
+    assert done["state"] == "done" and done["progress"] == 1 and done["notes"] == 2 and "not reviewed" in done["message"]
+    saved = store.load_track("movies/tt0000007")
+    assert {n["id"] for n in saved["notes"]} == {"n01", "n02"} and set(saved["official"]) == {"n01", "n02"}
+    assert store.usage()["auto_today"] == 1  # an app's request counts toward the limits
+
+    # The daily limit is reached: another title says why instead of starting.
+    store.update_settings(ai_daily_limit=1)
+    r = c.post("/api/v1/plex/8/generate").json()
+    assert r["state"] == "queued"  # already waiting (nightly): reported, not queued twice
+    svc._triggers.clear()
+    store.set_state("8", status="missing", message="")
+    r = c.post("/api/v1/plex/8/generate").json()
+    assert not r["started"] and "daily limit" in r["reason"]
+    store.update_settings(ai_daily_limit=0, app_generate=False)
+    r = c.post("/api/v1/plex/8/generate").json()
+    assert not r["started"] and "Let apps ask for notes" in r["reason"]
+    assert c.get("/.well-known/factrack").json()["generate"] is False
+
+
+def test_live_parts_split_where_the_viewer_starts():
+    from factrack.service import interleave, live_parts
+    from factrack.srt import Cue
+    cues = [Cue(i, i * 60_000, i * 60_000 + 2000, f"line {i}") for i in range(1, 101)]  # 100 minutes
+    assert len(live_parts(cues, None)) == 1
+    first, rest = live_parts(cues, 45 * 60_000)
+    assert first[3] == (2_700_000, 3_900_000) and len(first[0]) == 20 and len(rest[0]) == 80
+    assert first[0][0].start_ms == 2_700_000 and "0:45 to 1:05" in first[1]
+    late = live_parts(cues, 99 * 60_000)[0]  # near the end: the last 20 minutes, not a sliver
+    assert late[3][0] == 100 * 60_000 + 2000 - 20 * 60_000
+    short = [Cue(i, i * 60_000, i * 60_000 + 2000, "x") for i in range(1, 23)]
+    assert len(live_parts(short, 0)) == 1  # the first stretch is nearly all of it: one part
+    assert interleave([["a1", "a2"], ["b1", "b2", "b3", "b4"]]) == ["b1", "a1", "b2", "b3", "a2", "b4"]

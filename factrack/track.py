@@ -34,9 +34,14 @@ def build_track(
     episode: dict | None = None,
     lang: str = DEFAULT_LANG,
     tvdb: int | None = None,
+    ranked_ids: list[str] | None = None,
 ) -> dict:
-    """A bundle from generated notes. `notes` arrive best first; that order becomes the master's ranking."""
+    """A bundle from generated notes. `notes` arrive best first; that order becomes the master's ranking
+    (or `ranked_ids`, when a title was written in parts)."""
     ranked = sorted(notes, key=lambda n: n.id)  # ids were given in the model's best-first order
+    if ranked_ids is not None:
+        by_id = {n.id: n for n in notes}
+        ranked = [by_id[i] for i in ranked_ids if i in by_id]
     return {
         "format": FORMAT,
         "title": title,

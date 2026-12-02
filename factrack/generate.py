@@ -114,16 +114,23 @@ def generate_notes(
     min_gap_ms: int = 60_000,
     log=print,
     covered: list[str] | None = None,
+    part: str = "",
+    first_id: int = 1,
+    placed_ms: list[int] | None = None,
 ) -> tuple[list[Note], list[Note]]:
     """Return (accepted, rejected) notes. covered: notes the title already has (the community's): the model is told
-    to skip those facts, even reworded, so its notes only fill the gaps."""
+    to skip those facts, even reworded, so its notes only fill the gaps.
+
+    Writing a title in parts (so a viewer sees notes for the stretch they're about to watch first): `cues` is that
+    part's dialogue, `part` tells the model which stretch it is, `first_id` keeps ids unique across parts and
+    `placed_ms` (the start times of notes already written) keeps the new ones apart from them."""
     already = ""
     if covered:
         listed = "\n".join(f"- {t}" for t in covered[:80])
         already = ("ALREADY COVERED (these notes exist for this title already; do NOT write a note about any of these "
                    f"facts, even in other words or at another moment; find different facts):\n{listed}\n\n")
     user = (
-        f"TITLE: {title}\nWrite up to {max_notes} notes.\n\n{already}"
+        f"TITLE: {title}\nWrite up to {max_notes} notes.\n{part + chr(10) if part else ''}\n{already}"
         f"SOURCES:\n{format_sources(sources)}\n\n"
         f"SUBTITLE CUES ([number] time text):\n{format_cues(cues)}"
     )
@@ -137,7 +144,7 @@ def generate_notes(
         src = by_id.get(str(item.get("source", "")))
         cue = find_cue(cues, _int(item.get("cue")), str(item.get("quote", "")))
         note = Note(
-            id=f"n{i:02}",
+            id=f"n{i + first_id - 1:02}",
             cue=cue or Cue(0, 0, 0, ""),
             quote=str(item.get("quote", "")),
             text=str(item.get("text", "")).strip(),
@@ -178,17 +185,22 @@ def generate_notes(
                 still.append(n)
         accepted = still
 
-    accepted = schedule(accepted, min_gap_ms, rejected)
+    accepted = schedule(accepted, min_gap_ms, rejected, placed_ms)
     return accepted, rejected
 
 
-def schedule(notes: list[Note], min_gap_ms: int, rejected: list[Note]) -> list[Note]:
-    """Place notes at their cue, keep them apart, and size their on-screen time."""
+def schedule(notes: list[Note], min_gap_ms: int, rejected: list[Note], placed_ms: list[int] | None = None) -> list[Note]:
+    """Place notes at their cue, keep them apart (from each other and from notes already placed), and size their
+    on-screen time."""
     notes = sorted(notes, key=lambda n: n.cue.start_ms)
     out: list[Note] = []
     for n in notes:
         n.start_ms = n.cue.start_ms
         n.duration_ms = reading_time(n.text)
+        if any(abs(n.start_ms - t) < min_gap_ms for t in placed_ms or ()):
+            n.rejected = "too close to a note already written"
+            rejected.append(n)
+            continue
         if out and n.start_ms - out[-1].start_ms < min_gap_ms:
             n.rejected = "too close to the previous note"
             rejected.append(n)

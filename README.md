@@ -65,6 +65,16 @@ Factrack's tracks never replace your real subtitles.
 | `GET /api/v1/tracks/{imdb_id}/notes?from_ms=&to_ms=` | Notes in a time window |
 | `POST /api/v1/tracks/{imdb_id}/fit` | Send your copy's subtitles (SubRip or WebVTT text) and get the track fitted to it, with stats |
 | `GET /api/v1/tracks/{imdb_id}.srt` | Subtitle rendering per the spec |
+| `POST /api/v1/plex/{ratingKey}/generate?from_ms=` | A title has no notes: have the AI write some now, starting with the 20 minutes from `from_ms` |
+| `GET /api/v1/plex/{ratingKey}/generate` | How that's going: `state` (idle, queued, working, done, failed, unavailable), `message`, `progress` (0 to 1), `notes`, `covered`, `can_start` and `reason` |
+
+**Notes for a title that has none.** If `/.well-known/factrack` says `"generate": true`, a player can offer a button
+before playback. `POST …/generate` queues the title ahead of everything else, and the AI writes the stretch the viewer
+is about to watch first, so they can press play right away. Poll `GET …/generate` every few seconds and show its
+`message` and `progress`, and poll `…/notes` to show each note as it arrives. These notes follow the same proof rule as
+every AI note (each cites a source and quotes it word for word) and arrive with `reviewed: false`, so say they're
+unreviewed. Requests count toward the server's AI limits, and the owner can turn them off (Settings › Let apps ask for
+notes); `can_start: false` comes with a `reason` to show.
 
 Every endpoint except `/bundle` takes `?level=light|medium|heavy`, `?set=official|all` and `?lang=en`, so an app can
 just show the master or let its users choose. Every endpoint also takes `?categories=` (kinds of notes, e.g. `goofs` or `trivia,details`) and `?source=server|community|both`: only this

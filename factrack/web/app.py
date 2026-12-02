@@ -767,6 +767,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         return {"factrack": "0.2", "name": store.settings.plex_name or "factrack-server", "api": "/api/v1",
                 "classes": ["Server", "Reader", "Merger", "Fitter", "Renderer"],
                 "sources": list(SOURCES), "formats": ["json", "srt", "vtt"],
+                "generate": bool(store.settings.app_generate and store.settings.ai_provider != "none"),
                 "repositories": [{"name": n, "url": u} for n, u in service.community_sources()]}
 
     @app.get("/api/v1/tracks")
@@ -871,6 +872,65 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 "notes": [dict({k: v for k, v in n.items() if k != "sync"},
                                contribute_url=contribute_url(as_written[n["id"]], track, repo))
                           for n in fitted["notes"]]}
+
+    def _generation(key: str) -> dict:
+        """Where writing notes for one Plex item stands, in words a viewer can be shown (see POST below)."""
+        it = service.items[key]
+        st = store.get_state(key)
+        status = st.get("status") or "new"
+        s = store.settings
+        own = store.load_track(it.track_key) if it.track_key else None
+        live = st.get("live") or {}
+        out = {"title": it.label, "state": "idle", "message": st.get("message") or "", "progress": None,
+               "notes": len((own or {}).get("notes") or []), "covered": live.get("covered") or [],
+               "unreviewed": any(n.get("reviewed") is not True for n in (own or {}).get("notes") or []),
+               "can_start": False, "reason": None, "queue_position": None}
+        if not it.track_key:
+            return dict(out, state="unavailable", reason=it.unmatched_reason(), message=it.unmatched_reason())
+        if status == "queued" or service._triggers.get(key):
+            pos = service.queue.position(key)
+            return dict(out, state="queued", progress=0, queue_position=pos,
+                        message="Next in line." if pos in (None, 1) else f"Waiting: {pos - 1} titles are ahead of this one.")
+        if status == "working":
+            return dict(out, state="working", progress=st.get("progress") or 0.05)
+        if status in ("ready", "empty", "review"):
+            if not out["notes"]:  # the community's notes, or the server's notes were hidden
+                b = service.bundle_for(it.track_key)
+                out["notes"] = len((b or {}).get("notes") or [])
+            return dict(out, state="done", progress=1,
+                        message=f"{out['notes']} notes ready." + (" Written by AI from cited sources and not reviewed "
+                                                                 "by a person yet." if out["unreviewed"] else ""))
+        if status in ("error", "no-subs", "no-sources", "skipped"):
+            out.update(state="failed", reason=out["message"])
+        why = ("This server has no AI set up. Add one in the server's Settings." if s.ai_provider == "none"
+               else service.ai_permission("app"))
+        return dict(out, can_start=why is None, reason=out["reason"] or why)
+
+    @app.get("/api/v1/plex/{rating_key}/generate")
+    def generation_status(rating_key: str):
+        """How writing notes for this title is going: poll it (every few seconds) while showing progress."""
+        ensure_scanned()
+        if rating_key not in service.items:
+            raise HTTPException(404, "Not in Factrack's libraries")
+        return _generation(rating_key)
+
+    @app.post("/api/v1/plex/{rating_key}/generate")
+    def generate_now(rating_key: str, from_ms: int = 0):
+        """For a title with no notes, have the AI write some now, for someone about to watch it from from_ms. Notes
+        for the next 20 minutes from there come first, so a player can start right away and show each note as it
+        arrives (poll /notes). Same proof rules as every AI note: each cites its source, and none is reviewed.
+        Counts toward the server's AI limits. Answers like GET, with started: true when it was queued."""
+        ensure_scanned()
+        if rating_key not in service.items:
+            raise HTTPException(404, "Not in Factrack's libraries")
+        if from_ms < 0:
+            raise HTTPException(400, "from_ms must be 0 or more")
+        now = _generation(rating_key)
+        if now["state"] in ("queued", "working", "done", "unavailable") or not now["can_start"]:
+            return dict(now, started=False)
+        log.info("An app asked for notes for %s (from %s)", now["title"], from_ms)
+        service.enqueue(rating_key, "app", from_ms=from_ms)
+        return dict(_generation(rating_key), started=True)
 
     @app.post("/api/v1/plex/webhook")
     async def plex_webhook(request: Request):
