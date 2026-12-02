@@ -83,7 +83,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         s = store.settings
         if s.ui_password_hash and not auth.is_open(request.url.path):
             got = request.cookies.get(auth.COOKIE, "")
-            if not hmac.compare_digest(got, auth.session_token(s.ui_password_hash, s.session_secret)):
+            if not auth.same(got, auth.session_token(s.ui_password_hash, s.session_secret)):
                 if request.method == "GET" and not request.url.path.startswith("/api/"):
                     from urllib.parse import quote
                     return RedirectResponse("/login?next=" + quote(request.url.path), 303)
@@ -875,7 +875,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     @app.post("/api/v1/plex/webhook")
     async def plex_webhook(request: Request):
         """Point Plex (Settings > Webhooks, needs Plex Pass) here to pick up new media right away."""
-        if not hmac.compare_digest(request.query_params.get("key", ""), store.settings.webhook_key):
+        if not auth.same(request.query_params.get("key", ""), store.settings.webhook_key):
             log.warning("Plex webhook without the right key: ignored. Copy the webhook address from Settings into "
                         "Plex (Settings > Webhooks).")
             raise HTTPException(403, "This webhook address needs its key. Copy it from Factrack's Settings page.")

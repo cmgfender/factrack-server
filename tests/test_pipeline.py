@@ -1267,6 +1267,8 @@ def test_the_webhook_needs_its_key(tmp_path, monkeypatch):
     body = {"payload": json.dumps({"event": "media.play", "Metadata": {"ratingKey": "1"}})}
     assert c.post("/api/v1/plex/webhook", data=body).status_code == 403
     assert c.post("/api/v1/plex/webhook?key=wrong", data=body).status_code == 403
+    assert c.post("/api/v1/plex/webhook?key=%C3%A9%F0%9F%98%80", data=body).status_code == 403  # odd key: refused, not 500
+    assert c.post("/api/v1/plex/webhook?key=%ED%A0%80", data=body).status_code == 403
     assert c.post(shown["webhook_path"], data=body).json() == {"ok": True}
     # the settings page can't change or blank it
     c.post("/api/ui/settings", json={"webhook_key": ""})
@@ -1317,3 +1319,6 @@ def test_sign_in_cookie_is_secure_on_https(tmp_path):
     assert "httponly" in cookie and "samesite=lax" in cookie and "secure" not in cookie
     r = c.post("/api/ui/login", json={"password": "correct horse"}, headers={"x-forwarded-proto": "https"})
     assert "; secure" in r.headers["set-cookie"].lower()
+    # a cookie with odd characters is just "not signed in", never a server error
+    fresh = TestClient(appmod.create_app(store, Service(store), background=False))
+    assert fresh.get("/api/ui/settings", headers={"cookie": b"factrack_session=\xe9\xff"}).status_code == 401
