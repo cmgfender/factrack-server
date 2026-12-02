@@ -1,6 +1,8 @@
 FROM python:3.12-slim
 
+# upgrade: security fixes released since the base image was built (CI's image scan checks this)
 RUN apt-get update \
+ && apt-get upgrade -y \
  && apt-get install -y --no-install-recommends ffmpeg \
  && rm -rf /var/lib/apt/lists/*
 
