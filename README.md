@@ -74,8 +74,10 @@ copy. Without it, the server uses its own setting (Settings › How many notes �
 Apps don't need this server at all to show Factrack: the [libraries](https://github.com/cmgfender/factrack#show-factrack-in-your-app)
 read the community directly by default, and take `source: "server"` or `"both"` plus this server's address to use it.
 
-Interactive docs at `/api/docs`. Plex Pass owners can point a Plex webhook at `/api/v1/plex/webhook` to get tracks
-for new titles right away.
+Interactive docs at `/api/docs`. Plex Pass owners can add a Plex webhook to get tracks for new titles right away:
+copy its address from **Settings** (it ends in a secret `?key=…`, so strangers can't trigger work) into Plex under
+Settings > Webhooks. Upgrading from 0.3.1 or earlier? Copy the address again, because the old one without a key is
+now refused.
 
 ## How it works
 

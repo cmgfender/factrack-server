@@ -253,7 +253,7 @@ def test_webhook_for_a_whole_show_queues_its_new_episodes(tmp_path, monkeypatch)
     def hook(meta):
         queued.clear()
         threads.clear()
-        client.post("/api/v1/plex/webhook", data={"payload": _json.dumps({"event": "library.new", "Metadata": meta})})
+        client.post("/api/v1/plex/webhook?key=" + store.settings.webhook_key, data={"payload": _json.dumps({"event": "library.new", "Metadata": meta})})
         for target, args in threads:
             target(*args)
         return sorted(queued)
@@ -267,7 +267,7 @@ def test_webhook_for_a_whole_show_queues_its_new_episodes(tmp_path, monkeypatch)
     threads.clear()
     queued.clear()
     for _ in range(100):
-        client.post("/api/v1/plex/webhook", data={"payload": _json.dumps({"event": "library.new", "Metadata": {"type": "movie", "ratingKey": "99"}})})
+        client.post("/api/v1/plex/webhook?key=" + store.settings.webhook_key, data={"payload": _json.dumps({"event": "library.new", "Metadata": {"type": "movie", "ratingKey": "99"}})})
     assert len(threads) == 1
     threads[0][0]()
     assert len(scans) == 1 and queued == [("99", "new")] * 100
@@ -1249,3 +1249,71 @@ def test_web_players_on_other_sites_get_what_the_spec_promises(tmp_path):
     # the settings pages' own API still refuses other sites
     assert c.post("/api/ui/settings", json={"max_notes": 5}, headers=site).status_code == 403
     assert c.post("/api/v1/plex/webhook", data={"payload": "{}"}, headers=site).status_code == 403
+
+
+def test_the_webhook_needs_its_key(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from factrack.config import Store
+    from factrack.service import Service
+    import factrack.web.app as appmod
+    store = Store(tmp_path)
+    svc = Service(store)
+    app = appmod.create_app(store, svc, background=False)
+    c = TestClient(app)
+    key = store.settings.webhook_key
+    assert len(key) >= 20 and key in store.settings.secrets()
+    shown = c.get("/api/ui/settings").json()
+    assert shown["webhook_path"] == "/api/v1/plex/webhook?key=" + key and "webhook_key" not in shown
+    body = {"payload": json.dumps({"event": "media.play", "Metadata": {"ratingKey": "1"}})}
+    assert c.post("/api/v1/plex/webhook", data=body).status_code == 403
+    assert c.post("/api/v1/plex/webhook?key=wrong", data=body).status_code == 403
+    assert c.post(shown["webhook_path"], data=body).json() == {"ok": True}
+    # the settings page can't change or blank it
+    c.post("/api/ui/settings", json={"webhook_key": ""})
+    assert store.settings.webhook_key == key
+    assert Store(tmp_path).settings.webhook_key == key  # kept across restarts
+
+
+def test_the_saved_plex_token_only_goes_to_your_own_plex(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from factrack.config import Store
+    from factrack.service import Service
+    import factrack.web.app as appmod
+    store = Store(tmp_path)
+    store.update_settings(plex_token="saved-token", plex_url="http://192.168.1.5:32400")
+    sent = []
+
+    class FakePlex:
+        def __init__(self, url, token, *a, **k):
+            self.url, self.token = url, token
+
+        def identity(self):
+            sent.append((self.url, self.token))
+            return {"name": "Home"}
+
+    monkeypatch.setattr(appmod.plexmod, "PlexServer", FakePlex)
+    c = TestClient(appmod.create_app(store, Service(store), background=False))
+    r = c.post("/api/ui/plex/connect", json={"url": "https://evil.example.com"})
+    assert r.status_code == 502 and "paste the token" in r.json()["detail"] and sent == []
+    for url in ("http://10.0.0.9:32400", "http://tower:32400", "http://nas.local:32400", "http://[::1]:32400",
+                "http://192.168.1.5:32400"):
+        assert c.post("/api/ui/plex/connect", json={"url": url}).status_code == 200, url
+    assert all(t == "saved-token" for _, t in sent)
+    sent.clear()
+    r = c.post("/api/ui/plex/connect", json={"url": "https://plex.example.com", "token": "pasted"})
+    assert r.status_code == 200 and sent == [("https://plex.example.com", "pasted")]
+    assert c.post("/api/ui/plex/connect", json={"urls": "http://10.0.0.9"}).status_code == 400
+
+
+def test_sign_in_cookie_is_secure_on_https(tmp_path):
+    from fastapi.testclient import TestClient
+    from factrack.config import Store
+    from factrack.service import Service
+    import factrack.web.app as appmod
+    store = Store(tmp_path)
+    c = TestClient(appmod.create_app(store, Service(store), background=False))
+    r = c.post("/api/ui/password", json={"new": "correct horse"})
+    cookie = r.headers["set-cookie"].lower()
+    assert "httponly" in cookie and "samesite=lax" in cookie and "secure" not in cookie
+    r = c.post("/api/ui/login", json={"password": "correct horse"}, headers={"x-forwarded-proto": "https"})
+    assert "; secure" in r.headers["set-cookie"].lower()

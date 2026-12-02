@@ -18,4 +18,9 @@ Only the newest release gets fixes.
   its own domain at your server (DNS rebinding). `FACTRACK_ALLOWED_HOSTS` adds a reverse proxy's domain.
 - Ten wrong passwords within 10 minutes pause sign-in for 10 minutes.
 - The Plex token is sent over a checked HTTPS connection when the address is a `plex.direct` one.
+- The Plex webhook address carries a secret key (shown in Settings); calls without it are refused.
+- Your saved Plex token is only sent to your own Plex: an address plex.tv lists for your servers, the address already
+  saved, or one on your home network. Any other address needs the token pasted with it.
+- The sign-in cookie can't be read by page scripts, isn't sent by other sites' requests, and is marked secure when
+  you use the pages over HTTPS (directly or behind a proxy that sets `X-Forwarded-Proto`).
 - Note repositories are read as untrusted data: a bundle over 16 MB is ignored, and every note is checked before use.

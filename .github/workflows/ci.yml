@@ -7,12 +7,14 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 30  # a stuck runner fails in minutes, not hours
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+        timeout-minutes: 10
       - run: pip install -e '.[dev]' && python -m playwright install --with-deps chromium
       - name: Unit tests
         run: pytest -q
@@ -26,6 +28,7 @@ jobs:
   image-smoke:
     # Build the image people actually run and poke it: catches missing dependencies the dev install hides.
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - run: docker build -t factrack-smoke .
@@ -36,14 +39,24 @@ jobs:
           curl -fs http://127.0.0.1:8642/healthz
           curl -fs -o /dev/null http://127.0.0.1:8642/setup
           curl -fs http://127.0.0.1:8642/api/v1/tracks | grep -q '"tracks"'
-      - name: Plex webhook (multipart) is accepted
-        run: curl -fs -F 'payload={"event":"media.pause","Metadata":{"ratingKey":"1"}}' http://127.0.0.1:8642/api/v1/plex/webhook | grep -q '"ok":true'
+      - name: Plex webhook (multipart) is accepted with its key, refused without
+        run: |
+          KEY=$(docker exec ft python -c "import json; print(json.load(open('/config/settings.json'))['webhook_key'])")
+          curl -fs -F 'payload={"event":"media.pause","Metadata":{"ratingKey":"1"}}' "http://127.0.0.1:8642/api/v1/plex/webhook?key=$KEY" | grep -q '"ok":true'
+          test "$(curl -s -o /dev/null -w '%{http_code}' -F 'payload={}' http://127.0.0.1:8642/api/v1/plex/webhook)" = 403
       - name: ffmpeg and ffprobe are in the image
         run: docker exec ft sh -c 'ffprobe -version >/dev/null && ffmpeg -version >/dev/null'
       - name: The server runs as 99:100, not root, and owns its settings folder
         run: |
           test "$(docker exec ft sh -c 'cat /proc/1/status' | awk '/^Uid:/{print $2}')" = 99
           test "$(docker exec ft stat -c %u:%g /config/tracks)" = 99:100
+      - name: No known fixable high or critical vulnerabilities in the image
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: factrack-smoke
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
       - if: failure()
         run: docker logs ft
   image:
@@ -51,6 +64,7 @@ jobs:
     needs: [test, image-smoke]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: write

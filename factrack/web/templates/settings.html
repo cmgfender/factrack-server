@@ -137,7 +137,7 @@
 (async () => {
   const S = await api("/api/ui/settings");
   $("#pn").textContent = S.plex_name || "(not connected)"; $("#pu").textContent = S.plex_url;
-  $("#wh").value = location.origin + "/api/v1/plex/webhook";
+  $("#wh").value = location.origin + S.webhook_path;
   const pwState = on => { $("#pw-cur-wrap").hidden = !on; $("#pw-remove").hidden = !on; $("#pw-out").hidden = !on;
     $("#pw-save").textContent = on ? "Change password" : "Set password"; };
   pwState(S.ui_password_set);

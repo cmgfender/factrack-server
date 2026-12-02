@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hmac
 import html
+import ipaddress
 import json
 import logging
 import os
@@ -67,6 +68,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     service = service or Service(store)
     if not store.settings.client_id:
         store.update_settings(client_id=plexmod.new_client_id())
+    if not store.settings.webhook_key:  # the Plex webhook address carries this, so strangers can't trigger work
+        import secrets as _secrets
+        store.update_settings(webhook_key=_secrets.token_urlsafe(18))
 
     from .. import logs
     logs.setup(store)
@@ -208,7 +212,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     @app.post("/api/ui/settings")
     def post_settings(changes: dict = Body(...)):
-        for private in ("ui_password_hash", "session_secret"):  # only /api/ui/password changes these
+        for private in ("ui_password_hash", "session_secret", "webhook_key"):  # never set from this page
             changes.pop(private, None)
         for secret in ("plex_token", "ai_api_key", "github_token"):
             if secret in changes and not changes[secret]:
@@ -314,6 +318,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     def _servers(token: str) -> list[dict]:
         servers = plexmod.list_servers(store.settings.client_id, token, transport=service.plex_transport)
         app.state.server_tokens = {s["name"]: s["token"] for s in servers}
+        app.state.server_urls = {c for s in servers for c in s["connections"] if isinstance(c, str)}
         return [{"name": s["name"], "connections": s["connections"]} for s in servers]
 
     @app.get("/api/ui/plex/servers")
@@ -329,12 +334,19 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     def plex_connect(body: dict = Body(...)):
         """Try a server URL (or each URL in a list) and save the first that answers."""
         urls = body.get("urls") or [body.get("url")]
-        token = body.get("token") or getattr(app.state, "server_tokens", {}).get(body.get("name")) \
-            or store.settings.plex_token
+        if not isinstance(urls, list) or not all(isinstance(u, (str, type(None))) for u in urls):
+            raise HTTPException(400, "urls must be a list of addresses")
+        pasted = body.get("token") if isinstance(body.get("token"), str) else ""
+        token = pasted or getattr(app.state, "server_tokens", {}).get(body.get("name")) or store.settings.plex_token
         if not token:
             raise HTTPException(400, "Sign in with Plex or paste a token first")
         errors = []
-        for url in [u for u in urls if u]:
+        for url in [u.strip() for u in urls if u and u.strip()]:
+            if not pasted and not _token_may_go(url):
+                # The saved Plex token only goes to your own Plex: an address plex.tv listed for your servers, the one
+                # already saved, or one on your home network. Anything else needs the token pasted with it.
+                errors.append(f"{url}: not one of your Plex server's addresses (paste the token to use it anyway)")
+                continue
             px = plexmod.PlexServer(url, token, store.settings.client_id, transport=service.plex_transport,
                                     verify=False)
             try:
@@ -345,6 +357,24 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             store.update_settings(plex_url=url, plex_token=token, plex_name=ident.get("name") or "")
             return {"ok": True, "url": url, **ident}
         raise HTTPException(502, "Couldn't reach the server. Tried: " + "; ".join(errors))
+
+    def _token_may_go(url: str) -> bool:
+        try:
+            u = httpx.URL(url)
+        except (httpx.InvalidURL, TypeError, ValueError):
+            return False
+        if u.scheme not in ("http", "https") or not u.host:
+            return False
+        host = u.host.lower().rstrip(".")
+        if url.rstrip("/") == (store.settings.plex_url or "").rstrip("/"):
+            return True
+        if url.rstrip("/") in {c.rstrip("/") for c in getattr(app.state, "server_urls", set())}:
+            return True
+        try:
+            ip = ipaddress.ip_address(host)
+            return ip.is_private or ip.is_loopback or ip.is_link_local
+        except ValueError:
+            return host == "localhost" or "." not in host or host.endswith(auth.LOCAL_SUFFIXES)
 
     @app.get("/api/ui/plex/libraries")
     def plex_libraries():
@@ -845,6 +875,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     @app.post("/api/v1/plex/webhook")
     async def plex_webhook(request: Request):
         """Point Plex (Settings > Webhooks, needs Plex Pass) here to pick up new media right away."""
+        if not hmac.compare_digest(request.query_params.get("key", ""), store.settings.webhook_key):
+            log.warning("Plex webhook without the right key: ignored. Copy the webhook address from Settings into "
+                        "Plex (Settings > Webhooks).")
+            raise HTTPException(403, "This webhook address needs its key. Copy it from Factrack's Settings page.")
         form = await request.form()
         try:
             payload = json.loads(form.get("payload", "{}"))
@@ -909,16 +943,18 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     def login_page(request: Request, next: str = "/"):
         return page(request, "login.html", next=next if next.startswith("/") and not next.startswith("//") else "/")
 
-    def _signed_in(resp: Response) -> Response:
+    def _signed_in(resp: Response, request: Request) -> Response:
         s = store.settings
+        https = request.url.scheme == "https" or \
+            request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower() == "https"
         resp.set_cookie(auth.COOKIE, auth.session_token(s.ui_password_hash, s.session_secret), max_age=30 * 86400,
-                        httponly=True, samesite="lax")
+                        httponly=True, samesite="lax", secure=https)  # secure: never sent over plain http once on https
         return resp
 
     wrong_tries: list[float] = []  # when recent wrong passwords came in, from anywhere
 
     @app.post("/api/ui/login")
-    def login(body: dict = Body(...)):
+    def login(request: Request, body: dict = Body(...)):
         s = store.settings
         if not s.ui_password_hash:
             return {"ok": True}
@@ -931,7 +967,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             time.sleep(1)  # slows down guessing
             log.warning("Wrong password on the sign-in page")
             raise HTTPException(401, "That password isn't right.")
-        return _signed_in(JSONResponse({"ok": True}))
+        return _signed_in(JSONResponse({"ok": True}), request)
 
     @app.post("/api/ui/logout")
     def logout():
@@ -940,7 +976,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         return resp
 
     @app.post("/api/ui/password")
-    def set_password(body: dict = Body(...)):
+    def set_password(request: Request, body: dict = Body(...)):
         """Set, change or remove (empty new password) the password. Needs the current one when there is one."""
         s = store.settings
         new = str(body.get("new") or "")
@@ -953,7 +989,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                               session_secret=_secrets.token_hex(32))
         log.info("Password %s", "set" if new else "removed")
         resp = JSONResponse({"ok": True, "ui_password_set": bool(new)})
-        return _signed_in(resp) if new else resp
+        return _signed_in(resp, request) if new else resp
 
     @app.get("/healthz")
     def health():
