@@ -19,6 +19,11 @@ def hash_password(password: str) -> str:
     return f"pbkdf2_sha256${ROUNDS}${salt}${digest}"
 
 
+def same(got: str, want: str) -> bool:
+    """Constant-time comparison that is simply False for any odd input (hmac.compare_digest raises on non-ASCII str)."""
+    return hmac.compare_digest((got or "").encode("utf-8", "surrogatepass"), (want or "").encode("utf-8", "surrogatepass"))
+
+
 def check_password(password: str, stored: str) -> bool:
     try:
         algo, rounds, salt, digest = stored.split("$")
