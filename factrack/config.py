@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import threading
@@ -10,6 +11,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 TRACK_KEY = re.compile(r"(movies/(tt\d{1,12}|tmdb-\d{1,12})|tv/(tt\d{1,12}|tmdb-\d{1,12}|tvdb-\d{1,12})/s\d{2,4}e\d{2,5})")
+
+log = logging.getLogger("factrack")
 
 DEFAULT_COMMUNITY = "https://raw.githubusercontent.com/cmgfender/factrack/dist"  # built from main by CI
 
@@ -91,7 +94,26 @@ class Store:
     # settings
     def _load_settings(self) -> Settings:
         raw = self._read_json(self.root / "settings.json", {})
-        known = {k: v for k, v in raw.items() if k in Settings.__dataclass_fields__}
+        if not isinstance(raw, dict):
+            log.error("settings.json isn't a settings file; starting from defaults (the old file is kept as .broken)")
+            self._keep_broken(self.root / "settings.json")
+            raw = {}
+        defaults, known = Settings(), {}
+        for k, v in raw.items():  # a hand-edited or older file: keep what fits, say what doesn't
+            if k not in Settings.__dataclass_fields__:
+                continue
+            want = getattr(defaults, k)
+            if isinstance(want, bool):
+                ok = isinstance(v, bool)
+            elif isinstance(want, (int, float)):
+                ok = isinstance(v, (int, float)) and not isinstance(v, bool)
+                v = type(want)(v) if ok else v
+            else:
+                ok = isinstance(v, type(want))
+            if ok:
+                known[k] = v
+            else:
+                log.warning("settings.json: %s should be %s, not %r; using the default", k, type(want).__name__, v)
         s = Settings(**known)
         if s.ai_api_key and s.ai_provider != "none" and s.ai_provider not in s.ai_api_keys:
             s.ai_api_keys[s.ai_provider] = s.ai_api_key  # settings from before keys were kept per provider
@@ -164,11 +186,15 @@ class Store:
         self._write_json(p, track)
         return p
 
+    KEEP_BACKUPS = 20
+
     def backup_track(self, track_key: str) -> None:
         p = self.track_path(track_key)
         if p.exists():
             import shutil
             shutil.copy2(p, _new_backup(p))
+            for old in self.backups(track_key)[self.KEEP_BACKUPS:]:  # the newest ones are plenty; disks aren't endless
+                p.with_suffix(f".{old['id']}.bak").unlink(missing_ok=True)
 
     def backups(self, track_key: str) -> list[dict]:
         """A title's backup files (made by Regenerate, Replace and older cleanups), newest first."""
@@ -220,13 +246,31 @@ class Store:
     def _read_json(path: Path, default):
         try:
             return json.loads(path.read_text(encoding="utf-8"))
-        except (FileNotFoundError, json.JSONDecodeError):
+        except FileNotFoundError:
+            return default
+        except (ValueError, OSError) as e:  # damaged (a crash mid-write on an old version, a bad hand edit)
+            log.error("%s can't be read (%s); a copy is kept next to it as .broken", path.name, e)
+            Store._keep_broken(path)
             return default
 
     @staticmethod
+    def _keep_broken(path: Path) -> None:
+        """Keep a damaged file before anything overwrites it, so nothing is lost for good."""
+        import shutil
+        import time as _t
+        try:
+            shutil.copy2(path, path.with_name(f"{path.name}.broken-{int(_t.time())}"))
+        except OSError:
+            pass
+
+    @staticmethod
     def _write_json(path: Path, data) -> None:
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        """Write the whole file or nothing: a power cut mid-save leaves the old file, never half a file."""
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")  # no two writers share one
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
         tmp.replace(path)
 
 

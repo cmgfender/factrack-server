@@ -17,4 +17,5 @@
   <Config Name="Config" Target="/config" Default="/mnt/user/appdata/factrack" Mode="rw" Description="Settings and your trivia tracks" Type="Path" Display="advanced" Required="true" Mask="false">/mnt/user/appdata/factrack</Config>
   <Config Name="PUID" Target="PUID" Default="99" Mode="" Description="User the server runs as (99 is Unraid's nobody). 0 runs as root." Type="Variable" Display="advanced" Required="false" Mask="false">99</Config>
   <Config Name="PGID" Target="PGID" Default="100" Mode="" Description="Group the server runs as (100 is Unraid's users)." Type="Variable" Display="advanced" Required="false" Mask="false">100</Config>
+  <Config Name="Allowed web addresses" Target="FACTRACK_ALLOWED_HOSTS" Default="" Mode="" Description="Only needed behind a reverse proxy with your own domain and no password: the domain, e.g. factrack.example.com. Home-network addresses always work." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
 </Container>

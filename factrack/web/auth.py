@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
+import os
 import secrets
 
 COOKIE = "factrack_session"
@@ -35,3 +37,30 @@ def session_token(stored_hash: str, secret: str) -> str:
 
 def is_open(path: str) -> bool:
     return any(path == p.rstrip("/") or path.startswith(p) for p in OPEN)
+
+
+# Names that only resolve inside a home network. Anything else, with no password set, may be a web page that pointed
+# its own domain at this server (DNS rebinding) to read settings or send your AI key elsewhere.
+LOCAL_SUFFIXES = (".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".localhost", ".ts.net")
+
+
+def host_is_local(host_header: str) -> bool:
+    """True for an IP address, localhost, a bare machine name (tower), a home-network name (tower.local), or a name
+    listed in FACTRACK_ALLOWED_HOSTS (comma-separated, for a reverse proxy's domain)."""
+    host = (host_header or "").strip().lower()
+    if host.startswith("["):  # [::1]:8642
+        host = host[1:].split("]", 1)[0]
+    elif host.count(":") == 1:
+        host = host.rsplit(":", 1)[0]
+    host = host.rstrip(".")
+    if not host:
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        pass
+    extra = {h.strip().lower() for h in os.environ.get("FACTRACK_ALLOWED_HOSTS", "").split(",") if h.strip()}
+    if "*" in extra or host in extra:
+        return True
+    return host == "localhost" or "." not in host or host.endswith(LOCAL_SUFFIXES)

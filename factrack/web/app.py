@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import html
 import json
 import logging
 import os
@@ -83,6 +84,28 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                     from urllib.parse import quote
                     return RedirectResponse("/login?next=" + quote(request.url.path), 303)
                 return JSONResponse({"detail": "Sign in first."}, 401)
+        return await call_next(request)
+
+    @app.middleware("http")
+    async def known_address_only(request: Request, call_next):
+        """With no password, the pages only answer at a home-network address. A web page that points its own domain at
+        this server (DNS rebinding) would otherwise count as "this site" and could read and change settings.
+        Apps (/api/v1) and the health check answer at any address; a password lifts the limit (the sign-in cookie
+        can't be borrowed by another domain)."""
+        path = request.url.path
+        if not store.settings.ui_password_hash and not path.startswith(("/api/v1/", "/healthz", "/static/", "/.well-known/")):
+            names = [request.headers.get("host") or ""] + ([request.headers["x-forwarded-host"]]
+                                                           if request.headers.get("x-forwarded-host") else [])
+            if not all(auth.host_is_local(n.split(",")[0]) for n in names):
+                log.warning("Refused %s %s at address %s", request.method, path, ", ".join(names))
+                msg = ("Factrack's pages only open at a home-network address (like 192.168.1.20:8642 or tower.local) "
+                       "until you set a password. To use this address, set a password from a home-network address first, "
+                       "or add FACTRACK_ALLOWED_HOSTS=" + (names[-1].split(":")[0] or "your.domain") + " to the container's settings.")
+                if request.method == "GET" and not path.startswith("/api/"):
+                    return HTMLResponse(f"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
+                                        f"<title>Factrack</title><body style='font:16px system-ui;max-width:640px;margin:40px auto;padding:0 16px'>"
+                                        f"<h1>This address isn't allowed yet</h1><p>{html.escape(msg)}</p>", 403)
+                return JSONResponse({"detail": msg}, 403)
         return await call_next(request)
 
     @app.middleware("http")
@@ -817,7 +840,13 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         key = str(meta.get("ratingKey", ""))
         log.info("Plex webhook: %s for %s (%s)", payload.get("event"), meta.get("title"), key)
         if payload.get("event") == "library.new" and store.settings.auto_new_media:
-            threading.Thread(target=_webhook_new, args=(key, meta), daemon=True).start()
+            with new_lock:  # a burst of events (a whole season, or someone flooding the address) means one Plex scan
+                if len(new_pending) < 500:
+                    new_pending.append((key, meta))
+                start = not new_busy
+                new_busy[:] = [True]
+            if start:
+                threading.Thread(target=_webhook_new_batch, daemon=True).start()
         elif payload.get("event") in ("media.play", "media.resume") and store.settings.ai_when == "play":
             _webhook_play(key)
         return {"ok": True}
@@ -827,12 +856,28 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if key in service.items and (store.get_state(key).get("status") or "new") in ("new", "missing"):
             service.enqueue(key, "play")
 
+    new_lock, new_pending, new_busy = threading.Lock(), [], []
+
+    def _webhook_new_batch():
+        while True:
+            time.sleep(30)  # give Plex a moment to finish matching the items
+            with new_lock:
+                batch = new_pending[:]
+                new_pending.clear()
+                if not batch:
+                    new_busy.clear()
+                    return
+            try:
+                service.scan()
+            except httpx.HTTPError:
+                continue
+            for key, meta in batch:
+                try:
+                    _webhook_new(key, meta)
+                except Exception:
+                    log.exception("Plex webhook: couldn't queue %s", key)
+
     def _webhook_new(key: str, meta: dict | None = None):
-        time.sleep(30)  # give Plex a moment to finish matching the item
-        try:
-            service.scan()
-        except httpx.HTTPError:
-            return
         meta = meta or {}
         if key in service.items:
             keys = [key]
@@ -856,12 +901,19 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                         httponly=True, samesite="lax")
         return resp
 
+    wrong_tries: list[float] = []  # when recent wrong passwords came in, from anywhere
+
     @app.post("/api/ui/login")
     def login(body: dict = Body(...)):
         s = store.settings
         if not s.ui_password_hash:
             return {"ok": True}
+        now = time.time()
+        wrong_tries[:] = [t for t in wrong_tries if now - t < 600]
+        if len(wrong_tries) >= 10:  # guessing in parallel gets nowhere: 10 wrong tries locks sign-in for a while
+            raise HTTPException(429, "Too many wrong passwords. Wait 10 minutes, then try again.")
         if not auth.check_password(str(body.get("password") or ""), s.ui_password_hash):
+            wrong_tries.append(now)
             time.sleep(1)  # slows down guessing
             log.warning("Wrong password on the sign-in page")
             raise HTTPException(401, "That password isn't right.")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import logging
 import queue
 import re
@@ -136,19 +137,26 @@ class Service:
         try:
             with httpx.Client(transport=self.http_transport, timeout=20, follow_redirects=True) as c:
                 full = f"{url.rstrip('/')}/{track_key}/bundle.json"
-                r = c.get(full, headers=self.repo_headers(full))
-            if r.status_code == 404:
-                return None  # the repository has no notes for this title
-            if r.status_code != 200:
-                raise CommunityDown(f"{url} answered {r.status_code}")
-            track = r.json()
+                with c.stream("GET", full, headers=self.repo_headers(full)) as r:
+                    if r.status_code == 404:
+                        return None  # the repository has no notes for this title
+                    if r.status_code != 200:
+                        raise CommunityDown(f"{url} answered {r.status_code}")
+                    body = bytearray()
+                    for chunk in r.iter_bytes():  # a broken or hostile repository can't fill the memory
+                        body += chunk
+                        if len(body) > self.MAX_BUNDLE_BYTES:
+                            log.warning("%s: bundle bigger than %d MB, ignored", full, self.MAX_BUNDLE_BYTES >> 20)
+                            return None
+            track = json.loads(bytes(body))
         except httpx.HTTPError as e:
             raise CommunityDown(f"{url}: {e}") from e
-        except ValueError:
+        except (ValueError, RecursionError):
             return None
         return usable_bundle(track)
 
     COMMUNITY_CACHE_S = 3600
+    MAX_BUNDLE_BYTES = 16 << 20  # the biggest real bundle is well under 1 MB
     MISSING_CACHE_S = 300
 
     def forget_community(self, track_key: str) -> None:
@@ -693,7 +701,10 @@ class Service:
                     self.process(key, trigger=trigger)
             except Exception as e:  # keep the worker alive, show the error on the item
                 log.error("processing %s failed: %s", key, traceback.format_exc())
-                self.store.set_state(key, status="error", message=f"{type(e).__name__}: {e}")
+                plain = isinstance(e, (RuntimeError, httpx.HTTPError, OSError)) and str(e)
+                self.store.set_state(key, status="error", message=str(e)[:300] if plain else
+                                     f"Something went wrong ({type(e).__name__}: {str(e)[:200]}). Press Get notes to try "
+                                     "again. If it keeps happening, Settings › Download diagnostics and send the file.")
             finally:
                 self.current = None
                 self.queue.task_done()

@@ -14,3 +14,8 @@ Only the newest release gets fixes.
   network isn't only yours, and don't expose the port to the internet.
 - The server refuses changes sent from other web sites, and other sites can read only the public `/api/v1` API.
 - The GitHub token is sent only to GitHub hosts over HTTPS.
+- Without a password, the pages answer only at home-network addresses, so a web page can't reach them by pointing
+  its own domain at your server (DNS rebinding). `FACTRACK_ALLOWED_HOSTS` adds a reverse proxy's domain.
+- Ten wrong passwords within 10 minutes pause sign-in for 10 minutes.
+- The Plex token is sent over a checked HTTPS connection when the address is a `plex.direct` one.
+- Note repositories are read as untrusted data: a bundle over 16 MB is ignored, and every note is checked before use.

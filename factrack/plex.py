@@ -37,7 +37,7 @@ def create_pin(client_id: str, transport: httpx.BaseTransport | None = None) -> 
     with httpx.Client(transport=transport, timeout=15) as c:
         r = c.post(f"{PLEX_TV}/api/v2/pins", params={"strong": "true"}, headers=plex_headers(client_id))
         r.raise_for_status()
-        pin = r.json()
+        pin = _json(r)
     auth_url = "https://app.plex.tv/auth#?" + urlencode({
         "clientID": client_id, "code": pin["code"], "context[device][product]": PRODUCT,
     })
@@ -48,7 +48,8 @@ def check_pin(client_id: str, pin_id: int, transport: httpx.BaseTransport | None
     with httpx.Client(transport=transport, timeout=15) as c:
         r = c.get(f"{PLEX_TV}/api/v2/pins/{pin_id}", headers=plex_headers(client_id))
         r.raise_for_status()
-        return r.json().get("authToken") or None
+        body = _json(r)
+        return (body.get("authToken") if isinstance(body, dict) else None) or None
 
 
 def list_servers(client_id: str, token: str, transport: httpx.BaseTransport | None = None) -> list[dict]:
@@ -57,14 +58,15 @@ def list_servers(client_id: str, token: str, transport: httpx.BaseTransport | No
                   headers=plex_headers(client_id, token))
         r.raise_for_status()
     servers = []
-    for res in r.json():
-        if "server" not in (res.get("provides") or ""):
+    body = _json(r)
+    for res in body if isinstance(body, list) else []:
+        if not isinstance(res, dict) or "server" not in str(res.get("provides") or ""):
             continue
-        conns = sorted(res.get("connections") or [], key=lambda c: (not c.get("local"), c.get("relay", False)))
+        conns = sorted(_rows(res, "connections"), key=lambda c: (not c.get("local"), c.get("relay", False)))
         servers.append({
             "name": res.get("name"),
             "token": res.get("accessToken") or token,
-            "connections": [c["uri"] for c in conns],
+            "connections": [c["uri"] for c in conns if isinstance(c.get("uri"), str)],
         })
     return servers
 
@@ -119,13 +121,30 @@ class PlexItem:
                 + ", so its notes can't be found. In Plex, use Fix Match… and pick the right one.")
 
 
+class PlexBadAnswer(httpx.HTTPError):
+    """Plex (or something at its address) answered, but not with what Plex sends."""
+
+
+def _json(r: httpx.Response):
+    try:
+        return r.json()
+    except (ValueError, RecursionError) as e:
+        raise PlexBadAnswer("Plex sent something that isn't Plex data. Is the server address right?") from e
+
+
+def _rows(container, key: str) -> list[dict]:
+    """A list Plex sends (Metadata, Directory, Guid...), keeping only the entries that are objects."""
+    rows = container.get(key) if isinstance(container, dict) else None
+    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+
 def parse_guids(meta: dict) -> dict:
     ids = {}
-    for g in meta.get("Guid") or []:
-        m = re.match(r"(imdb|tmdb|tvdb)://(.+)", g.get("id", ""))
+    for g in _rows(meta, "Guid"):
+        m = re.match(r"(imdb|tmdb|tvdb)://(.+)", str(g.get("id") or ""))
         if m:
             ids[m.group(1)] = m.group(2)
-    legacy = meta.get("guid", "")
+    legacy = str(meta.get("guid") or "")
     m = re.search(r"imdb://(tt\d+)", legacy)
     if m and "imdb" not in ids:
         ids["imdb"] = m.group(1)
@@ -133,7 +152,7 @@ def parse_guids(meta: dict) -> dict:
 
 
 def _files(meta: dict) -> list[str]:
-    return [p["file"] for m in meta.get("Media") or [] for p in m.get("Part") or [] if p.get("file")]
+    return [p["file"] for m in _rows(meta, "Media") for p in _rows(m, "Part") if isinstance(p.get("file"), str) and p["file"]]
 
 
 PLEX_SUB_CODECS = {"srt": "srt", "subrip": "srt", "ass": "ass", "ssa": "ssa", "vtt": "vtt", "webvtt": "vtt"}
@@ -165,13 +184,21 @@ class PlexServer:
     def __init__(self, url: str, token: str, client_id: str, transport: httpx.BaseTransport | None = None,
                  verify: bool = True):
         self.url = url.rstrip("/")
+        try:  # plex.direct addresses carry a real certificate, so check it: the Plex token travels over this link
+            verify = verify or httpx.URL(self.url).host.endswith(".plex.direct")
+        except Exception:
+            pass
         self.client = httpx.Client(base_url=self.url, headers=plex_headers(client_id, token), timeout=30,
                                    transport=transport, verify=verify)
 
     def _get(self, path: str, **params) -> dict:
         r = self.client.get(path, params=params)
         r.raise_for_status()
-        return r.json().get("MediaContainer", {})
+        body = _json(r)
+        mc = body.get("MediaContainer", {}) if isinstance(body, dict) else None
+        if not isinstance(mc, dict):
+            raise PlexBadAnswer(f"Plex sent something unexpected for {path}. Is the server address a Plex server?")
+        return mc
 
     def identity(self) -> dict:
         mc = self._get("/")
@@ -179,18 +206,20 @@ class PlexServer:
 
     def libraries(self) -> list[dict]:
         return [
-            {"key": d["key"], "title": d["title"], "type": d["type"],
-             "locations": [loc["path"] for loc in d.get("Location") or []]}
-            for d in self._get("/library/sections").get("Directory", [])
-            if d.get("type") in ("movie", "show")
+            {"key": str(d["key"]), "title": str(d.get("title") or "Library " + str(d["key"])), "type": d["type"],
+             "locations": [loc["path"] for loc in _rows(d, "Location") if isinstance(loc.get("path"), str)]}
+            for d in _rows(self._get("/library/sections"), "Directory")
+            if d.get("type") in ("movie", "show") and d.get("key") is not None
         ]
 
     def movies(self, section_key: str) -> list[PlexItem]:
         items = []
-        for m in self._get(f"/library/sections/{section_key}/all", type=1, includeGuids=1).get("Metadata", []):
+        for m in _rows(self._get(f"/library/sections/{section_key}/all", type=1, includeGuids=1), "Metadata"):
+            if m.get("ratingKey") is None:
+                continue
             ids = parse_guids(m)
             items.append(PlexItem(
-                rating_key=str(m["ratingKey"]), title=m.get("title", ""), year=m.get("year"), kind="movie",
+                rating_key=str(m["ratingKey"]), title=str(m.get("title") or ""), year=_int(m.get("year")), kind="movie",
                 files=_files(m), imdb=ids.get("imdb"), tmdb=_int(ids.get("tmdb")), thumb=m.get("thumb"),
             ))
         return items
@@ -198,14 +227,17 @@ class PlexServer:
     def episodes(self, section_key: str) -> list[PlexItem]:
         shows = {
             str(s["ratingKey"]): (s.get("title"), parse_guids(s))
-            for s in self._get(f"/library/sections/{section_key}/all", type=2, includeGuids=1).get("Metadata", [])
+            for s in _rows(self._get(f"/library/sections/{section_key}/all", type=2, includeGuids=1), "Metadata")
+            if s.get("ratingKey") is not None
         }
         items = []
-        for e in self._get(f"/library/sections/{section_key}/all", type=4, includeGuids=1).get("Metadata", []):
+        for e in _rows(self._get(f"/library/sections/{section_key}/all", type=4, includeGuids=1), "Metadata"):
+            if e.get("ratingKey") is None:
+                continue
             show_title, show_ids = shows.get(str(e.get("grandparentRatingKey")), (e.get("grandparentTitle"), {}))
             ids = parse_guids(e)
             items.append(PlexItem(
-                rating_key=str(e["ratingKey"]), title=e.get("title", ""), year=e.get("year"), kind="episode",
+                rating_key=str(e["ratingKey"]), title=str(e.get("title") or ""), year=_int(e.get("year")), kind="episode",
                 files=_files(e), imdb=ids.get("imdb"), tmdb=_int(ids.get("tmdb")),
                 show_title=show_title, show_imdb=show_ids.get("imdb"), show_tmdb=_int(show_ids.get("tmdb")),
                 show_tvdb=_int(show_ids.get("tvdb")),
@@ -217,7 +249,7 @@ class PlexServer:
         return self.movies(library["key"]) if library["type"] == "movie" else self.episodes(library["key"])
 
     def item(self, rating_key: str) -> dict:
-        md = self._get(f"/library/metadata/{rating_key}").get("Metadata", [])
+        md = _rows(self._get(f"/library/metadata/{rating_key}"), "Metadata")
         return md[0] if md else {}
 
     def download(self, path: str) -> bytes:

@@ -247,7 +247,7 @@ def test_webhook_for_a_whole_show_queues_its_new_episodes(tmp_path, monkeypatch)
     monkeypatch.setattr(appmod.time, "sleep", lambda s: None)
     threads = []
     monkeypatch.setattr(appmod.threading, "Thread",
-                        lambda target, args, daemon: threads.append((target, args)) or type("T", (), {"start": lambda self: None})())
+                        lambda target, args=(), daemon=True: threads.append((target, args)) or type("T", (), {"start": lambda self: None})())
     client = TestClient(appmod.create_app(store, svc, background=False))
 
     def hook(meta):
@@ -261,6 +261,16 @@ def test_webhook_for_a_whole_show_queues_its_new_episodes(tmp_path, monkeypatch)
     assert hook({"type": "show", "title": "Breaking Bad", "ratingKey": "500"}) == [("1", "new"), ("11", "new")]
     assert hook({"type": "season", "parentTitle": "Breaking Bad", "index": 2, "ratingKey": "501"}) == [("11", "new")]
     assert hook({"type": "movie", "ratingKey": "99"}) == [("99", "new")]
+    # a flood of events (a big import, or someone hammering the address) starts one wait and one Plex scan
+    scans = []
+    svc.scan = lambda: scans.append(1) or svc.items.update({**eps, "99": other}) or len(svc.items)
+    threads.clear()
+    queued.clear()
+    for _ in range(100):
+        client.post("/api/v1/plex/webhook", data={"payload": _json.dumps({"event": "library.new", "Metadata": {"type": "movie", "ratingKey": "99"}})})
+    assert len(threads) == 1
+    threads[0][0]()
+    assert len(scans) == 1 and queued == [("99", "new")] * 100
 
 
 def test_episode_sources_never_pick_an_unrelated_article():
@@ -978,6 +988,47 @@ def test_an_optional_password_guards_the_pages_but_not_apps(tmp_path):
     assert other.get("/api/ui/settings").status_code == 200
 
 
+def test_pages_only_answer_at_home_addresses_until_a_password_is_set(tmp_path, monkeypatch):
+    """DNS rebinding: a web page pointing its own domain at this server must not reach the pages or settings."""
+    from factrack.web import auth
+    for h in ("192.168.1.20:8642", "127.0.0.1", "[::1]:8642", "localhost:8642", "tower", "tower.local:8642",
+              "nas.home.arpa", "box.lan", "media.tail1234.ts.net"):
+        assert auth.host_is_local(h), h
+    for h in ("evil.example.com", "evil.example.com:8642", "192.168.1.20.nip.io", "", "x.localhost.evil.com"):
+        assert not auth.host_is_local(h), h
+    store, svc, c, video = _import_setup(tmp_path)
+    store.update_settings(setup_complete=True)
+    evil = {"host": "evil.example.com:8642"}
+    r = c.get("/api/ui/settings", headers=evil)
+    assert r.status_code == 403 and "FACTRACK_ALLOWED_HOSTS=evil.example.com" in r.json()["detail"]
+    assert c.post("/api/ui/settings", json={"ai_base_url": "https://evil.example.com"}, headers=evil).status_code == 403
+    assert "isn't allowed yet" in c.get("/settings", headers=evil).text
+    assert c.get("/api/ui/settings", headers={"host": "tower", "x-forwarded-host": "evil.example.com"}).status_code == 403
+    assert c.get("/api/v1/tracks", headers=evil).status_code == 200  # apps work at any address
+    assert c.get("/healthz", headers=evil).status_code == 200
+    assert c.get("/api/ui/settings", headers={"host": "192.168.1.20:8642"}).status_code == 200
+    monkeypatch.setenv("FACTRACK_ALLOWED_HOSTS", "factrack.example.org, evil.example.com")
+    assert c.get("/api/ui/settings", headers=evil).status_code == 200
+    monkeypatch.delenv("FACTRACK_ALLOWED_HOSTS")
+    assert c.post("/api/ui/password", json={"new": "correct horse"}).status_code == 200
+    assert c.get("/api/ui/settings", headers=evil).status_code == 200  # signed in: the cookie can't be borrowed
+
+
+def test_sign_in_locks_after_many_wrong_passwords(tmp_path):
+    store, svc, c, video = _import_setup(tmp_path)
+    assert c.post("/api/ui/password", json={"new": "correct horse"}).status_code == 200
+    import time as _t
+    real = _t.sleep
+    _t.sleep = lambda s: None
+    try:
+        codes = [c.post("/api/ui/login", json={"password": f"guess{i}"}).status_code for i in range(11)]
+        assert codes[:10] == [401] * 10 and codes[10] == 429
+        r = c.post("/api/ui/login", json={"password": "correct horse"})
+        assert r.status_code == 429 and "Wait 10 minutes" in r.json()["detail"]
+    finally:
+        _t.sleep = real
+
+
 def test_backups_can_be_restored_and_restoring_is_undoable(tmp_path):
     store, svc, c, video = _import_setup(tmp_path)
     key = "movies/tt0000007"
@@ -1142,3 +1193,32 @@ def test_tv_episodes_work_like_movies_from_plex_to_notes(tmp_path):
     assert c.post("/api/ui/items/103/run").status_code == 200
     svc.process("103", "manual")
     assert "season and episode number" in store.get_state("103")["message"]
+
+
+def test_damaged_or_odd_files_on_disk_never_lose_data(tmp_path, caplog):
+    """Upgrades and crashes: a hand-edited settings file, a damaged one, a damaged track, and endless backups."""
+    import json
+    from factrack.config import Store
+    (tmp_path / "settings.json").write_text(json.dumps({"plex_url": "http://plex:32400", "plex_token": "keep-me",
+                                                         "max_notes": "lots", "min_gap_s": 30.0, "auto_new_media": "yes",
+                                                         "an_old_setting": 1}))
+    s = Store(tmp_path).settings
+    assert s.plex_token == "keep-me" and s.plex_url == "http://plex:32400"  # what fits is kept
+    assert s.max_notes == Store(tmp_path / "x").settings.max_notes and s.min_gap_s == 30 and isinstance(s.min_gap_s, int)
+    assert "max_notes should be int" in caplog.text
+
+    (tmp_path / "settings.json").write_text('{"plex_token": "keep-me", ')  # cut off mid-write
+    st = Store(tmp_path)
+    assert st.settings.plex_token == "" and list(tmp_path.glob("settings.json.broken-*"))
+    assert "keep-me" in list(tmp_path.glob("settings.json.broken-*"))[0].read_text()
+
+    key = "movies/tt0000001"
+    st.save_track(key, {"format": "factrack-bundle/0.2", "title": "T", "ids": {"imdb": "tt0000001"}, "notes": []})
+    st.track_path(key).write_bytes(b"\xff\xfe not json")
+    assert st.load_track(key) is None and list(st.track_path(key).parent.glob("tt0000001.json.broken-*"))
+
+    st.save_track(key, {"format": "factrack-bundle/0.2", "title": "T", "ids": {"imdb": "tt0000001"}, "notes": []})
+    for _ in range(Store.KEEP_BACKUPS + 15):
+        st.backup_track(key)
+    assert len(st.backups(key)) == Store.KEEP_BACKUPS
+    assert not list(st.track_path(key).parent.glob("*.tmp"))
