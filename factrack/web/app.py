@@ -557,6 +557,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             d["from"] = {n["id"]: ("edited" if n["id"] in own else "community") if n["id"] in theirs else "yours"
                          for n in bundle.get("notes") or []}
             d["to_share"] = len(service.to_share(it.track_key))
+            from ..importer import only_trivia_sites
+            d["trivia_only"] = [n["id"] for n in bundle.get("notes") or [] if only_trivia_sites(n.get("sources"))]
         if bundle:
             s = store.settings
             d["levels"] = {lv: [n["id"] for n in service.playable(bundle, level=lv)["notes"]] for lv in LEVELS}

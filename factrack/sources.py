@@ -108,7 +108,7 @@ def fetch_wikipedia(imdb_id: str | None, title: str | None, client: httpx.Client
 
 
 def load_file_source(path: str | Path) -> Source:
-    """A text file the user saved themselves (e.g. a copied IMDb trivia page).
+    """A text file the user saved themselves (e.g. a copied interview or article).
 
     An optional first line `URL: https://...` sets the source link.
     """

@@ -22,6 +22,22 @@ CATEGORIES = ["production", "cast", "music", "location", "adaptation", "history"
               "factual-error", "crew-visible", "anachronism", "revealing-mistake", "easter-egg", "reference", "quote",
               "other"]
 MAX_IMPORT = 500
+# Trivia sites: the community doesn't take them as proof (their trivia is often unchecked, and their text isn't ours to
+# copy). A note needs a source that isn't one of these: Wikipedia, an interview, a news story, a book.
+TRIVIA_SITES = ("imdb.com", "imdb.to", "moviemistakes.com", "trivia.com", "mentalfloss.com", "tvtropes.org",
+                "funtrivia.com", "factinate.com", "ranker.com", "cbr.com", "screenrant.com", "looper.com")
+
+
+def trivia_site(url) -> bool:
+    """True for a link to a trivia site (TRIVIA_SITES), or to one of its subdomains."""
+    host = (urllib.parse.urlsplit(str(url or "").strip()).hostname or "").lower().rstrip(".")
+    return any(host == d or host.endswith("." + d) for d in TRIVIA_SITES)
+
+
+def only_trivia_sites(sources) -> bool:
+    """True when a note has sources and every one is a trivia site, so nothing allowed proves it."""
+    links = [s.get("url") for s in sources or [] if isinstance(s, dict)]
+    return bool(links) and all(trivia_site(u) for u in links)
 
 
 def template(title: str, imdb: str, runtime_ms: int, lang: str = "en", existing: dict | None = None) -> str:
@@ -49,7 +65,9 @@ def template(title: str, imdb: str, runtime_ms: int, lang: str = "en", existing:
         "- text: 1 or 2 sentences, under 200 characters, in your own words. Never copy the source's sentence.\n"
         f"- category: one of {', '.join(CATEGORIES)}.\n"
         "- spoiler: true if it gives away something that happens later in the film.\n"
-        "- source: a real page you are sure of, and a quote from it of at least 25 characters that proves the note.\n"
+        "- source: a real page you are sure of, and a quote from it of at least 25 characters that proves the note. "
+        "Use Wikipedia, an interview, a news story or a book. Never IMDb or another trivia site: they aren't accepted "
+        "as proof.\n"
         "- Space notes at least 30 seconds apart. Reply with the JSON only.\n\n"
         + (("These notes are already there. Keep each one's \"id\" if you return it (changed or not), and give new "
             "notes no id. Don't repeat a fact that's already covered.\n\n" + export_notes(existing) + "\n\n"
@@ -242,6 +260,10 @@ def parse(text: str, cues: list[Cue], existing: list[dict], lang: str = "en", ru
             continue
         if any(not re.match(r"^https?://[^/\s]+\.[^\s]+$", str(x.get("url") or "")) for x in sources):
             why("The source needs a full link starting with https://.")
+            continue
+        if only_trivia_sites(sources):
+            why("Its only proof is IMDb or another trivia site, which isn't accepted. Give a source like Wikipedia, "
+                "an interview or a news story.")
             continue
         given = r.get("id") if isinstance(r.get("id"), str) else None
         if given and given in by_id:  # a note that's already there, sent back: an update, or nothing to do

@@ -118,11 +118,11 @@ Read `tt0111161.report.txt` to see every note, its evidence, and what was reject
 
 Use `--out ./out` to write somewhere else while testing.
 
-### Extra sources (e.g. IMDb trivia)
+### Extra sources
 
-Save any page's text to a `.txt` file and pass it with `--source`. An optional first line `URL: https://...` records
-where it came from. For IMDb, open the title's trivia page in your browser, copy the text into `imdb-trivia.txt`,
-and run with `--source imdb-trivia.txt`. (factrack doesn't scrape IMDb itself; their terms don't allow it.)
+Save any page's text to a `.txt` file and pass it with `--source`, for example an interview or a magazine article.
+An optional first line `URL: https://...` records where it came from. Don't use IMDb or other trivia sites: the
+community doesn't accept them as proof, so notes that rest on them can't be shared.
 Notes are always rewritten in the AI's own words, never copied.
 
 ## Where notes come from

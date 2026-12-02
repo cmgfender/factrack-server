@@ -154,7 +154,8 @@ function render() {
         ${from === "community" ? `<a class="btn small" href="${reportUrl(n)}" target="_blank" rel="noopener" title="Tell the community's reviewers what's wrong. They fix it for everyone.">Report a problem</a>`
           : `<label class="check"><input type="checkbox" data-rev="${i}" ${n.reviewed ? "checked" : ""}> This is right</label>`}
         <button class="btn small" data-up="${i}" title="Put it above the note before it, so shorter amounts (Light, Medium) are more likely to show it" ${T.official.indexOf(n.id) ? "" : "disabled"}>Move up</button>
-        ${from === "yours" || !D.from ? `<a class="btn small" href="${shareUrl(n)}" target="_blank" rel="noopener" title="Opens a filled-in form on GitHub. Submit it and, once someone checks it, everyone using Factrack gets this note.">Share</a>` : ""}
+        ${(D.trivia_only || []).includes(n.id) && (from === "yours" || !D.from) ? `<span class="hint" title="The community doesn't accept IMDb or other trivia sites as proof. Change the proof to a source like Wikipedia to share it.">Can't share: its only proof is a trivia site</span>`
+          : from === "yours" || !D.from ? `<a class="btn small" href="${shareUrl(n)}" target="_blank" rel="noopener" title="Opens a filled-in form on GitHub. Submit it and, once someone checks it, everyone using Factrack gets this note.">Share</a>` : ""}
         <button class="btn small danger" data-del="${i}" title="${from === "community" ? "Hide this community note on your server only" : "Remove this note (nothing is lost until you save)"}">${from === "community" ? "Hide" : "Delete"}</button></div></div>`;
   }).join("") || `<div class="empty">No notes yet. Press <b>Add a note</b>, <b>Import notes</b>, or More › Ask the AI again.</div>`;
   $all("[data-text]").forEach(el => el.oninput = () => { T.notes[+el.dataset.text].text = el.value; dirty(); });
