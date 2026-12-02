@@ -74,7 +74,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     from .. import logs
     logs.setup(store)
-    app = FastAPI(title="Factrack", docs_url="/api/docs", redoc_url=None)
+    app = FastAPI(title="Factrack", version=_version(), docs_url="/api/docs", redoc_url=None)
     app.state.store, app.state.service = store, service
 
     @app.middleware("http")
@@ -123,10 +123,22 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             origin = request.headers.get("origin") or request.headers.get("referer")
             if origin and origin != "null":
                 from urllib.parse import urlsplit
-                ours = {(request.headers.get(h) or "").lower() for h in ("host", "x-forwarded-host")}  # behind a proxy too
+                ours = {(request.headers.get("host") or "").lower()}
+                fwd = (request.headers.get("x-forwarded-host") or "").split(",")[0].strip().lower()
+                if fwd and auth.host_is_local(next(iter(ours))) and fwd.split(":")[0] in auth.allowed_hosts():
+                    ours.add(fwd)  # behind your own proxy (its name is in FACTRACK_ALLOWED_HOSTS): count its name too
                 if urlsplit(origin).netloc.lower() not in ours:
                     log.warning("Refused %s %s from another site (%s)", request.method, request.url.path, origin)
                     return JSONResponse({"detail": "Refused: this request came from another web site."}, 403)
+                # A browser page at a domain pointed at this server (DNS rebinding) counts as "this site", and apps'
+                # API needs no sign-in, so a browser may only ask it to do work (like spending AI credits) at a
+                # home-network address or one listed in FACTRACK_ALLOWED_HOSTS. Apps send no Origin: unaffected.
+                if request.url.path.startswith("/api/v1/") and not all(
+                        auth.host_is_local(h.split(",")[0]) for h in ours if h):
+                    log.warning("Refused %s %s from a browser at address %s", request.method, request.url.path,
+                                ", ".join(h for h in ours if h))
+                    return JSONResponse({"detail": "Refused: open Factrack at a home-network address, or add this "
+                                                   "address to FACTRACK_ALLOWED_HOSTS."}, 403)
             elif origin == "null":
                 return JSONResponse({"detail": "Refused: this request came from another web site."}, 403)
         return await call_next(request)
@@ -164,7 +176,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             log.warning("%s %s -> %s: %s", request.method, request.url.path, exc.status_code, exc.detail)
         return await http_exception_handler(request, exc)
     # Web players on any site may read the public API and send dialogue to /fit (it computes, never saves).
-    app.add_middleware(_AppsOnlyCORS, allow_origins=["*"], allow_methods=["GET", "POST"], allow_headers=["*"])
+    app.add_middleware(_AppsOnlyCORS, allow_origins=["*"], allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
     # Big lists (a Library of thousands of titles) go out compressed; a phone on Wi-Fi notices.
     app.add_middleware(GZipMiddleware, minimum_size=1024)
     app.mount("/static", _CachedStatic(directory=HERE / "static"), name="static")
@@ -939,12 +951,16 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             log.warning("Plex webhook without the right key: ignored. Copy the webhook address from Settings into "
                         "Plex (Settings > Webhooks).")
             raise HTTPException(403, "This webhook address needs its key. Copy it from Factrack's Settings page.")
-        form = await request.form()
         try:
-            payload = json.loads(form.get("payload", "{}"))
-        except json.JSONDecodeError:
-            return {"ok": False}
-        meta = payload.get("Metadata") or {}
+            form = await request.form()
+            raw = form.get("payload", "{}")
+            payload = json.loads(raw) if isinstance(raw, str) else None
+        except (ValueError, RecursionError, TypeError):
+            payload = None
+        meta = payload.get("Metadata") if isinstance(payload, dict) else None
+        if not isinstance(payload, dict) or not isinstance(meta or {}, dict):
+            return {"ok": False}  # not a Plex webhook
+        meta = meta or {}
         key = str(meta.get("ratingKey", ""))
         log.info("Plex webhook: %s for %s (%s)", payload.get("event"), meta.get("title"), key)
         if payload.get("event") == "library.new" and store.settings.auto_new_media:
@@ -1001,7 +1017,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     @app.get("/login", response_class=HTMLResponse)
     def login_page(request: Request, next: str = "/"):
-        return page(request, "login.html", next=next if next.startswith("/") and not next.startswith("//") else "/")
+        # only a path on this server: never //host or /\host (browsers read both as another site), no control characters
+        safe = re.fullmatch(r"/(?![/\\])[^\\\x00-\x1f\x7f]*", next or "")
+        return page(request, "login.html", next=next if safe else "/")
 
     def _signed_in(resp: Response, request: Request) -> Response:
         s = store.settings

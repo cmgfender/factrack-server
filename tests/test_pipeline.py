@@ -1270,6 +1270,11 @@ def test_the_webhook_needs_its_key(tmp_path, monkeypatch):
     assert c.post("/api/v1/plex/webhook?key=%C3%A9%F0%9F%98%80", data=body).status_code == 403  # odd key: refused, not 500
     assert c.post("/api/v1/plex/webhook?key=%ED%A0%80", data=body).status_code == 403
     assert c.post(shown["webhook_path"], data=body).json() == {"ok": True}
+    for odd in ("[]", "x", "null", '{"Metadata": "x"}', '"text"', "[" * 5000):
+        r = c.post(shown["webhook_path"], data={"payload": odd})
+        assert r.status_code == 200 and r.json() == {"ok": False}, odd
+    r = c.post(shown["webhook_path"], files={"payload": ("p.json", b"{}", "application/json")})
+    assert r.status_code == 200 and r.json() == {"ok": False}
     # the settings page can't change or blank it
     c.post("/api/ui/settings", json={"webhook_key": ""})
     assert store.settings.webhook_key == key
@@ -1342,6 +1347,20 @@ def test_an_app_can_have_notes_written_and_follow_along_as_they_arrive(tmp_path,
     assert c.get("/api/v1/plex/7/generate").json()["state"] == "idle"
     assert c.post("/api/v1/plex/404/generate").status_code == 404
     assert c.post("/api/v1/plex/7/generate?from_ms=-1").status_code == 400
+    # a web page at a domain pointed at this server (DNS rebinding) can't spend AI credits, password or not
+    evil = {"origin": "http://evil.example:8642", "host": "evil.example:8642"}
+    r = c.post("/api/v1/plex/7/generate", headers=evil)
+    assert r.status_code == 403 and "home-network address" in r.json()["detail"]
+    assert c.post("/api/v1/plex/7/generate?from_ms=-1", headers={"origin": "http://192.168.1.5:8642",
+                                                                   "host": "192.168.1.5:8642"}).status_code == 400
+    assert c.post("/api/v1/tracks/movies/tt0111161/fit", content="", headers=evil).status_code != 403
+    # a forwarded name only counts from your own proxy, for a name you listed
+    spoof = {"origin": "https://evil.example", "x-forwarded-host": "evil.example", "host": "192.168.1.5:8642"}
+    assert c.post("/api/v1/plex/7/generate", headers=spoof).status_code == 403
+    pre = c.options("/api/v1/plex/7/generate", headers={"origin": "https://evil.example",
+                                                       "access-control-request-method": "POST",
+                                                       "access-control-request-headers": "x-forwarded-host"})
+    assert "x-forwarded-host" not in pre.headers.get("access-control-allow-headers", "").lower()
 
     monkeypatch.setattr(service_mod, "fetch_wikipedia",
                         lambda *a, **k: type("W", (), {"name": "Wiki", "text": "x", "url": "https://x.org"})())
@@ -1413,3 +1432,18 @@ def test_live_parts_split_where_the_viewer_starts():
     short = [Cue(i, i * 60_000, i * 60_000 + 2000, "x") for i in range(1, 23)]
     assert len(live_parts(short, 0)) == 1  # the first stretch is nearly all of it: one part
     assert interleave([["a1", "a2"], ["b1", "b2", "b3", "b4"]]) == ["b1", "a1", "b2", "b3", "a2", "b4"]
+
+
+def test_sign_in_only_sends_you_back_to_a_page_on_this_server(tmp_path):
+    from fastapi.testclient import TestClient
+    from factrack.config import Store
+    from factrack.service import Service
+    import factrack.web.app as appmod
+    store = Store(tmp_path)
+    c = TestClient(appmod.create_app(store, Service(store), background=False))
+    for bad in ("//evil.com", "/\\evil.com", "/%5Cevil.com", "https://evil.com", "/a%0Ab", "/\\/evil.com"):
+        html = c.get("/login", params={"next": bad.replace("%5C", "\\").replace("%0A", "\n")}).text
+        assert "evil.com" not in html.split("location.href")[1][:60] if "location.href" in html else True, bad
+        assert 'location.href = "/"' in html, bad
+    assert 'location.href = "/title/movies/tt0111161"' in c.get("/login", params={"next": "/title/movies/tt0111161"}).text
+    assert c.get("/openapi.json").json()["info"]["version"] != "0.1.0"
