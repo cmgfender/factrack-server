@@ -554,9 +554,11 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if bundle:  # where each note comes from, so the page can label it and offer Share only for ours
             theirs = set(service.community_ids(it.track_key))
             own = {n["id"] for n in (store.load_track(it.track_key) or {}).get("notes") or []}
-            d["from"] = {n["id"]: ("edited" if n["id"] in own else "community") if n["id"] in theirs else "yours"
-                         for n in bundle.get("notes") or []}
-            d["to_share"] = len(service.to_share(it.track_key))
+            unshared = {n["id"] for n in service.to_share(it.track_key)}
+            # "shared": one of ours the community has too, not reviewed yet (a reviewed one replaces ours in this view)
+            d["from"] = {n["id"]: ("edited" if n["id"] in own else "community") if n["id"] in theirs
+                         else "yours" if n["id"] in unshared else "shared" for n in bundle.get("notes") or []}
+            d["to_share"] = len(unshared)
         if bundle:
             s = store.settings
             d["levels"] = {lv: [n["id"] for n in service.playable(bundle, level=lv)["notes"]] for lv in LEVELS}
