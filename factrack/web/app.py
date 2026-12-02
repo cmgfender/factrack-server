@@ -882,7 +882,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         own = store.load_track(it.track_key) if it.track_key else None
         live = st.get("live") or {}
         out = {"title": it.label, "state": "idle", "message": st.get("message") or "", "progress": None,
-               "notes": len((own or {}).get("notes") or []), "covered": live.get("covered") or [],
+               "notes": len((own or {}).get("notes") or []), "covered": (live.get("covered") or []) if status == "working" else [],
                "unreviewed": any(n.get("reviewed") is not True for n in (own or {}).get("notes") or []),
                "can_start": False, "reason": None, "queue_position": None}
         if not it.track_key:
