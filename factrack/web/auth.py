@@ -49,6 +49,11 @@ def is_open(path: str) -> bool:
 LOCAL_SUFFIXES = (".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".localhost", ".ts.net")
 
 
+def allowed_hosts() -> set[str]:
+    """Names listed in FACTRACK_ALLOWED_HOSTS (comma-separated), lowercase."""
+    return {h.strip().lower() for h in os.environ.get("FACTRACK_ALLOWED_HOSTS", "").split(",") if h.strip()}
+
+
 def host_is_local(host_header: str) -> bool:
     """True for an IP address, localhost, a bare machine name (tower), a home-network name (tower.local), or a name
     listed in FACTRACK_ALLOWED_HOSTS (comma-separated, for a reverse proxy's domain)."""
@@ -65,7 +70,7 @@ def host_is_local(host_header: str) -> bool:
         return True
     except ValueError:
         pass
-    extra = {h.strip().lower() for h in os.environ.get("FACTRACK_ALLOWED_HOSTS", "").split(",") if h.strip()}
+    extra = allowed_hosts()
     if "*" in extra or host in extra:
         return True
     return host == "localhost" or "." not in host or host.endswith(LOCAL_SUFFIXES)
