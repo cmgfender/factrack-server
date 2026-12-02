@@ -167,7 +167,10 @@ class OpenAICompatibleLLM:
                 err = {}
             raise ProviderError(r.status_code, str(err.get("code") or err.get("type") or ""),
                                 str(err.get("message") or r.reason_phrase))
-        return r.json()["choices"][0]["message"]["content"] or ""
+        try:
+            return r.json()["choices"][0]["message"]["content"] or ""
+        except (ValueError, KeyError, IndexError, TypeError) as e:  # a proxy's login page, or a server that isn't one
+            raise RuntimeError(f"{self.base_url} didn't answer like an AI service. Check the base URL in Settings.") from e
 
 
 def from_env(provider: str | None = None, model: str | None = None, base_url: str | None = None) -> LLM:

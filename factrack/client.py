@@ -56,9 +56,20 @@ TITLE_FIELDS = ("title", "ids", "episode", "reference", "license")
 # ---------------------------------------------------------------- where things live
 
 
+_KEY = re.compile(r"(tt\d{1,12}|tmdb-\d{1,12})")
+_SHOW_KEY = re.compile(r"(tt\d{1,12}|tmdb-\d{1,12}|tvdb-\d{1,12})")  # SPEC 2: a show may also go by its TVDB id
+
+
 def title_path(imdb: str, season: int | None = None, episode: int | None = None) -> str:
-    """movies/tt0111161, or tv/tt0903747/s01e02."""
-    if season is not None and episode is not None:
+    """movies/tt0111161, or tv/tt0903747/s01e02. Raises ValueError for an id that isn't an IMDb id (tt…) or
+    tmdb-{id} (a show may also be tvdb-{id}), or a season without an episode (or the other way round)."""
+    if not isinstance(imdb, str) or not (_SHOW_KEY if season is not None or episode is not None else _KEY).fullmatch(imdb):
+        raise ValueError(f"not a title id: {imdb!r} (expected an IMDb id like tt0111161, or tmdb-123)")
+    if (season is None) != (episode is None):
+        raise ValueError("give both season and episode for an episode, or neither for a movie")
+    if season is not None:
+        if not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in (season, episode)):
+            raise ValueError("season and episode must be whole numbers, 0 or more")
         return f"tv/{imdb}/s{season:02}e{episode:02}"
     return f"movies/{imdb}"
 
@@ -67,11 +78,17 @@ def _get_json(url: str, timeout: float = 20):
     req = urllib.request.Request(url, headers={"User-Agent": "factrack-client"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            return json.loads(r.read().decode("utf-8"))
+            body = r.read()
     except urllib.error.HTTPError as e:
         if e.code == 404:
             return None
-        raise
+        raise OSError(f"Factrack: {url} answered {e.code}") from e
+    except (urllib.error.URLError, OSError) as e:  # refused, no such host, timed out
+        raise OSError(f"Factrack: couldn't reach {url} ({getattr(e, 'reason', e)})") from e
+    try:
+        return json.loads(body.decode("utf-8"))
+    except (ValueError, RecursionError) as e:
+        raise OSError(f"Factrack: {url} didn't send Factrack data (is the address right?)") from e
 
 
 def fetch_index(base: str = DIST) -> dict:
@@ -152,6 +169,16 @@ AI_ORIGIN_ANSWER = "An AI, and I checked it against the proof"  # the issue form
 SPOILER_ANSWER = "Yes, it gives away something later"
 
 
+def _title_key(title: dict) -> str:
+    """SPEC 2: the IMDb id, else tmdb-{id}, else (a show) tvdb-{id}; the form's ID field takes any of them."""
+    ids = title.get("ids") if isinstance(title.get("ids"), dict) else {}
+    if ids.get("imdb"):
+        return str(ids["imdb"])
+    if ids.get("tmdb"):
+        return f"tmdb-{ids['tmdb']}"
+    return f"tvdb-{ids['tvdb']}" if ids.get("tvdb") and title.get("episode") else ""
+
+
 def contribute_params(note: dict, title: dict) -> list[tuple[str, str]]:
     """The fields of the community's "Add a trivia note" form, filled in from a note (see contribute_url)."""
     ms = note["start_ms"]
@@ -159,7 +186,7 @@ def contribute_params(note: dict, title: dict) -> list[tuple[str, str]]:
     ep = title.get("episode") or None
     return [
         ("template", "note.yml"), ("labels", "note"), ("title", "Note: " + note["text"][:60]),
-        ("imdb", (title.get("ids") or {}).get("imdb", "")), ("film", title.get("title", "")),
+        ("imdb", _title_key(title)), ("film", title.get("title", "")),
         ("episode", f"S{ep['season']:02}E{ep['episode']:02}" if ep else ""),
         ("time", f"{ms // 3_600_000}:{ms // 60_000 % 60:02}:{ms // 1000 % 60:02}"),
         ("line", (note.get("anchor") or {}).get("text", "")), ("text", note["text"]),
@@ -296,9 +323,12 @@ def languages(bundle: dict) -> list[str]:
     return sorted(langs)
 
 
-def notes_at(track: dict, ms: int) -> list[dict]:
-    """Notes on screen at `ms` (zero or one in a compiled track)."""
-    return [n for n in track["notes"] if n["start_ms"] <= ms < n["start_ms"] + n["duration_ms"]]
+def notes_at(track: dict | None, ms: int) -> list[dict]:
+    """Notes on screen at `ms` (zero or one in a compiled track). A title nobody has written notes for (None) has
+    none, so a player can call this on every tick without checking first."""
+    if not track or isinstance(ms, bool) or not isinstance(ms, (int, float)) or ms != ms:
+        return []
+    return [n for n in track.get("notes") or [] if usable(n) and n["start_ms"] <= ms < n["start_ms"] + n["duration_ms"]]
 
 
 # ---------------------------------------------------------------- matching dialogue lines
@@ -391,6 +421,11 @@ def _anchors(note: dict) -> list[tuple[str, int]]:
 SPEEDS = (1.0, 24000 / 25025, 25025 / 24000)  # same speed; film shown at PAL 25 fps; PAL slowed to film
 
 
+def _cue_ok(c) -> bool:
+    return (isinstance(c, dict) and isinstance(c.get("text"), str) and _int(c.get("start_ms"), 0)
+            and _int(c.get("end_ms"), 0))
+
+
 def sync(track: dict, cues: list[dict]) -> tuple[dict, dict]:
     """Fit a compiled track to this copy using its own dialogue subtitles (from parse_srt).
 
@@ -399,6 +434,7 @@ def sync(track: dict, cues: list[dict]) -> tuple[dict, dict]:
     """
     out = copy.deepcopy(track)
     notes = sorted(out["notes"], key=lambda n: (n["start_ms"], n["id"]))
+    cues = [c for c in cues or [] if _cue_ok(c)]  # None, or cues that aren't cues, fit nothing
     groups = _candidates(cues)
     found: dict[int, tuple[int, int]] = {}  # note index -> (anchor time in the reference, time in this copy)
     absent: set[int] = set()  # notes with near lines, none of which this copy has: their scene was cut
@@ -587,18 +623,48 @@ def _ts_shift(header: str, ts_zero: int) -> int:
     return 0
 
 
+def _timing(line: str) -> bool:
+    if "-->" not in line:
+        return False
+    a, b = line.split("-->", 1)
+    return bool(_TIME.search(a) and _TIME.search(b))
+
+
+def _pieces(blocks: list[str]) -> list[list[str]]:
+    """Each block's non-empty lines; a block holding a second timing line (a file missing the blank line between
+    two cues) is cut there, and a cue number on the line before it goes with the new cue (SPEC 6.1)."""
+    out = []
+    for block in blocks:
+        cur: list[str] = []
+        seen = False
+        for ln in re.split(r"\r?\n", block):
+            if not _trim(ln):
+                continue
+            if seen and _timing(ln):
+                nxt = [cur.pop()] if len(cur) > 1 and _trim(cur[-1]).isdigit() else []
+                out.append(cur)
+                cur = nxt
+            seen = seen or _timing(ln)
+            cur.append(ln)
+        out.append(cur)
+    return out
+
+
 def parse_srt(text: str, ts_zero: int = TS_ZERO) -> list[dict]:
     """A copy's dialogue subtitles, SubRip or WebVTT, as [{start_ms, end_ms, text, lines}], tags removed.
 
     An HLS WebVTT segment's X-TIMESTAMP-MAP header is applied, taking `ts_zero` as the MPEG-TS time of the
     copy's start (SPEC 6.1)."""
     cues = []
+    if isinstance(text, (bytes, bytearray)):
+        text = bytes(text).decode("utf-8", "replace")
+    if not isinstance(text, str):
+        return cues
     text = text[1:] if text.startswith("\ufeff") else text
     vtt = text.startswith("WEBVTT")
     blocks = _BLOCKS.split(_trim(text))
     shift = _ts_shift(blocks[0], ts_zero) if vtt else 0
-    for block in blocks:
-        lines = [ln for ln in re.split(r"\r?\n", block) if _trim(ln)]
+    for lines in _pieces(blocks):
         t = next((i for i, ln in enumerate(lines) if "-->" in ln), None)
         if t is None:
             continue
@@ -713,7 +779,7 @@ def split_duration(start: int, duration: int, page_list: list[list[str]]) -> lis
 
 def _note_pages(track: dict, prefix: str) -> list[tuple[int, int, list[str]]]:
     out = []
-    for note in sorted(track.get("notes", []), key=lambda n: (n["start_ms"], n["id"])):
+    for note in sorted([n for n in (track or {}).get("notes") or [] if usable(n)], key=lambda n: (n["start_ms"], n["id"])):
         body = plain(clean(note["text"]))
         text = clean(prefix + body) if _trim(prefix) else body
         pl = pages(text)

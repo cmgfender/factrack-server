@@ -68,24 +68,31 @@ async function load() {
   if (D.track_key) $("#dl").href = `/api/v1/tracks/${D.track_key}/bundle`;
   if (["queued", "working"].includes(D.state.status)) { $("#editor").hidden = true; return setTimeout(load, 1500); }
   $("#share-all").hidden = !D.to_share; $("#share-all").textContent = `Share my notes (${D.to_share || 0})`;
+  if (!D.track_key) {  // Plex hasn't matched it, so there's nothing to fetch, import or send yet
+    for (const id of ["#publish", "#imp-open", "#share-all"]) $(id).hidden = true;
+    $(".more").hidden = true; $(".howto").hidden = true;
+    show($("#msg"), D.unmatched || "Plex hasn't matched this title yet.", "bad"); return;
+  }
   if (!T) { show($("#msg"), "No notes yet. Press Get notes in the Library: it looks for community notes first, then asks the AI if one is set up.", ""); return; }
   show($("#msg"), "");
   try { SUBS = await api(`/api/ui/items/${KEY}/subtitles`); } catch (e) {}
   render();
 }
+// The form's ID field takes the title's key: tt…, or tmdb-…/tvdb-… for titles with no IMDb page.
+function titleKey() { return (D.track_key || "").split("/")[1] || (T.ids || {}).imdb || ""; }
 function shareUrl(n) {
   const ms = n.start_ms, t = `${Math.floor(ms / 3600000)}:${String(Math.floor(ms / 60000) % 60).padStart(2, "0")}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`;
   const src = (n.sources || [])[0] || {};
   const ep = D.kind === "episode" ? `S${String(D.season).padStart(2, "0")}E${String(D.episode).padStart(2, "0")}` : "";
   const q = new URLSearchParams({ template: "note.yml", labels: "note", title: "Note: " + n.text.slice(0, 60),
-    imdb: (T.ids || {}).imdb || "", film: T.title || "", episode: ep, time: t, line: (n.anchor || {}).text || "", text: n.text,
+    imdb: titleKey(), film: T.title || "", episode: ep, time: t, line: (n.anchor || {}).text || "", text: n.text,
     source: src.name || "", url: src.url || "", quote: src.quote || "", category: n.category || "other", lang: n.lang || "en",
     origin: n.origin === "ai" ? "An AI, and I checked it against the proof" : "Me" });
   return `https://github.com/${SETTINGS.community_repo || "cmgfender/factrack"}/issues/new?${q}`;
 }
 function reportUrl(n) {
   const q = new URLSearchParams({ template: "wrong-note.yml", labels: "bug", title: "Wrong note: " + n.text.slice(0, 60),
-    imdb: (T.ids || {}).imdb || "", note: `${n.id}: ${n.text}` });
+    imdb: titleKey(), note: `${n.id}: ${n.text}` });
   return `https://github.com/${SETTINGS.community_repo || "cmgfender/factrack"}/issues/new?${q}`;
 }
 function nearestLine(ms) { let best = null; for (const c of SUBS) { if (c.start_ms <= ms + 500) best = c; else break; } return best; }
@@ -111,7 +118,7 @@ function render() {
   const nComm = T.notes.filter(n => !mineToCheck(n)).length;
   const commLine = nComm ? `<div class="hint" style="margin-top:6px">${nComm} note${nComm > 1 ? "s come" : " comes"} from the community, whose reviewers check them, so there's no box to tick.
     If one is wrong, press <b>Report a problem</b> to get it fixed for everyone, or <b>Hide</b> to stop it showing on your server.</div>` : "";
-  $("#guide").hidden = false;
+  $("#guide").hidden = !T.notes.length;  // with no notes, the empty list below says what to do
   $("#guide").innerHTML = todo ? `<b>${todo === 1 ? "1 note still needs" : todo + " notes still need"} checking.</b> For each one:
       <ol><li>Read the note, then the <b>proof</b> under it (a quote from a source like Wikipedia). Click the source's name to see it.</li>
       <li>If the proof backs the note up, tick <b>This is right</b>. If it's wrong, press <b>Delete</b>, or fix the words.</li>
@@ -149,7 +156,7 @@ function render() {
         <button class="btn small" data-up="${i}" title="Put it above the note before it, so shorter amounts (Light, Medium) are more likely to show it" ${T.official.indexOf(n.id) ? "" : "disabled"}>Move up</button>
         ${from === "yours" || !D.from ? `<a class="btn small" href="${shareUrl(n)}" target="_blank" rel="noopener" title="Opens a filled-in form on GitHub. Submit it and, once someone checks it, everyone using Factrack gets this note.">Share</a>` : ""}
         <button class="btn small danger" data-del="${i}" title="${from === "community" ? "Hide this community note on your server only" : "Remove this note (nothing is lost until you save)"}">${from === "community" ? "Hide" : "Delete"}</button></div></div>`;
-  }).join("") || `<div class="empty">No notes yet. Press Add a note, or More › Ask the AI again.</div>`;
+  }).join("") || `<div class="empty">No notes yet. Press <b>Add a note</b>, <b>Import notes</b>, or More › Ask the AI again.</div>`;
   $all("[data-text]").forEach(el => el.oninput = () => { T.notes[+el.dataset.text].text = el.value; dirty(); });
   $all("[data-time]").forEach(el => el.onchange = () => { const ms = parseTime(el.value);
     if (ms === null) { el.value = fmt(T.notes[+el.dataset.time].start_ms); return; }

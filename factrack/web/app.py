@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import html
 import json
 import logging
 import os
@@ -57,7 +58,7 @@ class _AppsOnlyCORS(CORSMiddleware):
     """Apps on other origins may read the public API (/api/v1), never the settings pages' API."""
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http" and not scope.get("path", "").startswith("/api/v1"):
+        if scope["type"] == "http" and not scope.get("path", "").startswith(("/api/v1", "/.well-known/")):
             return await self.app(scope, receive, send)
         return await super().__call__(scope, receive, send)
 
@@ -86,11 +87,35 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         return await call_next(request)
 
     @app.middleware("http")
+    async def known_address_only(request: Request, call_next):
+        """With no password, the pages only answer at a home-network address. A web page that points its own domain at
+        this server (DNS rebinding) would otherwise count as "this site" and could read and change settings.
+        Apps (/api/v1) and the health check answer at any address; a password lifts the limit (the sign-in cookie
+        can't be borrowed by another domain)."""
+        path = request.url.path
+        if not store.settings.ui_password_hash and not path.startswith(("/api/v1/", "/healthz", "/static/", "/.well-known/")):
+            names = [request.headers.get("host") or ""] + ([request.headers["x-forwarded-host"]]
+                                                           if request.headers.get("x-forwarded-host") else [])
+            if not all(auth.host_is_local(n.split(",")[0]) for n in names):
+                log.warning("Refused %s %s at address %s", request.method, path, ", ".join(names))
+                msg = ("Factrack's pages only open at a home-network address (like 192.168.1.20:8642 or tower.local) "
+                       "until you set a password. To use this address, set a password from a home-network address first, "
+                       "or add FACTRACK_ALLOWED_HOSTS=" + (names[-1].split(":")[0] or "your.domain") + " to the container's settings.")
+                if request.method == "GET" and not path.startswith("/api/"):
+                    return HTMLResponse(f"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
+                                        f"<title>Factrack</title><body style='font:16px system-ui;max-width:640px;margin:40px auto;padding:0 16px'>"
+                                        f"<h1>This address isn't allowed yet</h1><p>{html.escape(msg)}</p>", 403)
+                return JSONResponse({"detail": msg}, 403)
+        return await call_next(request)
+
+    @app.middleware("http")
     async def same_site_only(request: Request, call_next):
         """Another web site open in your browser must not be able to press buttons here (spend AI credits, change
         where your Plex token or AI key is sent). Browsers say where a request comes from; Plex's webhook and
         apps send no Origin, so they're unaffected."""
-        if request.method not in ("GET", "HEAD", "OPTIONS"):
+        # /fit only computes (nothing is saved or spent), so web players on other sites may call it (SPEC 10).
+        if request.method not in ("GET", "HEAD", "OPTIONS") and not (
+                request.url.path.startswith("/api/v1/tracks/") and request.url.path.endswith("/fit")):
             origin = request.headers.get("origin") or request.headers.get("referer")
             if origin and origin != "null":
                 from urllib.parse import urlsplit
@@ -115,15 +140,27 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                         (time.time() - started) * 1000)
         return response
 
-    from fastapi.exception_handlers import http_exception_handler
+    from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
+    from fastapi.exceptions import RequestValidationError
+
+    @app.exception_handler(RequestValidationError)
+    async def plain_bad_request(request: Request, exc: RequestValidationError):
+        """SPEC 10: a bad value is a 400 with one sentence, e.g. "spoilers must be true or false"."""
+        if not request.url.path.startswith("/api/v1"):
+            return await request_validation_exception_handler(request, exc)
+        e = (exc.errors() or [{}])[0]
+        name = str((e.get("loc") or ["", "value"])[-1])
+        kind = {"bool_parsing": "true or false", "int_parsing": "a whole number", "float_parsing": "a number"}.get(
+            e.get("type", ""), "in the right form")
+        return JSONResponse({"detail": f"{name} must be {kind}"}, 400)
 
     @app.exception_handler(HTTPException)
     async def log_http_errors(request: Request, exc: HTTPException):
         if exc.status_code >= 400 and exc.status_code != 404:  # 404s are ordinary for apps asking about any title
             log.warning("%s %s -> %s: %s", request.method, request.url.path, exc.status_code, exc.detail)
         return await http_exception_handler(request, exc)
-    # POST /fit takes text/plain, which browsers send cross-origin without asking first, so only GET is listed.
-    app.add_middleware(_AppsOnlyCORS, allow_origins=["*"], allow_methods=["GET"], allow_headers=["*"])
+    # Web players on any site may read the public API and send dialogue to /fit (it computes, never saves).
+    app.add_middleware(_AppsOnlyCORS, allow_origins=["*"], allow_methods=["GET", "POST"], allow_headers=["*"])
     # Big lists (a Library of thousands of titles) go out compressed; a phone on Wi-Fi notices.
     app.add_middleware(GZipMiddleware, minimum_size=1024)
     app.mount("/static", _CachedStatic(directory=HERE / "static"), name="static")
@@ -158,8 +195,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     @app.get("/title/{key}", response_class=HTMLResponse)
     def title_page(request: Request, key: str):
         ensure_scanned()
-        if key not in service.items:
-            raise HTTPException(404, "Not in your selected libraries")
+        if key not in service.items:  # an old bookmark, or a title removed from Plex: a page, not a bare error
+            return HTMLResponse(templates.get_template("missing.html").render(
+                settings=store.settings.public(), version=_version(), request=request), status_code=404)
         return page(request, "title.html", key=key)
 
     # ---------------- UI API: settings ----------------
@@ -195,12 +233,15 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         for k in ("ai_daily_limit", "ai_monthly_limit"):
             if k in changes:
                 try:
-                    changes[k] = max(0, int(changes[k] or 0))
-                except (TypeError, ValueError):
+                    changes[k] = int(changes[k] or 0)
+                except (TypeError, ValueError, OverflowError):
                     raise HTTPException(400, f"{k} must be a whole number")
+                if changes[k] < 0:  # 0 means "no limit", so a slip of the minus key mustn't lift the limit
+                    raise HTTPException(400, "A limit can't be below 0 (0 means no limit)")
+        _check_settings(changes, store.settings)
         if "community_repo" in changes:  # a different community: its files and its note form move together
             repo = (changes["community_repo"] or "").strip().strip("/") or COMMUNITY_REPO
-            if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+            if not _REPO.fullmatch(repo):
                 raise HTTPException(400, "Community repository should look like owner/name")
             changes["community_repo"] = repo
             changes.setdefault("community_url", f"https://raw.githubusercontent.com/{repo}/dist")
@@ -216,7 +257,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                     raise HTTPException(400, "community_extra must be a list of repositories")
                 repo = (e.get("repo") or "").strip().strip("/")
                 url = (e.get("url") or "").strip().rstrip("/")
-                if repo and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+                if repo and not _REPO.fullmatch(repo):
                     raise HTTPException(400, f"{repo!r} should look like owner/name")
                 if url and not re.match(r"^https?://", url):
                     raise HTTPException(400, f"{url!r} should start with https://")
@@ -485,9 +526,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     @app.get("/api/ui/items/{key}/backups")
     def item_backups(key: str):
         it = service.items.get(key)
-        if it is None or not it.track_key:
+        if it is None:
             raise HTTPException(404)
-        return store.backups(it.track_key)
+        return store.backups(it.track_key) if it.track_key else []
 
     @app.post("/api/ui/items/{key}/restore")
     def item_restore(key: str, backup: str):
@@ -509,6 +550,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if it is None or not it.track_key:
             raise HTTPException(404)
         from ..track import as_bundle
+        notes = track.get("notes")
+        if not isinstance(notes, list) or not all(isinstance(n, dict) and isinstance(n.get("id"), str)
+                                                    and isinstance(n.get("start_ms"), int) for n in notes):
+            raise HTTPException(400, "Each note needs an id and a time. Reload the page and try again.")
         track = as_bundle(track)
         track["notes"] = sorted(track.get("notes", []), key=lambda n: n["start_ms"])
         ids = {n["id"] for n in track["notes"]}
@@ -556,7 +601,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         it, cues, where = _import_context(key)
         title = it.show_title if it.kind == "episode" else it.title
         existing = service.bundle_for(it.track_key, cues=cues) if with_notes else None
-        return template(title or it.label, (it.show_imdb if it.kind == "episode" else it.imdb) or "",
+        return template(title or it.label, (it.track_key or "/").split("/")[1],
                         cues[-1].end_ms if cues else 0, store.settings.notes_lang, existing)
 
     @app.get("/api/ui/items/{key}/export", response_class=PlainTextResponse)
@@ -594,7 +639,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         title = it.show_title if it.kind == "episode" else it.title
         fresh = {"format": FORMAT, "title": title or it.label,
                  "ids": {k: v for k, v in {"imdb": it.show_imdb if it.kind == "episode" else it.imdb,
-                                           "tmdb": it.tmdb}.items() if v},
+                                           "tmdb": it.show_tmdb if it.kind == "episode" else it.tmdb,
+                                           "tvdb": it.show_tvdb if it.kind == "episode" else None}.items() if v},
                  "episode": {"season": it.season, "episode": it.episode} if it.kind == "episode" else None,
                  "reference": {"runtime_ms": cues[-1].end_ms if cues else 0, "edition": None},
                  "license": "CC-BY-SA-4.0", "official": [], "notes": []}
@@ -808,7 +854,13 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         key = str(meta.get("ratingKey", ""))
         log.info("Plex webhook: %s for %s (%s)", payload.get("event"), meta.get("title"), key)
         if payload.get("event") == "library.new" and store.settings.auto_new_media:
-            threading.Thread(target=_webhook_new, args=(key, meta), daemon=True).start()
+            with new_lock:  # a burst of events (a whole season, or someone flooding the address) means one Plex scan
+                if len(new_pending) < 500:
+                    new_pending.append((key, meta))
+                start = not new_busy
+                new_busy[:] = [True]
+            if start:
+                threading.Thread(target=_webhook_new_batch, daemon=True).start()
         elif payload.get("event") in ("media.play", "media.resume") and store.settings.ai_when == "play":
             _webhook_play(key)
         return {"ok": True}
@@ -818,12 +870,28 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if key in service.items and (store.get_state(key).get("status") or "new") in ("new", "missing"):
             service.enqueue(key, "play")
 
+    new_lock, new_pending, new_busy = threading.Lock(), [], []
+
+    def _webhook_new_batch():
+        while True:
+            time.sleep(30)  # give Plex a moment to finish matching the items
+            with new_lock:
+                batch = new_pending[:]
+                new_pending.clear()
+                if not batch:
+                    new_busy.clear()
+                    return
+            try:
+                service.scan()
+            except httpx.HTTPError:
+                continue
+            for key, meta in batch:
+                try:
+                    _webhook_new(key, meta)
+                except Exception:
+                    log.exception("Plex webhook: couldn't queue %s", key)
+
     def _webhook_new(key: str, meta: dict | None = None):
-        time.sleep(30)  # give Plex a moment to finish matching the item
-        try:
-            service.scan()
-        except httpx.HTTPError:
-            return
         meta = meta or {}
         if key in service.items:
             keys = [key]
@@ -847,12 +915,19 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                         httponly=True, samesite="lax")
         return resp
 
+    wrong_tries: list[float] = []  # when recent wrong passwords came in, from anywhere
+
     @app.post("/api/ui/login")
     def login(body: dict = Body(...)):
         s = store.settings
         if not s.ui_password_hash:
             return {"ok": True}
+        now = time.time()
+        wrong_tries[:] = [t for t in wrong_tries if now - t < 600]
+        if len(wrong_tries) >= 10:  # guessing in parallel gets nowhere: 10 wrong tries locks sign-in for a while
+            raise HTTPException(429, "Too many wrong passwords. Wait 10 minutes, then try again.")
         if not auth.check_password(str(body.get("password") or ""), s.ui_password_hash):
+            wrong_tries.append(now)
             time.sleep(1)  # slows down guessing
             log.warning("Wrong password on the sign-in page")
             raise HTTPException(401, "That password isn't right.")
@@ -890,6 +965,52 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
 
 SCHEDULE_STEPS = (1, 6, 12, 24, 168)
+
+
+_REPO = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*")  # owner/name, never ../x
+_LANG = re.compile(r"[a-z]{2,3}(-[A-Z]{2})?")
+_RANGES = {"max_notes": (1, 200, "Most notes the AI writes per title"), "min_gap_s": (0, 3600, "Minimum seconds between notes")}
+
+
+def _check_settings(changes: dict, current) -> None:
+    """Every setting has the right kind of value, in range, before it's saved: a typo must never break the server
+    or quietly change something else."""
+    from ..config import Settings
+    defaults = Settings()
+    for k in list(changes):
+        if k not in Settings.__dataclass_fields__:
+            changes.pop(k)  # not a setting: ignored
+            continue
+        d, v = getattr(defaults, k), changes[k]
+        if isinstance(d, bool):
+            ok = isinstance(v, bool)
+        elif isinstance(d, int):
+            if isinstance(v, float) and v.is_integer():
+                v = changes[k] = int(v)
+            ok = isinstance(v, int) and not isinstance(v, bool)
+        else:
+            ok = isinstance(v, type(d))
+        if not ok:
+            raise HTTPException(400, f"{k} must be {type(d).__name__.replace('str', 'text').replace('bool', 'true or false').replace('int', 'a whole number')}")
+    for k, (lo, hi, name) in _RANGES.items():
+        if k in changes and not lo <= changes[k] <= hi:
+            raise HTTPException(400, f"{name} must be {lo} to {hi}")
+    for k in ("sub_lang", "sub_combined_lang"):
+        if k in changes and not re.fullmatch(r"[a-z]{2,3}", changes[k]):
+            raise HTTPException(400, "Subtitle track codes are 2 or 3 lowercase letters, like zxx or mis")
+    if "sub_lang" in changes or "sub_combined_lang" in changes:
+        a, b = (changes.get(k, getattr(current, k)) for k in ("sub_lang", "sub_combined_lang"))
+        if a == b:
+            raise HTTPException(400, "The trivia track and the dialogue + trivia track need different codes")
+    if "notes_lang" in changes and not _LANG.fullmatch(changes["notes_lang"]):
+        raise HTTPException(400, "Note language should be a code like en, fr or pt-BR")
+    if "sub_prefix" in changes and len(changes["sub_prefix"]) > 8:
+        raise HTTPException(400, "The prefix on each note can be 8 characters at most")
+    for k, name in (("plex_url", "Plex address"), ("ai_base_url", "API base URL")):
+        if k in changes and changes[k] and not re.match(r"^https?://[^\s/]+", changes[k].strip()):
+            raise HTTPException(400, f"{name} should start with http:// or https://")
+    if "path_mappings" in changes and not all(isinstance(a, str) and isinstance(b, str) for a, b in changes["path_mappings"].items()):
+        raise HTTPException(400, "Folder mappings must map a folder to a folder")
 
 
 def next_run(now: datetime, every_h: int, hour: int) -> datetime:

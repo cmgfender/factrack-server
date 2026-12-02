@@ -33,13 +33,14 @@ def build_track(
     edition: str | None = None,
     episode: dict | None = None,
     lang: str = DEFAULT_LANG,
+    tvdb: int | None = None,
 ) -> dict:
     """A bundle from generated notes. `notes` arrive best first; that order becomes the master's ranking."""
     ranked = sorted(notes, key=lambda n: n.id)  # ids were given in the model's best-first order
     return {
         "format": FORMAT,
         "title": title,
-        "ids": {k: v for k, v in {"imdb": imdb, "tmdb": tmdb}.items() if v},
+        "ids": {k: v for k, v in {"imdb": imdb, "tmdb": tmdb, "tvdb": tvdb}.items() if v},
         "episode": episode,
         "reference": {"runtime_ms": cues[-1].end_ms if cues else 0, "edition": edition},
         "license": "CC-BY-SA-4.0",

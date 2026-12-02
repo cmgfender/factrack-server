@@ -35,6 +35,12 @@ open them. Set or change it any time in **Settings > Password**. Plex apps, the 
 it. Forgot it? Stop the container, delete the `ui_password_hash` line from `settings.json` in the settings folder,
 and start it again. Either way, the server refuses changes sent from other web sites.
 
+**Opening it at a web address.** Until a password is set, the pages only open at a home-network address: an IP
+address, a bare machine name (`tower`), or a name ending in `.local`, `.lan`, `.home.arpa` or `.ts.net`. That stops
+a web page from pointing its own domain at your server to read or change settings. Behind a reverse proxy with your
+own domain, set a password, or add `-e FACTRACK_ALLOWED_HOSTS=factrack.example.com`. Ten wrong passwords within
+10 minutes pause sign-in for 10 minutes.
+
 Trying it for the first time? [docs/FIRST-RUN.md](docs/FIRST-RUN.md) walks through it, with what you should see at
 each step.
 

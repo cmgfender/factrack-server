@@ -67,10 +67,13 @@ def glob_escape(s: str) -> str:
 def embedded_text_streams(video: Path) -> list[dict]:
     if not shutil.which("ffprobe"):
         return []
-    out = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "s", "-show_streams", "-of", "json", str(video)],
-        capture_output=True, text=True,
-    )
+    try:  # a sleeping network drive can hang a read: give up rather than hold the queue forever
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "s", "-show_streams", "-of", "json", str(video)],
+            capture_output=True, text=True, timeout=120,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
     if out.returncode != 0:
         return []
     streams = json.loads(out.stdout or "{}").get("streams", [])
@@ -168,7 +171,7 @@ def find_subtitles(video: Path, workdir: Path | None = None, progress=None) -> t
                 try:
                     dest = cached(workdir / f"{video.stem}.{tag}.{ext}.srt", other[0],
                               lambda d, src=other[0]: subprocess.run(
-                                  ["ffmpeg", "-v", "error", "-y", "-i", str(src), "-f", "srt", str(d)], check=True))
+                                  ["ffmpeg", "-v", "error", "-y", "-i", str(src), "-f", "srt", str(d)], check=True, timeout=300))
                     return dest, f"the subtitle file {other[0].name}"
                 except NoSubtitles:
                     continue

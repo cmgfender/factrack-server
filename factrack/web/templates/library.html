@@ -29,11 +29,11 @@ async function load() {
     Object.entries(r.counts).map(([k, v]) => `<button class="pill ${k} ${filter === k ? "on" : ""}" data-f="${k}">${esc(STATUS[k] || k)} ${v}</button>`).join("");
   $all("[data-f]").forEach(b => b.onclick = () => { filter = b.dataset.f; shown = PAGE; load(); });
   $("#rows").innerHTML = r.items.map(it => `<tr>
-    <td class="t"><a href="/title/${it.rating_key}">${esc(it.label)}</a><div class="m">${esc(it.extra.library || "")}${it.track_key ? "" : " · no IMDb ID"}</div></td>
+    <td class="t"><a href="/title/${it.rating_key}">${esc(it.label)}</a><div class="m">${esc(it.extra.library || "")}${it.track_key ? "" : it.kind === "episode" && (it.season == null || it.episode == null) ? " · no episode number in Plex" : it.kind === "episode" ? " · no show ID in Plex" : " · no IMDb or TMDB ID in Plex"}</div></td>
     <td>${pill(it.state.status)}<div class="m clip" title="${esc(it.state.message || "")}">${esc(it.state.message || "")}</div></td>
     <td>${it.state.notes ?? ""}</td>
-    <td style="text-align:right"><button class="btn small" title="${it.state.status === "ready" ? "Look again for new community notes (and AI notes, if allowed)" : "Find notes for this title"}" data-run="${it.rating_key}" ${["queued","working"].includes(it.state.status) ? "disabled" : ""}>${it.state.status === "ready" ? "Update" : "Get notes"}</button></td>
-  </tr>`).join("") || `<tr><td colspan="4" class="empty">Nothing here.</td></tr>`;
+    <td style="text-align:right">${!it.track_key ? `<a class="btn small ghost" href="/title/${it.rating_key}" title="Plex hasn't matched this title, so there are no notes to get. Open it to see how to fix that.">How to fix</a>` : `<button class="btn small" title="${it.state.status === "ready" ? "Look again for new community notes (and AI notes, if allowed)" : "Find notes for this title"}" data-run="${it.rating_key}" ${["queued","working"].includes(it.state.status) ? "disabled" : ""}>${it.state.status === "ready" ? "Update" : "Get notes"}</button>`}</td>
+  </tr>`).join("") || `<tr><td colspan="4" class="empty">${total ? "No titles match this filter." : `No titles yet. Press <b>Find new titles in Plex</b>. If none show up, <a href="/setup">check which libraries Factrack looks at</a>.`}</td></tr>`;
   $all("[data-run]").forEach(b => b.onclick = async () => { b.disabled = true; await api(`/api/ui/items/${b.dataset.run}/run`, { method: "POST" }); load(); });
   const left = (r.matching ?? r.items.length) - r.items.length;
   $("#more").hidden = left <= 0;
