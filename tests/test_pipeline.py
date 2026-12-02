@@ -812,6 +812,7 @@ def test_a_title_with_community_notes_your_notes_and_shares_over_time(tmp_path):
     assert "c3" not in now and {"c4", "c5"} <= set(now)  # still hidden; new ones in
     assert set(ours) <= set(now) and len(now) == 6
 
+    assert {c.get("/api/ui/items/7").json()["from"][i] for i in ours} == {"yours"}  # not shared yet
     # 5. Share: only your two notes, in one link, never the community's own or your edit of theirs.
     sh = c.get("/api/ui/items/7/share").json()
     assert sh["notes"] == 2 and len(sh["links"]) == 1 and "template=notes.yml" in sh["links"][0]
@@ -829,6 +830,8 @@ def test_a_title_with_community_notes_your_notes_and_shares_over_time(tmp_path):
     now = shown()
     assert set(ours) <= set(now) and not {"s1", "s2"} & set(now) and len(now) == 6
     assert c.get("/api/ui/items/7/share").json()["notes"] == 0
+    labels = c.get("/api/ui/items/7").json()["from"]  # the page says they wait for the community, not for you
+    assert {labels[i] for i in ours} == {"shared"}
 
     # 6b. Once reviewed, the community's versions take over: they show once, and there's nothing left to share.
     community = dict(waiting, official=waiting["official"] + ["s1", "s2"])
@@ -1479,4 +1482,5 @@ def test_imdb_and_other_trivia_sites_are_not_accepted_as_proof(tmp_path):
     assert c.put("/api/ui/items/7/track", json=track).status_code == 200
     d = c.get("/api/ui/items/7").json()
     assert d["trivia_only"] == [track["notes"][0]["id"]] and d["to_share"] == 0
+    assert d["from"][track["notes"][0]["id"]] == "yours"  # not shared, so never "waiting for the community"
     assert c.get("/api/ui/items/7/share").json() == {"notes": 0, "links": []}

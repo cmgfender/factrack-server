@@ -113,11 +113,13 @@ function render() {
   $("#levels-hint").innerHTML = `Plex shows <b>${(LV[lvl] || []).length} of these ${T.notes.length}</b>, because your amount is set to ${esc(lvlName)} `
     + `(<a href="/settings">change it</a>). The best notes are at the top: press Move up on a note to make it more likely to show.`;
   // Community notes are checked by the community's reviewers, not here: you can hide one, or report it.
-  const mineToCheck = n => (D.from || {})[n.id] !== "community";
+  const isCommunity = n => (D.from || {})[n.id] === "community", isShared = n => (D.from || {})[n.id] === "shared";
+  const mineToCheck = n => !isCommunity(n) && !isShared(n);
   const todo = T.notes.filter(n => mineToCheck(n) && !n.reviewed).length;
-  const nComm = T.notes.filter(n => !mineToCheck(n)).length;
-  const commLine = nComm ? `<div class="hint" style="margin-top:6px">${nComm} note${nComm > 1 ? "s come" : " comes"} from the community, whose reviewers check them, so there's no box to tick.
-    If one is wrong, press <b>Report a problem</b> to get it fixed for everyone, or <b>Hide</b> to stop it showing on your server.</div>` : "";
+  const nComm = T.notes.filter(isCommunity).length, nShared = T.notes.filter(isShared).length;
+  const commLine = (nComm ? `<div class="hint" style="margin-top:6px">${nComm} note${nComm > 1 ? "s come" : " comes"} from the community, whose reviewers check them, so there's no box to tick.
+    If one is wrong, press <b>Report a problem</b> to get it fixed for everyone, or <b>Hide</b> to stop it showing on your server.</div>` : "")
+    + (nShared ? `<div class="hint" style="margin-top:6px">${nShared} of your notes ${nShared > 1 ? "are" : "is"} shared and waiting for the community to check ${nShared > 1 ? "them" : "it"}. You don't have to do anything.</div>` : "");
   $("#guide").hidden = !T.notes.length;  // with no notes, the empty list below says what to do
   $("#guide").innerHTML = todo ? `<b>${todo === 1 ? "1 note still needs" : todo + " notes still need"} checking.</b> For each one:
       <ol><li>Read the note, then the <b>proof</b> under it (a quote from a source like Wikipedia). Click the source's name to see it.</li>
@@ -132,9 +134,10 @@ function render() {
     const line = nearestLine(n.start_ms);
     const shownAt = ["Light", "Medium", "Heavy"].filter(l => (LV[l.toLowerCase()] || []).includes(n.id));
     const from = (D.from || {})[n.id];
-    return `<div class="note ${n.reviewed || from === "community" ? "" : "todo"}" id="note-${i}">
+    return `<div class="note ${n.reviewed || from === "community" || from === "shared" ? "" : "todo"}" id="note-${i}">
       <div class="time"><label class="lbl" for="tm-${i}">Shows at</label><input type="text" id="tm-${i}" value="${fmt(n.start_ms)}" data-time="${i}" title="Type a time like 1:23:45 or 83m"></div>
       <div><div class="badges">${from === "community" ? (n.reviewed ? `<span class="badge ok">✓ Checked by the community</span>` : `<span class="badge">Waiting for the community to check it</span>`)
+          : from === "shared" ? `<span class="badge">Waiting for the community to check it</span>`
           : n.reviewed ? `<span class="badge ok">✓ Checked</span>` : `<span class="badge todo">Needs checking</span>`}
           <span class="badge">${(LV[lvl] || []).includes(n.id) ? "Plex shows it" : "Plex doesn't show it at " + esc(lvlName)}</span></div>
         <textarea data-text="${i}" rows="2" aria-label="Note text">${esc(n.text)}</textarea>
@@ -149,10 +152,10 @@ function render() {
           </div></details>
         <div class="src">#${T.official.indexOf(n.id) + 1} of ${T.notes.length} ·
           ${shownAt.length === 3 ? "shows at every amount" : shownAt.length ? "shows at " + shownAt.join(" and ") : "too close to a better note to show at any amount"}
-          · ${({ community: "from the community", edited: "a community note you changed" })[from] || (n.origin === "ai" ? "written by AI" : "written by a person")}</div></div>
+          · ${({ community: "from the community", edited: "a community note you changed", shared: "yours, shared with the community" })[from] || (n.origin === "ai" ? "written by AI" : "written by a person")}</div></div>
       <div class="actions">
         ${from === "community" ? `<a class="btn small" href="${reportUrl(n)}" target="_blank" rel="noopener" title="Tell the community's reviewers what's wrong. They fix it for everyone.">Report a problem</a>`
-          : `<label class="check"><input type="checkbox" data-rev="${i}" ${n.reviewed ? "checked" : ""}> This is right</label>`}
+          : from === "shared" ? "" : `<label class="check"><input type="checkbox" data-rev="${i}" ${n.reviewed ? "checked" : ""}> This is right</label>`}
         <button class="btn small" data-up="${i}" title="Put it above the note before it, so shorter amounts (Light, Medium) are more likely to show it" ${T.official.indexOf(n.id) ? "" : "disabled"}>Move up</button>
         ${(D.trivia_only || []).includes(n.id) && (from === "yours" || !D.from) ? `<span class="hint" title="The community doesn't accept IMDb or other trivia sites as proof. Change the proof to a source like Wikipedia to share it.">Can't share: its only proof is a trivia site</span>`
           : from === "yours" || !D.from ? `<a class="btn small" href="${shareUrl(n)}" target="_blank" rel="noopener" title="Opens a filled-in form on GitHub. Submit it and, once someone checks it, everyone using Factrack gets this note.">Share</a>` : ""}

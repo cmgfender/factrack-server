@@ -406,7 +406,7 @@ class Service:
         self.store.save_track(track_key, own)
         return own
 
-    def to_share(self, track_key: str, cues=None) -> list[dict]:
+    def to_share(self, track_key: str, cues=None, include_trivia: bool = False) -> list[dict]:
         """This server's own notes the community doesn't have yet: written here, not a community note's id, and
         not the same fact as a community note (which is what a note becomes once its share is merged)."""
         own = self.store.load_track(track_key)
@@ -419,7 +419,7 @@ class Service:
         # A note whose only proof is a trivia site can't be shared: the community doesn't accept that as proof.
         from .importer import only_trivia_sites
         return [shown[n["id"]] for n in own.get("notes") or [] if n["id"] in shown and n["id"] not in theirs
-                and not any(same_note_fact(n, c) for c in community) and not only_trivia_sites(n.get("sources"))]
+                and not any(same_note_fact(n, c) for c in community) and (include_trivia or not only_trivia_sites(n.get("sources")))]
 
     def community_ids(self, track_key: str) -> list[str]:
         """Every note id the switched-on repositories have for a title: tells when new community notes arrive."""
