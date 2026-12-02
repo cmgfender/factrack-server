@@ -158,8 +158,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     @app.get("/title/{key}", response_class=HTMLResponse)
     def title_page(request: Request, key: str):
         ensure_scanned()
-        if key not in service.items:
-            raise HTTPException(404, "Not in your selected libraries")
+        if key not in service.items:  # an old bookmark, or a title removed from Plex: a page, not a bare error
+            return HTMLResponse(templates.get_template("missing.html").render(
+                settings=store.settings.public(), version=_version(), request=request), status_code=404)
         return page(request, "title.html", key=key)
 
     # ---------------- UI API: settings ----------------
@@ -195,12 +196,15 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         for k in ("ai_daily_limit", "ai_monthly_limit"):
             if k in changes:
                 try:
-                    changes[k] = max(0, int(changes[k] or 0))
-                except (TypeError, ValueError):
+                    changes[k] = int(changes[k] or 0)
+                except (TypeError, ValueError, OverflowError):
                     raise HTTPException(400, f"{k} must be a whole number")
+                if changes[k] < 0:  # 0 means "no limit", so a slip of the minus key mustn't lift the limit
+                    raise HTTPException(400, "A limit can't be below 0 (0 means no limit)")
+        _check_settings(changes, store.settings)
         if "community_repo" in changes:  # a different community: its files and its note form move together
             repo = (changes["community_repo"] or "").strip().strip("/") or COMMUNITY_REPO
-            if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+            if not _REPO.fullmatch(repo):
                 raise HTTPException(400, "Community repository should look like owner/name")
             changes["community_repo"] = repo
             changes.setdefault("community_url", f"https://raw.githubusercontent.com/{repo}/dist")
@@ -216,7 +220,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                     raise HTTPException(400, "community_extra must be a list of repositories")
                 repo = (e.get("repo") or "").strip().strip("/")
                 url = (e.get("url") or "").strip().rstrip("/")
-                if repo and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+                if repo and not _REPO.fullmatch(repo):
                     raise HTTPException(400, f"{repo!r} should look like owner/name")
                 if url and not re.match(r"^https?://", url):
                     raise HTTPException(400, f"{url!r} should start with https://")
@@ -485,9 +489,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     @app.get("/api/ui/items/{key}/backups")
     def item_backups(key: str):
         it = service.items.get(key)
-        if it is None or not it.track_key:
+        if it is None:
             raise HTTPException(404)
-        return store.backups(it.track_key)
+        return store.backups(it.track_key) if it.track_key else []
 
     @app.post("/api/ui/items/{key}/restore")
     def item_restore(key: str, backup: str):
@@ -509,6 +513,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if it is None or not it.track_key:
             raise HTTPException(404)
         from ..track import as_bundle
+        notes = track.get("notes")
+        if not isinstance(notes, list) or not all(isinstance(n, dict) and isinstance(n.get("id"), str)
+                                                    and isinstance(n.get("start_ms"), int) for n in notes):
+            raise HTTPException(400, "Each note needs an id and a time. Reload the page and try again.")
         track = as_bundle(track)
         track["notes"] = sorted(track.get("notes", []), key=lambda n: n["start_ms"])
         ids = {n["id"] for n in track["notes"]}
@@ -594,7 +602,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         title = it.show_title if it.kind == "episode" else it.title
         fresh = {"format": FORMAT, "title": title or it.label,
                  "ids": {k: v for k, v in {"imdb": it.show_imdb if it.kind == "episode" else it.imdb,
-                                           "tmdb": it.tmdb}.items() if v},
+                                           "tmdb": it.show_tmdb if it.kind == "episode" else it.tmdb,
+                                           "tvdb": it.show_tvdb if it.kind == "episode" else None}.items() if v},
                  "episode": {"season": it.season, "episode": it.episode} if it.kind == "episode" else None,
                  "reference": {"runtime_ms": cues[-1].end_ms if cues else 0, "edition": None},
                  "license": "CC-BY-SA-4.0", "official": [], "notes": []}
@@ -890,6 +899,52 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
 
 SCHEDULE_STEPS = (1, 6, 12, 24, 168)
+
+
+_REPO = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*")  # owner/name, never ../x
+_LANG = re.compile(r"[a-z]{2,3}(-[A-Z]{2})?")
+_RANGES = {"max_notes": (1, 200, "Most notes the AI writes per title"), "min_gap_s": (0, 3600, "Minimum seconds between notes")}
+
+
+def _check_settings(changes: dict, current) -> None:
+    """Every setting has the right kind of value, in range, before it's saved: a typo must never break the server
+    or quietly change something else."""
+    from ..config import Settings
+    defaults = Settings()
+    for k in list(changes):
+        if k not in Settings.__dataclass_fields__:
+            changes.pop(k)  # not a setting: ignored
+            continue
+        d, v = getattr(defaults, k), changes[k]
+        if isinstance(d, bool):
+            ok = isinstance(v, bool)
+        elif isinstance(d, int):
+            if isinstance(v, float) and v.is_integer():
+                v = changes[k] = int(v)
+            ok = isinstance(v, int) and not isinstance(v, bool)
+        else:
+            ok = isinstance(v, type(d))
+        if not ok:
+            raise HTTPException(400, f"{k} must be {type(d).__name__.replace('str', 'text').replace('bool', 'true or false').replace('int', 'a whole number')}")
+    for k, (lo, hi, name) in _RANGES.items():
+        if k in changes and not lo <= changes[k] <= hi:
+            raise HTTPException(400, f"{name} must be {lo} to {hi}")
+    for k in ("sub_lang", "sub_combined_lang"):
+        if k in changes and not re.fullmatch(r"[a-z]{2,3}", changes[k]):
+            raise HTTPException(400, "Subtitle track codes are 2 or 3 lowercase letters, like zxx or mis")
+    if "sub_lang" in changes or "sub_combined_lang" in changes:
+        a, b = (changes.get(k, getattr(current, k)) for k in ("sub_lang", "sub_combined_lang"))
+        if a == b:
+            raise HTTPException(400, "The trivia track and the dialogue + trivia track need different codes")
+    if "notes_lang" in changes and not _LANG.fullmatch(changes["notes_lang"]):
+        raise HTTPException(400, "Note language should be a code like en, fr or pt-BR")
+    if "sub_prefix" in changes and len(changes["sub_prefix"]) > 8:
+        raise HTTPException(400, "The prefix on each note can be 8 characters at most")
+    for k, name in (("plex_url", "Plex address"), ("ai_base_url", "API base URL")):
+        if k in changes and changes[k] and not re.match(r"^https?://[^\s/]+", changes[k].strip()):
+            raise HTTPException(400, f"{name} should start with http:// or https://")
+    if "path_mappings" in changes and not all(isinstance(a, str) and isinstance(b, str) for a, b in changes["path_mappings"].items()):
+        raise HTTPException(400, "Folder mappings must map a folder to a folder")
 
 
 def next_run(now: datetime, every_h: int, hour: int) -> datetime:

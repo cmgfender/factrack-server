@@ -1063,3 +1063,82 @@ def test_a_big_library_is_sent_in_pages_compressed_and_static_files_are_cached(t
     s = c.get("/static/app.js")
     assert s.status_code == 200 and "max-age=3600" in s.headers["cache-control"]
     assert "server_clock" in c.get("/api/ui/settings").json()
+
+
+def test_tv_episodes_work_like_movies_from_plex_to_notes(tmp_path):
+    """An episode end to end: Plex's numbers and ids, import, the subtitle next to the episode, the player API, the
+    community's episode notes fitted to this copy, and episodes Plex couldn't number or match."""
+    import json
+    import httpx
+    from fastapi.testclient import TestClient
+    from factrack.config import Store
+    from factrack.plex import PlexItem, PlexServer
+    from factrack.service import Service
+    from factrack.web.app import create_app
+
+    # Plex's answer for a TV library: shows (with ids), then episodes, one numbered by date and one with no numbers.
+    show = {"ratingKey": 100, "title": "Harbor Watch", "Guid": [{"id": "tmdb://4242"}]}  # no IMDb id, TMDB only
+    eps = [{"ratingKey": 101, "title": "Pilot", "grandparentRatingKey": 100, "parentIndex": 1, "index": 2,
+            "Media": [{"Part": [{"file": "/tv/Harbor Watch/Season 01/Harbor Watch - S01E02.mkv"}]}]},
+           {"ratingKey": 102, "title": "Special", "grandparentRatingKey": 100, "parentIndex": 0, "index": 1},
+           {"ratingKey": 103, "title": "Unnumbered", "grandparentRatingKey": 100}]
+
+    def plex(req):
+        t = req.url.params.get("type")
+        return httpx.Response(200, json={"MediaContainer": {"Metadata": [show] if t == "2" else eps if t == "4" else []}})
+    items = {i.rating_key: i for i in PlexServer("http://plex", "t", "c", transport=httpx.MockTransport(plex)).episodes("2")}
+    assert items["101"].track_key == "tv/tmdb-4242/s01e02" and items["101"].label == "Harbor Watch S01E02 · Pilot"
+    assert items["102"].track_key == "tv/tmdb-4242/s00e01"  # specials are season 0
+    assert items["103"].track_key is None and items["103"].label == "Harbor Watch · Unnumbered"
+    assert "season and episode number" in items["103"].unmatched_reason()
+    # a show Plex only knows by its TVDB id (older libraries using the TheTVDB agent)
+    tvdb_show = {"ratingKey": 200, "title": "Old Agent Show", "Guid": [{"id": "tvdb://81189"}]}
+    tvdb_ep = {"ratingKey": 201, "title": "One", "grandparentRatingKey": 200, "parentIndex": 2, "index": 3}
+    only = PlexServer("http://plex", "t", "c", transport=httpx.MockTransport(lambda r: httpx.Response(200, json={
+        "MediaContainer": {"Metadata": [tvdb_show] if r.url.params.get("type") == "2" else [tvdb_ep]}}))).episodes("3")
+    assert only[0].track_key == "tv/tvdb-81189/s02e03"
+    assert PlexItem(rating_key="9", title="x", year=None, kind="episode", files=[], season=1, episode=1).unmatched_reason() \
+        .startswith("Plex has no IMDb, TMDB or TVDB ID for this show")
+
+    folder = tmp_path / "tv" / "Harbor Watch" / "Season 01"
+    folder.mkdir(parents=True)
+    video = folder / "Harbor Watch - S01E02.mkv"
+    video.write_bytes(b"")
+    lines = ["The harbor lights went out at nine.", "Who signed the logbook last night?",
+             "Nobody comes down to the docks anymore.", "Then whose boat is that?"]
+    (folder / "Harbor Watch - S01E02.en.srt").write_text("".join(
+        f"{i}\n00:{10 * i:02d}:00,000 --> 00:{10 * i:02d}:03,000\n{t}\n\n" for i, t in enumerate(lines, 1)))
+    store = Store(tmp_path / "config")
+    store.update_settings(plex_url="http://plex:32400", plex_token="t", path_mappings={"/tv": str(tmp_path / "tv")},
+                          community_enabled=False)
+    svc = Service(store, plex_transport=httpx.MockTransport(lambda r: httpx.Response(200, json={})))
+    svc.items.update(items)
+    c = TestClient(create_app(store, svc, background=False))
+
+    src = {"name": "Wikipedia: Harbor Watch", "url": "https://en.wikipedia.org/wiki/Harbor_Watch",
+           "quote": "The docks scenes were filmed in Portsmouth, New Hampshire, during the winter of 2008."}
+    paste = json.dumps({"notes": [{"time": "0:20:01", "text": "The docks were really Portsmouth, New Hampshire, shot in winter 2008.",
+                                   "source": src}]})
+    r = c.post("/api/ui/items/101/import", json={"text": paste, "apply": True}).json()
+    assert r["applied"] and r["timed_to"].startswith("the subtitle file"), r
+    saved = store.load_track("tv/tmdb-4242/s01e02")
+    assert saved["ids"] == {"tmdb": 4242} and saved["episode"] == {"season": 1, "episode": 2} and saved["title"] == "Harbor Watch"
+    assert "ⓘ" in (folder / "Harbor Watch - S01E02.zxx.srt").read_text()
+
+    notes = c.get("/api/v1/plex/101/notes").json()
+    assert [n["start_ms"] for n in notes["notes"]] == [1_201_000]
+    assert "S01E02" in notes["notes"][0]["contribute_url"] and "tmdb" not in notes["notes"][0]["contribute_url"].split("imdb=")[0]
+    assert c.get("/api/v1/tracks/tv/tmdb-4242/s01e02").status_code == 200
+    assert c.get("/api/v1/tracks/tv/tmdb-4242/s01e02.srt").text.startswith("1\n")
+    assert c.get("/api/v1/tracks/tv/tmdb-4242/../../settings").status_code == 404
+
+    page = c.get("/api/ui/items").json()["items"]
+    assert {i["rating_key"]: i["label"] for i in page}["103"] == "Harbor Watch · Unnumbered"
+    assert c.get("/api/ui/items/103").json()["unmatched"].startswith("Plex has no season and episode number")
+    assert c.get("/api/ui/items/101").json()["unmatched"] is None
+    assert c.get("/api/ui/items/103/backups").json() == []  # the page asks on load; no 404 noise
+    gone = c.get("/title/999")
+    assert gone.status_code == 404 and "This title isn't here" in gone.text and "Back to the Library" in gone.text
+    assert c.post("/api/ui/items/103/run").status_code == 200
+    svc.process("103", "manual")
+    assert "season and episode number" in store.get_state("103")["message"]

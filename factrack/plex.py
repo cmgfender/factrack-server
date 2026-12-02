@@ -83,6 +83,8 @@ class PlexItem:
     tvdb: int | None = None
     show_title: str | None = None
     show_imdb: str | None = None
+    show_tmdb: int | None = None
+    show_tvdb: int | None = None
     season: int | None = None
     episode: int | None = None
     thumb: str | None = None
@@ -91,18 +93,30 @@ class PlexItem:
     @property
     def track_key(self) -> str | None:
         if self.kind == "episode":
-            if not self.show_imdb or self.season is None or self.episode is None:
+            show = self.show_imdb or (f"tmdb-{self.show_tmdb}" if self.show_tmdb else None) \
+                or (f"tvdb-{self.show_tvdb}" if self.show_tvdb else None)
+            if not show or self.season is None or self.episode is None:
                 return None
-            return f"tv/{self.show_imdb}/s{self.season:02}e{self.episode:02}"
+            return f"tv/{show}/s{self.season:02}e{self.episode:02}"
         if self.imdb:
             return f"movies/{self.imdb}"
         return f"movies/tmdb-{self.tmdb}" if self.tmdb else None
 
     @property
     def label(self) -> str:
-        if self.kind == "episode":
-            return f"{self.show_title} S{self.season:02}E{self.episode:02} · {self.title}"
+        if self.kind == "episode":  # Plex can leave out the numbers (date-based shows, unmatched episodes)
+            se = (f"S{self.season:02}E{self.episode:02}" if self.season is not None and self.episode is not None
+                  else f"E{self.episode:02}" if self.episode is not None else "")
+            return " · ".join(x for x in (" ".join(x for x in (self.show_title or "", se) if x), self.title) if x) or "Episode"
         return f"{self.title} ({self.year})" if self.year else self.title
+
+    def unmatched_reason(self) -> str:
+        """Why a title has no track key, and what to do about it."""
+        if self.kind == "episode" and (self.season is None or self.episode is None):
+            return ("Plex has no season and episode number for this episode, so its notes can't be found. In Plex, check "
+                    "the show's episode ordering, or use Fix Match.")
+        return ("Plex has no " + ("IMDb, TMDB or TVDB ID for this show" if self.kind == "episode" else "IMDb or TMDB ID for this title")
+                + ", so its notes can't be found. In Plex, use Fix Match… and pick the right one.")
 
 
 def parse_guids(meta: dict) -> dict:
@@ -193,7 +207,8 @@ class PlexServer:
             items.append(PlexItem(
                 rating_key=str(e["ratingKey"]), title=e.get("title", ""), year=e.get("year"), kind="episode",
                 files=_files(e), imdb=ids.get("imdb"), tmdb=_int(ids.get("tmdb")),
-                show_title=show_title, show_imdb=show_ids.get("imdb"),
+                show_title=show_title, show_imdb=show_ids.get("imdb"), show_tmdb=_int(show_ids.get("tmdb")),
+                show_tvdb=_int(show_ids.get("tvdb")),
                 season=_int(e.get("parentIndex")), episode=_int(e.get("index")), thumb=e.get("thumb"),
             ))
         return items

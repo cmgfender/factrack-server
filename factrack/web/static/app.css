@@ -176,3 +176,10 @@ details.howto[open] > summary { margin-bottom: 8px; }
 details.advanced > summary { cursor: pointer; list-style: revert; }
 details.advanced > summary .hint { display: block; margin: 4px 0 0 18px; font-weight: 400; }
 details.advanced[open] { background: transparent; border-style: dashed; }
+/* A very long title stays a few lines; on a phone the table drops the Notes column and tighter padding so it fits. */
+table.items .t a { display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  table.items td, table.items th { padding: 8px 6px; }
+  table.items td:nth-child(3), table.items th:nth-child(3) { display: none; }
+  table.items .btn.small { white-space: nowrap; padding-left: 8px; padding-right: 8px; }
+}

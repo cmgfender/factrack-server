@@ -47,6 +47,36 @@ def note_problems(n: dict, runtime: int | None = None) -> list[str]:
     return out
 
 
+def _plain(err) -> str:
+    """A schema error in words a person can act on, never a regular expression or a 5,000-character echo."""
+    field = str(err.path[-1]) if err.path else ""
+    v, inst = err.validator, err.instance
+    if v == "maxLength":
+        return f"too long: {err.validator_value} characters at most (this has {len(inst)})"
+    if v == "minLength":
+        return "empty"
+    if v == "pattern" and field in ("text",):
+        return "a note can't contain < > { }, tabs or line breaks"
+    if v == "pattern" and field == "url":
+        return "the link must be a web address starting with http:// or https://"
+    if v == "pattern" and field in ("lang", "language"):
+        return f"{_short(inst)} isn't a language code like en or pt-BR"
+    if v == "pattern" and field == "id":
+        return f"{_short(inst)} isn't a usable id (lowercase letters, digits and dashes)"
+    if v == "pattern":
+        return f"{_short(inst)} isn't in the right form"
+    if v == "required":
+        return err.message
+    if v in ("type", "enum", "minimum", "maximum", "const", "format"):
+        return f"{_short(inst)} {err.message.split(' ', 1)[-1] if repr(inst) in err.message else err.message}"
+    return err.message if len(err.message) <= 200 else err.message[:200] + "…"
+
+
+def _short(v) -> str:
+    r = repr(v)
+    return r if len(r) <= 40 else r[:37] + "…"
+
+
 def validate_track(track: dict, path: Path | None = None) -> list[str]:
     """Return a list of plain-English problems (empty means valid)."""
     if track.get("format") == "factrack/0.1":
@@ -58,7 +88,7 @@ def validate_track(track: dict, path: Path | None = None) -> list[str]:
     problems = []
     for err in sorted(jsonschema.Draft202012Validator(load_schema(kind)).iter_errors(track), key=lambda e: list(e.path)):
         where = "/".join(str(p) for p in err.path) or "(top level)"
-        problems.append(f"{where}: {err.message}")
+        problems.append(f"{where}: {_plain(err)}")
     if kind == "factrack-note-0.2":
         return problems + note_problems(track)
     notes = [n for n in track.get("notes") or [] if isinstance(n, dict)]

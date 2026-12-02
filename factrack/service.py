@@ -421,7 +421,7 @@ class Service:
         log.info("%s: starting (asked by %s; files: %s)", item.label, trigger, ", ".join(item.files) or "none")
         s = self.store.settings
         if not item.track_key:
-            return st(rating_key, status="skipped", message="Plex has no IMDb ID for this title")
+            return st(rating_key, status="skipped", message=item.unmatched_reason())
         videos = self.local_videos(item)
         video = videos[0] if videos else None
         if video is None:
@@ -498,8 +498,10 @@ class Service:
             log.info("%s: AI kept %d notes and dropped %d in %.0f s (%d calls)", item.label, len(accepted), len(rejected),
                      time.time() - started, model.calls)
             episode = {"season": item.season, "episode": item.episode} if item.kind == "episode" else None
-            track = build_track(accepted, cues, item.show_imdb if episode else item.imdb, item.tmdb, title,
-                                getattr(model, "model", "unknown"), episode=episode)
+            track = build_track(accepted, cues, item.show_imdb if episode else item.imdb,
+                                item.show_tmdb if episode else item.tmdb, title,
+                                getattr(model, "model", "unknown"), episode=episode,
+                                tvdb=item.show_tvdb if episode else None)
             track["rejected"] = [
                 {"text": n.text, "reason": n.rejected, "evidence": n.evidence} for n in rejected
             ]
@@ -698,7 +700,8 @@ class Service:
 
     def item_dict(self, item: PlexItem) -> dict:
         d = asdict(item)
-        d.update(label=item.label, track_key=item.track_key, state=self.store.get_state(item.rating_key))
+        d.update(label=item.label, track_key=item.track_key, state=self.store.get_state(item.rating_key),
+                 unmatched=None if item.track_key else item.unmatched_reason())
         return d
 
 
