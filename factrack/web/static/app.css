@@ -1,12 +1,13 @@
 :root {
-  --bg: #0f1115; --panel: #171a21; --panel-2: #1e222b; --line: #2a2f3a;
-  --text: #e8eaf0; --muted: #9aa3b2; --accent: #f5b544; --accent-ink: #1a1405;
+  /* Factrack brand theme (factrack/brand/tokens): dark first, light below. */
+  --bg: #0d0b0a; --panel: #16110f; --panel-2: #211a17; --line: #332824;
+  --text: #f5f0ee; --muted: #b8aca7; --accent: #ff6a4d; --accent-ink: #16110f;
   --ok: #4cc38a; --warn: #f5b544; --bad: #ef6b6b; --info: #6aa8ff;
   --radius: 12px; --shadow: 0 1px 0 rgba(255,255,255,.03), 0 8px 24px rgba(0,0,0,.25);
 }
 @media (prefers-color-scheme: light) {
-  :root { --bg: #f6f7f9; --panel: #fff; --panel-2: #f1f3f6; --line: #e2e5ea; --text: #161a22;
-          --muted: #5d6675; --accent: #c98a12; --accent-ink: #fff; --shadow: 0 1px 2px rgba(0,0,0,.06); }
+  :root { --bg: #faf7f6; --panel: #fff; --panel-2: #f3eeec; --line: #e8e1de; --text: #16110f;
+          --muted: #6b5f5a; --accent: #d63a1c; --accent-ink: #fff; --shadow: 0 1px 2px rgba(0,0,0,.06); }
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--text);
@@ -15,8 +16,8 @@ a { color: inherit; }
 .top { display: flex; align-items: center; gap: 24px; padding: 14px 24px; border-bottom: 1px solid var(--line);
   background: var(--panel); position: sticky; top: 0; z-index: 5; }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 17px; text-decoration: none; }
-.brand .dot { width: 26px; height: 26px; border-radius: 8px; background: var(--accent); color: var(--accent-ink);
-  display: grid; place-items: center; font-size: 15px; }
+.brand .mark { width: 28px; height: 28px; display: block; flex: none; }
+.brand .word { font-weight: 800; letter-spacing: -0.02em; }
 .top nav { display: flex; gap: 4px; }
 .top nav a { text-decoration: none; color: var(--muted); padding: 6px 12px; border-radius: 8px; }
 .top nav a.on, .top nav a:hover { color: var(--text); background: var(--panel-2); }
