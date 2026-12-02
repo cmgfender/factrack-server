@@ -68,6 +68,7 @@ class Settings:
     ai_monthly_limit: int = 100  # per calendar month; 0 means no limit
     ui_password_hash: str = ""  # optional password for these pages (pbkdf2); empty: no password
     session_secret: str = ""  # signs the sign-in cookie; made when a password is first set
+    webhook_key: str = ""  # the secret part of the Plex webhook address; made at first start
 
     def public(self) -> dict:
         d = asdict(self)
@@ -76,10 +77,12 @@ class Settings:
         d["ai_api_keys_set"] = sorted(k for k, v in d.pop("ai_api_keys").items() if v)
         d["ui_password_set"] = bool(d.pop("ui_password_hash"))
         d.pop("session_secret")
+        d["webhook_path"] = "/api/v1/plex/webhook?key=" + d.pop("webhook_key")  # shown on the Settings page
         return d
 
     def secrets(self) -> list[str]:
-        return [self.plex_token, self.ai_api_key, self.github_token, self.session_secret, *self.ai_api_keys.values()]
+        return [self.plex_token, self.ai_api_key, self.github_token, self.session_secret, self.webhook_key,
+                *self.ai_api_keys.values()]
 
 
 class Store:
