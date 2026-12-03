@@ -101,6 +101,7 @@ table.items .m { color: var(--muted); font-size: 13px; }
 .timeline .tick { position: absolute; top: 5px; bottom: 5px; width: 4px; border-radius: 2px; background: var(--accent);
   cursor: pointer; }
 .timeline .tick.unreviewed { background: var(--muted); }
+.timeline .gap { position: absolute; top: 3px; bottom: 3px; border-radius: 4px; background: var(--muted); opacity: .18; }
 .note { display: grid; grid-template-columns: 92px 1fr auto; gap: 14px; padding: 14px 0; border-top: 1px solid var(--line); }
 .note .time input { width: 92px; text-align: center; font-variant-numeric: tabular-nums; padding: 7px; }
 .note .ctx { color: var(--muted); font-size: 13px; margin: 6px 0 0; font-style: italic; }

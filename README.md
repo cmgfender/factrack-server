@@ -66,6 +66,7 @@ Factrack's tracks never replace your real subtitles.
 | `POST /api/v1/tracks/{imdb_id}/fit` | Send your copy's subtitles (SubRip or WebVTT text) and get the track fitted to it, with stats |
 | `GET /api/v1/tracks/{imdb_id}.srt` | Subtitle rendering per the spec |
 | `POST /api/v1/plex/{ratingKey}/generate?from_ms=` | A title has no notes: have the AI write some now, starting with the 20 minutes from `from_ms` |
+| `POST /api/v1/plex/{ratingKey}/generate?fill=true` | Maximalist: the title keeps its notes, and the AI writes notes for stretches of dialogue with none for the server's fill time (default 2 minutes). Poll the same way |
 | `GET /api/v1/plex/{ratingKey}/generate` | How that's going: `state` (idle, queued, working, done, failed, unavailable), `message`, `progress` (0 to 1), `notes`, `covered`, `can_start` and `reason` |
 
 **Notes for a title that has none.** If `/.well-known/factrack` says `"generate": true`, a player can offer a button
@@ -80,6 +81,8 @@ Every endpoint except `/bundle` takes `?level=light|medium|heavy`, `?set=officia
 just show the master or let its users choose. Every endpoint also takes `?categories=` (kinds of notes, e.g. `goofs` or `trivia,details`) and `?source=server|community|both`: only this
 server's notes, only the community's, or this server's plus every community note it doesn't have yet, fitted to this
 copy. Without it, the server uses its own setting (Settings › How many notes › Where notes come from; default `both`).
+
+Maximalist is a server Amount, not a spec level: it plays every note (`set=all`) at Heavy spacing, and `GET /api/v1/tracks` reports it as `default.set` `all`, `default.level` `heavy` and `default.amount` `maximalist`. An app that offers Maximalist asks for `set=all&level=heavy`, and can ask for the empty stretches to be filled with `generate?fill=true`.
 
 Apps don't need this server at all to show Factrack: the [libraries](https://github.com/cmgfender/factrack#show-factrack-in-your-app)
 read the community directly by default, and take `source: "server"` or `"both"` plus this server's address to use it.

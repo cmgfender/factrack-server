@@ -29,12 +29,14 @@ from .sync import sync_track
 from .render import to_combined_srt
 from .track import build_track, playable, track_to_srt, write_replacing
 from .client import SOURCES, merge_bundles
+from . import fill as fill_mod
 
 log = logging.getLogger("factrack")
 
 # An app asked for notes for a title someone is about to watch: the AI writes the stretch from where they start
 # first (this long), saves those notes so the player can show them, then writes the rest of the title.
 LIVE_FIRST_MS = 20 * 60_000
+FILL_TRIGGERS = ("fill", "fill-manual", "app-fill")  # Maximalist: write notes for the empty stretches
 
 
 class _Queue(queue.Queue):
@@ -442,7 +444,9 @@ class Service:
                     if s.ai_when == "play" else "No community notes yet. Press Get notes to have the AI write some.")
         if trigger == "play" and s.ai_when == "ask":
             return "No community notes yet. Press Get notes to have the AI write some."
-        if trigger == "app" and not s.app_generate:
+        if trigger == "fill" and s.ai_when == "ask":
+            return "Maximalist fills empty stretches on its own only when the AI may write notes by itself. Press Fill the gaps."
+        if trigger in ("app", "app-fill") and not s.app_generate:
             return ("This server doesn't let apps ask the AI for notes. Turn on \"Let apps ask for notes\" in the "
                     "server's Settings.")
         u = self.store.usage()
@@ -666,7 +670,8 @@ class Service:
         """What a player shows: the server's chosen set, level, language, categories and spoiler choice unless the
         caller picks."""
         s = self.store.settings
-        return playable(bundle, which or s.notes_set, level or s.notes_level, lang or s.notes_lang,
+        which, level = fill_mod.pick(which or s.notes_set, level or s.notes_level)
+        return playable(bundle, which, level, lang or s.notes_lang,
                         s.notes_categories if categories is None else categories,
                         s.notes_spoilers if spoilers is None else spoilers)
 
@@ -748,19 +753,19 @@ class Service:
     def enqueue(self, rating_key: str, trigger: str = "manual", from_ms: int | None = None) -> None:
         """trigger: manual (one title, by you), regenerate (new AI notes on purpose), bulk (Get notes for every title),
         new, nightly, play, or app (an app asked, for someone about to watch it from from_ms: it goes first)."""
-        rank = {"regenerate": 2, "manual": 1}
+        rank = {"regenerate": 3, "manual": 2, "fill-manual": 1}
         waiting = self._triggers.get(rating_key)
-        if trigger == "app" and from_ms is not None:
+        if trigger in ("app", "app-fill") and from_ms is not None:
             self._from_ms[rating_key] = max(0, int(from_ms))
         if waiting is not None:  # already in the queue: keep one place, with the stronger reason
             if rank.get(trigger, 0) > rank.get(waiting, 0) or (trigger == "app" and waiting not in rank):
                 self._triggers[rating_key] = trigger
-            if trigger == "app":
+            if trigger in ("app", "app-fill"):
                 self.queue.put_front(rating_key)
             return
         self._triggers[rating_key] = trigger
         self.store.set_state(rating_key, status="queued", message="Waiting", progress=0, live=None)
-        if trigger == "app":
+        if trigger in ("app", "app-fill"):
             self.queue.put_front(rating_key)
         else:
             self.queue.put(rating_key)
@@ -786,8 +791,11 @@ class Service:
                         self.forget_community(item.track_key)
                 if trigger == "regenerate":  # Regenerate: new AI notes even when the community has some
                     self.process(key, force_generate=True, trigger="manual")
+                elif trigger in FILL_TRIGGERS:
+                    self.fill(key, trigger=trigger)
                 else:
                     self.process(key, trigger=trigger)
+                    self._maybe_fill(key)
             except Exception as e:  # keep the worker alive, show the error on the item
                 log.error("processing %s failed: %s", key, traceback.format_exc())
                 plain = isinstance(e, (RuntimeError, httpx.HTTPError, OSError)) and str(e)
@@ -797,6 +805,129 @@ class Service:
             finally:
                 self.current = None
                 self.queue.task_done()
+
+    # ---- Maximalist: fill the empty stretches ----
+    def gaps_for(self, track_key: str, cues=None) -> list[tuple[int, int]]:
+        """Stretches of this title's dialogue with no note for longer than fill_every_s, on this copy's times."""
+        cues = cues if cues is not None else self.dialogue_for(track_key)
+        bundle = self.bundle_for(track_key, None, cues) if cues else None
+        if not bundle:
+            return []
+        starts = [n["start_ms"] for n in bundle.get("notes") or [] if isinstance(n.get("start_ms"), int)]
+        return fill_mod.gaps(starts, cues, self.store.settings.fill_every_s * 1000)
+
+    def _maybe_fill(self, rating_key: str) -> None:
+        """With the Amount at Maximalist, queue a fill for a title that has notes but empty stretches, once per
+        fill_every_s setting (a fill that found nothing more to say isn't retried every night)."""
+        s = self.store.settings
+        item = self.items.get(rating_key)
+        if s.notes_level != fill_mod.MAXIMALIST or not item or not item.track_key:
+            return
+        if self.store.get_state(rating_key).get("status") not in ("ready", "review"):
+            return
+        own = self.store.load_track(item.track_key) or {}
+        if (own.get("filled") or {}).get("every_s") == s.fill_every_s or self.llm_factory() is None:
+            return
+        if self.gaps_for(item.track_key):
+            self.enqueue(rating_key, "fill")
+
+    def fill(self, rating_key: str, trigger: str = "fill-manual") -> dict:
+        """Have the AI write notes for the stretches with none, keeping every note the title has. Same sources,
+        proof and fact-check as any AI note; counts toward the AI limits like a title."""
+        item = self.items.get(rating_key)
+        if item is None:
+            raise KeyError(rating_key)
+        s = self.store.settings
+        st = lambda **f: self.store.set_state(rating_key, **f)  # noqa: E731
+        if not item.track_key:
+            return st(status="skipped", message=item.unmatched_reason())
+        cues, where = None, None
+        for v in self.local_videos(item):
+            try:
+                cues, where = self.dialogue(v, rating_key, lambda m: st(message=m))
+                break
+            except NoSubtitles:
+                continue
+        if not cues:
+            return st(status="no-subs", message="Filling the gaps needs this title's subtitles. Press Get notes first.")
+        every = s.fill_every_s * 1000
+        spans = self.gaps_for(item.track_key, cues)
+        own = self.store.load_track(item.track_key)
+
+        def done(note: str = "", origin: str = "saved") -> dict:
+            """Show the title as it now is (the queue set it to waiting), plus why nothing more was written."""
+            r = self.publish(rating_key, cues=cues, origin=origin, where=where)
+            return st(message=f"{r.get('message', '')}. {note}".strip(". ") + ".") if note else r
+
+        if not spans:
+            if own is not None:
+                self.store.save_track(item.track_key, dict(own, filled={"every_s": s.fill_every_s, "at": int(time.time())}))
+            return done(f"No stretch of dialogue goes {s.fill_every_s // 60 or 1}+ minutes without a note")
+        model = self.llm_factory()
+        if model is None:
+            return done("Filling the gaps needs an AI provider: add one in Settings")
+        why_not = self.ai_permission({"fill-manual": "manual", "app-fill": "app"}.get(trigger, trigger))
+        if why_not:
+            return done(why_not)
+        st(status="working", message="Looking for empty stretches", progress=0.05, started=time.time(), live=None,
+           trigger=trigger)
+        model = _Metered(model)
+        title = item.show_title if item.kind == "episode" else item.title
+        episode_info = {"show": item.show_title or "", "title": item.title, "season": item.season,
+                        "show_imdb": item.show_imdb} if item.kind == "episode" else None
+        st(message="Gathering sources", progress=0.1)
+        with self._http_client() as http:
+            wiki = fetch_wikipedia(item.imdb if item.kind == "movie" else None, item.title, client=http,
+                                   episode=episode_info)
+        if wiki is None:
+            return done("No Wikipedia article found to fill the gaps from")
+        sources = number_sources([wiki])
+        have = (self.bundle_for(item.track_key, "both", cues) or {}).get("notes") or []
+        gap_cues = [c for c in cues if any(lo <= c.start_ms < hi for lo, hi in spans)]
+        kind = "episode" if item.kind == "episode" else "film"
+        part = (f"The {kind} already has notes everywhere except these stretches: {fill_mod.describe(spans, clock)}. "
+                "These subtitle cues are only those stretches. Write notes for these cues only, about facts the "
+                "notes listed as already covered don't mention. If the sources have nothing for a stretch, skip it.")
+        budget = min(s.max_notes, fill_mod.slots(spans, every))
+        own_ids = {n.get("id") for n in (own or {}).get("notes") or []} | {n.get("id") for n in have}
+        first = 1 + max([int(i[1:]) for i in own_ids if isinstance(i, str) and re.fullmatch(r"n\d+", i)] or [0])
+        st(message=f"Writing notes for {len(spans)} empty stretch{'es' if len(spans) != 1 else ''}", progress=0.2)
+        try:
+            got, bad = generate_notes(
+                model, item.label, gap_cues, sources, max_notes=budget, verify=s.verify_notes,
+                min_gap_ms=min(s.min_gap_s * 1000, every), log=lambda m: st(message=m), part=part, first_id=first,
+                covered=[str(n.get("text") or "") for n in have if n.get("text")],
+                placed_ms=[n["start_ms"] for n in have if isinstance(n.get("start_ms"), int)])
+        except Exception as e:
+            log.exception("%s: the AI call failed while filling gaps", item.label)
+            if model.calls:
+                self.store.add_usage(time=time.time(), key=rating_key, title=item.label, calls=model.calls,
+                                     chars=model.chars, manual=trigger == "fill-manual", model=model.model)
+            return done("Filling the gaps failed: " + llm_mod.explain(e))
+        repeats = [n for n in got if any(same_note_fact({"text": n.text, "start_ms": n.start_ms}, h) for h in have)]
+        got = [n for n in got if n not in repeats]
+        self.store.add_usage(time=time.time(), key=rating_key, title=item.label, calls=model.calls,
+                             chars=model.chars, manual=trigger == "fill-manual", model=model.model)
+        episode = {"season": item.season, "episode": item.episode} if item.kind == "episode" else None
+        fresh = build_track(got, cues, item.show_imdb if episode else item.imdb,
+                            item.show_tmdb if episode else item.tmdb, title, getattr(model, "model", "unknown"),
+                            episode=episode, tvdb=item.show_tvdb if episode else None)
+        if own is None:
+            own = dict(fresh, notes=[], official=[])
+        # Filled notes go after the title's own ranking: they're for Maximalist, not the best of the title.
+        notes = sorted((own.get("notes") or []) + fresh["notes"], key=lambda n: n["start_ms"])
+        own = dict(own, notes=notes, official=list(own.get("official") or []) + [n["id"] for n in fresh["notes"]],
+                   generated=own.get("generated") or fresh["generated"],
+                   filled={"every_s": s.fill_every_s, "at": int(time.time())})
+        self.store.save_track(item.track_key, own)
+        log.info("%s: filled %d empty stretches with %d notes (%d dropped)", item.label, len(spans), len(got),
+                 len(bad) + len(repeats))
+        if not s.auto_publish and got:
+            return st(status="review", progress=1, live=None, origin="generated", finished=time.time(),
+                      message=f"{len(got)} new notes for the empty stretches are ready to review. Press Send to Plex.")
+        if not got:
+            return done("The sources had nothing new to say about the empty stretches")
+        return done(f"Added {len(got)} for the empty stretches", origin="generated")
 
     def item_dict(self, item: PlexItem) -> dict:
         d = asdict(item)

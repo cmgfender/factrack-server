@@ -43,7 +43,8 @@ class Settings:
     ai_api_keys: dict = field(default_factory=dict)
     ai_profiles: dict = field(default_factory=dict)  # provider -> {"model", "base_url"}
     notes_set: str = "official"  # official (the ranked master) | all (every community note)
-    notes_level: str = "medium"  # light | medium | heavy
+    notes_level: str = "medium"  # light | medium | heavy | maximalist (every note, and the AI fills empty stretches)
+    fill_every_s: int = 120  # Maximalist: a stretch of dialogue this long with no note is filled
     notes_lang: str = "en"
     notes_categories: list = field(default_factory=list)  # categories or groups to show (trivia, goofs, details, other); empty: all
     notes_spoilers: bool = True  # False leaves out notes that give away something later in the film
