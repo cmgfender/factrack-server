@@ -23,8 +23,8 @@ import urllib.parse
 import urllib.request
 
 __all__ = [
-    "DIST", "LEVELS", "SETS", "CATEGORIES", "CATEGORY_GROUPS", "expand_categories", "SOURCES", "COMMUNITY_REPO", "title_path", "contribute_url", "fetch_index", "fetch_bundle", "fetch_track", "compile_track",
-    "languages", "note_text", "sync", "merge_bundles", "merge_all", "repo_base", "usable", "columns", "is_wide", "notes_at", "to_srt", "to_vtt", "to_combined_srt", "parse_srt", "parse_vtt", "normalize",
+    "DIST", "LEVELS", "SETS", "CATEGORIES", "CATEGORY_GROUPS", "expand_categories", "SOURCES", "COMMUNITY_REPO", "title_path", "contribute_url", "fetch_index", "fetch_ratings", "rate_url", "fetch_bundle", "fetch_track", "compile_track",
+    "languages", "note_text", "unchecked", "UNCHECKED_LABEL", "UNCHECKED_WARNING", "sync", "merge_bundles", "merge_all", "repo_base", "usable", "columns", "is_wide", "notes_at", "to_srt", "to_vtt", "to_combined_srt", "parse_srt", "parse_vtt", "normalize",
     "similar", "Session", "open_session", "TS_ZERO",
 ]
 
@@ -103,6 +103,24 @@ def _get_json(url: str, timeout: float = 20):
 def fetch_index(base: str = DIST) -> dict:
     """Every title with notes, its languages and how many notes each level shows."""
     return _get_json(f"{base}/index.json") or {"titles": []}
+
+
+def fetch_ratings(imdb: str, season: int | None = None, episode: int | None = None, base: str = DIST) -> dict:
+    """The community's 👍/👎 for a title's notes: {"issue": url, "notes": {id: {"url", "up", "down"}}}. Not part of
+    the format, only a hint: {"notes": {}} when a repository has none, and never an error for a missing file."""
+    try:
+        got = _get_json(f"{base}/{title_path(imdb, season, episode)}/ratings.json")
+    except (OSError, ValueError):
+        got = None
+    return got if isinstance(got, dict) and isinstance(got.get("notes"), dict) else {"notes": {}}
+
+
+def rate_url(note_id: str, ratings: dict) -> str | None:
+    """Where a viewer rates this note (👍 or 👎 on GitHub): show it as a "Rate this note" button or a QR code
+    next to the contribute link. None when the note can't be rated yet."""
+    v = ((ratings or {}).get("notes") or {}).get(note_id)
+    url = v.get("url") if isinstance(v, dict) else None
+    return url if isinstance(url, str) and url.startswith("https://github.com/") else None
 
 
 def repo_base(repo: str) -> str:
@@ -691,6 +709,16 @@ def parse_srt(text: str, ts_zero: int = TS_ZERO) -> list[dict]:
 
 
 DEFAULT_PREFIX = "ⓘ "
+# SPEC 5: an AI-written note no person has checked carries this label wherever it's shown, and the warning near its
+# proof. Apps may translate both for the viewer's language. Reviewed notes and notes people wrote never carry them.
+UNCHECKED_LABEL = "AI, not checked"
+UNCHECKED_WARNING = "Written by AI and not yet checked by a person, so it may not be accurate. Check its proof."
+
+
+def unchecked(note: dict) -> bool:
+    """SPEC 5: written by AI (origin "ai", or absent) and not reviewed (anything but the JSON value true)."""
+    origin = note.get("origin") if isinstance(note, dict) else None
+    return (origin if isinstance(origin, str) else "ai") != "human" and note.get("reviewed") is not True
 LINE_WIDTH = 42
 LINES_PER_PAGE = 2
 
@@ -786,21 +814,24 @@ def split_duration(start: int, duration: int, page_list: list[list[str]]) -> lis
     return spans
 
 
-def _note_pages(track: dict, prefix: str) -> list[tuple[int, int, list[str]]]:
+def _note_pages(track: dict, prefix: str, label: str = UNCHECKED_LABEL) -> list[tuple[int, int, list[str]]]:
     out = []
     for note in sorted([n for n in (track or {}).get("notes") or [] if usable(n)], key=lambda n: (n["start_ms"], n["id"])):
         body = plain(clean(note["text"]))
         text = clean(prefix + body) if _trim(prefix) else body
+        if unchecked(note) and _trim(label):  # SPEC 8.1 step 2: say it's unchecked AI, in the subtitle itself
+            text = clean(text + " (" + plain(clean(label)) + ")")
         pl = pages(text)
         for (s, e), page in zip(split_duration(note["start_ms"], note["duration_ms"], pl), pl):
             out.append((s, e, page))
     return out
 
 
-def to_srt(track: dict, prefix: str = DEFAULT_PREFIX, position_top: bool = False) -> str:
-    """The track as an .srt file, exactly per the spec."""
+def to_srt(track: dict, prefix: str = DEFAULT_PREFIX, position_top: bool = False,
+           unchecked_label: str = UNCHECKED_LABEL) -> str:
+    """The track as an .srt file, exactly per the spec. unchecked_label: UNCHECKED_LABEL in the track's language."""
     out = []
-    for i, (s, e, page) in enumerate(_note_pages(track, prefix), 1):
+    for i, (s, e, page) in enumerate(_note_pages(track, prefix, unchecked_label), 1):
         body = "\n".join(page)
         if position_top:
             body = "{\\an8}" + body
@@ -876,18 +907,20 @@ def fmt_vtt(ms: int) -> str:
     return fmt(ms).replace(",", ".")
 
 
-def to_vtt(track: dict, prefix: str = DEFAULT_PREFIX, position_top: bool = False) -> str:
+def to_vtt(track: dict, prefix: str = DEFAULT_PREFIX, position_top: bool = False,
+           unchecked_label: str = UNCHECKED_LABEL) -> str:
     """The track as a WebVTT file (SPEC 8.4): the same cues as to_srt."""
     out = ["WEBVTT\n"]
-    for i, (s, e, page) in enumerate(_note_pages(track, prefix), 1):
+    for i, (s, e, page) in enumerate(_note_pages(track, prefix, unchecked_label), 1):
         body = "\n".join(x.replace("&", "&amp;") for x in page)
         out.append(f"{i}\n{fmt_vtt(s)} --> {fmt_vtt(e)}{' line:0' if position_top else ''}\n{body}\n")
     return "\n".join(out)
 
 
-def to_combined_srt(track: dict, dialogue: list[dict], prefix: str = DEFAULT_PREFIX, italic: bool = True) -> str:
+def to_combined_srt(track: dict, dialogue: list[dict], prefix: str = DEFAULT_PREFIX, italic: bool = True,
+                    unchecked_label: str = UNCHECKED_LABEL) -> str:
     """One track with the copy's dialogue (from parse_srt) and the trivia together, never overlapping."""
-    events = [(s, e, "t", lines) for s, e, lines in _note_pages(track, prefix)]
+    events = [(s, e, "t", lines) for s, e, lines in _note_pages(track, prefix, unchecked_label)]
     events += [(c["start_ms"], c["end_ms"], "d", c.get("lines") or [c["text"]]) for c in dialogue
                if c["end_ms"] > c["start_ms"]]
     cuts = sorted({t for s, e, _, _ in events for t in (s, e)})

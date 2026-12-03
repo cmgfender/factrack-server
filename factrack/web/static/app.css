@@ -160,6 +160,8 @@ details.howto[open] > summary { margin-bottom: 8px; }
 .badge { font-size: 12px; padding: 2px 8px; border-radius: 99px; background: var(--panel-2); color: var(--muted); border: 1px solid var(--line); }
 .badge.ok { color: #1a7f37; border-color: color-mix(in srgb, #1a7f37 40%, transparent); }
 .badge.todo { color: #9a6700; border-color: color-mix(in srgb, #d4a017 50%, transparent); background: color-mix(in srgb, #d4a017 10%, transparent); }
+.badge.warn { color: #ea580c; border-color: color-mix(in srgb, #ea580c 45%, transparent); background: color-mix(in srgb, #ea580c 10%, transparent); }
+.ctx.warn-ai { color: #ea580c; }
 .note .ctx.bad { color: var(--bad, #c0392b); font-style: normal; }
 .note label.check { display: flex; gap: 6px; align-items: center; font-weight: 600; margin: 0; white-space: nowrap;
   padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
