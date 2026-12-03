@@ -37,6 +37,8 @@ log = logging.getLogger("factrack")
 # first (this long), saves those notes so the player can show them, then writes the rest of the title.
 LIVE_FIRST_MS = 20 * 60_000
 FILL_TRIGGERS = ("fill", "fill-manual", "app-fill")  # Maximalist: write notes for the empty stretches
+MORE_TRIGGERS = ("more-manual", "app-more")  # Find more: new facts anywhere, for a title that already has notes
+MORE_NOTES = 15  # the most notes one Find more adds
 
 
 class _Queue(queue.Queue):
@@ -446,7 +448,7 @@ class Service:
             return "No community notes yet. Press Get notes to have the AI write some."
         if trigger == "fill" and s.ai_when == "ask":
             return "Maximalist fills empty stretches on its own only when the AI may write notes by itself. Press Fill the gaps."
-        if trigger in ("app", "app-fill") and not s.app_generate:
+        if trigger in ("app", "app-fill", "app-more") and not s.app_generate:
             return ("This server doesn't let apps ask the AI for notes. Turn on \"Let apps ask for notes\" in the "
                     "server's Settings.")
         u = self.store.usage()
@@ -518,16 +520,7 @@ class Service:
             with self._http_client() as http:
                 wiki = fetch_wikipedia(item.imdb if item.kind == "movie" else None, item.title, client=http,
                                        episode=episode_info)
-            web = []
-            if s.research_web:
-                st(rating_key, message="Reading articles about it on the web", progress=0.15)
-                what = (f'the TV episode "{item.title}" of {item.show_title}' if item.kind == "episode"
-                        else f'the film "{item.title}"' + (f" ({item.year})" if item.year else ""))
-                with self._web_client() as http:
-                    web = web_sources.gather(http, wiki, what, llm=getattr(model, "llm", model),
-                                             check_address=self.web_address_ok)
-                log.info("%s: read %d web page%s besides Wikipedia: %s", item.label, len(web), "" if len(web) == 1 else "s",
-                         ", ".join(p.name for p in web) or "none usable")
+            web = self._web_pages(item, wiki, model, lambda **f: st(rating_key, **f))
             if wiki is None and not web:
                 return st(rating_key, status="no-sources", message="No Wikipedia article found"
                           + (" and no web pages to read" if s.research_web else ""))
@@ -738,6 +731,20 @@ class Service:
             done += 1
         return done
 
+    def _web_pages(self, item: PlexItem, wiki, model, st) -> list:
+        """With "Research on the web too" on: up to 5 pages about the title besides Wikipedia (web_sources)."""
+        if not self.store.settings.research_web:
+            return []
+        st(message="Reading articles about it on the web", progress=0.15)
+        what = (f'the TV episode "{item.title}" of {item.show_title}' if item.kind == "episode"
+                else f'the film "{item.title}"' + (f" ({item.year})" if item.year else ""))
+        with self._web_client() as http:
+            web = web_sources.gather(http, wiki, what, llm=getattr(model, "llm", model),
+                                     check_address=self.web_address_ok)
+        log.info("%s: read %d web page%s besides Wikipedia: %s", item.label, len(web), "" if len(web) == 1 else "s",
+                 ", ".join(p.name for p in web) or "none usable")
+        return web
+
     def _web_client(self) -> httpx.Client:
         """For pages anywhere on the web: no redirects followed by httpx (web_sources checks every hop)."""
         from .sources import USER_AGENT
@@ -753,19 +760,19 @@ class Service:
     def enqueue(self, rating_key: str, trigger: str = "manual", from_ms: int | None = None) -> None:
         """trigger: manual (one title, by you), regenerate (new AI notes on purpose), bulk (Get notes for every title),
         new, nightly, play, or app (an app asked, for someone about to watch it from from_ms: it goes first)."""
-        rank = {"regenerate": 3, "manual": 2, "fill-manual": 1}
+        rank = {"regenerate": 3, "manual": 2, "fill-manual": 1, "more-manual": 1}
         waiting = self._triggers.get(rating_key)
-        if trigger in ("app", "app-fill") and from_ms is not None:
+        if trigger in ("app", "app-fill", "app-more") and from_ms is not None:
             self._from_ms[rating_key] = max(0, int(from_ms))
         if waiting is not None:  # already in the queue: keep one place, with the stronger reason
             if rank.get(trigger, 0) > rank.get(waiting, 0) or (trigger == "app" and waiting not in rank):
                 self._triggers[rating_key] = trigger
-            if trigger in ("app", "app-fill"):
+            if trigger in ("app", "app-fill", "app-more"):
                 self.queue.put_front(rating_key)
             return
         self._triggers[rating_key] = trigger
         self.store.set_state(rating_key, status="queued", message="Waiting", progress=0, live=None)
-        if trigger in ("app", "app-fill"):
+        if trigger in ("app", "app-fill", "app-more"):
             self.queue.put_front(rating_key)
         else:
             self.queue.put(rating_key)
@@ -791,7 +798,7 @@ class Service:
                         self.forget_community(item.track_key)
                 if trigger == "regenerate":  # Regenerate: new AI notes even when the community has some
                     self.process(key, force_generate=True, trigger="manual")
-                elif trigger in FILL_TRIGGERS:
+                elif trigger in FILL_TRIGGERS or trigger in MORE_TRIGGERS:
                     self.fill(key, trigger=trigger)
                 else:
                     self.process(key, trigger=trigger)
@@ -831,9 +838,17 @@ class Service:
         if self.gaps_for(item.track_key):
             self.enqueue(rating_key, "fill")
 
+    def more(self, rating_key: str, trigger: str = "more-manual") -> dict:
+        """Find more: for a title that already has notes, have the AI look for facts none of them covers, anywhere
+        in the film, and add them without moving or replacing any note. New notes keep clear of the moments the
+        existing ones appear, and one that says the same thing as a note the title has is dropped."""
+        return self.fill(rating_key, trigger=trigger)
+
     def fill(self, rating_key: str, trigger: str = "fill-manual") -> dict:
         """Have the AI write notes for the stretches with none, keeping every note the title has. Same sources,
-        proof and fact-check as any AI note; counts toward the AI limits like a title."""
+        proof and fact-check as any AI note; counts toward the AI limits like a title. With a Find more trigger
+        (MORE_TRIGGERS), the whole film is open: see `more`."""
+        finding = trigger in MORE_TRIGGERS
         item = self.items.get(rating_key)
         if item is None:
             raise KeyError(rating_key)
@@ -849,28 +864,31 @@ class Service:
             except NoSubtitles:
                 continue
         if not cues:
-            return st(status="no-subs", message="Filling the gaps needs this title's subtitles. Press Get notes first.")
+            return st(status="no-subs", message=("Finding more" if finding else "Filling the gaps")
+                      + " needs this title's subtitles. Press Get notes first.")
         every = s.fill_every_s * 1000
-        spans = self.gaps_for(item.track_key, cues)
+        spans = [(cues[0].start_ms, max(c.end_ms for c in cues))] if finding else self.gaps_for(item.track_key, cues)
         own = self.store.load_track(item.track_key)
+        task = "Finding more" if finding else "Filling the gaps"
 
         def done(note: str = "", origin: str = "saved") -> dict:
             """Show the title as it now is (the queue set it to waiting), plus why nothing more was written."""
             r = self.publish(rating_key, cues=cues, origin=origin, where=where)
             return st(message=f"{r.get('message', '')}. {note}".strip(". ") + ".") if note else r
 
-        if not spans:
+        if not spans and not finding:
             if own is not None:
                 self.store.save_track(item.track_key, dict(own, filled={"every_s": s.fill_every_s, "at": int(time.time())}))
             return done(f"No stretch of dialogue goes {s.fill_every_s // 60 or 1}+ minutes without a note")
         model = self.llm_factory()
         if model is None:
-            return done("Filling the gaps needs an AI provider: add one in Settings")
-        why_not = self.ai_permission({"fill-manual": "manual", "app-fill": "app"}.get(trigger, trigger))
+            return done(f"{task} needs an AI provider: add one in Settings")
+        why_not = self.ai_permission({"fill-manual": "manual", "app-fill": "app", "more-manual": "manual",
+                                      "app-more": "app"}.get(trigger, trigger))
         if why_not:
             return done(why_not)
-        st(status="working", message="Looking for empty stretches", progress=0.05, started=time.time(), live=None,
-           trigger=trigger)
+        st(status="working", message="Looking for more facts" if finding else "Looking for empty stretches",
+           progress=0.05, started=time.time(), live=None, trigger=trigger)
         model = _Metered(model)
         title = item.show_title if item.kind == "episode" else item.title
         episode_info = {"show": item.show_title or "", "title": item.title, "season": item.season,
@@ -879,16 +897,26 @@ class Service:
         with self._http_client() as http:
             wiki = fetch_wikipedia(item.imdb if item.kind == "movie" else None, item.title, client=http,
                                    episode=episode_info)
-        if wiki is None:
-            return done("No Wikipedia article found to fill the gaps from")
-        sources = number_sources([wiki])
+        web = self._web_pages(item, wiki, model, st)
+        if wiki is None and not web:
+            return done("No Wikipedia article found to " + ("find more from" if finding else "fill the gaps from"))
+        sources = number_sources(([wiki] if wiki else []) + web)
+        # Every note the title has, from any source, even ones hidden or not shown at this amount: none is repeated.
         have = (self.bundle_for(item.track_key, "both", cues) or {}).get("notes") or []
-        gap_cues = [c for c in cues if any(lo <= c.start_ms < hi for lo, hi in spans)]
+        have += [n for b in self.community_bundles(item.track_key) for n in b.get("notes") or []
+                 if isinstance(n, dict) and n.get("id") not in {h.get("id") for h in have}]
+        gap_cues = cues if finding else [c for c in cues if any(lo <= c.start_ms < hi for lo, hi in spans)]
         kind = "episode" if item.kind == "episode" else "film"
-        part = (f"The {kind} already has notes everywhere except these stretches: {fill_mod.describe(spans, clock)}. "
-                "These subtitle cues are only those stretches. Write notes for these cues only, about facts the "
-                "notes listed as already covered don't mention. If the sources have nothing for a stretch, skip it.")
-        budget = min(s.max_notes, fill_mod.slots(spans, every))
+        if finding:
+            part = (f"The {kind} already has the notes listed as already covered. Find different facts the sources "
+                    "state that none of those notes mentions, anywhere in the {kind}. If the sources have nothing new, "
+                    "write fewer notes or none.").replace("{kind}", kind)
+            budget = min(s.max_notes, MORE_NOTES)
+        else:
+            part = (f"The {kind} already has notes everywhere except these stretches: {fill_mod.describe(spans, clock)}. "
+                    "These subtitle cues are only those stretches. Write notes for these cues only, about facts the "
+                    "notes listed as already covered don't mention. If the sources have nothing for a stretch, skip it.")
+            budget = min(s.max_notes, fill_mod.slots(spans, every))
         own_ids = {n.get("id") for n in (own or {}).get("notes") or []} | {n.get("id") for n in have}
         first = 1 + max([int(i[1:]) for i in own_ids if isinstance(i, str) and re.fullmatch(r"n\d+", i)] or [0])
         st(message=f"Writing notes for {len(spans)} empty stretch{'es' if len(spans) != 1 else ''}", progress=0.2)
@@ -899,35 +927,38 @@ class Service:
                 covered=[str(n.get("text") or "") for n in have if n.get("text")],
                 placed_ms=[n["start_ms"] for n in have if isinstance(n.get("start_ms"), int)])
         except Exception as e:
-            log.exception("%s: the AI call failed while filling gaps", item.label)
+            log.exception("%s: the AI call failed (%s)", item.label, task)
             if model.calls:
                 self.store.add_usage(time=time.time(), key=rating_key, title=item.label, calls=model.calls,
-                                     chars=model.chars, manual=trigger == "fill-manual", model=model.model)
-            return done("Filling the gaps failed: " + llm_mod.explain(e))
+                                     chars=model.chars, manual=trigger in ("fill-manual", "more-manual"), model=model.model)
+            return done(f"{task} failed: " + llm_mod.explain(e))
         repeats = [n for n in got if any(same_note_fact({"text": n.text, "start_ms": n.start_ms}, h) for h in have)]
         got = [n for n in got if n not in repeats]
         self.store.add_usage(time=time.time(), key=rating_key, title=item.label, calls=model.calls,
-                             chars=model.chars, manual=trigger == "fill-manual", model=model.model)
+                             chars=model.chars, manual=trigger in ("fill-manual", "more-manual"), model=model.model)
         episode = {"season": item.season, "episode": item.episode} if item.kind == "episode" else None
         fresh = build_track(got, cues, item.show_imdb if episode else item.imdb,
                             item.show_tmdb if episode else item.tmdb, title, getattr(model, "model", "unknown"),
                             episode=episode, tvdb=item.show_tvdb if episode else None)
         if own is None:
             own = dict(fresh, notes=[], official=[])
-        # Filled notes go after the title's own ranking: they're for Maximalist, not the best of the title.
+        # New notes go after the title's own ranking: the notes it had stay its best, and keep showing at every amount.
         notes = sorted((own.get("notes") or []) + fresh["notes"], key=lambda n: n["start_ms"])
         own = dict(own, notes=notes, official=list(own.get("official") or []) + [n["id"] for n in fresh["notes"]],
                    generated=own.get("generated") or fresh["generated"],
-                   filled={"every_s": s.fill_every_s, "at": int(time.time())})
+                   **({} if finding else {"filled": {"every_s": s.fill_every_s, "at": int(time.time())}}))
         self.store.save_track(item.track_key, own)
-        log.info("%s: filled %d empty stretches with %d notes (%d dropped)", item.label, len(spans), len(got),
-                 len(bad) + len(repeats))
+        log.info("%s: %s added %d notes (%d dropped, %d repeats)", item.label, task.lower(), len(got), len(bad),
+                 len(repeats))
+        where_ = "" if finding else " for the empty stretches"
         if not s.auto_publish and got:
             return st(status="review", progress=1, live=None, origin="generated", finished=time.time(),
-                      message=f"{len(got)} new notes for the empty stretches are ready to review. Press Send to Plex.")
+                      message=f"{len(got)} new notes{where_} are ready to review. Press Send to Plex.")
         if not got:
-            return done("The sources had nothing new to say about the empty stretches")
-        return done(f"Added {len(got)} for the empty stretches", origin="generated")
+            return done("The sources had nothing new to say" + (" about the empty stretches" if not finding else
+                        ". Turn on Research on the web too in Settings to give the AI more to read"
+                        if not s.research_web else ""))
+        return done(f"Found {len(got)} more" if finding else f"Added {len(got)} for the empty stretches", origin="generated")
 
     def item_dict(self, item: PlexItem) -> dict:
         d = asdict(item)

@@ -67,6 +67,7 @@ Factrack's tracks never replace your real subtitles.
 | `GET /api/v1/tracks/{imdb_id}.srt` | Subtitle rendering per the spec |
 | `POST /api/v1/plex/{ratingKey}/generate?from_ms=` | A title has no notes: have the AI write some now, starting with the 20 minutes from `from_ms` |
 | `POST /api/v1/plex/{ratingKey}/generate?fill=true` | Maximalist: the title keeps its notes, and the AI writes notes for stretches of dialogue with none for the server's fill time (default 2 minutes). Poll the same way |
+| `POST /api/v1/plex/{ratingKey}/generate?more=true` | Find more: the title keeps every note, and the AI looks for facts none of them covers, anywhere in the film, placed clear of the existing notes. Also at the spec's `POST /api/v1/tracks/{path}/more` (poll `GET` of the same address). Poll the same way |
 | `GET /api/v1/plex/{ratingKey}/generate` | How that's going: `state` (idle, queued, working, done, failed, unavailable), `message`, `progress` (0 to 1), `notes`, `covered`, `can_start` and `reason` |
 
 **Notes for a title that has none.** If `/.well-known/factrack` says `"generate": true`, a player can offer a button
