@@ -32,6 +32,7 @@ from ..service import Service
 from ..client import (CATEGORIES, CATEGORY_GROUPS, COMMUNITY_REPO, SOURCES, TS_ZERO, contribute_url,
                       expand_categories, parse_srt, sync)
 from ..compile import LEVELS, SETS, languages
+from ..fill import AMOUNTS, MAXIMALIST, pick
 from ..render import to_srt, to_vtt
 from ..sync import sync_track
 from ..validate import validate_track
@@ -275,7 +276,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             if secret in changes and not changes[secret]:
                 changes.pop(secret)  # blank means "keep what's saved"
         pasted_key = changes.get("ai_api_key") or ""  # typed with this change, not a saved one brought back below
-        if (changes.get("notes_level", LEVELS_DEFAULT) not in LEVELS or changes.get("notes_set", "official") not in SETS
+        if (changes.get("notes_level", LEVELS_DEFAULT) not in AMOUNTS or changes.get("notes_set", "official") not in SETS
                 or changes.get("notes_source", "both") not in SOURCES):
             raise HTTPException(400, "Unknown level, set or source")
         if "notes_spoilers" in changes and not isinstance(changes["notes_spoilers"], bool):
@@ -591,10 +592,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 "current": service.current}
 
     @app.post("/api/ui/items/{key}/run")
-    def run_item(key: str, regenerate: bool = False):
+    def run_item(key: str, regenerate: bool = False, fill: bool = False):
         if key not in service.items:
             raise HTTPException(404)
-        service.enqueue(key, "regenerate" if regenerate else "manual")
+        service.enqueue(key, "regenerate" if regenerate else "fill-manual" if fill else "manual")
         return store.get_state(key)
 
     @app.post("/api/ui/run-missing")
@@ -639,8 +640,11 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             d["to_share"] = len(unshared - set(d["trivia_only"]))
         if bundle:
             s = store.settings
-            d["levels"] = {lv: [n["id"] for n in service.playable(bundle, level=lv)["notes"]] for lv in LEVELS}
+            d["levels"] = {lv: [n["id"] for n in service.playable(bundle, level=lv)["notes"]] for lv in AMOUNTS}
             d["choice"] = {"set": s.notes_set, "level": s.notes_level, "lang": s.notes_lang}
+            # Stretches of dialogue with no note for fill_every_s: what Maximalist would fill (shaded on the timeline).
+            d["gaps"] = service.gaps_for(it.track_key) if it.track_key else []
+            d["fill_every_s"] = s.fill_every_s
         video = service.local_video(it)
         d["video"] = str(video) if video else None
         return d
@@ -872,7 +876,11 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                             "notes": len(b.get("notes", [])), "official": len(b.get("official", []))})
         return {"tracks": out, "levels": list(LEVELS), "sets": list(SETS),
                 "sources": list(SOURCES), "category_groups": CATEGORY_GROUPS, "categories": CATEGORIES,
-                "default": {"spoilers": store.settings.notes_spoilers, "categories": store.settings.notes_categories, "source": store.settings.notes_source, "set": store.settings.notes_set, "level": store.settings.notes_level,
+                "default": {"spoilers": store.settings.notes_spoilers, "categories": store.settings.notes_categories, "source": store.settings.notes_source,
+                            # Maximalist isn't a spec level: apps get the set and level it plays, plus the amount's name
+                            "set": pick(store.settings.notes_set, store.settings.notes_level)[0],
+                            "level": pick(store.settings.notes_set, store.settings.notes_level)[1],
+                            "amount": store.settings.notes_level,
                             "lang": store.settings.notes_lang}}
 
     @app.get("/api/v1/tracks/{track_id:path}/bundle")
@@ -1008,8 +1016,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         return _generation(rating_key)
 
     @app.post("/api/v1/plex/{rating_key}/generate")
-    def generate_now(rating_key: str, from_ms: int = 0):
-        """For a title with no notes, have the AI write some now, for someone about to watch it from from_ms. Notes
+    def generate_now(rating_key: str, from_ms: int = 0, fill: bool = False):
+        """For a title with no notes, have the AI write some now, for someone about to watch it from from_ms. With
+        fill=true (the Maximalist amount), the title keeps its notes and the AI writes notes only for stretches of
+        dialogue that have none for the server's fill_every_s; poll this the same way. Notes
         for the next 20 minutes from there come first, so a player can start right away and show each note as it
         arrives (poll /notes). Same proof rules as every AI note: each cites its source, and none is reviewed.
         Counts toward the server's AI limits. Answers like GET, with started: true when it was queued."""
@@ -1019,6 +1029,17 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if from_ms < 0:
             raise HTTPException(400, "from_ms must be 0 or more")
         now = _generation(rating_key)
+        if fill:  # Maximalist: notes for the empty stretches of a title that already has some
+            why = ("This server has no AI set up. Add one in the server's Settings."
+                   if store.settings.ai_provider == "none" else service.ai_permission("app"))
+            if now["state"] in ("queued", "working", "unavailable") or why:
+                return dict(now, started=False, can_start=False, reason=now["reason"] or why)
+            it = service.items[rating_key]
+            if not service.gaps_for(it.track_key):
+                return dict(now, started=False, reason="No empty stretches to fill.")
+            log.info("An app asked to fill the empty stretches of %s", now["title"])
+            service.enqueue(rating_key, "app-fill")
+            return dict(_generation(rating_key), started=True)
         if now["state"] in ("queued", "working", "done", "unavailable") or not now["can_start"]:
             return dict(now, started=False)
         log.info("An app asked for notes for %s (from %s)", now["title"], from_ms)
