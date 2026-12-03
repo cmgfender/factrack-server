@@ -1043,7 +1043,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 cues = service.dialogue(video, it.rating_key)[0]
             except NoSubtitles:
                 pass
-        fitted, stats = sync_track(track, cues) if cues else (track, {"anchored": 0, "hidden": [], "speed": 1})
+        fitted, stats = sync_track(track, cues) if cues else (track, {"notes": len(track["notes"]), "anchored": 0, "hidden": [], "speed": 1})
         as_written = {n["id"]: n for n in track["notes"]}  # contributions carry the times the notes were written on
         repo = store.settings.community_repo or COMMUNITY_REPO
         # Where each note comes from, so a player mixing sources can say so: "community" for a note the community
