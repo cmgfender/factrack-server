@@ -122,8 +122,10 @@ def share_batches(notes: list[dict], bundle: dict, repo: str, runtime_ms: int | 
         base["runtime"] = hms(int(runtime_ms))
     links, batch = [], []
 
-    def link(items, part=None):
-        q = dict(base, title=f"Notes: {bundle.get('title', '')} ({len(items)})" + (f", part {part}" if part else ""),
+    def link(items, part=None, parts=9):
+        # "Notes: Home Alone, 8 notes, part 1 of 4": a bare "(8)" after a film's name read as its year or a sequel
+        count = f"{len(items)} note{'' if len(items) == 1 else 's'}"
+        q = dict(base, title=f"Notes: {bundle.get('title', '')}, {count}" + (f", part {part} of {parts}" if part else ""),
                  notes=json.dumps([{**{k: v for k, v in export_note(n).items() if k != "id"},
                                    **({"lang": n["lang"]} if n.get("lang") and n["lang"] != base["lang"] else {})}
                                   for n in items],
@@ -137,7 +139,7 @@ def share_batches(notes: list[dict], bundle: dict, repo: str, runtime_ms: int | 
         batch.append(n)
     if batch:
         links.append(batch)
-    return [link(b, i + 1 if len(links) > 1 else None) for i, b in enumerate(links)]
+    return [link(b, i + 1 if len(links) > 1 else None, len(links)) for i, b in enumerate(links)]
 
 
 def _time(v) -> int | None:

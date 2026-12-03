@@ -813,6 +813,10 @@ def test_a_title_with_community_notes_your_notes_and_shares_over_time(tmp_path):
     assert now["c2"].endswith("in Rockland.")  # your change stays
     assert "c3" not in now and {"c4", "c5"} <= set(now)  # still hidden; new ones in
     assert set(ours) <= set(now) and len(now) == 6
+    # A player mixing sources is told where each note comes from; a community note changed here is this server's.
+    frm = {n["id"]: n["from"] for n in c.get("/api/v1/plex/7/notes?set=all&level=heavy&source=both").json()["notes"]}
+    assert frm["c1"] == frm["c4"] == frm["c5"] == "community" and frm["c2"] == "server"
+    assert {frm[i] for i in ours if i in frm} <= {"server"}
 
     assert {c.get("/api/ui/items/7").json()["from"][i] for i in ours} == {"yours"}  # not shared yet
     # 5. Share: only your two notes, in one link, never the community's own or your edit of theirs.
@@ -821,6 +825,9 @@ def test_a_title_with_community_notes_your_notes_and_shares_over_time(tmp_path):
     from urllib.parse import parse_qs, urlparse
     sent = json.loads(parse_qs(urlparse(sh["links"][0]).query)["notes"][0])
     assert [n["text"] for n in sent] == [facts[3], facts[4]] and "id" not in sent[0]
+    # The issue's title says how many notes plainly: "Home Alone (8)" read as a year or a sequel.
+    assert parse_qs(urlparse(sh["links"][0]).query)["title"][0].endswith(", 2 notes")
+    assert c.get("/api/ui/items/7").json()["state"]["progress"] == 1  # a finished title isn't 57% done
     rt = (store.load_track("movies/tt0000007").get("reference") or {}).get("runtime_ms")
     assert not rt or parse_qs(urlparse(sh["links"][0]).query)["runtime"][0].startswith("0:")
 
@@ -2170,3 +2177,17 @@ def test_a_paid_web_search_counts_toward_the_ai_limits_even_when_it_finds_nothin
     assert len(searches) == 2 and u["auto_today"] == 2 and u["today"]["calls"] == 2, (searches, u)
     now = client.get("/api/v1/plex/7/generate").json()
     assert now["can_start"] is False and "daily limit" in now["reason"]
+
+
+def test_share_links_say_how_many_notes_and_which_part():
+    from urllib.parse import parse_qs, urlparse
+
+    from factrack.importer import share_batches
+    notes = [{"id": f"n{i}", "start_ms": i * 60_000, "duration_ms": 6000, "text": f"Fact number {i}. " + "x" * 300,
+              "anchor": {"text": "A line.", "cue_start_ms": i * 60_000}, "category": "production", "origin": "ai",
+              "sources": [{"name": "S", "url": "https://example.org", "quote": "q" * 300}]} for i in range(1, 12)]
+    links = share_batches(notes, {"title": "Home Alone", "ids": {"imdb": "tt0099785"}}, "o/r")
+    titles = [parse_qs(urlparse(u).query)["title"][0] for u in links]
+    assert len(titles) > 1 and all(len(u) <= 6500 for u in links)
+    assert titles[0].startswith("Notes: Home Alone, ") and titles[0].endswith(f" notes, part 1 of {len(titles)}")
+    assert "(" not in "".join(titles)
