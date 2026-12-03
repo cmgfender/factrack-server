@@ -8,6 +8,7 @@
   <button class="btn" id="imp-open" title="Add notes written by you or by any AI chat">Import notes</button>
   <details class="more"><summary class="btn">More</summary>
     <div class="menu">
+      <button class="btn ghost" id="more" title="Have the AI look for facts none of the notes covers, and add them. Every note stays.">Find more</button>
       <button class="btn ghost" id="regen" title="Ask the AI for fresh notes. Notes you wrote or imported stay.">Ask the AI again</button>
       <button class="btn ghost" id="bak-open" hidden title="Earlier versions of your notes, saved before the AI rewrote them or an import replaced them">Backups</button>
       <a class="btn ghost" id="dl" download title="Every note as a Factrack JSON file">Download all notes</a>
@@ -110,6 +111,7 @@ function render() {
   const LV = D.levels || {}, CH = D.choice || {};
   const lvl = (CH.level || "medium"), lvlName = lvl.replace(/^./, c => c.toUpperCase());
   $("#notes-h").textContent = `Notes (${T.notes.length})`;
+  $("#more").hidden = !T.notes.length;  // Find more is for a title that already has notes
   const G = D.gaps || [], mins = Math.max(1, Math.round((D.fill_every_s || 120) / 60));
   const gapLine = !G.length ? "" : lvl === "maximalist"
     ? ` <b>${G.length} stretch${G.length > 1 ? "es" : ""}</b> (shaded) go ${mins}+ minutes without a note. <a href="#" id="fill">Fill the gaps</a> has the AI write notes for them, with proof.`
@@ -220,6 +222,10 @@ $("#save").onclick = async () => {
     hideBar = setTimeout(() => { if (!unsaved) $("#savebar").hidden = true; }, 6000); load();
   } catch (e) { show($("#msg"), "Not saved: " + e.message, "bad"); $("#dirty").textContent = "Not saved yet. The reason is at the top of the page."; $("#msg").scrollIntoView({ behavior: "smooth" }); }
 };
+$("#more").onclick = async () => {
+  $(".more").open = false;
+  if (!confirm("Have the AI look for facts none of these notes covers, and add them? This uses AI credits. Every note stays where it is.")) return;
+  await api(`/api/ui/items/${KEY}/run?more=true`, { method: "POST" }); load(); };
 $("#regen").onclick = async () => {
   $(".more").open = false;
   if (!confirm("Have the AI write new notes for this title? This uses AI credits. Only the notes the AI wrote before are replaced: notes you wrote or imported, and your edits, stay. A backup of the old notes is kept.")) return; await api(`/api/ui/items/${KEY}/run?regenerate=true`, { method: "POST" }); load(); };

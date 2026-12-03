@@ -1644,6 +1644,53 @@ def test_research_on_the_web_reads_real_pages_and_keeps_the_proof_rules(tmp_path
     assert given["sources"] == ["Wikipedia: Film", "Making the film (empireonline.com)", "Making the film (variety.com)"]
 
 
+def test_find_more_adds_new_facts_without_repeating_or_moving_any_note(tmp_path, monkeypatch):
+    """Find more (Charles, 2026-12-03): a title with notes gets facts none of them covers, anywhere in the film.
+    Every note stays; a repeat is dropped; the AI is told what's covered and where notes already sit."""
+    import json
+    from fastapi.testclient import TestClient
+    store, svc, c, video = _import_setup(tmp_path)
+    store.update_settings(ai_provider="anthropic", app_generate=True)
+    src = {"name": "Wikipedia: Film", "url": "https://en.wikipedia.org/wiki/Film",
+           "quote": "A quote from the article that is long enough to count as proof."}
+    paste = [{"time": "0:10:30", "text": "The storm used two wind machines borrowed from a studio.", "source": src}]
+    assert c.post("/api/ui/items/7/import", json={"text": json.dumps(paste), "apply": True}).json()["applied"]
+    before = store.load_track("movies/tt0000007")["notes"]
+    svc.llm_factory = lambda: type("L", (), {"model": "m", "complete": lambda self, s, u: "{}"})()
+    import factrack.service as service_mod
+    monkeypatch.setattr(service_mod, "fetch_wikipedia",
+                        lambda *a, **k: type("W", (), {"name": "Wiki", "text": "x", "url": "https://x.org"})())
+    monkeypatch.setattr(service_mod, "number_sources", lambda s: s)
+    from factrack.generate import Note
+    told = {}
+
+    def fake_generate(model, label, cues, sources, covered=None, placed_ms=None, part="", **kw):
+        told.update(covered=covered, placed=placed_ms, part=part, cues=len(cues))
+        p = type("S", (), {"proof": lambda self, e: dict(src, quote="The bell was recorded at a church in Maine.")})()
+        mk = lambda i, text, at: Note(id=i, cue=cues[3], quote="", text=text, source=p, evidence="",  # noqa: E731
+                                      category="production", start_ms=at)
+        return [mk("n50", "The midnight bell was recorded at a church in Portland, Maine.", 1_800_000),
+                mk("n51", "The storm scene used two wind machines that came from a studio.", 640_000)], []
+    monkeypatch.setattr(service_mod, "generate_notes", fake_generate)
+    svc.more("7")
+    assert told["covered"] == ["The storm used two wind machines borrowed from a studio."]
+    assert told["placed"] == [n["start_ms"] for n in before] and "anywhere in the film" in told["part"]
+    assert told["cues"] == len(svc.dialogue(video, "7")[0])  # the whole film, not just gaps
+    after = store.load_track("movies/tt0000007")
+    texts = [n["text"] for n in after["notes"]]
+    assert texts[0] == before[0]["text"] and "The midnight bell was recorded at a church in Portland, Maine." in texts
+    assert len(texts) == 2 and after["official"][0] == before[0]["id"]  # the repeat is dropped; old notes rank first
+    assert "filled" not in after
+
+    # The API other apps use: by Plex id, and the spec's track path; discovery says it's offered.
+    api = TestClient(c.app)
+    assert api.get("/.well-known/factrack").json()["more"] is True
+    r = api.post("/api/v1/tracks/movies/tt0000007/more").json()
+    assert r["started"] is True and r["state"] in ("queued", "working", "done")
+    assert api.get("/api/v1/tracks/movies/tt0000007/more").status_code == 200
+    assert api.post("/api/v1/tracks/movies/tt9999999/more").status_code == 404
+
+
 def test_a_broken_line_never_costs_the_whole_subtitle_file():
     from factrack.srt import parse_srt
     text = ("1\n00:00:01,000 --> 00:00:03,000\nHello.\n\n"

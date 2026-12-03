@@ -592,10 +592,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 "current": service.current}
 
     @app.post("/api/ui/items/{key}/run")
-    def run_item(key: str, regenerate: bool = False, fill: bool = False):
+    def run_item(key: str, regenerate: bool = False, fill: bool = False, more: bool = False):
         if key not in service.items:
             raise HTTPException(404)
-        service.enqueue(key, "regenerate" if regenerate else "fill-manual" if fill else "manual")
+        service.enqueue(key, "regenerate" if regenerate else "fill-manual" if fill else "more-manual" if more else "manual")
         return store.get_state(key)
 
     @app.post("/api/ui/run-missing")
@@ -864,6 +864,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 "classes": ["Server", "Reader", "Merger", "Fitter", "Renderer"],
                 "sources": list(SOURCES), "formats": ["json", "srt", "vtt"],
                 "generate": bool(store.settings.app_generate and store.settings.ai_provider != "none"),
+                "more": bool(store.settings.app_generate and store.settings.ai_provider != "none"),
                 "repositories": [{"name": n, "url": u} for n, u in service.community_sources()]}
 
     @app.get("/api/v1/tracks")
@@ -933,6 +934,40 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         _, t = _find_track(track_id, source)
         track, stats = sync(service.playable(t, *_pick(set, level, lang, categories, spoilers)), cues)
         return {"track": track, "stats": stats}
+
+    def _find_more(rating_key: str) -> dict:
+        now = _generation(rating_key)
+        why = ("This server has no AI set up. Add one in the server's Settings."
+               if store.settings.ai_provider == "none" else service.ai_permission("app"))
+        if now["state"] in ("queued", "working", "unavailable") or why:
+            return dict(now, started=False, can_start=False, reason=now["reason"] or why)
+        it = service.items[rating_key]
+        if not (service.bundle_for(it.track_key) or {}).get("notes"):
+            return dict(now, started=False, reason="This title has no notes yet: ask for notes first (generate).")
+        log.info("An app asked to find more notes for %s", now["title"])
+        service.enqueue(rating_key, "app-more")
+        return dict(_generation(rating_key), started=True)
+
+    def _item_for_track(track_id: str) -> str:
+        """The Plex item a track belongs to (the copy with a video this server can read, when there are several)."""
+        keys = [k for k, it in service.items.items() if it.track_key == track_id.strip("/")]
+        if not keys:
+            raise HTTPException(404, "No title in this server's libraries has that track")
+        return next((k for k in keys if service.local_video(service.items[k])), keys[0])
+
+    @app.get("/api/v1/tracks/{track_id:path}/more")
+    def find_more_status(track_id: str):
+        """SPEC 10 (optional): how Find more for this title is going; the same answer as Plex's /generate."""
+        ensure_scanned()
+        return _generation(_item_for_track(track_id))
+
+    @app.post("/api/v1/tracks/{track_id:path}/more")
+    def find_more(track_id: str):
+        """SPEC 10 (optional): Find more. The title keeps every note; the AI looks for facts none of them covers
+        and adds them, clear of the moments the existing notes appear. Same proof rules as every AI note, none
+        reviewed, counts toward the AI limits. Poll GET of this address; new notes show up in the track."""
+        ensure_scanned()
+        return _find_more(_item_for_track(track_id))
 
     @app.get("/api/v1/tracks/{track_id:path}")
     def get_track(track_id: str, set: str | None = None, level: str | None = None, lang: str | None = None,
@@ -1016,7 +1051,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         return _generation(rating_key)
 
     @app.post("/api/v1/plex/{rating_key}/generate")
-    def generate_now(rating_key: str, from_ms: int = 0, fill: bool = False):
+    def generate_now(rating_key: str, from_ms: int = 0, fill: bool = False, more: bool = False):
         """For a title with no notes, have the AI write some now, for someone about to watch it from from_ms. With
         fill=true (the Maximalist amount), the title keeps its notes and the AI writes notes only for stretches of
         dialogue that have none for the server's fill_every_s; poll this the same way. Notes
@@ -1029,6 +1064,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if from_ms < 0:
             raise HTTPException(400, "from_ms must be 0 or more")
         now = _generation(rating_key)
+        if more:  # Find more: a title that has notes gets new facts, anywhere, that none of its notes covers
+            return _find_more(rating_key)
         if fill:  # Maximalist: notes for the empty stretches of a title that already has some
             why = ("This server has no AI set up. Add one in the server's Settings."
                    if store.settings.ai_provider == "none" else service.ai_permission("app"))
