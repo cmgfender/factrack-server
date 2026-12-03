@@ -204,8 +204,19 @@ def find_subtitles(video: Path, workdir: Path | None = None, progress=None) -> t
 # Factrack can't read, so the file's times are checked against them and moved to match.
 MATCH_WINDOW_MS = 300        # a file line and a video line this close together are the same line
 MATCH_SEARCH_MS = 5 * 60_000  # the largest difference looked for (a cold open or a recap left out)
-MATCH_MIN_SHARE = 0.4        # at least this share of the file's lines must meet a video line to trust the fit
+MATCH_MIN_SHARE = 0.15       # at least this share of the file's lines must meet a video line ...
+MATCH_OVER_CHANCE = 2.0      # ... and at least this many times as many as would by chance
+MATCH_STANDS_OUT = 8.0      # and the difference they agree on must stand this far above the others
+MATCH_SEGMENT_MS = 3 * 60_000  # the difference may change slowly: it is measured again every few minutes
+MATCH_DRIFT_MS = 4_000      # how far from the straight line it may wander
 MATCH_IGNORE_MS = 400        # closer than this everywhere: leave the file as it is
+_SOUNDS = re.compile(r"\[[^\]]*\]|\([^)]*\)|[♪#*]|^[A-Z][A-Z .'-]*:")
+
+
+def spoken(text: str) -> bool:
+    """False for lines that are only a sound or music ("[Gunshot echoes]", "♪ ♪"): a disc's own subtitles
+    usually leave those out, so they can't be matched."""
+    return bool(re.search(r"[A-Za-z0-9]", _SOUNDS.sub("", text)))
 
 
 def reference_stream(video: Path) -> dict | None:
@@ -252,11 +263,15 @@ def stream_start_times(video: Path, index: int, image: bool = True, timeout_s: i
     return sorted(times)
 
 
-def fit_times(file_ms: list[int], video_ms: list[int]) -> tuple[float, float, float] | None:
-    """How to move the file's times to the video's: (shift_ms, rate, share matched), so that a line at t belongs
-    at shift_ms + rate * t. None when they can't be lined up."""
+def fit_times(file_ms: list[int], video_ms: list[int]) -> dict | None:
+    """How to move the file's times to the video's: {"points": [[t, difference], ...], "share": ...}, so that a
+    line at t belongs at t plus the difference there (straight lines between the points). None when they can't
+    be lined up. The file and the video's subtitles don't have to split lines the same way: one shared line
+    start in five is plenty to tell the true difference from chance."""
     import bisect
     from collections import Counter
+    from statistics import median
+    file_ms, video_ms = sorted(file_ms), sorted(video_ms)
     if len(file_ms) < 20 or len(video_ms) < 20:
         return None
     bins: Counter = Counter()
@@ -267,22 +282,23 @@ def fit_times(file_ms: list[int], video_ms: list[int]) -> tuple[float, float, fl
             bins[(r - c) // 200] += 1
     if not bins:
         return None
-    best = max(bins, key=lambda b: bins[b] + bins[b - 1] + bins[b + 1])
+    best = max(bins, key=lambda k: bins[k] + bins[k - 1] + bins[k + 1])
     shift, rate = best * 200 + 100.0, 1.0
 
-    def pairs(window: int) -> list[tuple[int, int]]:
+    def nearest(want: float) -> int:
+        i = bisect.bisect_left(video_ms, want)
+        return min((video_ms[j] for j in (i - 1, i) if 0 <= j < len(video_ms)), key=lambda v: abs(v - want))
+
+    def pairs(at, window: int) -> list[tuple[int, int]]:
         got = []
         for c in file_ms:
-            want = shift + rate * c
-            i = bisect.bisect_left(video_ms, want)
-            near = [video_ms[j] for j in (i - 1, i) if 0 <= j < len(video_ms)]
-            r = min(near, key=lambda v: abs(v - want))
-            if abs(r - want) <= window:
+            r = nearest(at(c))
+            if abs(r - at(c)) <= window:
                 got.append((c, r))
         return got
 
-    for window in (2000, 1000, MATCH_WINDOW_MS):  # a straight line through the matches, tighter each time
-        got = pairs(window)
+    for window in (2000, 1000):  # a straight line through the matches, tighter each time
+        got = pairs(lambda c: shift + rate * c, window)
         if len(got) < 10:
             return None
         n = len(got)
@@ -293,8 +309,50 @@ def fit_times(file_ms: list[int], video_ms: list[int]) -> tuple[float, float, fl
         if not 0.9 < rate < 1.1:  # 25 vs 23.976 fps is 4%; anything further is not the same title
             return None
         shift = my - rate * mx
-    share = len(pairs(MATCH_WINDOW_MS)) / len(file_ms)
-    return (shift, rate, share) if share >= MATCH_MIN_SHARE else None
+    # Then the difference every few minutes, from the lines that met within a second and a half of that line, so a
+    # difference that drifts or jumps (a scene cut from one release) is followed.
+    points = []  # what's left over after the straight line, every few minutes: the most common leftover there
+    for start in range(0, int(file_ms[-1]) + 1, MATCH_SEGMENT_MS):
+        left = []
+        for c in file_ms:
+            if start <= c < start + MATCH_SEGMENT_MS:
+                want = shift + rate * c
+                lo = bisect.bisect_left(video_ms, want - MATCH_DRIFT_MS)
+                hi = bisect.bisect_right(video_ms, want + MATCH_DRIFT_MS)
+                left += [r - want for r in video_ms[lo:hi]]
+        if not left:
+            continue
+        near: Counter = Counter(int(x // 100) for x in left)
+        top = max(near, key=lambda k: sum(near[k + j] for j in range(-2, 3)))
+        close = [x for x in left if abs(x - (top * 100 + 50)) <= 300]
+        if len(close) >= 5:
+            points.append([start + MATCH_SEGMENT_MS // 2, round(median(close))])
+    fit = {"shift": round(shift, 1), "rate": rate, "points": points or [[0, 0]]}
+    matched = len(pairs(lambda c: c + moved_by(fit, c), MATCH_WINDOW_MS)) / len(file_ms)
+    span = max(1, video_ms[-1] - video_ms[0])
+    chance = min(1.0, 2 * MATCH_WINDOW_MS * len(video_ms) / span)  # share a random line would meet anyway
+    # How far the straight line's matches stand above chance, in steps of chance's usual spread: unrelated files
+    # reach about 4, a real pair far more.
+    expected = len(file_ms) * chance
+    on_line = len(pairs(lambda c: shift + rate * c, MATCH_WINDOW_MS))
+    stands_out = (on_line - expected) / max(1.0, expected * (1 - chance)) ** 0.5
+    if matched < max(MATCH_MIN_SHARE, MATCH_OVER_CHANCE * chance) or stands_out < MATCH_STANDS_OUT:
+        return None
+    fit.update(share=round(matched, 3), chance=round(chance, 3), stands_out=round(stands_out, 1))
+    return fit
+
+
+def moved_by(fit: dict, t: float) -> float:
+    """The difference to add to a file time t: the straight line, plus what's left over measured every few
+    minutes (straight lines between those points, flat past the ends)."""
+    pts = fit["points"]
+    line = fit["shift"] + (fit["rate"] - 1) * t
+    if t <= pts[0][0]:
+        return line + pts[0][1]
+    for (t0, d0), (t1, d1) in zip(pts, pts[1:]):
+        if t <= t1:
+            return line + d0 + (d1 - d0) * (t - t0) / (t1 - t0)
+    return line + pts[-1][1]
 
 
 def match_to_video(sub: Path, video: Path, workdir: Path, tag: str, progress=None) -> tuple[Path, str]:
@@ -305,7 +363,7 @@ def match_to_video(sub: Path, video: Path, workdir: Path, tag: str, progress=Non
     if ref is None:  # nothing to check against
         return plain
     try:
-        stamp = f"{hashlib.sha1(sub.read_bytes()).hexdigest()}-{int(video.stat().st_mtime)}"
+        stamp = f"6-{hashlib.sha1(sub.read_bytes()).hexdigest()}-{int(video.stat().st_mtime)}"
     except OSError:
         return plain
     note = workdir / f"{video.stem}.{tag}.timing.json"
@@ -313,40 +371,48 @@ def match_to_video(sub: Path, video: Path, workdir: Path, tag: str, progress=Non
         saved = json.loads(note.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         saved = {}
+    video_ms = None
     if saved.get("stamp") != stamp:
-        say = progress or (lambda m: None)
-        say("Checking that the subtitle file's times match the video (only the first time; large files take a "
-            "few minutes)")
-        try:
-            video_ms = stream_start_times(video, ref["index"], ref.get("codec_name") in IMAGE_CODECS)
-        except (OSError, subprocess.SubprocessError):
-            return plain
+        if saved.get("video_ms") and saved.get("video") == int(video.stat().st_mtime):
+            video_ms = saved["video_ms"]  # the slow part, from an earlier check of the same video
+        else:
+            say = progress or (lambda m: None)
+            say("Checking that the subtitle file's times match the video (only the first time; large files take "
+                "a few minutes)")
+            try:
+                video_ms = stream_start_times(video, ref["index"], ref.get("codec_name") in IMAGE_CODECS)
+            except (OSError, subprocess.SubprocessError):
+                return plain
         cues = read_srt(sub)
-        fit = fit_times([c.start_ms for c in cues], video_ms)
-        saved = {"stamp": stamp, "fit": list(fit) if fit else None, "checked": bool(video_ms)}
+        fit = fit_times([c.start_ms for c in cues if spoken(c.text)], video_ms)
+        saved = {"stamp": stamp, "fit": fit, "checked": bool(video_ms), "video": int(video.stat().st_mtime),
+                 "video_ms": video_ms}
         try:
             note.write_text(json.dumps(saved), encoding="utf-8")
         except OSError:
             pass
     if not saved.get("checked"):
         return plain
-    if not saved.get("fit"):
+    fit = saved.get("fit")
+    if not fit:
         return sub, (f"the subtitle file {sub.name}. Its times don't match the video's own subtitles, so notes "
                      "may come at the wrong moment. A subtitle file made for this release fixes that")
-    shift, rate, _ = saved["fit"]
     cues = read_srt(sub)
-    end = cues[-1].start_ms if cues else 0
-    moved = [shift + (rate - 1) * t for t in (0, end)]
-    if all(abs(m) < MATCH_IGNORE_MS for m in moved):
+    diffs = [moved_by(fit, t) for t in [0] + [t for t, _ in fit["points"]] + [cues[-1].start_ms if cues else 0]]
+    if all(abs(d) < MATCH_IGNORE_MS for d in diffs):
         return plain
     dest = workdir / f"{video.stem}.{tag}.matched.srt"
     part = dest.with_name(dest.name + ".part")
-    blocks = [f"{i}\n{format_time(shift + rate * c.start_ms)} --> {format_time(shift + rate * c.end_ms)}\n"
-              + "\n".join(c.lines or (c.text,)) + "\n"
-              for i, c in enumerate((c for c in cues if shift + rate * c.end_ms > 0), 1)]
+    blocks = []
+    for c in cues:
+        d = moved_by(fit, c.start_ms)
+        if c.end_ms + d > 0:
+            blocks.append(f"{len(blocks) + 1}\n{format_time(c.start_ms + d)} --> {format_time(c.end_ms + d)}\n"
+                          + "\n".join(c.lines or (c.text,)) + "\n")
     part.write_text("\n".join(blocks), encoding="utf-8")
     part.replace(dest)
-    a, b = moved
-    how = (f"{abs(a) / 1000:.1f} s {'later' if a > 0 else 'earlier'}" if abs(a - b) < 1000 else
-           f"{abs(a) / 1000:.0f} to {abs(b) / 1000:.0f} s {'later' if a + b > 0 else 'earlier'}")
-    return dest, f"the subtitle file {sub.name}, moved {how} to match the video"
+    a, b = diffs[0], diffs[-1]
+    lo, hi = sorted((abs(a), abs(b)))
+    later = a + b > 0
+    how = (f"{abs(a + b) / 2000:.1f} s" if hi - lo < 1000 else f"{abs(a) / 1000:.0f} to {abs(b) / 1000:.0f} s")
+    return dest, f"the subtitle file {sub.name}, moved {how} {'later' if later else 'earlier'} to match the video"
