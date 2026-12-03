@@ -629,9 +629,14 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if bundle:  # where each note comes from, so the page can label it and offer Share only for ours
             theirs = set(service.community_ids(it.track_key))
             own = {n["id"] for n in (store.load_track(it.track_key) or {}).get("notes") or []}
-            d["from"] = {n["id"]: ("edited" if n["id"] in own else "community") if n["id"] in theirs else "yours"
-                         for n in bundle.get("notes") or []}
-            d["to_share"] = len(service.to_share(it.track_key))
+            from ..importer import only_trivia_sites
+            unshared = {n["id"] for n in service.to_share(it.track_key, include_trivia=True)}
+            # "shared": one of ours the community has too, not reviewed yet (a reviewed one replaces ours in this view)
+            d["from"] = {n["id"]: ("edited" if n["id"] in own else "community") if n["id"] in theirs
+                         else "yours" if n["id"] in unshared else "shared" for n in bundle.get("notes") or []}
+            # Ours whose only proof is a trivia site: kept here, but Share is refused (the community won't take it).
+            d["trivia_only"] = [n["id"] for n in bundle.get("notes") or [] if only_trivia_sites(n.get("sources"))]
+            d["to_share"] = len(unshared - set(d["trivia_only"]))
         if bundle:
             s = store.settings
             d["levels"] = {lv: [n["id"] for n in service.playable(bundle, level=lv)["notes"]] for lv in LEVELS}

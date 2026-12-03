@@ -173,7 +173,7 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--tmdb", type=int, help="TMDb ID, stored in the track")
     g.add_argument("--title", help="title, if the filename isn't enough")
     g.add_argument("--edition", help="e.g. theatrical, extended")
-    g.add_argument("--source", action="append", help="extra source text file (repeatable), e.g. a saved IMDb trivia page")
+    g.add_argument("--source", action="append", help="extra source text file (repeatable), e.g. a saved interview or article (not a trivia site)")
     g.add_argument("--no-wikipedia", action="store_true")
     g.add_argument("--max-notes", type=int, default=40, help="most notes to write; levels pick from them")
     g.add_argument("--min-gap", type=int, default=30, help="minimum seconds between notes")

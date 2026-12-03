@@ -812,6 +812,7 @@ def test_a_title_with_community_notes_your_notes_and_shares_over_time(tmp_path):
     assert "c3" not in now and {"c4", "c5"} <= set(now)  # still hidden; new ones in
     assert set(ours) <= set(now) and len(now) == 6
 
+    assert {c.get("/api/ui/items/7").json()["from"][i] for i in ours} == {"yours"}  # not shared yet
     # 5. Share: only your two notes, in one link, never the community's own or your edit of theirs.
     sh = c.get("/api/ui/items/7/share").json()
     assert sh["notes"] == 2 and len(sh["links"]) == 1 and "template=notes.yml" in sh["links"][0]
@@ -829,6 +830,8 @@ def test_a_title_with_community_notes_your_notes_and_shares_over_time(tmp_path):
     now = shown()
     assert set(ours) <= set(now) and not {"s1", "s2"} & set(now) and len(now) == 6
     assert c.get("/api/ui/items/7/share").json()["notes"] == 0
+    labels = c.get("/api/ui/items/7").json()["from"]  # the page says they wait for the community, not for you
+    assert {labels[i] for i in ours} == {"shared"}
 
     # 6b. Once reviewed, the community's versions take over: they show once, and there's nothing left to share.
     community = dict(waiting, official=waiting["official"] + ["s1", "s2"])
@@ -1447,6 +1450,40 @@ def test_sign_in_only_sends_you_back_to_a_page_on_this_server(tmp_path):
         assert 'location.href = "/"' in html, bad
     assert 'location.href = "/title/movies/tt0111161"' in c.get("/login", params={"next": "/title/movies/tt0111161"}).text
     assert c.get("/openapi.json").json()["info"]["version"] != "0.1.0"
+
+
+def test_imdb_and_other_trivia_sites_are_not_accepted_as_proof(tmp_path):
+    """The Last Samurai, 2026-12-02: notes pasted from an AI chat cited only IMDb trivia, and sharing sent them to the
+    community, whose rules don't accept trivia sites. The paste instructions say so, the import refuses them, the
+    share step leaves them out, and the title page says why."""
+    import json
+    from factrack.importer import only_trivia_sites, trivia_site
+
+    assert trivia_site("https://www.imdb.com/title/tt0325710/trivia/") and trivia_site("https://m.IMDb.com/x")
+    assert not trivia_site("https://en.wikipedia.org/wiki/IMDb") and not trivia_site("https://notimdb.com/")
+    assert not trivia_site(None) and not only_trivia_sites([]) and not only_trivia_sites([{"url": None}])
+    assert not only_trivia_sites([{"url": "https://www.imdb.com/t"}, {"url": "https://en.wikipedia.org/wiki/F"}])
+
+    store, svc, c, video = _import_setup(tmp_path)
+    t = c.get("/api/ui/items/7/import-template").text
+    assert "Never IMDb or another trivia site" in t
+    good = {"name": "Wikipedia: Film", "url": "https://en.wikipedia.org/wiki/Film",
+            "quote": "A quote from the article that is long enough to count as proof."}
+    imdb = {"name": "IMDb: Film trivia", "url": "https://www.imdb.com/title/tt0000007/trivia/",
+            "quote": "A quote from the trivia page that is long enough to count as proof."}
+    paste = [{"time": "0:10:30", "text": "The storm used two wind machines borrowed from a studio.", "source": imdb},
+             {"time": "0:20:05", "text": "The midnight bell was recorded at a church in Maine.", "source": good}]
+    r = c.post("/api/ui/items/7/import", json={"text": json.dumps(paste), "apply": True}).json()
+    assert len(r["notes"]) == 1 and "trivia site" in r["problems"][0]["why"], r
+
+    # One that got in before this rule (or was edited to IMDb by hand): kept on this server, but never shared.
+    track = c.get("/api/ui/items/7").json()["track"]
+    track["notes"][0]["sources"] = [imdb]
+    assert c.put("/api/ui/items/7/track", json=track).status_code == 200
+    d = c.get("/api/ui/items/7").json()
+    assert d["trivia_only"] == [track["notes"][0]["id"]] and d["to_share"] == 0
+    assert d["from"][track["notes"][0]["id"]] == "yours"  # not shared, so never "waiting for the community"
+    assert c.get("/api/ui/items/7/share").json() == {"notes": 0, "links": []}
 
 
 def test_settings_cant_send_saved_secrets_somewhere_else(tmp_path):
