@@ -355,6 +355,8 @@ class Service:
                 own = {k: v for k, v in bundles[0].items() if k not in ("notes", "official", "rejected", "generated")}
                 own.update(notes=[], official=[], reference=dict(bundles[0].get("reference") or {}, runtime_ms=end))
                 cues = dialogue
+        if own is not None and source == "both":
+            own = checked_wins(own, bundles)
         merged = self.merge_all(track_key, bundles, cues, own=own)
         if merged and hidden and source == "both":
             keep = [n for n in merged.get("notes") or [] if n.get("id") not in hidden]
@@ -1136,6 +1138,21 @@ def _near(a: dict, b: dict) -> bool:
 
 def same_note_fact(a: dict, b: dict) -> bool:
     return same_fact(str(a.get("text") or ""), str(b.get("text") or ""), near=_near(a, b))
+
+
+def checked_wins(own: dict, community: list[dict]) -> dict:
+    """An own note that is still unchecked AI gives way to the community's note with the same id once a person has
+    checked that one (reviewed, or in its official ranking). That is the same rule community_first uses for twins
+    with other ids. Usually ours is the AI's first draft of a note we shared, and the community has since corrected,
+    retimed and checked it. Only the view changes: ours stays saved, and a note a person wrote or checked here stays."""
+    checked = {i for b in community for i in b.get("official") or [] if isinstance(i, str)}
+    checked |= {n["id"] for b in community for n in b.get("notes") or []
+                if isinstance(n, dict) and "id" in n and n.get("reviewed") is True}
+    notes = own.get("notes") or []
+    keep = [n for n in notes if not (n.get("id") in checked and unchecked(n))]
+    if len(keep) == len(notes):
+        return own
+    return dict(own, notes=keep)  # the ranking keeps its place: the id now means the community's note
 
 
 def community_first(merged: dict | None, community: list[dict]) -> dict | None:

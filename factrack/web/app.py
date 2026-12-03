@@ -649,7 +649,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         d["track"] = bundle
         if bundle:  # where each note comes from, so the page can label it and offer Share only for ours
             theirs = set(service.community_ids(it.track_key))
-            own = {n["id"] for n in (store.load_track(it.track_key) or {}).get("notes") or []}
+            from ..service import checked_wins
+            own = {n["id"] for n in checked_wins(store.load_track(it.track_key) or {},
+                                                 service.community_bundles(it.track_key)).get("notes") or []}
             from ..importer import only_trivia_sites
             unshared = {n["id"] for n in service.to_share(it.track_key, include_trivia=True)}
             # "shared": one of ours the community has too, not reviewed yet (a reviewed one replaces ours in this view)
