@@ -85,11 +85,20 @@ def hms(ms: int) -> str:
 
 def export_note(n: dict) -> dict:
     """A note in the paste format (what the template asks for), keeping its id so a paste back updates it."""
-    src = (n.get("sources") or [{}])[0]
-    out = {"id": n["id"], "time": hms(n["start_ms"]), "line": (n.get("anchor") or {}).get("text", ""),
-           "text": n["text"], "category": n.get("category") or "other", "spoiler": bool(n.get("spoiler")),
-           "origin": n.get("origin", "human"),
-           "source": {k: src[k] for k in ("name", "url", "quote") if src.get(k)}}
+    # A note from a repository may be malformed: export what can be read rather than failing the whole title.
+    sources = [{k: s[k] for k in ("name", "url", "quote", "retrieved") if isinstance(s.get(k), str) and s[k]}
+               for s in (n.get("sources") if isinstance(n.get("sources"), list) else []) if isinstance(s, dict)]
+    anchor = n.get("anchor") if isinstance(n.get("anchor"), dict) else {}
+    out = {"id": n["id"], "time": hms(n["start_ms"]), "line": anchor.get("text") or "",
+           "text": n["text"], "category": n.get("category") or "other", "spoiler": n.get("spoiler") is True,
+           # SPEC 5: a note that doesn't say who wrote it counts as AI. Saying "human" here would drop its
+           # "AI, not checked" warning when the export is pasted back.
+           "origin": n.get("origin") if n.get("origin") in ("ai", "human") else "ai"}
+    # Every source, so editing one note and pasting it back keeps all its proof (one source keeps the simple form).
+    if len(sources) > 1:
+        out["sources"] = sources
+    else:
+        out["source"] = sources[0] if sources else {}
     return out
 
 
