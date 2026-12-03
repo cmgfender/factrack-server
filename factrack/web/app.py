@@ -1034,10 +1034,16 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         fitted, stats = sync_track(track, cues) if cues else (track, {"anchored": 0, "hidden": [], "speed": 1})
         as_written = {n["id"]: n for n in track["notes"]}  # contributions carry the times the notes were written on
         repo = store.settings.community_repo or COMMUNITY_REPO
+        # Where each note comes from, so a player mixing sources can say so: "community" for a note the community
+        # repository has under this id, "server" for one written or kept here.
+        # A community note changed here (same id, other words) is this server's.
+        theirs = {n["id"]: n.get("text") for b in service.community_bundles(it.track_key)
+                  for n in b.get("notes") or [] if isinstance(n, dict) and isinstance(n.get("id"), str)}
         return {"title": it.label, "ids": track.get("ids"), "language": track["language"],
                 "selection": track["selection"], "fitted_to_file": bool(cues), "sync": stats,
                 "notes": [dict({k: v for k, v in n.items() if k != "sync"},
-                               contribute_url=contribute_url(as_written[n["id"]], track, repo))
+                               contribute_url=contribute_url(as_written[n["id"]], track, repo),
+                               **{"from": "community" if theirs.get(n["id"], n) == as_written[n["id"]].get("text") else "server"})
                           for n in fitted["notes"]]}
 
     def _generation(key: str) -> dict:

@@ -813,6 +813,10 @@ def test_a_title_with_community_notes_your_notes_and_shares_over_time(tmp_path):
     assert now["c2"].endswith("in Rockland.")  # your change stays
     assert "c3" not in now and {"c4", "c5"} <= set(now)  # still hidden; new ones in
     assert set(ours) <= set(now) and len(now) == 6
+    # A player mixing sources is told where each note comes from; a community note changed here is this server's.
+    frm = {n["id"]: n["from"] for n in c.get("/api/v1/plex/7/notes?set=all&level=heavy").json()["notes"]}
+    assert frm["c1"] == frm["c4"] == frm["c5"] == "community" and frm["c2"] == "server"
+    assert {frm[i] for i in ours if i in frm} == {"server"}
 
     assert {c.get("/api/ui/items/7").json()["from"][i] for i in ours} == {"yours"}  # not shared yet
     # 5. Share: only your two notes, in one link, never the community's own or your edit of theirs.
