@@ -11,6 +11,10 @@ COPY pyproject.toml README.md constraints.txt ./
 COPY factrack ./factrack
 RUN pip install --no-cache-dir -c constraints.txt .
 
+# The exact build (a v* tag, or main-<commit>), shown as the version: set by CI.
+ARG FACTRACK_BUILD=""
+ENV FACTRACK_BUILD=$FACTRACK_BUILD
+
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 
 ENV FACTRACK_CONFIG=/config \

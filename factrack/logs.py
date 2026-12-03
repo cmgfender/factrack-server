@@ -20,11 +20,20 @@ SECRET_KEYS = ("plex_token", "ai_api_key", "github_token")
 
 
 def version() -> str:
+    """The version people see. A tagged image says exactly which (0.3.2-rc.6); an image built from main says
+    0.3.2+main.abc1234, so a test build can't be mistaken for a release."""
+    import os
     try:
         from importlib.metadata import version as v
-        return v("factrack-server")
+        base = v("factrack-server")
     except Exception:  # running from a checkout
-        return "dev"
+        base = "dev"
+    build = os.environ.get("FACTRACK_BUILD", "").strip()
+    if build.startswith("v") and build[1:2].isdigit():
+        return build[1:]
+    if build.startswith("main-") and len(build) > 5:
+        return f"{base}+main.{build[5:12]}"
+    return base
 
 
 class _Redact(logging.Filter):

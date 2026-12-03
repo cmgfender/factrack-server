@@ -599,10 +599,12 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 "current": service.current}
 
     @app.post("/api/ui/items/{key}/run")
-    def run_item(key: str, regenerate: bool = False, fill: bool = False, more: bool = False):
+    def run_item(key: str, regenerate: bool = False, fill: bool = False, more: bool = False, community: bool = False):
+        """community=true only looks at the community's notes (free, never the AI)."""
         if key not in service.items:
             raise HTTPException(404)
-        service.enqueue(key, "regenerate" if regenerate else "fill-manual" if fill else "more-manual" if more else "manual")
+        service.enqueue(key, "community" if community else "regenerate" if regenerate else "fill-manual" if fill
+                        else "more-manual" if more else "manual")
         return store.get_state(key)
 
     @app.post("/api/ui/run-missing")

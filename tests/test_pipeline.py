@@ -826,7 +826,8 @@ def test_a_title_with_community_notes_your_notes_and_shares_over_time(tmp_path):
 
     # 6a. The community merges them but hasn't reviewed them (not in its official list, so they wouldn't play):
     # your copies keep playing, the waiting ones don't double up, and they aren't offered for sharing again.
-    waiting = dict(community, notes=community["notes"] + [note("s1", 2, facts[3]), note("s2", 4, facts[4])])
+    waiting = dict(community, notes=community["notes"] + [dict(note("s1", 2, facts[3]), reviewed=False),
+                                                          dict(note("s2", 4, facts[4]), reviewed=False)])
     community = waiting
     fresh()
     now = shown()
@@ -1853,6 +1854,63 @@ def test_web_research_connects_only_to_the_address_it_checked(monkeypatch):
         assert not web_sources.public_ip(bad), bad
     for good in ("93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946", "::ffff:93.184.216.34"):
         assert web_sources.public_ip(good), good
+
+
+def test_check_community_only_looks_at_the_community_and_never_asks_the_ai(tmp_path, monkeypatch):
+    """Title page › Check community (Charles, 2026-12-03): free, never the AI, with or without notes already."""
+    store, svc, c, video = _import_setup(tmp_path)
+
+    class NoAI:
+        model = "x"
+        def complete(self, *a, **kw):
+            raise AssertionError("Check community must never ask the AI")
+    svc.llm_factory = lambda: NoAI()
+    svc.community_bundle = lambda key, cues=None: None  # the community has nothing for it
+    st = svc.check_community("7")
+    assert st["status"] == "missing" and "community has no notes" in st["message"]
+
+    lines = ["Where were you on the night of the storm?", "I was fixing the old lighthouse lamp."]
+    mine = {"format": "factrack-bundle/0.2", "title": "Film", "ids": {"imdb": "tt0000007"}, "license": "CC-BY-SA-4.0",
+            "reference": {"runtime_ms": 3_000_000}, "official": ["m1"], "notes": [_note("m1", 600_000, lines[0], 600_000)]}
+    store.save_track("movies/tt0000007", mine)
+    published = []
+    monkeypatch.setattr(svc, "publish", lambda key, **kw: published.append(key) or store.set_state(
+        key, status="ready", message="Showing 1 of 1 notes", community_ids=["c1"]))
+    st = svc.check_community("7")
+    assert published == ["7"] and st["message"].startswith("Checked the community: 1 new note.")
+    assert c.post("/api/ui/items/7/run?community=true").status_code == 200
+
+
+def test_the_version_says_exactly_which_build_it_is(monkeypatch):
+    from factrack import logs
+    monkeypatch.setenv("FACTRACK_BUILD", "v0.3.2-rc.6")
+    assert logs.version() == "0.3.2-rc.6"
+    monkeypatch.setenv("FACTRACK_BUILD", "main-3824641abcdef0123")
+    assert logs.version().endswith("+main.3824641")
+    monkeypatch.delenv("FACTRACK_BUILD")
+    assert "+" not in logs.version() and "rc" not in logs.version()
+
+
+def test_a_checked_community_note_replaces_this_servers_ai_copy_even_without_a_master():
+    """Breaking Bad S05E14 (2026-12-03): the community's notes were reviewed but had no official master yet, so the
+    server kept showing its own unchecked AI copies and the Library said "29 AI, not checked"."""
+    from factrack.service import community_first, count_unchecked
+
+    def note(i, text, origin, reviewed):
+        return {"id": i, "start_ms": 60_000, "text": text, "origin": origin, "reviewed": reviewed}
+
+    fact = "Bryan Cranston and Anna Gunn both submitted this episode for their Emmy campaigns."
+    ours = note("mine", fact, "ai", False)
+    waiting = {"official": [], "notes": [note("c1", fact, "ai", False)]}
+    checked = {"official": [], "notes": [note("c1", fact, "ai", True)]}
+
+    merged = {"official": [], "notes": [ours, waiting["notes"][0]]}
+    out = community_first(merged, [waiting])  # not checked there yet: ours stays, and it is unchecked
+    assert [n["id"] for n in out["notes"]] == ["mine"] and count_unchecked(out) == 1
+
+    merged = {"official": [], "notes": [ours, checked["notes"][0]]}
+    out = community_first(merged, [checked])  # a person checked it there: theirs replaces ours
+    assert [n["id"] for n in out["notes"]] == ["c1"] and count_unchecked(out) == 0
 
 
 def test_a_late_file_is_matched_even_when_the_disc_splits_lines_differently(tmp_path):
