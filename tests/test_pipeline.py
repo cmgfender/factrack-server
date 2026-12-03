@@ -1380,7 +1380,7 @@ def test_an_app_can_have_notes_written_and_follow_along_as_they_arrive(tmp_path,
         if len(calls) == 2:  # while the rest is being written, the first stretch's notes can already be shown
             mid = c.get("/api/v1/plex/7/generate").json()
             assert mid["state"] == "working" and mid["notes"] == 1 and mid["unreviewed"], mid
-            assert mid["covered"] == [[0, 1_200_000]] and 0.5 <= mid["progress"] < 1
+            assert mid["covered"] == [[0, 801_000]] and 0.5 <= mid["progress"] < 1
             assert "Part 2 of 2" in mid["message"]
             shown = c.get("/api/v1/plex/7/notes").json()["notes"]
             assert [n["text"] for n in shown] == ["The lighthouse lamp was a real 1890s lens."]
@@ -1402,7 +1402,7 @@ def test_an_app_can_have_notes_written_and_follow_along_as_they_arrive(tmp_path,
     assert key == "7"
     svc.process(key, trigger=svc._triggers.pop(key))
     assert [p[1] for p in calls] == [[600_000], [1_200_000, 1_800_000, 2_400_000]]
-    assert "only 0:00 to 0:20" in calls[0][0] and "rest of the film" in calls[1][0]
+    assert "only 0:00 to 0:13" in calls[0][0] and "rest of the film" in calls[1][0]
     assert calls[1][3] == 2 and calls[1][4] == [600_000]  # ids stay unique; new notes keep clear of the first ones
     done = c.get("/api/v1/plex/7/generate").json()
     assert done["state"] == "done" and done["progress"] == 1 and done["notes"] == 2 and "not reviewed" in done["message"]
@@ -1434,8 +1434,10 @@ def test_live_parts_split_where_the_viewer_starts():
     assert first[0][0].start_ms == 2_700_000 and "0:45 to 1:05" in first[1]
     late = live_parts(cues, 99 * 60_000)[0]  # near the end: the last 20 minutes, not a sliver
     assert late[3][0] == 100 * 60_000 + 2000 - 20 * 60_000
-    short = [Cue(i, i * 60_000, i * 60_000 + 2000, "x") for i in range(1, 23)]
-    assert len(live_parts(short, 0)) == 1  # the first stretch is nearly all of it: one part
+    episode = [Cue(i, i * 60_000, i * 60_000 + 2000, "x") for i in range(1, 23)]  # a half-hour show
+    first, rest = live_parts(episode, 0)
+    assert first[3] == (0, 440_666) and [c.index for c in first[0]] == [1, 2, 3, 4, 5, 6, 7] and len(rest[0]) == 15
+    assert len(live_parts([Cue(1, 60_000, 62_000, "x"), Cue(2, 120_000, 122_000, "y")], 0)) == 1  # too short to split
     assert interleave([["a1", "a2"], ["b1", "b2", "b3", "b4"]]) == ["b1", "a1", "b2", "b3", "a2", "b4"]
 
 
@@ -1687,3 +1689,50 @@ def test_find_more_adds_new_facts_without_repeating_or_moving_any_note(tmp_path,
     assert r["started"] is True and r["state"] in ("queued", "working", "done")
     assert api.get("/api/v1/tracks/movies/tt0000007/more").status_code == 200
     assert api.post("/api/v1/tracks/movies/tt9999999/more").status_code == 404
+
+
+def test_a_broken_line_never_costs_the_whole_subtitle_file():
+    from factrack.srt import parse_srt
+    text = ("1\n00:00:01,000 --> 00:00:03,000\nHello.\n\n"
+            "2\n00:45:00,000 --> 00:45:02,000\nGoodbye.\n\n"
+            "9999\n00:00:0,500 --> 00:00:2,00\nwww.tvsubtitles.net\n\n"  # a real ad tacked on the end of a file
+            "10000\nnot a time --> nonsense\nJunk\n")
+    cues = parse_srt(text)
+    assert [c.text for c in cues] == ["www.tvsubtitles.net", "Hello.", "Goodbye."]  # in time order
+    assert (cues[0].start_ms, cues[0].end_ms) == (500, 2000) and [c.index for c in cues] == [1, 2, 3]
+    assert cues[-1].end_ms == 2_702_000  # the last line is the real one, so the runtime is right
+
+
+def test_an_episode_uses_its_own_article_even_when_its_title_doesnt_name_the_show():
+    import httpx
+    from factrack.sources import episode_page
+
+    intros = {"The Nightman Cometh": "\"The Nightman Cometh\" is the thirteenth episode of the fourth season of the "
+                                     "American comedy series It's Always Sunny in Philadelphia.",
+              "The Gang Gets Racist": "The Gang Gets Racist is a 1970s rock album."}  # same name, another subject
+
+    def wiki(searches):
+        def h(request):
+            p = request.url.params
+            if p.get("prop") == "extracts":
+                t = p.get("titles")
+                return httpx.Response(200, json={"query": {"pages": {"1": {"title": t, "extract": intros.get(t, "")}}}})
+            if "haswbstatement:P345=tt1234567" in p.get("srsearch", ""):
+                return httpx.Response(200, json={"query": {"search": [{"title": "Q42"}]}})
+            if p.get("action") == "wbgetentities":
+                return httpx.Response(200, json={"entities": {"Q42": {"sitelinks": {"enwiki": {"title": "Ozymandias (Breaking Bad)"}}}}})
+            q = p.get("srsearch", "")
+            hits = next((v for k, v in searches.items() if k in q), [])
+            return httpx.Response(200, json={"query": {"search": [{"title": t} for t in hits]}})
+        return h
+
+    sunny = "It's Always Sunny in Philadelphia"
+    c = httpx.Client(transport=httpx.MockTransport(wiki({
+        "Nightman": ["The Nightman Cometh (album)", "The Nightman Cometh", "Nightman"],
+        "season 4": [f"{sunny} season 4"]})))
+    assert episode_page(c, sunny, "The Nightman Cometh", 4, None) == "The Nightman Cometh"
+    c = httpx.Client(transport=httpx.MockTransport(wiki({
+        "Racist": ["The Gang Gets Racist"], "season 1": [f"{sunny} season 1"]})))
+    assert episode_page(c, sunny, "The Gang Gets Racist", 1, None) == f"{sunny} season 1"  # not the album
+    c = httpx.Client(transport=httpx.MockTransport(wiki({})))  # the episode's IMDb id, through Wikidata
+    assert episode_page(c, "Breaking Bad", "Ozymandias", 5, None, "tt1234567") == "Ozymandias (Breaking Bad)"
