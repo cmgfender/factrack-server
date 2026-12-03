@@ -68,13 +68,44 @@ def wikipedia_article(client: httpx.Client, title: str) -> tuple[str, str, int |
     return final_title, page.get("extract", ""), revs[0].get("revid")
 
 
+def wikipedia_hits(client: httpx.Client, query: str, limit: int = 5) -> list[str]:
+    data = _get(client, WIKIPEDIA_API, {"action": "query", "list": "search", "srsearch": query, "srlimit": limit})
+    return [h["title"] for h in data.get("query", {}).get("search", []) if h.get("title")]
+
+
+def _base_title(title: str) -> str:
+    """"Ozymandias (Breaking Bad)" -> "ozymandias": the article's name without its disambiguation."""
+    import re
+    return re.sub(r"\s+", " ", re.sub(r"\s*\([^)]*\)\s*$", "", title)).strip().casefold()
+
+
+def _about_show(client: httpx.Client, title: str, show: str) -> bool:
+    """The article's opening names the show (an episode article titled just "The Nightman Cometh")."""
+    data = _get(client, WIKIPEDIA_API, {"action": "query", "prop": "extracts", "exintro": 1, "explaintext": 1,
+                                        "redirects": 1, "titles": title})
+    page = next(iter((data.get("query", {}).get("pages") or {"": {}}).values()))
+    return show.casefold() in (page.get("extract") or "")[:1500].casefold()
+
+
 def episode_page(client: httpx.Client, show: str, episode_title: str, season: int | None,
-                 show_imdb: str | None) -> str | None:
-    """The episode's own article, else its season's, else the show's. A search hit counts only if its title
-    names the show, so an obscure episode never picks up an unrelated article."""
-    for query in (f"{episode_title} ({show} episode)", f"{show} season {season}" if season is not None else None):
-        hit = wikipedia_search(client, query) if query else None
-        if hit and show.lower() in hit.lower():
+                 show_imdb: str | None, episode_imdb: str | None = None) -> str | None:
+    """The episode's own article, else its season's, else the show's. The episode's article is found by its IMDb id
+    (Wikidata), else by a search hit named like the episode ("Pilot (Breaking Bad)", or "The Nightman Cometh" when
+    its opening names the show), so an obscure episode never picks up an unrelated article."""
+    if episode_imdb:
+        found = wikipedia_title_for_imdb(client, episode_imdb)
+        if found:
+            return found
+    want = _base_title(episode_title)
+    if want:
+        for hit in wikipedia_hits(client, f"{episode_title} ({show} episode)"):
+            if _base_title(hit) != want:
+                continue
+            if show.casefold() in hit.casefold() or _about_show(client, hit, show):
+                return hit
+    if season is not None:
+        hit = wikipedia_search(client, f"{show} season {season}")
+        if hit and show.casefold() in hit.casefold():
             return hit
     return wikipedia_title_for_imdb(client, show_imdb) if show_imdb else wikipedia_search(client, f"{show} TV series")
 
@@ -82,13 +113,13 @@ def episode_page(client: httpx.Client, show: str, episode_title: str, season: in
 def fetch_wikipedia(imdb_id: str | None, title: str | None, client: httpx.Client | None = None,
                     episode: dict | None = None) -> Source | None:
     """The film's Wikipedia article (by IMDb ID, else by title). For a TV episode pass
-    episode={"show", "title", "season", "show_imdb"}."""
+    episode={"show", "title", "season", "show_imdb", "imdb" (the episode's own IMDb id, if Plex has one)}."""
     own = client is None
     client = client or httpx.Client(headers={"User-Agent": USER_AGENT}, timeout=30, follow_redirects=True)
     try:
         if episode:
             page = episode_page(client, episode["show"], episode["title"], episode.get("season"),
-                                episode.get("show_imdb"))
+                                episode.get("show_imdb"), episode.get("imdb"))
         else:
             page = wikipedia_title_for_imdb(client, imdb_id) if imdb_id else None
         if not page and title and not episode:
