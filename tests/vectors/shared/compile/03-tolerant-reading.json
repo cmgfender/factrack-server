@@ -1,0 +1,1133 @@
+{
+  "bundle": {
+    "format": "factrack-bundle/0.2",
+    "title": "Example",
+    "ids": {
+      "imdb": "tt0000001"
+    },
+    "license": "CC-BY-SA-4.0",
+    "reference": {
+      "runtime_ms": 7200000
+    },
+    "official": [
+      "t1",
+      "t2",
+      "t1",
+      5,
+      "t3"
+    ],
+    "notes": [
+      {
+        "id": "t1",
+        "start_ms": 100000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "line",
+          "cue_start_ms": 100000
+        },
+        "lang": "en",
+        "text": "A note about this scene.",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": "yes",
+        "category": "a-future-category",
+        "future_field": {
+          "x": 1
+        }
+      },
+      {
+        "id": "t2",
+        "start_ms": 500000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "line",
+          "cue_start_ms": 500000
+        },
+        "text": "A note about this scene.",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ]
+      },
+      {
+        "id": "t3",
+        "start_ms": 900000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "line",
+          "cue_start_ms": 900000
+        },
+        "lang": "en",
+        "text": "A note about this scene.",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true,
+        "translations": {
+          "es": "not an object",
+          "fr": {
+            "text": "Une note.",
+            "reviewed": 1
+          }
+        }
+      },
+      {
+        "id": "t4",
+        "start_ms": 2000000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "line",
+          "cue_start_ms": 2000000
+        },
+        "lang": "en",
+        "text": "A note about this scene.",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "ai",
+        "reviewed": "yes"
+      },
+      {
+        "id": "t5",
+        "start_ms": 2010000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "line",
+          "cue_start_ms": 2010000
+        },
+        "lang": "en",
+        "text": "A note about this scene.",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "ai",
+        "reviewed": true
+      },
+      {
+        "id": "u1",
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "line",
+          "cue_start_ms": 3000000
+        },
+        "lang": "en",
+        "text": "A note about this scene.",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "u2",
+        "start_ms": 3100000,
+        "duration_ms": true,
+        "anchor": {
+          "text": "line",
+          "cue_start_ms": 3100000
+        },
+        "lang": "en",
+        "text": "A note about this scene.",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "u3",
+        "start_ms": "3200",
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "line",
+          "cue_start_ms": 3200000
+        },
+        "lang": "en",
+        "text": "A note about this scene.",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "u4",
+        "start_ms": 3300000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "line",
+          "cue_start_ms": 3300000
+        },
+        "lang": "en",
+        "text": "",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      "not a note",
+      {
+        "id": "t1",
+        "start_ms": 3400000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "line",
+          "cue_start_ms": 3400000
+        },
+        "lang": "en",
+        "text": "A second note with the id t1: ignored.",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "t6",
+        "start_ms": 4000000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "line",
+          "cue_start_ms": 4000000
+        },
+        "lang": 7,
+        "text": "A note about this scene.",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true,
+        "translations": [
+          "not",
+          "an",
+          "object"
+        ]
+      },
+      {
+        "id": "z😀",
+        "start_ms": 5000000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "line",
+          "cue_start_ms": 5000000
+        },
+        "lang": "en",
+        "text": "Sorted second.",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "z｡",
+        "start_ms": 5000000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "line",
+          "cue_start_ms": 5000000
+        },
+        "lang": "en",
+        "text": "Sorted first, so picked.",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      }
+    ],
+    "future_top_level": true
+  },
+  "expected": {
+    "official-light.en": {
+      "format": "factrack/0.2",
+      "title": "Example",
+      "ids": {
+        "imdb": "tt0000001"
+      },
+      "reference": {
+        "runtime_ms": 7200000
+      },
+      "license": "CC-BY-SA-4.0",
+      "language": "en",
+      "selection": {
+        "set": "official",
+        "level": "light"
+      },
+      "notes": [
+        {
+          "id": "t1",
+          "start_ms": 100000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 100000
+          },
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": false,
+          "category": "a-future-category",
+          "future_field": {
+            "x": 1
+          }
+        },
+        {
+          "id": "t3",
+          "start_ms": 900000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 900000
+          },
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        }
+      ]
+    },
+    "official-light.fr": {
+      "format": "factrack/0.2",
+      "title": "Example",
+      "ids": {
+        "imdb": "tt0000001"
+      },
+      "reference": {
+        "runtime_ms": 7200000
+      },
+      "license": "CC-BY-SA-4.0",
+      "language": "fr",
+      "selection": {
+        "set": "official",
+        "level": "light"
+      },
+      "notes": [
+        {
+          "id": "t3",
+          "start_ms": 900000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 900000
+          },
+          "text": "Une note.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "ai",
+          "reviewed": false,
+          "translated_from": "en"
+        }
+      ]
+    },
+    "official-medium.en": {
+      "format": "factrack/0.2",
+      "title": "Example",
+      "ids": {
+        "imdb": "tt0000001"
+      },
+      "reference": {
+        "runtime_ms": 7200000
+      },
+      "license": "CC-BY-SA-4.0",
+      "language": "en",
+      "selection": {
+        "set": "official",
+        "level": "medium"
+      },
+      "notes": [
+        {
+          "id": "t1",
+          "start_ms": 100000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 100000
+          },
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": false,
+          "category": "a-future-category",
+          "future_field": {
+            "x": 1
+          }
+        },
+        {
+          "id": "t2",
+          "start_ms": 500000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 500000
+          },
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "ai",
+          "reviewed": false
+        },
+        {
+          "id": "t3",
+          "start_ms": 900000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 900000
+          },
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        }
+      ]
+    },
+    "official-medium.fr": {
+      "format": "factrack/0.2",
+      "title": "Example",
+      "ids": {
+        "imdb": "tt0000001"
+      },
+      "reference": {
+        "runtime_ms": 7200000
+      },
+      "license": "CC-BY-SA-4.0",
+      "language": "fr",
+      "selection": {
+        "set": "official",
+        "level": "medium"
+      },
+      "notes": [
+        {
+          "id": "t3",
+          "start_ms": 900000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 900000
+          },
+          "text": "Une note.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "ai",
+          "reviewed": false,
+          "translated_from": "en"
+        }
+      ]
+    },
+    "official-heavy.en": {
+      "format": "factrack/0.2",
+      "title": "Example",
+      "ids": {
+        "imdb": "tt0000001"
+      },
+      "reference": {
+        "runtime_ms": 7200000
+      },
+      "license": "CC-BY-SA-4.0",
+      "language": "en",
+      "selection": {
+        "set": "official",
+        "level": "heavy"
+      },
+      "notes": [
+        {
+          "id": "t1",
+          "start_ms": 100000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 100000
+          },
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": false,
+          "category": "a-future-category",
+          "future_field": {
+            "x": 1
+          }
+        },
+        {
+          "id": "t2",
+          "start_ms": 500000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 500000
+          },
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "ai",
+          "reviewed": false
+        },
+        {
+          "id": "t3",
+          "start_ms": 900000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 900000
+          },
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        }
+      ]
+    },
+    "official-heavy.fr": {
+      "format": "factrack/0.2",
+      "title": "Example",
+      "ids": {
+        "imdb": "tt0000001"
+      },
+      "reference": {
+        "runtime_ms": 7200000
+      },
+      "license": "CC-BY-SA-4.0",
+      "language": "fr",
+      "selection": {
+        "set": "official",
+        "level": "heavy"
+      },
+      "notes": [
+        {
+          "id": "t3",
+          "start_ms": 900000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 900000
+          },
+          "text": "Une note.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "ai",
+          "reviewed": false,
+          "translated_from": "en"
+        }
+      ]
+    },
+    "all-light.en": {
+      "format": "factrack/0.2",
+      "title": "Example",
+      "ids": {
+        "imdb": "tt0000001"
+      },
+      "reference": {
+        "runtime_ms": 7200000
+      },
+      "license": "CC-BY-SA-4.0",
+      "language": "en",
+      "selection": {
+        "set": "all",
+        "level": "light"
+      },
+      "notes": [
+        {
+          "id": "t1",
+          "start_ms": 100000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 100000
+          },
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": false,
+          "category": "a-future-category",
+          "future_field": {
+            "x": 1
+          }
+        },
+        {
+          "id": "t3",
+          "start_ms": 900000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 900000
+          },
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "t5",
+          "start_ms": 2010000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 2010000
+          },
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "ai",
+          "reviewed": true
+        },
+        {
+          "id": "t6",
+          "start_ms": 4000000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 4000000
+          },
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "z｡",
+          "start_ms": 5000000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 5000000
+          },
+          "text": "Sorted first, so picked.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        }
+      ]
+    },
+    "all-light.fr": {
+      "format": "factrack/0.2",
+      "title": "Example",
+      "ids": {
+        "imdb": "tt0000001"
+      },
+      "reference": {
+        "runtime_ms": 7200000
+      },
+      "license": "CC-BY-SA-4.0",
+      "language": "fr",
+      "selection": {
+        "set": "all",
+        "level": "light"
+      },
+      "notes": [
+        {
+          "id": "t3",
+          "start_ms": 900000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 900000
+          },
+          "text": "Une note.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "ai",
+          "reviewed": false,
+          "translated_from": "en"
+        }
+      ]
+    },
+    "all-medium.en": {
+      "format": "factrack/0.2",
+      "title": "Example",
+      "ids": {
+        "imdb": "tt0000001"
+      },
+      "reference": {
+        "runtime_ms": 7200000
+      },
+      "license": "CC-BY-SA-4.0",
+      "language": "en",
+      "selection": {
+        "set": "all",
+        "level": "medium"
+      },
+      "notes": [
+        {
+          "id": "t1",
+          "start_ms": 100000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 100000
+          },
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": false,
+          "category": "a-future-category",
+          "future_field": {
+            "x": 1
+          }
+        },
+        {
+          "id": "t2",
+          "start_ms": 500000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 500000
+          },
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "ai",
+          "reviewed": false
+        },
+        {
+          "id": "t3",
+          "start_ms": 900000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 900000
+          },
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "t5",
+          "start_ms": 2010000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 2010000
+          },
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "ai",
+          "reviewed": true
+        },
+        {
+          "id": "t6",
+          "start_ms": 4000000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 4000000
+          },
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "z｡",
+          "start_ms": 5000000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 5000000
+          },
+          "text": "Sorted first, so picked.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        }
+      ]
+    },
+    "all-medium.fr": {
+      "format": "factrack/0.2",
+      "title": "Example",
+      "ids": {
+        "imdb": "tt0000001"
+      },
+      "reference": {
+        "runtime_ms": 7200000
+      },
+      "license": "CC-BY-SA-4.0",
+      "language": "fr",
+      "selection": {
+        "set": "all",
+        "level": "medium"
+      },
+      "notes": [
+        {
+          "id": "t3",
+          "start_ms": 900000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 900000
+          },
+          "text": "Une note.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "ai",
+          "reviewed": false,
+          "translated_from": "en"
+        }
+      ]
+    },
+    "all-heavy.en": {
+      "format": "factrack/0.2",
+      "title": "Example",
+      "ids": {
+        "imdb": "tt0000001"
+      },
+      "reference": {
+        "runtime_ms": 7200000
+      },
+      "license": "CC-BY-SA-4.0",
+      "language": "en",
+      "selection": {
+        "set": "all",
+        "level": "heavy"
+      },
+      "notes": [
+        {
+          "id": "t1",
+          "start_ms": 100000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 100000
+          },
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": false,
+          "category": "a-future-category",
+          "future_field": {
+            "x": 1
+          }
+        },
+        {
+          "id": "t2",
+          "start_ms": 500000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 500000
+          },
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "ai",
+          "reviewed": false
+        },
+        {
+          "id": "t3",
+          "start_ms": 900000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 900000
+          },
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "t5",
+          "start_ms": 2010000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 2010000
+          },
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "ai",
+          "reviewed": true
+        },
+        {
+          "id": "t6",
+          "start_ms": 4000000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 4000000
+          },
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "z｡",
+          "start_ms": 5000000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 5000000
+          },
+          "text": "Sorted first, so picked.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        }
+      ]
+    },
+    "all-heavy.fr": {
+      "format": "factrack/0.2",
+      "title": "Example",
+      "ids": {
+        "imdb": "tt0000001"
+      },
+      "reference": {
+        "runtime_ms": 7200000
+      },
+      "license": "CC-BY-SA-4.0",
+      "language": "fr",
+      "selection": {
+        "set": "all",
+        "level": "heavy"
+      },
+      "notes": [
+        {
+          "id": "t3",
+          "start_ms": 900000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 900000
+          },
+          "text": "Une note.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "ai",
+          "reviewed": false,
+          "translated_from": "en"
+        }
+      ]
+    }
+  }
+}

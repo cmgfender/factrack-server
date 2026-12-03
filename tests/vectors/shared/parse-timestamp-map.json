@@ -78,5 +78,65 @@
         ]
       }
     ]
+  },
+  {
+    "text": "1\n00:00:01,000 --> 00:00:02,000\nFirst.\n2\n00:00:03,000 --> 00:00:04,000\nSecond.\n00:00:05,000 --> 00:00:06,000\nNo number.\n\n4\n00:00:07,000 --> 00:00:08,000\nIn 1984\n",
+    "ts_zero": 900000,
+    "expected": [
+      {
+        "start_ms": 1000,
+        "end_ms": 2000,
+        "text": "First.",
+        "lines": [
+          "First."
+        ]
+      },
+      {
+        "start_ms": 3000,
+        "end_ms": 4000,
+        "text": "Second.",
+        "lines": [
+          "Second."
+        ]
+      },
+      {
+        "start_ms": 5000,
+        "end_ms": 6000,
+        "text": "No number.",
+        "lines": [
+          "No number."
+        ]
+      },
+      {
+        "start_ms": 7000,
+        "end_ms": 8000,
+        "text": "In 1984",
+        "lines": [
+          "In 1984"
+        ]
+      }
+    ]
+  },
+  {
+    "text": "﻿1\r\n00:00:01,000 --> 00:00:02,000\r\n<i>Hi</i> {\\an8}there\r\n\r\njunk\r\n\r\n2\r\n00:00:03,5 --> 00:00:04,25\r\nShort fractions\r\n",
+    "ts_zero": 900000,
+    "expected": [
+      {
+        "start_ms": 1000,
+        "end_ms": 2000,
+        "text": "Hi there",
+        "lines": [
+          "Hi there"
+        ]
+      },
+      {
+        "start_ms": 3500,
+        "end_ms": 4250,
+        "text": "Short fractions",
+        "lines": [
+          "Short fractions"
+        ]
+      }
+    ]
   }
 ]

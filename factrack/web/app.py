@@ -39,6 +39,9 @@ from ..validate import validate_track
 HERE = Path(__file__).parent
 LEVELS_DEFAULT = "medium"
 MAX_DIALOGUE_BYTES = 5_000_000  # a feature film's dialogue is about 100 KB
+# Any request body: a bundle is at most 16 MB (SPEC 12), and nothing the pages or apps send comes close. The fit endpoint
+# and the sign-in page need no sign-in, so without a cap a stranger could fill the server's memory with one request.
+MAX_BODY_BYTES = 16 << 20
 # settings that change what's in the subtitle files: changing one rewrites them for every title
 RENDER_KEYS = ("notes_source", "notes_categories", "notes_spoilers", "notes_set", "notes_level", "notes_lang", "sub_prefix", "sub_lang", "sub_combined", "sub_combined_lang")
 log = logging.getLogger("factrack")
@@ -53,6 +56,43 @@ class _CachedStatic(StaticFiles):
         if r.status_code in (200, 304):
             r.headers["Cache-Control"] = "public, max-age=3600"
         return r
+
+
+class _BodyLimit:
+    """Refuses a request body over its limit before anything reads it into memory: at once when Content-Length says
+    so, otherwise as soon as more than that has arrived. The body is read here, up to the limit, and handed on."""
+
+    def __init__(self, app, limit: int = MAX_BODY_BYTES):
+        self.app, self.limit = app, limit
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope.get("method") in ("GET", "HEAD", "OPTIONS"):
+            return await self.app(scope, receive, send)
+        limit = MAX_DIALOGUE_BYTES if scope.get("path", "").endswith("/fit") else self.limit
+        too_big = JSONResponse({"detail": f"That request is too big: send at most {limit // 1_000_000} MB."}, 413)
+        length = dict(scope.get("headers") or []).get(b"content-length", b"").strip()
+        if length.isdigit() and int(length) > limit:
+            return await too_big(scope, receive, send)
+        body = bytearray()
+        while True:
+            message = await receive()
+            if message["type"] != "http.request":
+                return  # the client went away
+            body += message.get("body", b"")
+            if len(body) > limit:
+                return await too_big(scope, receive, send)
+            if not message.get("more_body"):
+                break
+        replayed = False
+
+        async def replay():
+            nonlocal replayed
+            if not replayed:
+                replayed = True
+                return {"type": "http.request", "body": bytes(body), "more_body": False}
+            return await receive()
+
+        await self.app(scope, replay, send)
 
 
 class _AppsOnlyCORS(CORSMiddleware):
@@ -179,6 +219,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     app.add_middleware(_AppsOnlyCORS, allow_origins=["*"], allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
     # Big lists (a Library of thousands of titles) go out compressed; a phone on Wi-Fi notices.
     app.add_middleware(GZipMiddleware, minimum_size=1024)
+    app.add_middleware(_BodyLimit)  # outermost: a body that's too big is refused before anything reads it
     app.mount("/static", _CachedStatic(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
 
@@ -224,11 +265,16 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     @app.post("/api/ui/settings")
     def post_settings(changes: dict = Body(...)):
-        for private in ("ui_password_hash", "session_secret", "webhook_key"):  # never set from this page
+        for private in ("ui_password_hash", "session_secret", "webhook_key", "client_id", "plex_name"):  # never set here
             changes.pop(private, None)
+        if changes.get("plex_url") or changes.get("plex_token"):
+            # Only Connect (/api/ui/plex/connect) chooses the Plex server: it sends the saved token only to your own Plex.
+            # Changing the address here would send that token to any address someone typed.
+            raise HTTPException(400, "Connect to a Plex server from Settings › Plex, not by changing its address here")
         for secret in ("plex_token", "ai_api_key", "github_token"):
             if secret in changes and not changes[secret]:
                 changes.pop(secret)  # blank means "keep what's saved"
+        pasted_key = changes.get("ai_api_key") or ""  # typed with this change, not a saved one brought back below
         if (changes.get("notes_level", LEVELS_DEFAULT) not in LEVELS or changes.get("notes_set", "official") not in SETS
                 or changes.get("notes_source", "both") not in SOURCES):
             raise HTTPException(400, "Unknown level, set or source")
@@ -300,7 +346,16 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             changes.setdefault("ai_base_url", back["base_url"])
             changes.setdefault("ai_api_key", keys.get(provider, ""))
             changes["ai_api_keys"], changes["ai_profiles"] = keys, profiles
-        if "ai_api_key" in changes and provider != "none":
+        was = store.settings.ai_base_url if provider == store.settings.ai_provider else \
+            (store.settings.ai_profiles.get(provider) or {}).get("base_url", AI_DEFAULTS[provider][1])
+        if "ai_base_url" in changes and provider in ("openai", "ollama") and not pasted_key \
+                and not _key_may_go(changes["ai_base_url"], was):
+            # The saved AI key goes only where it went before, to OpenAI, or to your home network. A new address
+            # elsewhere needs the key pasted with it, so nobody can send your key to their own server.
+            changes["ai_api_key"] = ""
+            changes["ai_api_keys"] = {k: v for k, v in changes.get("ai_api_keys", store.settings.ai_api_keys).items()
+                                      if k != provider}
+        if "ai_api_key" in changes and provider != "none" and changes["ai_api_key"]:
             changes["ai_api_keys"] = {**changes.get("ai_api_keys", store.settings.ai_api_keys), provider: changes["ai_api_key"]}
         before = {k: getattr(store.settings, k) for k in RENDER_KEYS}
         store.update_settings(**changes)
@@ -387,6 +442,26 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             return ip.is_private or ip.is_loopback or ip.is_link_local
         except ValueError:
             return host == "localhost" or "." not in host or host.endswith(auth.LOCAL_SUFFIXES)
+
+    def _key_may_go(url: str, before: str) -> bool:
+        """May the saved AI key be sent to `url`? Yes for the address it already goes to, OpenAI's, or one on your
+        home network (Ollama, a local proxy)."""
+        try:
+            u, was = httpx.URL((url or "").strip()), httpx.URL((before or "").strip() or "https://api.openai.com/v1")
+        except (httpx.InvalidURL, TypeError, ValueError):
+            return False
+        if not url.strip():  # back to the provider's own address
+            return True
+        host = (u.host or "").lower().rstrip(".")
+        if (u.scheme, host, u.port) == (was.scheme, (was.host or "").lower().rstrip("."), was.port):
+            return True
+        if u.scheme == "https" and host == "api.openai.com":
+            return True
+        try:
+            ip = ipaddress.ip_address(host)
+            return ip.is_private or ip.is_loopback or ip.is_link_local
+        except ValueError:
+            return host == "localhost" or ("." not in host and bool(host)) or host.endswith(auth.LOCAL_SUFFIXES)
 
     @app.get("/api/ui/plex/libraries")
     def plex_libraries():
@@ -808,7 +883,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                     categories: str | None = None, spoilers: bool | None = None):
         _, t = _find_track(track_id, source)
         notes = [n for n in service.playable(t, *_pick(set, level, lang, categories, spoilers))["notes"]
-                 if n["start_ms"] + n["duration_ms"] >= from_ms and (to_ms is None or n["start_ms"] <= to_ms)]
+                 # on screen at some moment from from_ms to to_ms: start <= t < start + duration (SPEC 5)
+                 if n["start_ms"] + n["duration_ms"] > from_ms and (to_ms is None or n["start_ms"] <= to_ms)]
         return {"notes": notes}
 
     @app.get("/api/v1/tracks/{track_id:path}.srt", response_class=PlainTextResponse)
