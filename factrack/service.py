@@ -750,7 +750,8 @@ class Service:
     def _web_client(self) -> httpx.Client:
         """For pages anywhere on the web: no redirects followed by httpx (web_sources checks every hop)."""
         from .sources import USER_AGENT
-        return httpx.Client(transport=self.web_transport or self.http_transport,
+        # Without a test's fake web, connect only to addresses checked as they're connected to (no DNS rebinding).
+        return httpx.Client(transport=self.web_transport or web_sources.pinned_transport(), trust_env=False,
                             headers={"User-Agent": USER_AGENT}, timeout=20, follow_redirects=False)
 
     def _http_client(self) -> httpx.Client:
