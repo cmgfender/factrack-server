@@ -149,9 +149,9 @@ def main(root: Path) -> None:
         # 7. Library: make the rest
         expect(page.get_by_role("heading", name="Library")).to_be_visible()
         page.get_by_role("button", name="Get notes for every title").click()
-        expect(page.locator("#rows")).to_contain_text("No subtitles", timeout=30000)
-        expect(page.locator("#rows")).not_to_contain_text("Queued", timeout=30000)
-        expect(page.locator("#rows")).not_to_contain_text("Working", timeout=30000)
+        expect(page.locator("#groups")).to_contain_text("No subtitles", timeout=30000)
+        expect(page.locator("#groups")).not_to_contain_text("Queued", timeout=30000)
+        expect(page.locator("#groups")).not_to_contain_text("Working", timeout=30000)
         shot("07-library")
         ok("library shows every title's status")
 

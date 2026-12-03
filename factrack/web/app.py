@@ -28,7 +28,7 @@ from .. import plex as plexmod
 from ..llm import AI_DEFAULTS, ai_mismatch, explain as explain_ai_error
 from ..config import TRACK_KEY, Store
 from ..logs import version as _version
-from ..service import Service
+from ..service import Service, count_unchecked
 from ..client import (CATEGORIES, CATEGORY_GROUPS, COMMUNITY_REPO, SOURCES, TS_ZERO, contribute_url,
                       expand_categories, parse_srt, sync)
 from ..compile import LEVELS, SETS, languages
@@ -570,14 +570,21 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     @app.get("/api/ui/items")
     def items(q: str = "", status: str = "", limit: int = 0):
-        """limit > 0 sends only the first `limit` matches (the Library asks for more as you scroll); 0 sends all."""
+        """limit > 0 sends only the first `limit` matches; 0 sends all (the Library groups and pages them itself).
+        Each title's state carries `unchecked`: its AI notes nobody has checked yet."""
         ensure_scanned()
+        # Titles made before the Library counted unchecked AI notes: count once from the saved notes and remember it.
+        store.set_states({it.rating_key: {"unchecked": count_unchecked(store.load_track(it.track_key))}
+                          for it in service.items.values() if it.track_key
+                          and "unchecked" not in store.get_state(it.rating_key)
+                          and store.get_state(it.rating_key).get("status") in ("ready", "review", "empty")})
         out = []
         for it in service.items.values():
             d = service.item_dict(it)
+            st = d["state"]
             if q and q.lower() not in d["label"].lower():
                 continue
-            if status and (d["state"].get("status") or "new") != status:
+            if status and (st.get("status") or "new") != status:
                 continue
             out.append(d)
         out.sort(key=lambda d: (d["kind"], (d["show_title"] or d["title"]).lower(), d["season"] or 0, d["episode"] or 0))
@@ -599,10 +606,13 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         return store.get_state(key)
 
     @app.post("/api/ui/run-missing")
-    def run_missing():
-        """Every title without notes: community notes first (free); the AI only within your limits."""
+    def run_missing(library: str = "", show: str = ""):
+        """Every title without notes (or only those in one Plex library, or one show): community notes first (free);
+        the AI only within your limits."""
         n = 0
-        for key in service.items:
+        for key, it in service.items.items():
+            if library and it.extra.get("library") != library or show and it.show_title != show:
+                continue
             if (store.get_state(key).get("status") or "new") in ("new", "missing", "error"):
                 service.enqueue(key, "bulk")
                 n += 1

@@ -1736,3 +1736,12 @@ def test_an_episode_uses_its_own_article_even_when_its_title_doesnt_name_the_sho
     assert episode_page(c, sunny, "The Gang Gets Racist", 1, None) == f"{sunny} season 1"  # not the album
     c = httpx.Client(transport=httpx.MockTransport(wiki({})))  # the episode's IMDb id, through Wikidata
     assert episode_page(c, "Breaking Bad", "Ozymandias", 5, None, "tt1234567") == "Ozymandias (Breaking Bad)"
+
+
+def test_library_counts_unchecked_ai_notes_per_title():
+    """The Library's "AI, not checked" filter: AI notes nobody has checked (missing origin counts as AI)."""
+    from factrack.service import count_unchecked
+    track = {"notes": [{"origin": "ai", "reviewed": False}, {"reviewed": "true"}, {"origin": "ai", "reviewed": True},
+                       {"origin": "human", "reviewed": False}, "junk"]}
+    assert count_unchecked(track) == 2
+    assert count_unchecked(None) == 0 and count_unchecked({}) == 0
