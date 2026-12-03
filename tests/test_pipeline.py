@@ -1738,6 +1738,63 @@ def test_an_episode_uses_its_own_article_even_when_its_title_doesnt_name_the_sho
     assert episode_page(c, "Breaking Bad", "Ozymandias", 5, None, "tt1234567") == "Ozymandias (Breaking Bad)"
 
 
+def test_a_subtitle_file_from_another_release_is_moved_to_match_the_video(tmp_path):
+    """Ozymandias: the .srt next to the Blu-ray came from another release and ran 28 s late at the start and 25 s
+    at the end. The video's own subtitles (images on that disc) show when each line really appears."""
+    import random
+    import shutil
+    import subprocess
+    import pytest
+    from factrack.media import find_subtitles
+    from factrack.srt import format_time, read_srt
+    if not shutil.which("ffmpeg"):
+        pytest.skip("needs ffmpeg")
+    rng = random.Random(7)
+    starts, t = [], 2_000
+    while t < 590_000:
+        starts.append(t)
+        t += rng.randint(2_500, 9_000)
+
+    def srt(times):
+        return "".join(f"{i}\n{format_time(s)} --> {format_time(s + 1_800)}\nLine {i}.\n\n"
+                       for i, s in enumerate(times, 1) if s >= 0)
+
+    inside = tmp_path / "inside.srt"
+    inside.write_text(srt(starts), encoding="utf-8")
+    video = tmp_path / "Show - S05E14.mkv"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=32x32:d=600:r=1",
+                    "-i", str(inside), "-map", "0", "-map", "1", "-c:v", "libx264", "-c:s", "srt",
+                    "-metadata:s:s:0", "language=eng", str(video)], check=True)
+    side = tmp_path / "Show - S05E14.en.srt"
+    cache = tmp_path / "cache"
+
+    # 28 s late at the start, 25 s late at the end, and a few lines the disc doesn't have
+    late = [int(28_000 + s * (1 - 3_000 / 590_000)) for s in starts] + [300_500, 450_250]
+    side.write_text(srt(sorted(late)), encoding="utf-8")
+    said = []
+    dest, where = find_subtitles(video, cache, said.append)
+    assert "moved 28 to 25 s earlier to match the video" in where, where
+    assert said and "times match the video" in said[0]
+    cues = read_srt(dest)
+    assert len([s for s in starts if any(abs(c.start_ms - s) <= 50 for c in cues)]) >= len(starts) * 0.95
+    said.clear()
+    assert find_subtitles(video, cache, said.append)[1] == where and not said  # checked once, then remembered
+
+    # already right: left alone
+    side.write_text(srt(starts), encoding="utf-8")
+    dest, where = find_subtitles(video, cache)
+    assert dest == side and where == f"the subtitle file {side.name}"
+
+    # one steady shift
+    side.write_text(srt([s - 12_000 for s in starts]), encoding="utf-8")
+    assert find_subtitles(video, cache)[1].endswith("moved 12.0 s later to match the video")
+
+    # a different title altogether: say so instead of claiming the notes fit
+    side.write_text(srt(sorted(rng.randint(0, 590_000) for _ in starts)), encoding="utf-8")
+    dest, where = find_subtitles(video, cache)
+    assert dest == side and "don't match the video's own subtitles" in where
+
+
 def test_library_counts_unchecked_ai_notes_per_title():
     """The Library's "AI, not checked" filter: AI notes nobody has checked (missing origin counts as AI)."""
     from factrack.service import count_unchecked
