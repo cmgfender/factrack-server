@@ -642,6 +642,17 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         it = service.items.get(key)
         if it is None:
             raise HTTPException(404)
+        # This page always shows the community's notes as they are now. The Library's counts and the subtitles in
+        # Plex are only rewritten when the title is run again, which the scheduled check may not do for a week: so
+        # when the community's notes for this title have changed since, run it again now (no AI).
+        st = store.get_state(key)
+        if (store.settings.community_updates and st.get("status") in ("ready", "empty") and it.track_key):
+            try:
+                if (service.community_ids(it.track_key) != st.get("community_ids", [])
+                        or service.community_print(it.track_key) != st.get("community_print", "")):
+                    service.enqueue(key, "nightly")
+            except Exception:
+                log.warning("Community check failed for %s", key, exc_info=True)
         d = service.item_dict(it)
         # The editor always shows your layer, even with Source set to community only, so saving never drops it.
         view = "server" if store.settings.notes_source == "server" else "both"
