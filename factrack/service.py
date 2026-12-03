@@ -435,12 +435,29 @@ class Service:
         return sorted({n["id"] for b in self.community_bundles(track_key) for n in b.get("notes") or []
                        if isinstance(n, dict) and isinstance(n.get("id"), str)})
 
+    def check_community(self, rating_key: str) -> dict:
+        """Look at the community's notes for one title afresh and send them to Plex. Never asks the AI."""
+        item = self.items[rating_key]
+        self.forget_community(item.track_key)
+        if self.store.load_track(item.track_key) is None:
+            return self.process(rating_key, trigger="community")
+        before = set(self.store.get_state(rating_key).get("community_ids") or [])
+        st = self.publish(rating_key)
+        new = len(set(st.get("community_ids") or []) - before)
+        if st.get("status") in ("ready", "empty"):
+            st = self.store.set_state(rating_key, message=(
+                f"Checked the community: {new} new note{'' if new == 1 else 's'}. " if new
+                else "Checked the community: nothing new. ") + st.get("message", ""))
+        return st
+
     # ---- The pipeline for one title ----
     def ai_permission(self, trigger: str) -> str | None:
         """None if the AI may write notes now for this trigger, else why not (shown on the title)."""
         s = self.store.settings
         if trigger == "manual":
             return None  # you pressed the button for this title
+        if trigger == "community":
+            return "The community has no notes for this title yet. Press Get notes to have the AI write some."
         if trigger in ("new", "nightly") and s.ai_when != "new":
             return ("No community notes yet. The AI writes some the first time someone plays it."
                     if s.ai_when == "play" else "No community notes yet. Press Get notes to have the AI write some.")
@@ -799,7 +816,9 @@ class Service:
                     item = self.items.get(key)
                     if item and item.track_key:
                         self.forget_community(item.track_key)
-                if trigger == "regenerate":  # Regenerate: new AI notes even when the community has some
+                if trigger == "community":  # Check community: only the community's notes, never the AI
+                    self.check_community(key)
+                elif trigger == "regenerate":  # Regenerate: new AI notes even when the community has some
                     self.process(key, force_generate=True, trigger="manual")
                 elif trigger in FILL_TRIGGERS or trigger in MORE_TRIGGERS:
                     self.fill(key, trigger=trigger)
@@ -1102,13 +1121,16 @@ def community_first(merged: dict | None, community: list[dict]) -> dict | None:
         return merged
     theirs = {n["id"] for b in community for n in b.get("notes") or [] if isinstance(n, dict) and "id" in n}
     ranked = {i for b in community for i in b.get("official") or [] if isinstance(i, str)}
+    # Checked: in the community's master, or marked reviewed by a person there (a master isn't needed for that).
+    ranked |= {n["id"] for b in community for n in b.get("notes") or []
+               if isinstance(n, dict) and "id" in n and n.get("reviewed") is True}
     notes = merged.get("notes") or []
     shared = [n for n in notes if n.get("id") in theirs]
     if not shared:
         return merged
     mine = [n for n in notes if n.get("id") not in theirs]
-    # When one of ours and a community note say the same thing, the community's wins once it's reviewed (in its
-    # official ranking). Until then, ours stays, because an unreviewed note doesn't play under the official set:
+    # When one of ours and a community note say the same thing, the community's wins once a person has checked it
+    # (reviewed, or in its official ranking). Until then, ours stays, because an unreviewed note doesn't play under the official set:
     # that is where a note you shared sits while it waits for review.
     drop = set()
     for n in mine:

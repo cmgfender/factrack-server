@@ -2,7 +2,7 @@
 {% block body %}
 <div class="row" style="margin-bottom:18px">
   <div class="grow"><h1>Library</h1><p class="sub" style="margin:0" id="summary">Loading…</p>
-    <p class="hint" style="margin:4px 0 0">Factrack adds trivia to your films as an extra subtitle track in Plex. Click a title to read and check its notes.</p></div>
+    <p class="hint" style="margin:4px 0 0">Factrack adds trivia to your movies and TV shows as an extra subtitle track in Plex. Click a title to read and check its notes.</p></div>
   <button class="btn" id="rescan" title="Plex added something? This picks it up now instead of at the next scheduled check.">Find new titles in Plex</button>
   <button class="btn primary" id="run-missing" title="Looks for community notes for every title that has none; the AI writes the rest, within your limits in Settings.">Get notes for every title</button>
 </div>
@@ -198,7 +198,8 @@ async function confirmBulk(query, what) {
         : `Your limits let it write notes for <b>at most ${p.ai_most} title${p.ai_most === 1 ? "" : "s"}</b> right now; the rest get community notes only.`}</p>
       ${tok ? `<p>So far this month a title has used about ${tok >= 1000 ? Math.round(tok / 1000) + "k" : tok} tokens of AI.${noLimit ? ` For ${p.titles} titles that's about ${Math.round(tok * p.titles / 1e6 * 10) / 10} million tokens.` : ""}</p>` : ""}
       ${p.research_web ? `<p>Research on the web is on, which makes each title cost more.</p>` : ""}
-      <p class="hint" style="margin:0"><a href="/settings#ai">Set limits in Settings</a> to cap how many titles the AI writes a day or a month.</p></div>`;
+      <p class="hint" style="margin:0">${noLimit ? `<a href="/settings#ai">Set limits in Settings</a> to cap how many titles the AI writes a day or a month.`
+        : `Your limits: ${p.daily_limit ? p.daily_limit + " a day" : "none a day"}, ${p.monthly_limit ? p.monthly_limit + " a month" : "none a month"}. <a href="/settings#ai">Change them in Settings</a>.`}</p></div>`;
   }
   $("#cw-body").innerHTML = body;
   $("#cw-go").textContent = !p.ai_on ? "Get community notes" : noLimit ? `Yes, use AI for up to ${p.titles} titles` : "Get notes";

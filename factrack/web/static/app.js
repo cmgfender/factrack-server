@@ -36,7 +36,7 @@ function trackHelp(lang, combinedLang, combinedOn) {
   const row = (code, what) => `<li><b>${esc(trackLabel(code))}</b> <span class="code">${esc(String(code).toUpperCase())}</span>: ${what}</li>`;
   const combined = combinedOn && combinedLang && combinedLang !== lang;
   return `<b>Watching in Plex, Plezy and other apps.</b> Open the subtitles menu and pick the extra track:
-    <ul>${row(lang, "trivia only")}${combined ? row(combinedLang, "the film's dialogue with trivia mixed in, so you don't have to choose") : ""}</ul>
+    <ul>${row(lang, "trivia only")}${combined ? row(combinedLang, "the dialogue with trivia mixed in, so you don't have to choose") : ""}</ul>
     <span class="hint">The Plex app shows the name (e.g. "${esc(trackLabel(lang))} (SRT External)"), Plezy shows just the code
     (${esc(String(lang).toUpperCase())}${combined ? " and " + esc(String(combinedLang).toUpperCase()) : ""}), and some apps say Unknown.
     Why: Plex can't give a subtitle file its own name, so it names the track after its language code. Factrack uses codes
