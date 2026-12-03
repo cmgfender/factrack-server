@@ -606,21 +606,28 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         return store.get_state(key)
 
     @app.post("/api/ui/run-missing")
-    def run_missing(library: str = "", show: str = ""):
+    def run_missing(library: str = "", show: str = "", preview: bool = False):
         """Every title without notes (or only those in one Plex library, or one show): community notes first (free);
-        the AI only within your limits."""
-        n = 0
-        for key, it in service.items.items():
-            if library and it.extra.get("library") != library or show and it.show_title != show:
-                continue
-            if (store.get_state(key).get("status") or "new") in ("new", "missing", "error"):
-                service.enqueue(key, "bulk")
-                n += 1
+        the AI only within your limits. preview=true queues nothing and says what it would do and could cost."""
+        keys = [key for key, it in service.items.items()
+                if not (library and it.extra.get("library") != library or show and it.show_title != show)
+                and (store.get_state(key).get("status") or "new") in ("new", "missing", "error")]
         u = store.usage()
         s = store.settings
         left = [lim - used for lim, used in ((s.ai_daily_limit, u["auto_today"]), (s.ai_monthly_limit, u["auto_month"]))
                 if lim]
-        return {"queued": n, "ai_left": max(0, min(left)) if left else None}
+        ai_left = max(0, min(left)) if left else None
+        if preview:
+            ai_on = s.ai_provider != "none"
+            m = u["month"]
+            return {"titles": len(keys), "ai_on": ai_on, "provider": s.ai_provider, "model": s.ai_model if ai_on else "",
+                    "daily_limit": s.ai_daily_limit, "monthly_limit": s.ai_monthly_limit, "ai_left": ai_left,
+                    "ai_most": 0 if not ai_on else len(keys) if ai_left is None else min(len(keys), ai_left),
+                    "tokens_per_title": m["tokens"] // m["titles"] if m["titles"] else None,
+                    "research_web": s.research_web, "verify_notes": s.verify_notes}
+        for key in keys:
+            service.enqueue(key, "bulk")
+        return {"queued": len(keys), "ai_left": ai_left}
 
     @app.get("/api/ui/usage")
     def usage():

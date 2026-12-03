@@ -6,6 +6,15 @@
   <button class="btn" id="rescan" title="Plex added something? This picks it up now instead of at the next scheduled check.">Find new titles in Plex</button>
   <button class="btn primary" id="run-missing" title="Looks for community notes for every title that has none; the AI writes the rest, within your limits in Settings.">Get notes for every title</button>
 </div>
+<dialog class="costwarn" id="costwarn" aria-labelledby="cw-title">
+  <form method="dialog" class="stack">
+    <h2 id="cw-title" style="margin:0">Before you start</h2>
+    <div id="cw-body"></div>
+    <div class="row" style="justify-content:flex-end;gap:8px">
+      <button class="btn" value="cancel">Cancel</button>
+      <button class="btn primary" value="go" id="cw-go">Get notes</button></div>
+  </form>
+</dialog>
 <div class="card stack" id="firstcheck" hidden style="margin-bottom:18px"></div>
 <div class="card">
   <div class="libtabs" id="libtabs" role="tablist"></div>
@@ -150,8 +159,11 @@ function bind(list) {
     else open.delete(n);
   });
   $all("[data-show-run]").forEach(b => b.onclick = async ev => {
-    ev.preventDefault(); ev.stopPropagation(); b.disabled = true;
-    const r = await api(`/api/ui/run-missing?show=${encodeURIComponent(b.dataset.showRun)}`, { method: "POST" });
+    ev.preventDefault(); ev.stopPropagation();
+    const q = `&show=${encodeURIComponent(b.dataset.showRun)}`;
+    if (!await confirmBulk(q, `in ${b.dataset.showRun}`)) return;
+    b.disabled = true;
+    const r = await api(`/api/ui/run-missing?${q.slice(1)}`, { method: "POST" });
     b.textContent = r.queued ? `Queued ${r.queued}` : "Nothing to get"; setTimeout(load, 1500);
   });
 }
@@ -169,7 +181,36 @@ let typing;
 $("#q").oninput = () => { clearTimeout(typing); shown = PAGE; typing = setTimeout(render, 150); };
 $("#sort").onchange = () => { keep("sort", $("#sort").value); render(); };
 $("#rescan").onclick = async () => { $("#rescan").disabled = true; try { await api("/api/ui/scan", { method: "POST" }); } finally { $("#rescan").disabled = false; load(); } };
+const PROVIDERS = { anthropic: "Claude", gemini: "Gemini", openai: "your OpenAI-compatible AI", ollama: "Ollama" };
+// Getting notes for many titles at once can spend real money on the AI: say plainly how much could happen, first.
+async function confirmBulk(query, what) {
+  const p = await api(`/api/ui/run-missing?preview=true${query}`, { method: "POST" });
+  if (!p.titles) { $("#summary").textContent = `Every title ${what} already has notes or is being worked on.`; return false; }
+  const ai = PROVIDERS[p.provider] || p.provider, tok = p.tokens_per_title;
+  const noLimit = p.ai_on && p.ai_left === null;
+  let body = `<p>Factrack will look for notes for <b>${p.titles} title${p.titles === 1 ? "" : "s"}</b> ${esc(what)}.
+    Community notes come first and are free.</p>`;
+  if (!p.ai_on) body += `<p>No AI is set up, so only free community notes are used. Titles the community hasn't covered stay without notes.</p>`;
+  else {
+    body += `<div class="warnbox${noLimit ? " big" : ""}"><b>${noLimit ? "This could cost a lot." : "This uses your AI and costs money."}</b>
+      <p>For every title the community hasn't covered, ${esc(ai)} writes the notes on your own AI account, and you pay for it.
+      ${noLimit ? `<b>You have no daily or monthly limit, so the AI could write notes for all ${p.titles} titles.</b>`
+        : `Your limits let it write notes for <b>at most ${p.ai_most} title${p.ai_most === 1 ? "" : "s"}</b> right now; the rest get community notes only.`}</p>
+      ${tok ? `<p>So far this month a title has used about ${tok >= 1000 ? Math.round(tok / 1000) + "k" : tok} tokens of AI.${noLimit ? ` For ${p.titles} titles that's about ${Math.round(tok * p.titles / 1e6 * 10) / 10} million tokens.` : ""}</p>` : ""}
+      ${p.research_web ? `<p>Research on the web is on, which makes each title cost more.</p>` : ""}
+      <p class="hint" style="margin:0"><a href="/settings#ai">Set limits in Settings</a> to cap how many titles the AI writes a day or a month.</p></div>`;
+  }
+  $("#cw-body").innerHTML = body;
+  $("#cw-go").textContent = !p.ai_on ? "Get community notes" : noLimit ? `Yes, use AI for up to ${p.titles} titles` : "Get notes";
+  $("#cw-go").classList.toggle("danger", noLimit);
+  const d = $("#costwarn");
+  d.returnValue = "";
+  d.showModal();
+  if (noLimit) $("#costwarn [value=cancel]").focus();
+  return new Promise(res => d.addEventListener("close", () => res(d.returnValue === "go"), { once: true }));
+}
 $("#run-missing").onclick = async () => {
+  if (!await confirmBulk("", "in your library")) return;
   const r = await api("/api/ui/run-missing", { method: "POST" });
   $("#summary").textContent = `Queued ${r.queued} titles. Community notes come first; ` +
     (r.ai_left === null ? "the AI writes the rest (no limit set)." : `the AI writes at most ${r.ai_left} more today, your limit.`);

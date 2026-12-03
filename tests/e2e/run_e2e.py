@@ -149,6 +149,13 @@ def main(root: Path) -> None:
         # 7. Library: make the rest
         expect(page.get_by_role("heading", name="Library")).to_be_visible()
         page.get_by_role("button", name="Get notes for every title").click()
+        warn = page.locator("#costwarn")
+        expect(warn).to_be_visible()
+        expect(warn).to_contain_text("Community notes come first")
+        expect(warn).to_contain_text("costs money")  # the AI is set up: say plainly it's paid, before anything starts
+        shot("07a-cost-warning")
+        page.locator("#cw-go").click()
+        expect(warn).to_be_hidden()
         expect(page.locator("#groups")).to_contain_text("No subtitles", timeout=30000)
         expect(page.locator("#groups")).not_to_contain_text("Queued", timeout=30000)
         expect(page.locator("#groups")).not_to_contain_text("Working", timeout=30000)
