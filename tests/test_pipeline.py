@@ -2055,11 +2055,19 @@ def test_a_community_check_or_fix_reaches_plex_and_the_library(tmp_path):
     svc._community.clear()
     queued = []
     svc.enqueue, real = (lambda key, trigger="manual": queued.append(key)), svc.enqueue
+    # Opening the title's page shows the checked notes at once, so it also brings Plex and the Library up to date
+    # instead of leaving them behind until the scheduled check (which can be a week away).
+    assert c.get("/api/ui/items/7").json()["track"]["notes"][0]["reviewed"] is True and queued == ["7"]
+    queued.clear()
     assert run_scheduled(store, svc) == ["7"]
     svc.enqueue = real
     svc.process("7", trigger="nightly")
     st = store.get_state("7")
     assert st["unchecked"] == 0 and "(AI, not checked)" not in flat() and "three wind machines" in flat()
+    svc.enqueue = lambda key, trigger="manual": queued.append(key)
+    queued.clear()
+    assert c.get("/api/ui/items/7").status_code == 200 and queued == []  # up to date: opening it queues nothing
+    svc.enqueue = real
     assert st["message"].endswith("from the community"), st["message"]  # a refresh keeps where the notes came from
 
     # Changing a display setting rewrites every title: the status line keeps its origin, the count stays right.
@@ -2147,6 +2155,14 @@ def test_a_checked_community_note_beats_our_unchecked_draft_with_the_same_id(tmp
     d = c.get("/api/ui/items/7").json()
     assert d["from"]["c1"] == "community" and d["from"]["c2"] == "edited"
     assert len(store.load_track("movies/tt0000007")["notes"]) == 2  # nothing of ours is deleted
+    assert "from the community" not in store.get_state("7")["message"]  # one of the notes shown is still ours
+    # The community checks the last one too and ours is an AI draft: everything shown is theirs, and the line says so.
+    track = store.load_track("movies/tt0000007")
+    track["notes"][1].update(origin="ai", reviewed=False)
+    store.save_track("movies/tt0000007", track)
+    svc._community.clear()
+    assert svc.process("7", trigger="nightly")["message"].endswith("from the community")
+    assert set(c.get("/api/ui/items/7").json()["from"].values()) == {"community"}
 
 
 def test_a_paid_web_search_counts_toward_the_ai_limits_even_when_it_finds_nothing(tmp_path, monkeypatch):

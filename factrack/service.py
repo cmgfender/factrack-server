@@ -683,6 +683,14 @@ class Service:
         except httpx.HTTPError:
             pass
         origin = origin or self.store.get_state(rating_key).get("origin") or "saved"
+        # Once every note shown is the community's own (ours gave way to their checked copies, or were removed), the
+        # status line says so: "written by AI" over 28 checked community notes sent people looking for a problem.
+        theirs = set(self.community_ids(item.track_key))
+        ours = {n.get("id") for n in checked_wins(self.store.load_track(item.track_key) or {},
+                                                  self.community_bundles(item.track_key)).get("notes") or []}
+        shown_ids = [n.get("id") for n in track.get("notes") or []]
+        if shown_ids and all(i in theirs and i not in ours for i in shown_ids):
+            origin = "community"
         total = len(track.get("notes", []))
         shown = sync["notes"]
         hidden = len(sync["hidden"])
