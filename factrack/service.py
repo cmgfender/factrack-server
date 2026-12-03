@@ -691,7 +691,7 @@ class Service:
         fields = dict(status="ready" if shown else "empty", origin=origin, notes=shown, available=total,
                       unchecked=count_unchecked(track), community_print=self.community_print(item.track_key),
                       community_ids=self.community_ids(item.track_key), sidecar=str(srt), sync=sync, message=msg,
-                      finished=time.time())
+                      finished=time.time(), progress=1)  # not the last step's 0.57 on a finished title
         if where:
             fields["subtitles"] = where
         return self.store.set_state(rating_key, **fields)
