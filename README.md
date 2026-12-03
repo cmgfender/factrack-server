@@ -19,8 +19,8 @@ docker run -d --name factrack -p 8642:8642 \
 ```
 
 Open `http://YOUR-SERVER:8642`. The setup wizard walks through signing in with Plex, picking libraries (it finds your
-media folders automatically), choosing where trivia comes from (community tracks only, Claude, any OpenAI-compatible
-API, or Ollama), how it shows up, and making a first track. An Unraid template is in [`unraid/`](unraid/factrack.xml).
+media folders automatically), choosing where trivia comes from (community tracks only, Claude, Gemini, any
+OpenAI-compatible API, or Ollama), how it shows up, and making a first track. An Unraid template is in [`unraid/`](unraid/factrack.xml).
 
 When setup finishes, the server checks everything a first run depends on (Plex, that it can see and write next to
 your video files, subtitles, note repositories, AI settings) and says what to fix. Run it again any time from
@@ -170,10 +170,25 @@ hour to once a week, starting at an hour you pick).
 | Provider | Settings |
 | --- | --- |
 | Claude (default) | `ANTHROPIC_API_KEY`; optional `FACTRACK_MODEL` (default `claude-opus-5-5`), `FACTRACK_EFFORT` |
+| Gemini (Google) | `FACTRACK_PROVIDER=gemini`, `GEMINI_API_KEY` (from aistudio.google.com); optional `FACTRACK_MODEL` (default `gemini-2.5-pro`) |
 | Any OpenAI-compatible API (OpenAI, OpenRouter, LM Studio, vLLM) | `FACTRACK_PROVIDER=openai`, `FACTRACK_BASE_URL`, `FACTRACK_MODEL`, `FACTRACK_API_KEY` |
 | Ollama | `FACTRACK_PROVIDER=ollama`, `FACTRACK_MODEL=llama3.1:70b`, optional `FACTRACK_BASE_URL=http://unraid:11434/v1` |
 
 Local models invent more facts and are worse at copying evidence exactly, so expect more rejected notes.
+
+### Research on the web too
+
+By default the AI writes notes only from the title's Wikipedia article. Settings > *Research on the web too* also
+gives it up to 5 more articles: the ones Wikipedia cites, and (with Claude or Gemini) what their web search finds.
+The proof rules don't change:
+
+- The server fetches each page itself, and a note is kept only if its proof quote is found word for word in that
+  page's text. The proof links to the page and records the day it was read.
+- IMDb and other trivia sites are never read (the community doesn't accept them as proof), nor Wikipedia mirrors,
+  social media or video sites. One page per site.
+- Only pages on the public internet: an address that leads to your home network, at any redirect, is refused.
+
+It costs more per title, because the AI reads more.
 
 ## Options
 

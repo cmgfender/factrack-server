@@ -2,6 +2,9 @@
 
 - anthropic: Claude through the official Anthropic SDK (default).
 - openai: any OpenAI-compatible chat endpoint (OpenAI, OpenRouter, Ollama, LM Studio, vLLM...).
+- gemini: Google Gemini through its own generateContent API.
+
+Claude and Gemini can also search the web (find_pages), for the "Research on the web too" setting.
 """
 
 from __future__ import annotations
@@ -15,6 +18,8 @@ from typing import Protocol
 import httpx
 
 DEFAULT_ANTHROPIC_MODEL = "claude-opus-5-5"
+DEFAULT_GEMINI_MODEL = "gemini-2.5-pro"
+GEMINI_API = "https://generativelanguage.googleapis.com/v1beta"
 
 
 # Each provider's starting model and base URL, filled in when someone switches provider.
@@ -23,7 +28,12 @@ AI_DEFAULTS = {
     "anthropic": (DEFAULT_ANTHROPIC_MODEL, ""),
     "openai": ("gpt-5", "https://api.openai.com/v1"),
     "ollama": ("llama3.1:70b", ""),
+    "gemini": (DEFAULT_GEMINI_MODEL, ""),
 }
+
+FIND_PAGES = ("Search the web for articles about the making of {what}: interviews with the cast and crew, news "
+              "stories, magazine features, reviews and official studio pages. Don't use IMDb, Wikipedia or other "
+              "trivia sites. List the addresses of the most useful pages you found, one per line, nothing else.")
 
 
 def ai_mismatch(s) -> str:
@@ -43,6 +53,12 @@ def ai_mismatch(s) -> str:
         if key.startswith("sk-ant-"):
             return ("The saved key looks like an Anthropic key, but the provider is OpenAI. Paste a key from "
                     "platform.openai.com, or switch the AI provider to Claude (Anthropic).")
+    if s.ai_provider == "gemini":
+        if model and not model.startswith(("gemini", "models/gemini", "gemma")):
+            return (f"{s.ai_model!r} isn't a Gemini model. Use a Gemini model such as {DEFAULT_GEMINI_MODEL}.")
+        if key.startswith("sk-"):
+            return ("The saved key looks like an OpenAI or Anthropic key, but the AI provider is Gemini. Paste a key "
+                    "from aistudio.google.com.")
     return ""
 
 
@@ -90,6 +106,31 @@ class AnthropicLLM:
         if msg.stop_reason == "max_tokens":
             raise RuntimeError("The model ran out of output room; try fewer notes.")
         return "".join(b.text for b in msg.content if b.type == "text")
+
+    def find_pages(self, what: str, avoid: tuple[str, ...] = ()) -> list[str]:
+        """Addresses of web pages about {what}, from Claude's web search. [] if search isn't available here."""
+        import anthropic
+
+        client = anthropic.Anthropic(api_key=self.api_key) if self.api_key else anthropic.Anthropic()
+        tool = {"type": "web_search_20260209", "name": "web_search", "max_uses": 5}
+        if avoid:
+            tool["blocked_domains"] = list(avoid)[:64]
+        kwargs = dict(model=self.model, max_tokens=16000, tools=[tool],
+                      messages=[{"role": "user", "content": FIND_PAGES.format(what=what)}])
+        try:
+            msg = client.messages.create(**kwargs)
+            if msg.stop_reason == "pause_turn":  # the search loop hit its own limit: let it finish once
+                msg = client.messages.create(**{**kwargs, "messages": kwargs["messages"] + [
+                    {"role": "assistant", "content": msg.content}]})
+        except (anthropic.BadRequestError, anthropic.NotFoundError, anthropic.PermissionDeniedError):
+            return []  # an older model, or an account without web search: research uses Wikipedia's own links
+        urls = []
+        for b in msg.content:
+            if b.type == "web_search_tool_result" and isinstance(b.content, list):
+                urls += [r.url for r in b.content if getattr(r, "type", "") == "web_search_result"]
+            elif b.type == "text":
+                urls += re.findall(r"https?://[^\s)\]>\"']+", b.text)
+        return urls
 
 
 def _stream(messages, kwargs):
@@ -173,6 +214,63 @@ class OpenAICompatibleLLM:
             raise RuntimeError(f"{self.base_url} didn't answer like an AI service. Check the base URL in Settings.") from e
 
 
+@dataclass
+class GeminiLLM:
+    """Google Gemini through generateContent (https://ai.google.dev/api/generate-content). The key goes only to
+    Google, in the x-goog-api-key header."""
+    model: str = DEFAULT_GEMINI_MODEL
+    api_key: str | None = None
+    timeout: float = 600
+    transport: httpx.BaseTransport | None = None
+
+    def _call(self, body: dict) -> dict:
+        model = self.model.removeprefix("models/")
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", model or ""):
+            raise RuntimeError(f"{self.model!r} isn't a Gemini model name. Pick another model in Settings.")
+        with httpx.Client(transport=self.transport, timeout=self.timeout) as c:
+            r = c.post(f"{GEMINI_API}/models/{model}:generateContent",
+                       headers={"x-goog-api-key": self.api_key or os.environ.get("GEMINI_API_KEY", "")}, json=body)
+        if r.status_code == 404:
+            raise RuntimeError(f"Gemini has no model {model!r}. Pick another model in Settings.")
+        if r.status_code >= 400:
+            try:
+                err = r.json().get("error") or {}
+                err = err if isinstance(err, dict) else {"message": str(err)}
+            except ValueError:
+                err = {}
+            raise ProviderError(r.status_code, str(err.get("status") or ""), str(err.get("message") or r.reason_phrase))
+        try:
+            return r.json()
+        except ValueError as e:
+            raise RuntimeError("Gemini didn't answer like an AI service. Try again later.") from e
+
+    def complete(self, system: str, user: str) -> str:
+        data = self._call({"systemInstruction": {"parts": [{"text": system}]},
+                           "contents": [{"role": "user", "parts": [{"text": user}]}]})
+        cand = (data.get("candidates") or [{}])[0]
+        if cand.get("finishReason") in ("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "RECITATION") or (
+                not cand and (data.get("promptFeedback") or {}).get("blockReason")):
+            raise RuntimeError("The model declined this request.")
+        if cand.get("finishReason") == "MAX_TOKENS":
+            raise RuntimeError("The model ran out of output room; try fewer notes.")
+        return "".join(p.get("text", "") for p in (cand.get("content") or {}).get("parts") or []
+                       if isinstance(p, dict) and not p.get("thought"))
+
+    def find_pages(self, what: str, avoid: tuple[str, ...] = ()) -> list[str]:
+        """Addresses of web pages about {what}, from Gemini's Google Search grounding."""
+        try:
+            data = self._call({"contents": [{"role": "user", "parts": [{"text": FIND_PAGES.format(what=what)}]}],
+                               "tools": [{"google_search": {}}]})
+        except (ProviderError, RuntimeError):
+            return []
+        cand = (data.get("candidates") or [{}])[0]
+        chunks = (cand.get("groundingMetadata") or {}).get("groundingChunks") or []
+        # Grounding links are Google redirects to the page; fetching follows them to the page itself.
+        urls = [(c.get("web") or {}).get("uri") for c in chunks if isinstance(c, dict)]
+        text = "".join(p.get("text", "") for p in (cand.get("content") or {}).get("parts") or [] if isinstance(p, dict))
+        return [u for u in urls if u] + re.findall(r"https?://[^\s)\]>\"']+", text)
+
+
 def from_env(provider: str | None = None, model: str | None = None, base_url: str | None = None) -> LLM:
     provider = (provider or os.environ.get("FACTRACK_PROVIDER") or "anthropic").lower()
     model = model or os.environ.get("FACTRACK_MODEL")
@@ -190,7 +288,10 @@ def from_env(provider: str | None = None, model: str | None = None, base_url: st
             raise SystemExit("Set FACTRACK_MODEL (or --model) for this provider.")
         key = os.environ.get("FACTRACK_API_KEY") or os.environ.get("OPENAI_API_KEY")
         return OpenAICompatibleLLM(model=model, base_url=base, api_key=key)
-    raise SystemExit(f"Unknown provider {provider!r}. Use anthropic, openai or ollama.")
+    if provider == "gemini":
+        return GeminiLLM(model=model or DEFAULT_GEMINI_MODEL,
+                         api_key=os.environ.get("FACTRACK_API_KEY") or os.environ.get("GEMINI_API_KEY"))
+    raise SystemExit(f"Unknown provider {provider!r}. Use anthropic, gemini, openai or ollama.")
 
 
 def extract_json(text: str):

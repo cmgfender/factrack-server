@@ -20,6 +20,8 @@ like AMC's Story Notes or VH1's Pop-Up Video.
 Rules that matter more than anything else:
 - Use ONLY facts stated in the SOURCES provided. Do not use your own memory of the film, even if you are sure. \
 If the sources don't support enough notes, write fewer. Zero notes is acceptable.
+- A web page counts only for what it states as fact itself: ignore reader comments, ads, rumors it reports and \
+other films it mentions in passing.
 - Every note cites one source id and copies an `evidence` passage from that source word for word \
 (one or two sentences, exactly as written, so it can be found by string search).
 - Every note is attached to the subtitle cue where it is most relevant: give that cue's number and copy \

@@ -578,7 +578,9 @@ def test_switching_ai_provider_brings_its_own_model_url_and_key(tmp_path):
     assert store.settings.ai_api_key == "sk-proj-openaikey1"
     s = c.post("/api/ui/settings", json={"ai_provider": "anthropic"}).json()
     assert s["ai_model"] == "claude-sonnet-5-5" and store.settings.ai_api_key == "sk-ant-claudekey2"
-    assert c.post("/api/ui/settings", json={"ai_provider": "gemini"}).status_code == 400
+    assert c.post("/api/ui/settings", json={"ai_provider": "mistral"}).status_code == 400
+    s = c.post("/api/ui/settings", json={"ai_provider": "gemini"}).json()  # Gemini: its own model, no key yet
+    assert (s["ai_model"], s["ai_base_url"], s["ai_api_key_set"]) == ("gemini-2.5-pro", "", False)
 
 
 def test_ai_test_says_when_model_or_key_belong_to_another_provider(tmp_path):
@@ -1540,3 +1542,101 @@ def test_request_bodies_are_capped_before_they_are_read(tmp_path):
     assert c.post("/api/ui/login", content=chunks(200), headers={"content-type": "application/json"}).status_code == 413
     assert c.post("/api/ui/settings", json={"notes_level": "light"}).status_code == 200  # ordinary requests go through
     assert c.post("/api/v1/tracks/movies/tt1/fit", content=b"1\n00:00:01,000 --> 00:00:02,000\nHi.\n").status_code == 404
+
+
+def test_gemini_writes_notes_through_its_own_api_and_only_gets_its_key(tmp_path):
+    """Gemini (Charles, 2026-12-03): generateContent with the key in x-goog-api-key, sent only to Google."""
+    import json
+    import httpx
+    from factrack.llm import GeminiLLM, ProviderError, ai_mismatch
+    seen = []
+
+    def google(request):
+        seen.append(request)
+        body = json.loads(request.content)
+        if "tools" in body:  # the web search used by "Research on the web too"
+            return httpx.Response(200, json={"candidates": [{"content": {"parts": [{"text": "https://variety.com/a"}]},
+                                                             "groundingMetadata": {"groundingChunks": [
+                                                                 {"web": {"uri": "https://vertexaisearch.cloud.google.com/r/1"}}]}}]})
+        assert body["systemInstruction"]["parts"][0]["text"] == "sys"
+        return httpx.Response(200, json={"candidates": [{"content": {"parts": [
+            {"text": "thinking", "thought": True}, {"text": '{"notes": []}'}]}, "finishReason": "STOP"}]})
+
+    g = GeminiLLM(model="gemini-2.5-pro", api_key="AIza-test", transport=httpx.MockTransport(google))
+    assert g.complete("sys", "user") == '{"notes": []}'
+    r = seen[0]
+    assert r.url.host == "generativelanguage.googleapis.com" and r.url.path.endswith("/models/gemini-2.5-pro:generateContent")
+    assert r.headers["x-goog-api-key"] == "AIza-test" and "key=" not in str(r.url)
+    assert g.find_pages("the film") == ["https://vertexaisearch.cloud.google.com/r/1", "https://variety.com/a"]
+
+    bad = GeminiLLM(api_key="x", transport=httpx.MockTransport(lambda r: httpx.Response(
+        400, json={"error": {"code": 400, "message": "API key not valid.", "status": "INVALID_ARGUMENT"}})))
+    import pytest
+    with pytest.raises(ProviderError, match="API key not valid"):
+        bad.complete("s", "u")
+    with pytest.raises(RuntimeError, match="isn't a Gemini model"):
+        GeminiLLM(model="../../x", api_key="k").complete("s", "u")
+    blocked = GeminiLLM(api_key="x", transport=httpx.MockTransport(lambda r: httpx.Response(
+        200, json={"candidates": [{"finishReason": "SAFETY"}]})))
+    with pytest.raises(RuntimeError, match="declined"):
+        blocked.complete("s", "u")
+
+    s = type("S", (), {"ai_provider": "gemini", "ai_model": "gpt-5", "ai_api_key": "", "ai_base_url": ""})()
+    assert "isn't a Gemini model" in ai_mismatch(s)
+
+
+def test_research_on_the_web_reads_real_pages_and_keeps_the_proof_rules(tmp_path, monkeypatch):
+    """Research on the web too: pages Wikipedia cites and the AI's search finds, fetched by the server itself.
+    Trivia sites, home-network addresses and redirects to them are never read; one page per site."""
+    import httpx
+    from factrack import web_sources
+    from factrack.sources import Source
+
+    article = "<html><head><title>Making the film</title><script>var x=1</script></head><body><nav>Menu</nav>" + \
+        "<p>The lighthouse scenes were filmed at Point Reyes over three weeks in the spring of 1998.</p>" * 30 + "</body></html>"
+    hits = []
+
+    def web(request):
+        u = str(request.url)
+        hits.append(u)
+        if request.url.host == "en.wikipedia.org":
+            return httpx.Response(200, json={"parse": {"externallinks": [
+                "https://www.imdb.com/title/tt0000007/trivia/", "https://variety.com/making-of",
+                "https://variety.com/another", "https://youtube.com/watch?v=1", "http://router.home/admin",
+                "https://short.example.com/x", "https://www.latimes.com/story", "https://tiny.example.org/"]}})
+        if u == "https://short.example.com/x":  # a redirect to the home network is refused at that hop
+            return httpx.Response(302, headers={"location": "http://192.168.1.1/"})
+        if u == "https://tiny.example.org/":
+            return httpx.Response(200, html="<p>Cookies?</p>")
+        if u == "https://www.latimes.com/story":
+            return httpx.Response(200, content=b"%PDF", headers={"content-type": "application/pdf"})
+        return httpx.Response(200, html=article)
+
+    public = lambda host: host not in ("router.home", "192.168.1.1")  # noqa: E731
+    wiki = Source("", "Wikipedia: Film", "https://en.wikipedia.org/wiki/Film_(1999)", "text")
+    finder = type("F", (), {"find_pages": lambda self, what, avoid=(): ["https://www.empireonline.com/feature",
+                                                                         "https://m.imdb.com/x"]})()
+    with httpx.Client(transport=httpx.MockTransport(web), follow_redirects=False) as c:
+        pages = web_sources.gather(c, wiki, 'the film "Film" (1999)', llm=finder, check_address=public)
+    assert [p.url for p in pages] == ["https://www.empireonline.com/feature", "https://variety.com/making-of"]
+    assert pages[0].name == "Making the film (empireonline.com)" and pages[0].retrieved
+    assert "Point Reyes" in pages[0].text and "var x" not in pages[0].text and "Menu" not in pages[0].text
+    assert not any("imdb" in h or "youtube" in h or "router.home" in h or "192.168" in h for h in hits)
+    assert "https://variety.com/another" not in hits  # one page per site
+    assert not web_sources.public_address("localhost") and not web_sources.public_address("10.0.0.1")
+
+    # Through the pipeline: the setting adds the pages as sources; the AI is given Wikipedia and the pages.
+    store, svc, client, video = _import_setup(tmp_path)
+    store.update_settings(ai_provider="anthropic", research_web=True)
+    svc.llm_factory = lambda: type("L", (), {"model": "m", "complete": lambda self, s, u: "{}"})()
+    import factrack.service as service_mod
+    monkeypatch.setattr(service_mod, "fetch_wikipedia", lambda *a, **k: wiki)
+    monkeypatch.setattr(web_sources, "gather", lambda http, w, what, llm=None, check_address=None: pages)
+    given = {}
+
+    def fake_generate(model, label, cues, sources, **kw):
+        given["sources"] = [s.name for s in sources]
+        return [], []
+    monkeypatch.setattr(service_mod, "generate_notes", fake_generate)
+    svc.process("7", force_generate=True, trigger="manual")
+    assert given["sources"] == ["Wikipedia: Film", "Making the film (empireonline.com)", "Making the film (variety.com)"]

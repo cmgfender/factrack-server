@@ -42,7 +42,7 @@
     <p class="hint" style="margin:0">Optional. For titles the community hasn't covered yet, an AI can write notes, each with a quote that proves it.
       This costs a little money per title on your own AI account. Leave the provider on None to use community notes only.</p>
     <div class="grid2">
-      <div><label>AI provider</label><select data-k="ai_provider"><option value="none">None (community only)</option><option value="anthropic">Claude (Anthropic)</option><option value="openai">OpenAI-compatible</option><option value="ollama">Ollama</option></select></div>
+      <div><label>AI provider</label><select data-k="ai_provider"><option value="none">None (community only)</option><option value="anthropic">Claude (Anthropic)</option><option value="gemini">Gemini (Google)</option><option value="openai">OpenAI-compatible</option><option value="ollama">Ollama</option></select></div>
       <div><label>Model</label><input type="text" data-k="ai_model"></div>
       <div><label>API base URL</label><input type="url" data-k="ai_base_url" placeholder="Only for OpenAI-compatible and Ollama"></div>
       <div><label>API key</label><input type="password" data-k="ai_api_key" id="key"></div>
@@ -59,6 +59,7 @@
       <div><label>Most titles per month</label><input type="number" min="0" data-k="ai_monthly_limit"></div>
     </div>
     <div class="usage" id="usage">Loading usage…</div>
+    <label class="choice"><input type="checkbox" data-k="research_web"><div><b>Research on the web too</b><span>Besides Wikipedia, the AI also reads articles about the title: the ones Wikipedia cites, plus what a web search finds with Claude or Gemini. More notes, and costs more per title. Every note still quotes the page it came from, word for word. IMDb and other trivia sites are never used.</span></div></label>
     <label class="choice"><input type="checkbox" data-k="app_generate"><div><b>Let apps ask for notes</b><span>Factrack for Apple TV and other apps can have the AI write notes for a title someone is about to watch, and show them as they arrive. Counts toward the limits above.</span></div></label>
     <label class="choice"><input type="checkbox" data-k="auto_publish"><div><b>Send new AI notes to Plex automatically</b><span>Off: new notes wait on the title's page until you review them and press Send to Plex.</span></div></label>
   </section>

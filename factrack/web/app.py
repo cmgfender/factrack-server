@@ -334,7 +334,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         changes.pop("ai_api_keys", None), changes.pop("ai_profiles", None)  # kept by the server, not set directly
         provider = changes.get("ai_provider", store.settings.ai_provider)
         if provider not in AI_DEFAULTS:
-            raise HTTPException(400, "AI provider must be none, anthropic, openai or ollama")
+            raise HTTPException(400, "AI provider must be none, anthropic, gemini, openai or ollama")
         if provider != store.settings.ai_provider:  # put the old provider's key and model away, bring the new one's back
             s = store.settings
             keys, profiles = dict(s.ai_api_keys), dict(s.ai_profiles)
