@@ -2061,10 +2061,10 @@ def test_a_community_check_or_fix_reaches_plex_and_the_library(tmp_path):
     assert store.get_state("7")["message"].startswith("Showing") and "from the community" in store.get_state("7")["message"]
 
 
-def test_notes_made_here_and_shared_follow_the_communitys_checks(tmp_path):
-    """Notes this server's AI made, then shared, stayed behind as copies in its own layer. Because a title the
-    AI made skipped the clean-up, those copies hid the community's later check: Plex and the Library kept
-    saying "AI, not checked" for notes a person had checked. Unchanged copies now go; real edits stay."""
+def test_notes_the_ai_wrote_here_are_never_deleted_when_the_community_has_them_too(tmp_path):
+    """Notes this server's AI made, then shared, stay saved here whatever the community does. When a person checks
+    the community's copy, that copy is what shows (so "AI, not checked" goes), but ours is still on disk: with the
+    source set to this server only, the community switched off, or the notes later removed there, ours show again."""
     store, svc, c, video = _import_setup(tmp_path)
     store.update_settings(community_enabled=True, setup_complete=True, notes_level="heavy")
     lines = ["Where were you on the night of the storm?", "I was fixing the old lighthouse lamp."]
@@ -2079,26 +2079,35 @@ def test_notes_made_here_and_shared_follow_the_communitys_checks(tmp_path):
             note("c2", 2, "The lamp is a real Fresnel lens.", False)]
     k = "movies/tt0000007"
     svc.scan = lambda: 1
-    svc.fetch_community = lambda k, url=None: None
-    # Our AI made both notes; we shared them; a person checked c1 unchanged and reworded c2 here.
-    store.save_track(k, dict(base, notes=[ours[0], dict(ours[1], text="Edited here.", origin="human")],
-                     official=["c1", "c2"], generated={"by": "factrack-server", "model": "m", "at": "2026-12-01T00:00:00Z"}))
-    svc.fetch_community = lambda k, url=None: dict(base, official=[], notes=[dict(n, reviewed=True) for n in ours])
+    store.save_track(k, dict(base, notes=ours, official=["c1", "c2"],
+                             generated={"by": "factrack-server", "model": "m", "at": "2026-12-01T00:00:00Z"}))
+    sub = video.with_name("Film (1999).zxx.srt")
+    flat = lambda: " ".join(sub.read_text().split())  # noqa: E731
+    saved = lambda: [n["id"] for n in store.load_track(k)["notes"]]  # noqa: E731
+
+    # The community has the same two notes, checked by a person: theirs show, ours stay saved.
+    svc.fetch_community = lambda key, url=None: dict(base, official=[], notes=[dict(n, reviewed=True) for n in ours])
     assert svc.process("7")["status"] == "ready"
-    own = store.load_track(k)
-    assert [n["id"] for n in own["notes"]] == ["c2"] and own.get("generated")  # the copy went, the edit stayed
-    flat = " ".join(video.with_name("Film (1999).zxx.srt").read_text().split())
-    assert "(AI, not checked)" not in flat and "Edited here." in flat  # c1 now shows the community's check
+    assert saved() == ["c1", "c2"] and "(AI, not checked)" not in flat() and "two wind machines" in flat()
     assert store.get_state("7")["unchecked"] == 0
 
-    # Once every copy is gone the title still counts as made here (so it isn't generated again), with no notes.
-    svc.fetch_community = lambda k, url=None: dict(base, official=[], notes=[dict(ours[0], reviewed=True),
-                                                                        dict(ours[1], text="Edited here.", origin="human", reviewed=True)])
+    # This server only: our own notes show, both of them.
+    store.update_settings(notes_source="server")
+    assert svc.process("7")["status"] == "ready"
+    assert saved() == ["c1", "c2"] and flat().count("(AI, not checked)") == 2
+    store.update_settings(notes_source="both")
+
+    # The community removes the notes later: ours are still here and show.
+    svc.fetch_community = lambda key, url=None: None
     svc._community.clear()
     assert svc.process("7")["status"] == "ready"
-    own = store.load_track(k)
-    assert own is not None and own["notes"] == [] and own.get("generated")
-    assert store.get_state("7")["unchecked"] == 0
+    assert saved() == ["c1", "c2"] and "two wind machines" in flat() and "Fresnel" in flat()
+
+    # The community is switched off: the same.
+    store.update_settings(community_enabled=False)
+    svc._community.clear()
+    assert svc.process("7")["status"] == "ready"
+    assert saved() == ["c1", "c2"] and "two wind machines" in flat() and "Fresnel" in flat()
 
 
 def test_a_checked_community_note_beats_our_unchecked_draft_with_the_same_id(tmp_path):
