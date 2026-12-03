@@ -1050,7 +1050,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         live = st.get("live") or {}
         out = {"title": it.label, "state": "idle", "message": st.get("message") or "", "progress": None,
                "notes": len((own or {}).get("notes") or []), "covered": (live.get("covered") or []) if status == "working" else [],
-               "unreviewed": any(n.get("reviewed") is not True for n in (own or {}).get("notes") or []),
+               "unreviewed": count_unchecked(own) > 0,  # SPEC 5: AI notes no person has checked
                "can_start": False, "reason": None, "queue_position": None}
         if not it.track_key:
             return dict(out, state="unavailable", reason=it.unmatched_reason(), message=it.unmatched_reason())
@@ -1061,12 +1061,13 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if status == "working":
             return dict(out, state="working", progress=st.get("progress") or 0.05)
         if status in ("ready", "empty", "review"):
-            if not out["notes"]:  # the community's notes, or the server's notes were hidden
-                b = service.bundle_for(it.track_key)
-                out["notes"] = len((b or {}).get("notes") or [])
-            return dict(out, state="done", progress=1,
-                        message=f"{out['notes']} notes ready." + (" Written by AI from cited sources and not reviewed "
-                                                                 "by a person yet." if out["unreviewed"] else ""))
+            # What a viewer gets: the community's notes with this server's, as the title page and Plex show them.
+            b = service.bundle_for(it.track_key)
+            n, ai = len((b or {}).get("notes") or []), count_unchecked(b)
+            return dict(out, state="done", progress=1, notes=n, unreviewed=ai > 0,
+                        message=("1 note ready." if n == 1 else f"{n} notes ready.")
+                        + ("" if not ai else " Written by AI and not yet checked by a person." if ai == n
+                           else f" {ai} written by AI and not yet checked by a person."))
         if status in ("error", "no-subs", "no-sources", "skipped"):
             out.update(state="failed", reason=out["message"])
         why = ("This server has no AI set up. Add one in the server's Settings." if s.ai_provider == "none"

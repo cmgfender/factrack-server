@@ -1406,7 +1406,7 @@ def test_an_app_can_have_notes_written_and_follow_along_as_they_arrive(tmp_path,
     assert "only 0:00 to 0:13" in calls[0][0] and "rest of the film" in calls[1][0]
     assert calls[1][3] == 2 and calls[1][4] == [600_000]  # ids stay unique; new notes keep clear of the first ones
     done = c.get("/api/v1/plex/7/generate").json()
-    assert done["state"] == "done" and done["progress"] == 1 and done["notes"] == 2 and "not reviewed" in done["message"]
+    assert done["state"] == "done" and done["progress"] == 1 and done["notes"] == 2 and "not yet checked by a person" in done["message"]
     saved = store.load_track("movies/tt0000007")
     assert {n["id"] for n in saved["notes"]} == {"n01", "n02"} and set(saved["official"]) == {"n01", "n02"}
     assert store.usage()["auto_today"] == 1  # an app's request counts toward the limits
@@ -2131,3 +2131,32 @@ def test_a_checked_community_note_beats_our_unchecked_draft_with_the_same_id(tmp
     d = c.get("/api/ui/items/7").json()
     assert d["from"]["c1"] == "community" and d["from"]["c2"] == "edited"
     assert len(store.load_track("movies/tt0000007")["notes"]) == 2  # nothing of ours is deleted
+
+
+def test_a_paid_web_search_counts_toward_the_ai_limits_even_when_it_finds_nothing(tmp_path, monkeypatch):
+    """With "Research on the web too" on, the AI's web search is a paid call. It wasn't counted, and a title that
+    ended with no sources recorded no usage at all, so an app could ask again and again for a title Wikipedia
+    doesn't have and spend without ever reaching the daily limit."""
+    import factrack.service as service_mod
+    store, svc, client, video = _import_setup(tmp_path)
+    store.update_settings(ai_provider="anthropic", research_web=True, app_generate=True, ai_daily_limit=2,
+                          setup_complete=True)
+    searches = []
+
+    class Model:
+        model = "m"
+        def complete(self, s, u): return "{}"
+        def find_pages(self, what, avoid=()):
+            searches.append(what)
+            return []
+    svc.llm_factory = Model
+    svc.scan = lambda: 1
+    monkeypatch.setattr(service_mod, "fetch_wikipedia", lambda *a, **k: None)
+    for _ in range(4):
+        r = client.post("/api/v1/plex/7/generate").json()
+        if r.get("started"):
+            svc.process("7", trigger=svc._triggers.pop("7", "app"))
+    u = store.usage()
+    assert len(searches) == 2 and u["auto_today"] == 2 and u["today"]["calls"] == 2, (searches, u)
+    now = client.get("/api/v1/plex/7/generate").json()
+    assert now["can_start"] is False and "daily limit" in now["reason"]

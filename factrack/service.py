@@ -554,6 +554,9 @@ class Service:
                                        episode=episode_info)
             web = self._web_pages(item, wiki, model, lambda **f: st(rating_key, **f))
             if wiki is None and not web:
+                if model.calls:  # the web search was paid for: it counts toward the limits like any AI call
+                    self.store.add_usage(time=time.time(), key=rating_key, title=item.label, calls=model.calls,
+                                         chars=model.chars, manual=trigger == "manual", model=model.model)
                 return st(rating_key, status="no-sources", message="No Wikipedia article found"
                           + (" and no web pages to read" if s.research_web else ""))
             sources = number_sources(([wiki] if wiki else []) + web)
@@ -776,8 +779,7 @@ class Service:
         what = (f'the TV episode "{item.title}" of {item.show_title}' if item.kind == "episode"
                 else f'the film "{item.title}"' + (f" ({item.year})" if item.year else ""))
         with self._web_client() as http:
-            web = web_sources.gather(http, wiki, what, llm=getattr(model, "llm", model),
-                                     check_address=self.web_address_ok)
+            web = web_sources.gather(http, wiki, what, llm=model, check_address=self.web_address_ok)
         log.info("%s: read %d web page%s besides Wikipedia: %s", item.label, len(web), "" if len(web) == 1 else "s",
                  ", ".join(p.name for p in web) or "none usable")
         return web
@@ -939,6 +941,9 @@ class Service:
                                    episode=episode_info)
         web = self._web_pages(item, wiki, model, st)
         if wiki is None and not web:
+            if model.calls:
+                self.store.add_usage(time=time.time(), key=rating_key, title=item.label, calls=model.calls,
+                                     chars=model.chars, manual=trigger in ("fill-manual", "more-manual"), model=model.model)
             return done("No Wikipedia article found to " + ("find more from" if finding else "fill the gaps from"))
         sources = number_sources(([wiki] if wiki else []) + web)
         # Every note the title has, from any source, even ones hidden or not shown at this amount: none is repeated.
@@ -1019,6 +1024,21 @@ class _Metered:
         self.calls += 1
         self.chars += len(system) + len(user) + len(reply or "")
         return reply
+
+    @property
+    def find_pages(self):
+        """The provider's web search, counted like any other call (None when the provider has none)."""
+        finder = getattr(self.llm, "find_pages", None)
+        if not callable(finder):
+            return None
+
+        def counted(what: str, avoid: tuple[str, ...] = ()) -> list[str]:
+            self.calls += 1  # counted when asked: a search that fails halfway was still paid for
+            self.chars += len(what)
+            urls = finder(what, avoid=avoid) or []
+            self.chars += sum(len(u) for u in urls)
+            return urls
+        return counted
 
 
 def count_unchecked(track: dict | None) -> int:
