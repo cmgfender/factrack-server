@@ -408,7 +408,7 @@ class Service:
         keep = [n for n in own.get("notes") or [] if not (n.get("id") in theirs and _same_note(n, theirs[n["id"]], timing=True))]
         if len(keep) == len(own.get("notes") or []):
             return own
-        if not keep:
+        if not keep and not own.get("generated"):
             self.store.delete_track(track_key)
             return None
         ids = {n["id"] for n in keep}
@@ -522,8 +522,10 @@ class Service:
 
         track = None if force_generate else self.store.load_track(item.track_key)
         origin = "saved"
-        if track is not None and not track.get("generated"):
-            track = self.drop_old_copies(item.track_key)  # servers before 0.3 saved a copy of the community's notes
+        if track is not None:
+            # Servers before 0.3 saved a copy of the community's notes, and notes made here that were later shared
+            # stay behind as copies: unchanged ones go, so the community's checks and fixes show through.
+            track = self.drop_old_copies(item.track_key)
         if track is None and not force_generate:
             st(rating_key, message="Checking community tracks")
             asked = time.time()

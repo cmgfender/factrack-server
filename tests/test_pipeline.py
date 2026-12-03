@@ -2059,3 +2059,43 @@ def test_a_community_check_or_fix_reaches_plex_and_the_library(tmp_path):
     store.update_settings(notes_level="light")
     assert svc.rerender_all() == 1
     assert store.get_state("7")["message"].startswith("Showing") and "from the community" in store.get_state("7")["message"]
+
+
+def test_notes_made_here_and_shared_follow_the_communitys_checks(tmp_path):
+    """Notes this server's AI made, then shared, stayed behind as copies in its own layer. Because a title the
+    AI made skipped the clean-up, those copies hid the community's later check: Plex and the Library kept
+    saying "AI, not checked" for notes a person had checked. Unchanged copies now go; real edits stay."""
+    store, svc, c, video = _import_setup(tmp_path)
+    store.update_settings(community_enabled=True, setup_complete=True)
+    lines = ["Where were you on the night of the storm?", "I was fixing the old lighthouse lamp."]
+
+    def note(i, k, text, reviewed):
+        n = dict(_note(i, 600_000 * k + 1000, lines[k - 1], 600_000 * k), text=text, origin="ai", reviewed=reviewed)
+        n.pop("format")
+        return n
+    base = {"format": "factrack-bundle/0.2", "title": "Film", "ids": {"imdb": "tt0000007"}, "license": "CC-BY-SA-4.0",
+            "reference": {"runtime_ms": 2_403_000}}
+    ours = [note("c1", 1, "The storm used two wind machines.", False),
+            note("c2", 2, "The lamp is a real Fresnel lens.", False)]
+    k = "movies/tt0000007"
+    svc.scan = lambda: 1
+    svc.fetch_community = lambda k, url=None: None
+    # Our AI made both notes; we shared them; a person checked c1 unchanged and reworded c2 here.
+    store.save_track(k, dict(base, notes=[ours[0], dict(ours[1], text="Edited here.")],
+                     official=["c1", "c2"], generated={"by": "factrack-server", "model": "m", "at": "2026-12-01T00:00:00Z"}))
+    svc.fetch_community = lambda k, url=None: dict(base, official=[], notes=[dict(n, reviewed=True) for n in ours])
+    assert svc.process("7")["status"] == "ready"
+    own = store.load_track(k)
+    assert [n["id"] for n in own["notes"]] == ["c2"] and own.get("generated")  # the copy went, the edit stayed
+    flat = " ".join(video.with_name("Film (1999).zxx.srt").read_text().split())
+    assert flat.count("(AI, not checked)") == 1 and "Edited here." in flat  # c1 now shows the community's check
+    assert store.get_state("7")["unchecked"] == 1
+
+    # Once every copy is gone the title still counts as made here (so it isn't generated again), with no notes.
+    svc.fetch_community = lambda k, url=None: dict(base, official=[], notes=[dict(ours[0], reviewed=True),
+                                                                        dict(ours[1], text="Edited here.", reviewed=True)])
+    svc._community.clear()
+    assert svc.process("7")["status"] == "ready"
+    own = store.load_track(k)
+    assert own is not None and own["notes"] == [] and own.get("generated")
+    assert store.get_state("7")["unchecked"] == 0
