@@ -7,7 +7,7 @@ import textwrap
 from dataclasses import dataclass
 from pathlib import Path
 
-_TIME = re.compile(r"(\d+):(\d{2}):(\d{2})[,.](\d{1,3})")
+_TIME = re.compile(r"(\d+):(\d{1,2}):(\d{1,2})[,.](\d{1,3})")  # loose: real files have 00:00:0,500
 _TAGS = re.compile(r"<[^>]+>|\{\\[^}]*\}")
 
 
@@ -60,7 +60,11 @@ def parse_srt(text: str) -> list[Cue]:
         body = " ".join(raw)
         if not body:
             continue
-        cues.append(Cue(len(cues) + 1, parse_time(start_s), parse_time(end_s), body, raw))
+        try:
+            start, end = parse_time(start_s), parse_time(end_s)
+        except ValueError:
+            continue  # one broken line (often an ad tacked on at the end) never costs the whole file
+        cues.append(Cue(len(cues) + 1, start, end, body, raw))
     return cues
 
 
