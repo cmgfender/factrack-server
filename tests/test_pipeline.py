@@ -1853,3 +1853,38 @@ def test_web_research_connects_only_to_the_address_it_checked(monkeypatch):
         assert not web_sources.public_ip(bad), bad
     for good in ("93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946", "::ffff:93.184.216.34"):
         assert web_sources.public_ip(good), good
+
+
+def test_check_community_only_looks_at_the_community_and_never_asks_the_ai(tmp_path, monkeypatch):
+    """Title page › Check community (Charles, 2026-12-03): free, never the AI, with or without notes already."""
+    store, svc, c, video = _import_setup(tmp_path)
+
+    class NoAI:
+        model = "x"
+        def complete(self, *a, **kw):
+            raise AssertionError("Check community must never ask the AI")
+    svc.llm_factory = lambda: NoAI()
+    svc.community_bundle = lambda key, cues=None: None  # the community has nothing for it
+    st = svc.check_community("7")
+    assert st["status"] == "missing" and "community has no notes" in st["message"]
+
+    lines = ["Where were you on the night of the storm?", "I was fixing the old lighthouse lamp."]
+    mine = {"format": "factrack-bundle/0.2", "title": "Film", "ids": {"imdb": "tt0000007"}, "license": "CC-BY-SA-4.0",
+            "reference": {"runtime_ms": 3_000_000}, "official": ["m1"], "notes": [_note("m1", 600_000, lines[0], 600_000)]}
+    store.save_track("movies/tt0000007", mine)
+    published = []
+    monkeypatch.setattr(svc, "publish", lambda key, **kw: published.append(key) or store.set_state(
+        key, status="ready", message="Showing 1 of 1 notes", community_ids=["c1"]))
+    st = svc.check_community("7")
+    assert published == ["7"] and st["message"].startswith("Checked the community: 1 new note.")
+    assert c.post("/api/ui/items/7/run?community=true").status_code == 200
+
+
+def test_the_version_says_exactly_which_build_it_is(monkeypatch):
+    from factrack import logs
+    monkeypatch.setenv("FACTRACK_BUILD", "v0.3.2-rc.6")
+    assert logs.version() == "0.3.2-rc.6"
+    monkeypatch.setenv("FACTRACK_BUILD", "main-3824641abcdef0123")
+    assert logs.version().endswith("+main.3824641")
+    monkeypatch.delenv("FACTRACK_BUILD")
+    assert "+" not in logs.version() and "rc" not in logs.version()

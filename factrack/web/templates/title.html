@@ -3,11 +3,13 @@
 <p><a href="/" class="hint">← Library</a></p>
 <div style="margin-bottom:14px"><h1 id="t">…</h1><p class="sub" style="margin:0" id="meta"></p></div>
 <div class="row" style="margin-bottom:18px">
+  <button class="btn primary" id="get" hidden title="Looks for community notes first (free), then has the AI write some if none exist">Get notes</button>
   <button class="btn primary" id="publish" title="Write this title's subtitle files now and ask Plex to refresh it">Send to Plex</button>
   <button class="btn" id="share-all" hidden title="Opens GitHub with every note of yours the community doesn't have yet, ready to submit">Share my notes</button>
   <button class="btn" id="imp-open" title="Add notes written by you or by any AI chat">Import notes</button>
   <details class="more"><summary class="btn">More</summary>
     <div class="menu">
+      <button class="btn ghost" id="check-comm" title="Look for this title's community notes again (free, never uses the AI)">Check community</button>
       <button class="btn ghost" id="more" title="Have the AI look for facts none of the notes covers, and add them. Every note stays.">Find more</button>
       <button class="btn ghost" id="regen" title="Ask the AI for fresh notes. Notes you wrote or imported stay.">Ask the AI again</button>
       <button class="btn ghost" id="bak-open" hidden title="Earlier versions of your notes, saved before the AI rewrote them or an import replaced them">Backups</button>
@@ -42,7 +44,7 @@
 <div class="card" id="editor" hidden>
   <div class="row"><h2 class="grow" id="notes-h">Notes</h2><button class="btn small" id="add" title="Write a note of your own at a moment you choose">Add a note</button></div>
   <p class="hint" id="levels-hint" style="margin-top:0"></p>
-  <div class="tl-label hint">Where the notes fall in the film. Click a mark to jump to its note.
+  <div class="tl-label hint">Where the notes fall, from start to end. Click a mark to jump to its note.
     <span class="key"><i class="k ok"></i> checked</span> <span class="key"><i class="k"></i> not checked yet</span></div>
   <div class="timeline" id="tl"></div>
   <div id="notes"></div>
@@ -74,7 +76,10 @@ async function load() {
     $(".more").hidden = true; $(".howto").hidden = true;
     show($("#msg"), D.unmatched || "Plex hasn't matched this title yet.", "bad"); return;
   }
-  if (!T) { show($("#msg"), "No notes yet. Press Get notes in the Library: it looks for community notes first, then asks the AI if one is set up.", ""); return; }
+  // Only what makes sense for this title: with no notes, Get notes and Check community; with notes, the rest.
+  $("#get").hidden = !!T; $("#publish").hidden = !T;
+  for (const id of ["#more", "#regen", "#dl"]) $(id).hidden = !T;
+  if (!T) { show($("#msg"), "No notes yet. Press Get notes: it looks for community notes first, which are free, then asks the AI if one is set up.", ""); return; }
   show($("#msg"), "");
   try { SUBS = await api(`/api/ui/items/${KEY}/subtitles`); } catch (e) {}
   render();
@@ -129,7 +134,7 @@ function render() {
   const nComm = T.notes.filter(isCommunity).length, nShared = T.notes.filter(isShared).length;
   const commLine = (nComm ? `<div class="hint" style="margin-top:6px">${nComm} note${nComm > 1 ? "s come" : " comes"} from the community, whose reviewers check them, so there's no box to tick.
     If one is wrong, press <b>Report a problem</b> to get it fixed for everyone, or <b>Hide</b> to stop it showing on your server.</div>` : "")
-    + (nShared ? `<div class="hint" style="margin-top:6px">${nShared} of your notes ${nShared > 1 ? "are" : "is"} shared and waiting for the community to check ${nShared > 1 ? "them" : "it"}. You don't have to do anything.</div>` : "");
+    + (nShared ? `<div class="hint" style="margin-top:6px">${nShared} of your notes ${nShared > 1 ? "are" : "is"} shared and waiting for the community to check ${nShared > 1 ? "them" : "it"}. There's nothing to tick here: once the community checks ${nShared > 1 ? "them" : "it"}, the "AI, not checked" label goes away.</div>` : "");
   $("#guide").hidden = !T.notes.length;  // with no notes, the empty list below says what to do
   $("#guide").innerHTML = todo ? `<b>${todo === 1 ? "1 note still needs" : todo + " notes still need"} checking.</b> For each one:
       <ol><li>Read the note, then the <b>proof</b> under it (a quote from a source like Wikipedia). Click the source's name to see it.</li>
@@ -152,7 +157,9 @@ function render() {
           ${unchecked(n) ? `<span class="badge warn" title="${esc(UNCHECKED_WARNING)}">${UNCHECKED_LABEL}</span>` : ""}
           <span class="badge">${(LV[lvl] || []).includes(n.id) ? "Plex shows it" : "Plex doesn't show it at " + esc(lvlName)}</span></div>
         <textarea data-text="${i}" rows="2" aria-label="Note text">${esc(n.text)}</textarea>
-        ${unchecked(n) ? `<p class="ctx warn-ai">${esc(UNCHECKED_WARNING)}</p>` : ""}
+        ${unchecked(n) ? `<p class="ctx warn-ai">${esc(from === "community" || from === "shared"
+          ? "Written by AI and not yet checked by a person, so it may not be accurate. The community's reviewers check it; until then, read its proof."
+          : UNCHECKED_WARNING)}</p>` : ""}
         ${line ? `<p class="ctx">Pops up when someone says “${esc(line.text)}”</p>` : ""}
         ${(n.sources || []).map((s, k) => `<blockquote class="proof"><span class="lbl">Proof</span>“${esc(s.quote || "")}”
           <cite>${/^https?:\/\//i.test(s.url || "") ? `<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.name)}</a>` : esc(s.name)}${s.retrieved ? " · read " + esc(s.retrieved) : ""}</cite></blockquote>`).join("") || `<div class="ctx bad">No proof yet. Add one below, or delete this note.</div>`}
@@ -192,7 +199,7 @@ function render() {
   $("#rej-card").hidden = !rej.length;
   $("#rej").innerHTML = rej.map((r, i) => `<li><b>${esc(r.text)}</b><br>Why: ${esc(plainReason(r.reason))}<br><button class="btn small" data-restore="${i}" style="margin-top:4px">Put it back</button></li>`).join("");
   $all("[data-restore]").forEach(b => b.onclick = () => { const r = T.rejected.splice(+b.dataset.restore, 1)[0];
-    addNote(r.text, 0, r.evidence || ""); show($("#msg"), "Put back near the start of the film. Type the right time in its Shows at box, add the proof link, then press Save changes.", ""); });
+    addNote(r.text, 0, r.evidence || ""); show($("#msg"), "Put back near the start. Type the right time in its Shows at box, add the proof link, then press Save changes.", ""); });
 }
 function addNote(text = "", ms, quote = "") {
   if (ms === undefined) ms = T.notes.length ? T.notes[T.notes.length - 1].start_ms + 120000 : 60000;
@@ -224,6 +231,16 @@ $("#save").onclick = async () => {
     hideBar = setTimeout(() => { if (!unsaved) $("#savebar").hidden = true; }, 6000); load();
   } catch (e) { show($("#msg"), "Not saved: " + e.message, "bad"); $("#dirty").textContent = "Not saved yet. The reason is at the top of the page."; $("#msg").scrollIntoView({ behavior: "smooth" }); }
 };
+const AI_NAMES = { anthropic: "Claude", gemini: "Gemini", openai: "your AI", ollama: "Ollama" };
+$("#get").onclick = async () => {
+  const ai = SETTINGS.ai_provider && SETTINGS.ai_provider !== "none" ? AI_NAMES[SETTINGS.ai_provider] || "your AI" : "";
+  if (ai && !confirm(`Get notes for this title? Community notes come first and are free. If the community has none, ${ai} writes them on your own AI account, which costs money. A title you start by hand doesn't count toward your daily limit.`)) return;
+  $("#get").disabled = true;
+  try { await api(`/api/ui/items/${KEY}/run`, { method: "POST" }); } finally { $("#get").disabled = false; }
+  load(); };
+$("#check-comm").onclick = async () => {
+  $(".more").open = false;
+  await api(`/api/ui/items/${KEY}/run?community=true`, { method: "POST" }); load(); };
 $("#more").onclick = async () => {
   $(".more").open = false;
   if (!confirm("Have the AI look for facts none of these notes covers, and add them? This uses AI credits. Every note stays where it is.")) return;
