@@ -1406,7 +1406,7 @@ def test_an_app_can_have_notes_written_and_follow_along_as_they_arrive(tmp_path,
     assert "only 0:00 to 0:13" in calls[0][0] and "rest of the film" in calls[1][0]
     assert calls[1][3] == 2 and calls[1][4] == [600_000]  # ids stay unique; new notes keep clear of the first ones
     done = c.get("/api/v1/plex/7/generate").json()
-    assert done["state"] == "done" and done["progress"] == 1 and done["notes"] == 2 and "not reviewed" in done["message"]
+    assert done["state"] == "done" and done["progress"] == 1 and done["notes"] == 2 and "not yet checked by a person" in done["message"]
     saved = store.load_track("movies/tt0000007")
     assert {n["id"] for n in saved["notes"]} == {"n01", "n02"} and set(saved["official"]) == {"n01", "n02"}
     assert store.usage()["auto_today"] == 1  # an app's request counts toward the limits
@@ -2061,10 +2061,10 @@ def test_a_community_check_or_fix_reaches_plex_and_the_library(tmp_path):
     assert store.get_state("7")["message"].startswith("Showing") and "from the community" in store.get_state("7")["message"]
 
 
-def test_notes_made_here_and_shared_follow_the_communitys_checks(tmp_path):
-    """Notes this server's AI made, then shared, stayed behind as copies in its own layer. Because a title the
-    AI made skipped the clean-up, those copies hid the community's later check: Plex and the Library kept
-    saying "AI, not checked" for notes a person had checked. Unchanged copies now go; real edits stay."""
+def test_notes_the_ai_wrote_here_are_never_deleted_when_the_community_has_them_too(tmp_path):
+    """Notes this server's AI made, then shared, stay saved here whatever the community does. When a person checks
+    the community's copy, that copy is what shows (so "AI, not checked" goes), but ours is still on disk: with the
+    source set to this server only, the community switched off, or the notes later removed there, ours show again."""
     store, svc, c, video = _import_setup(tmp_path)
     store.update_settings(community_enabled=True, setup_complete=True, notes_level="heavy")
     lines = ["Where were you on the night of the storm?", "I was fixing the old lighthouse lamp."]
@@ -2079,26 +2079,35 @@ def test_notes_made_here_and_shared_follow_the_communitys_checks(tmp_path):
             note("c2", 2, "The lamp is a real Fresnel lens.", False)]
     k = "movies/tt0000007"
     svc.scan = lambda: 1
-    svc.fetch_community = lambda k, url=None: None
-    # Our AI made both notes; we shared them; a person checked c1 unchanged and reworded c2 here.
-    store.save_track(k, dict(base, notes=[ours[0], dict(ours[1], text="Edited here.", origin="human")],
-                     official=["c1", "c2"], generated={"by": "factrack-server", "model": "m", "at": "2026-12-01T00:00:00Z"}))
-    svc.fetch_community = lambda k, url=None: dict(base, official=[], notes=[dict(n, reviewed=True) for n in ours])
+    store.save_track(k, dict(base, notes=ours, official=["c1", "c2"],
+                             generated={"by": "factrack-server", "model": "m", "at": "2026-12-01T00:00:00Z"}))
+    sub = video.with_name("Film (1999).zxx.srt")
+    flat = lambda: " ".join(sub.read_text().split())  # noqa: E731
+    saved = lambda: [n["id"] for n in store.load_track(k)["notes"]]  # noqa: E731
+
+    # The community has the same two notes, checked by a person: theirs show, ours stay saved.
+    svc.fetch_community = lambda key, url=None: dict(base, official=[], notes=[dict(n, reviewed=True) for n in ours])
     assert svc.process("7")["status"] == "ready"
-    own = store.load_track(k)
-    assert [n["id"] for n in own["notes"]] == ["c2"] and own.get("generated")  # the copy went, the edit stayed
-    flat = " ".join(video.with_name("Film (1999).zxx.srt").read_text().split())
-    assert "(AI, not checked)" not in flat and "Edited here." in flat  # c1 now shows the community's check
+    assert saved() == ["c1", "c2"] and "(AI, not checked)" not in flat() and "two wind machines" in flat()
     assert store.get_state("7")["unchecked"] == 0
 
-    # Once every copy is gone the title still counts as made here (so it isn't generated again), with no notes.
-    svc.fetch_community = lambda k, url=None: dict(base, official=[], notes=[dict(ours[0], reviewed=True),
-                                                                        dict(ours[1], text="Edited here.", origin="human", reviewed=True)])
+    # This server only: our own notes show, both of them.
+    store.update_settings(notes_source="server")
+    assert svc.process("7")["status"] == "ready"
+    assert saved() == ["c1", "c2"] and flat().count("(AI, not checked)") == 2
+    store.update_settings(notes_source="both")
+
+    # The community removes the notes later: ours are still here and show.
+    svc.fetch_community = lambda key, url=None: None
     svc._community.clear()
     assert svc.process("7")["status"] == "ready"
-    own = store.load_track(k)
-    assert own is not None and own["notes"] == [] and own.get("generated")
-    assert store.get_state("7")["unchecked"] == 0
+    assert saved() == ["c1", "c2"] and "two wind machines" in flat() and "Fresnel" in flat()
+
+    # The community is switched off: the same.
+    store.update_settings(community_enabled=False)
+    svc._community.clear()
+    assert svc.process("7")["status"] == "ready"
+    assert saved() == ["c1", "c2"] and "two wind machines" in flat() and "Fresnel" in flat()
 
 
 def test_a_checked_community_note_beats_our_unchecked_draft_with_the_same_id(tmp_path):
@@ -2131,3 +2140,33 @@ def test_a_checked_community_note_beats_our_unchecked_draft_with_the_same_id(tmp
     d = c.get("/api/ui/items/7").json()
     assert d["from"]["c1"] == "community" and d["from"]["c2"] == "edited"
     assert len(store.load_track("movies/tt0000007")["notes"]) == 2  # nothing of ours is deleted
+
+
+def test_a_paid_web_search_counts_toward_the_ai_limits_even_when_it_finds_nothing(tmp_path, monkeypatch):
+    """With "Research on the web too" on, the AI's web search is a paid call. It wasn't counted, and a title that
+    ended with no sources recorded no usage at all, so an app could ask again and again for a title Wikipedia
+    doesn't have and spend without ever reaching the daily limit."""
+    import factrack.service as service_mod
+    store, svc, client, video = _import_setup(tmp_path)
+    store.update_settings(ai_provider="anthropic", research_web=True, app_generate=True, ai_daily_limit=2,
+                          setup_complete=True)
+    searches = []
+
+    class Model:
+        model = "m"
+        def complete(self, s, u): return "{}"
+        def find_pages(self, what, avoid=()):
+            searches.append(what)
+            return []
+    svc.llm_factory = Model
+    svc.scan = lambda: 1
+    monkeypatch.setattr(service_mod, "fetch_wikipedia", lambda *a, **k: None)
+    asked = []
+    svc.enqueue = lambda key, trigger="manual", from_ms=None: asked.append((key, trigger))  # no worker: run it here
+    for _ in range(4):
+        if client.post("/api/v1/plex/7/generate").json().get("started"):
+            svc.process(*asked.pop()[:1], trigger="app")
+    u = store.usage()
+    assert len(searches) == 2 and u["auto_today"] == 2 and u["today"]["calls"] == 2, (searches, u)
+    now = client.get("/api/v1/plex/7/generate").json()
+    assert now["can_start"] is False and "daily limit" in now["reason"]

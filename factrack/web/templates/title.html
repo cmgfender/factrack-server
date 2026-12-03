@@ -143,7 +143,7 @@ function render() {
       <span class="hint">Notes you haven't checked still show in Plex. Checking them is how you make sure they're true.</span>` + commLine
     : `<b>Nothing left to check.</b> <span class="hint">Nothing to do here. You can still fix a note, add your own, or share yours with everyone.</span>` + commLine;
   const end = (T.reference || {}).runtime_ms || T.reference_runtime_ms || Math.max(...T.notes.map(n => n.start_ms + n.duration_ms), 1);
-  $("#tl").innerHTML = G.map(([a, b]) => `<div class="gap" style="left:${(a / end * 100).toFixed(2)}%;width:${((b - a) / end * 100).toFixed(2)}%" title="No note from ${fmt(a)} to ${fmt(b)}"></div>`).join("") + T.notes.map((n, i) => `<div class="tick ${n.reviewed ? "" : "unreviewed"}" data-i="${i}" style="left:${(n.start_ms / end * 100).toFixed(2)}%" title="${fmt(n.start_ms)}"></div>`).join("");
+  $("#tl").innerHTML = G.map(([a, b]) => `<div class="gap" style="left:${(a / end * 100).toFixed(2)}%;width:${((b - a) / end * 100).toFixed(2)}%" title="No note from ${fmt(a)} to ${fmt(b)}"></div>`).join("") + T.notes.map((n, i) => `<div class="tick ${unchecked(n) ? "unreviewed" : ""}" data-i="${i}" style="left:${(n.start_ms / end * 100).toFixed(2)}%" title="${fmt(n.start_ms)}"></div>`).join("");
   $all(".tick").forEach(t => t.onclick = () => { const el = $(`#note-${t.dataset.i}`); el.scrollIntoView({ behavior: "smooth", block: "center" }); el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); });
   $("#notes").innerHTML = T.notes.map((n, i) => {
     const line = nearestLine(n.start_ms);
