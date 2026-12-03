@@ -49,3 +49,8 @@ function renderTrackHelp(root = document) {
   });
 }
 document.addEventListener("DOMContentLoaded", () => renderTrackHelp());
+
+// SPEC 5: an AI-written note that no person has checked carries this label and warning.
+const UNCHECKED_LABEL = "AI, not checked";
+const UNCHECKED_WARNING = "Written by AI and not yet checked by a person, so it may not be accurate. Check its proof.";
+function unchecked(n) { return (typeof n.origin !== "string" || n.origin === "ai") && n.reviewed !== true; }

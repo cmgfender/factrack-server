@@ -149,8 +149,10 @@ function render() {
       <div><div class="badges">${from === "community" ? (n.reviewed ? `<span class="badge ok">✓ Checked by the community</span>` : `<span class="badge">Waiting for the community to check it</span>`)
           : from === "shared" ? `<span class="badge">Waiting for the community to check it</span>`
           : n.reviewed ? `<span class="badge ok">✓ Checked</span>` : `<span class="badge todo">Needs checking</span>`}
+          ${unchecked(n) ? `<span class="badge warn" title="${esc(UNCHECKED_WARNING)}">${UNCHECKED_LABEL}</span>` : ""}
           <span class="badge">${(LV[lvl] || []).includes(n.id) ? "Plex shows it" : "Plex doesn't show it at " + esc(lvlName)}</span></div>
         <textarea data-text="${i}" rows="2" aria-label="Note text">${esc(n.text)}</textarea>
+        ${unchecked(n) ? `<p class="ctx warn-ai">${esc(UNCHECKED_WARNING)}</p>` : ""}
         ${line ? `<p class="ctx">Pops up when someone says “${esc(line.text)}”</p>` : ""}
         ${(n.sources || []).map((s, k) => `<blockquote class="proof"><span class="lbl">Proof</span>“${esc(s.quote || "")}”
           <cite>${/^https?:\/\//i.test(s.url || "") ? `<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.name)}</a>` : esc(s.name)}${s.retrieved ? " · read " + esc(s.retrieved) : ""}</cite></blockquote>`).join("") || `<div class="ctx bad">No proof yet. Add one below, or delete this note.</div>`}
