@@ -1121,13 +1121,16 @@ def community_first(merged: dict | None, community: list[dict]) -> dict | None:
         return merged
     theirs = {n["id"] for b in community for n in b.get("notes") or [] if isinstance(n, dict) and "id" in n}
     ranked = {i for b in community for i in b.get("official") or [] if isinstance(i, str)}
+    # Checked: in the community's master, or marked reviewed by a person there (a master isn't needed for that).
+    ranked |= {n["id"] for b in community for n in b.get("notes") or []
+               if isinstance(n, dict) and "id" in n and n.get("reviewed") is True}
     notes = merged.get("notes") or []
     shared = [n for n in notes if n.get("id") in theirs]
     if not shared:
         return merged
     mine = [n for n in notes if n.get("id") not in theirs]
-    # When one of ours and a community note say the same thing, the community's wins once it's reviewed (in its
-    # official ranking). Until then, ours stays, because an unreviewed note doesn't play under the official set:
+    # When one of ours and a community note say the same thing, the community's wins once a person has checked it
+    # (reviewed, or in its official ranking). Until then, ours stays, because an unreviewed note doesn't play under the official set:
     # that is where a note you shared sits while it waits for review.
     drop = set()
     for n in mine:
