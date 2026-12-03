@@ -1,0 +1,464 @@
+[
+  {
+    "note": {
+      "id": "rock-hammer",
+      "start_ms": 1540664,
+      "duration_ms": 8000,
+      "anchor": {
+        "text": "I wonder if you might get me a rock hammer.",
+        "cue_start_ms": 1540664
+      },
+      "lang": "en",
+      "text": "Andy's first approach to Red, asking for a rock hammer, took nine hours to film.",
+      "sources": [
+        {
+          "name": "Wikipedia: Example",
+          "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+          "quote": "A passage from the source that is long enough to count."
+        }
+      ],
+      "origin": "human",
+      "reviewed": true,
+      "category": "production"
+    },
+    "title": {
+      "title": "The Shawshank Redemption",
+      "ids": {
+        "imdb": "tt0111161"
+      },
+      "episode": null
+    },
+    "params": [
+      [
+        "template",
+        "note.yml"
+      ],
+      [
+        "labels",
+        "note"
+      ],
+      [
+        "title",
+        "Note: Andy's first approach to Red, asking for a rock hammer, took"
+      ],
+      [
+        "imdb",
+        "tt0111161"
+      ],
+      [
+        "film",
+        "The Shawshank Redemption"
+      ],
+      [
+        "episode",
+        ""
+      ],
+      [
+        "time",
+        "0:25:40"
+      ],
+      [
+        "line",
+        "I wonder if you might get me a rock hammer."
+      ],
+      [
+        "text",
+        "Andy's first approach to Red, asking for a rock hammer, took nine hours to film."
+      ],
+      [
+        "source",
+        "Wikipedia: Example"
+      ],
+      [
+        "url",
+        "https://en.wikipedia.org/w/index.php?oldid=1"
+      ],
+      [
+        "quote",
+        "A passage from the source that is long enough to count."
+      ],
+      [
+        "category",
+        "production"
+      ],
+      [
+        "lang",
+        "en"
+      ],
+      [
+        "origin",
+        "Me"
+      ]
+    ],
+    "url": "https://github.com/cmgfender/factrack/issues/new?template=note.yml&labels=note&title=Note%3A+Andy%27s+first+approach+to+Red%2C+asking+for+a+rock+hammer%2C+took&imdb=tt0111161&film=The+Shawshank+Redemption&episode=&time=0%3A25%3A40&line=I+wonder+if+you+might+get+me+a+rock+hammer.&text=Andy%27s+first+approach+to+Red%2C+asking+for+a+rock+hammer%2C+took+nine+hours+to+film.&source=Wikipedia%3A+Example&url=https%3A%2F%2Fen.wikipedia.org%2Fw%2Findex.php%3Foldid%3D1&quote=A+passage+from+the+source+that+is+long+enough+to+count.&category=production&lang=en&origin=Me"
+  },
+  {
+    "note": {
+      "id": "long-ai",
+      "start_ms": 3725500,
+      "duration_ms": 8000,
+      "anchor": {
+        "text": "Say my name.",
+        "cue_start_ms": 3725500
+      },
+      "text": "Ünïcode & symbols: 🎬 \"quotes\", 100% + plus = equals; a long note that runs well past sixty characters in all.",
+      "sources": [
+        {
+          "name": "Wikipedia: Example",
+          "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+          "quote": "A passage from the source that is long enough to count."
+        }
+      ],
+      "origin": "ai",
+      "reviewed": true,
+      "spoiler": true
+    },
+    "title": {
+      "title": "Breaking Bad",
+      "ids": {
+        "imdb": "tt0903747"
+      },
+      "episode": {
+        "season": 1,
+        "episode": 2
+      },
+      "language": "es"
+    },
+    "params": [
+      [
+        "template",
+        "note.yml"
+      ],
+      [
+        "labels",
+        "note"
+      ],
+      [
+        "title",
+        "Note: Ünïcode & symbols: 🎬 \"quotes\", 100% + plus = equals; a long "
+      ],
+      [
+        "imdb",
+        "tt0903747"
+      ],
+      [
+        "film",
+        "Breaking Bad"
+      ],
+      [
+        "episode",
+        "S01E02"
+      ],
+      [
+        "time",
+        "1:02:05"
+      ],
+      [
+        "line",
+        "Say my name."
+      ],
+      [
+        "text",
+        "Ünïcode & symbols: 🎬 \"quotes\", 100% + plus = equals; a long note that runs well past sixty characters in all."
+      ],
+      [
+        "source",
+        "Wikipedia: Example"
+      ],
+      [
+        "url",
+        "https://en.wikipedia.org/w/index.php?oldid=1"
+      ],
+      [
+        "quote",
+        "A passage from the source that is long enough to count."
+      ],
+      [
+        "category",
+        "other"
+      ],
+      [
+        "lang",
+        "es"
+      ],
+      [
+        "origin",
+        "An AI, and I checked it against the proof"
+      ],
+      [
+        "spoiler",
+        "Yes, it gives away something later"
+      ]
+    ],
+    "url": "https://github.com/cmgfender/factrack/issues/new?template=note.yml&labels=note&title=Note%3A+%C3%9Cn%C3%AFcode+%26+symbols%3A+%F0%9F%8E%AC+%22quotes%22%2C+100%25+%2B+plus+%3D+equals%3B+a+long+&imdb=tt0903747&film=Breaking+Bad&episode=S01E02&time=1%3A02%3A05&line=Say+my+name.&text=%C3%9Cn%C3%AFcode+%26+symbols%3A+%F0%9F%8E%AC+%22quotes%22%2C+100%25+%2B+plus+%3D+equals%3B+a+long+note+that+runs+well+past+sixty+characters+in+all.&source=Wikipedia%3A+Example&url=https%3A%2F%2Fen.wikipedia.org%2Fw%2Findex.php%3Foldid%3D1&quote=A+passage+from+the+source+that+is+long+enough+to+count.&category=other&lang=es&origin=An+AI%2C+and+I+checked+it+against+the+proof&spoiler=Yes%2C+it+gives+away+something+later"
+  },
+  {
+    "note": {
+      "id": "bare",
+      "start_ms": 0,
+      "duration_ms": 5000,
+      "text": "x",
+      "origin": "human",
+      "reviewed": false
+    },
+    "title": {
+      "title": "The Shawshank Redemption",
+      "ids": {
+        "imdb": "tt0111161"
+      },
+      "episode": null
+    },
+    "params": [
+      [
+        "template",
+        "note.yml"
+      ],
+      [
+        "labels",
+        "note"
+      ],
+      [
+        "title",
+        "Note: x"
+      ],
+      [
+        "imdb",
+        "tt0111161"
+      ],
+      [
+        "film",
+        "The Shawshank Redemption"
+      ],
+      [
+        "episode",
+        ""
+      ],
+      [
+        "time",
+        "0:00:00"
+      ],
+      [
+        "line",
+        ""
+      ],
+      [
+        "text",
+        "x"
+      ],
+      [
+        "source",
+        ""
+      ],
+      [
+        "url",
+        ""
+      ],
+      [
+        "quote",
+        ""
+      ],
+      [
+        "category",
+        "other"
+      ],
+      [
+        "lang",
+        "en"
+      ],
+      [
+        "origin",
+        "Me"
+      ]
+    ],
+    "url": "https://github.com/cmgfender/factrack/issues/new?template=note.yml&labels=note&title=Note%3A+x&imdb=tt0111161&film=The+Shawshank+Redemption&episode=&time=0%3A00%3A00&line=&text=x&source=&url=&quote=&category=other&lang=en&origin=Me"
+  },
+  {
+    "note": {
+      "id": "rock-hammer",
+      "start_ms": 1540664,
+      "duration_ms": 8000,
+      "anchor": {
+        "text": "I wonder if you might get me a rock hammer.",
+        "cue_start_ms": 1540664
+      },
+      "lang": "en",
+      "text": "Andy's first approach to Red, asking for a rock hammer, took nine hours to film.",
+      "sources": [
+        {
+          "name": "Wikipedia: Example",
+          "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+          "quote": "A passage from the source that is long enough to count."
+        }
+      ],
+      "origin": "human",
+      "reviewed": true,
+      "category": "production"
+    },
+    "title": {
+      "title": "A Film Without IMDb",
+      "ids": {
+        "tmdb": 550
+      },
+      "episode": null
+    },
+    "params": [
+      [
+        "template",
+        "note.yml"
+      ],
+      [
+        "labels",
+        "note"
+      ],
+      [
+        "title",
+        "Note: Andy's first approach to Red, asking for a rock hammer, took"
+      ],
+      [
+        "imdb",
+        "tmdb-550"
+      ],
+      [
+        "film",
+        "A Film Without IMDb"
+      ],
+      [
+        "episode",
+        ""
+      ],
+      [
+        "time",
+        "0:25:40"
+      ],
+      [
+        "line",
+        "I wonder if you might get me a rock hammer."
+      ],
+      [
+        "text",
+        "Andy's first approach to Red, asking for a rock hammer, took nine hours to film."
+      ],
+      [
+        "source",
+        "Wikipedia: Example"
+      ],
+      [
+        "url",
+        "https://en.wikipedia.org/w/index.php?oldid=1"
+      ],
+      [
+        "quote",
+        "A passage from the source that is long enough to count."
+      ],
+      [
+        "category",
+        "production"
+      ],
+      [
+        "lang",
+        "en"
+      ],
+      [
+        "origin",
+        "Me"
+      ]
+    ],
+    "url": "https://github.com/cmgfender/factrack/issues/new?template=note.yml&labels=note&title=Note%3A+Andy%27s+first+approach+to+Red%2C+asking+for+a+rock+hammer%2C+took&imdb=tmdb-550&film=A+Film+Without+IMDb&episode=&time=0%3A25%3A40&line=I+wonder+if+you+might+get+me+a+rock+hammer.&text=Andy%27s+first+approach+to+Red%2C+asking+for+a+rock+hammer%2C+took+nine+hours+to+film.&source=Wikipedia%3A+Example&url=https%3A%2F%2Fen.wikipedia.org%2Fw%2Findex.php%3Foldid%3D1&quote=A+passage+from+the+source+that+is+long+enough+to+count.&category=production&lang=en&origin=Me"
+  },
+  {
+    "note": {
+      "id": "rock-hammer",
+      "start_ms": 1540664,
+      "duration_ms": 8000,
+      "anchor": {
+        "text": "I wonder if you might get me a rock hammer.",
+        "cue_start_ms": 1540664
+      },
+      "lang": "en",
+      "text": "Andy's first approach to Red, asking for a rock hammer, took nine hours to film.",
+      "sources": [
+        {
+          "name": "Wikipedia: Example",
+          "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+          "quote": "A passage from the source that is long enough to count."
+        }
+      ],
+      "origin": "human",
+      "reviewed": true,
+      "category": "production"
+    },
+    "title": {
+      "title": "An Old Show",
+      "ids": {
+        "tvdb": 81189
+      },
+      "episode": {
+        "season": 2,
+        "episode": 3
+      }
+    },
+    "params": [
+      [
+        "template",
+        "note.yml"
+      ],
+      [
+        "labels",
+        "note"
+      ],
+      [
+        "title",
+        "Note: Andy's first approach to Red, asking for a rock hammer, took"
+      ],
+      [
+        "imdb",
+        "tvdb-81189"
+      ],
+      [
+        "film",
+        "An Old Show"
+      ],
+      [
+        "episode",
+        "S02E03"
+      ],
+      [
+        "time",
+        "0:25:40"
+      ],
+      [
+        "line",
+        "I wonder if you might get me a rock hammer."
+      ],
+      [
+        "text",
+        "Andy's first approach to Red, asking for a rock hammer, took nine hours to film."
+      ],
+      [
+        "source",
+        "Wikipedia: Example"
+      ],
+      [
+        "url",
+        "https://en.wikipedia.org/w/index.php?oldid=1"
+      ],
+      [
+        "quote",
+        "A passage from the source that is long enough to count."
+      ],
+      [
+        "category",
+        "production"
+      ],
+      [
+        "lang",
+        "en"
+      ],
+      [
+        "origin",
+        "Me"
+      ]
+    ],
+    "url": "https://github.com/cmgfender/factrack/issues/new?template=note.yml&labels=note&title=Note%3A+Andy%27s+first+approach+to+Red%2C+asking+for+a+rock+hammer%2C+took&imdb=tvdb-81189&film=An+Old+Show&episode=S02E03&time=0%3A25%3A40&line=I+wonder+if+you+might+get+me+a+rock+hammer.&text=Andy%27s+first+approach+to+Red%2C+asking+for+a+rock+hammer%2C+took+nine+hours+to+film.&source=Wikipedia%3A+Example&url=https%3A%2F%2Fen.wikipedia.org%2Fw%2Findex.php%3Foldid%3D1&quote=A+passage+from+the+source+that+is+long+enough+to+count.&category=production&lang=en&origin=Me"
+  }
+]

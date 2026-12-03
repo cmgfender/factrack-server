@@ -74,21 +74,30 @@ def title_path(imdb: str, season: int | None = None, episode: int | None = None)
     return f"movies/{imdb}"
 
 
+MAX_FILE_BYTES = 16 << 20  # SPEC 12: refuse a file larger than 16 MB ...
+MAX_NOTES = 10_000  # ... or a bundle with more than 10,000 notes
+
+
 def _get_json(url: str, timeout: float = 20):
     req = urllib.request.Request(url, headers={"User-Agent": "factrack-client"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            body = r.read()
+            body = r.read(MAX_FILE_BYTES + 1)  # a broken or hostile repository can't fill the memory
     except urllib.error.HTTPError as e:
         if e.code == 404:
             return None
         raise OSError(f"Factrack: {url} answered {e.code}") from e
     except (urllib.error.URLError, OSError) as e:  # refused, no such host, timed out
         raise OSError(f"Factrack: couldn't reach {url} ({getattr(e, 'reason', e)})") from e
+    if len(body) > MAX_FILE_BYTES:
+        raise OSError(f"Factrack: {url} is larger than 16 MB, so it was refused")
     try:
-        return json.loads(body.decode("utf-8"))
+        data = json.loads(body.decode("utf-8"))
     except (ValueError, RecursionError) as e:
         raise OSError(f"Factrack: {url} didn't send Factrack data (is the address right?)") from e
+    if isinstance(data, dict) and isinstance(data.get("notes"), list) and len(data["notes"]) > MAX_NOTES:
+        raise OSError(f"Factrack: {url} has more than {MAX_NOTES:,} notes, so it was refused")
+    return data
 
 
 def fetch_index(base: str = DIST) -> dict:

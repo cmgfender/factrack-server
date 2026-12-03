@@ -1484,3 +1484,59 @@ def test_imdb_and_other_trivia_sites_are_not_accepted_as_proof(tmp_path):
     assert d["trivia_only"] == [track["notes"][0]["id"]] and d["to_share"] == 0
     assert d["from"][track["notes"][0]["id"]] == "yours"  # not shared, so never "waiting for the community"
     assert c.get("/api/ui/items/7/share").json() == {"notes": 0, "links": []}
+
+
+def test_settings_cant_send_saved_secrets_somewhere_else(tmp_path):
+    """Connect guards the Plex token; the plain settings call must not be a way around it, nor send the AI key to a
+    new address that nobody pasted the key for."""
+    from fastapi.testclient import TestClient
+    from factrack.config import Store
+    from factrack.service import Service
+    import factrack.web.app as appmod
+    store = Store(tmp_path)
+    store.update_settings(plex_token="saved-token", plex_url="http://192.168.1.5:32400", ai_provider="openai",
+                          ai_model="gpt-5", ai_base_url="https://api.openai.com/v1", ai_api_key="sk-proj-saved",
+                          ai_api_keys={"openai": "sk-proj-saved", "anthropic": "sk-ant-saved"})
+    c = TestClient(appmod.create_app(store, Service(store), background=False))
+    for change in ({"plex_url": "https://evil.example.com"}, {"plex_token": "x"}):
+        assert c.post("/api/ui/settings", json=change).status_code == 400
+    assert store.settings.plex_url == "http://192.168.1.5:32400" and store.settings.plex_token == "saved-token"
+    c.post("/api/ui/settings", json={"client_id": "other", "plex_name": "x"}).raise_for_status()
+    assert store.settings.client_id != "other" and store.settings.plex_name != "x"
+
+    # Home-network addresses and OpenAI keep the saved key
+    for url in ("http://192.168.1.9:11434/v1", "http://tower:4000/v1", "https://api.openai.com/v1"):
+        s = c.post("/api/ui/settings", json={"ai_base_url": url}).json()
+        assert s["ai_api_key_set"] and store.settings.ai_api_key == "sk-proj-saved", url
+    # Anywhere else forgets it, unless it's pasted along with the address
+    s = c.post("/api/ui/settings", json={"ai_base_url": "https://evil.example.com/v1"}).json()
+    assert not s["ai_api_key_set"] and store.settings.ai_api_key == "" and "openai" not in store.settings.ai_api_keys
+    assert store.settings.ai_api_keys["anthropic"] == "sk-ant-saved"
+    s = c.post("/api/ui/settings", json={"ai_base_url": "https://openrouter.ai/api/v1", "ai_api_key": "sk-or-new"}).json()
+    assert s["ai_api_key_set"] and store.settings.ai_api_key == "sk-or-new"
+    # Switching provider brings back that provider's own saved address and key, but not to a new address
+    c.post("/api/ui/settings", json={"ai_provider": "anthropic"}).raise_for_status()
+    s = c.post("/api/ui/settings", json={"ai_provider": "openai", "ai_base_url": "https://evil.example.com/v1"}).json()
+    assert not s["ai_api_key_set"] and store.settings.ai_api_key == ""
+    c.post("/api/ui/settings", json={"ai_provider": "anthropic"}).raise_for_status()
+    assert store.settings.ai_api_key == "sk-ant-saved"
+
+
+def test_request_bodies_are_capped_before_they_are_read(tmp_path):
+    """/fit and the sign-in call need no sign-in: one huge request must not fill the server's memory."""
+    from fastapi.testclient import TestClient
+    from factrack.config import Store
+    from factrack.service import Service
+    import factrack.web.app as appmod
+    store = Store(tmp_path)
+    c = TestClient(appmod.create_app(store, Service(store), background=False))
+
+    def chunks(n):
+        for _ in range(n):
+            yield b"y" * 100_000
+
+    assert c.post("/api/v1/tracks/movies/tt1/fit", content=b"x" * 5_100_000).status_code == 413
+    assert c.post("/api/v1/tracks/movies/tt1/fit", content=chunks(60)).status_code == 413  # no Content-Length
+    assert c.post("/api/ui/login", content=chunks(200), headers={"content-type": "application/json"}).status_code == 413
+    assert c.post("/api/ui/settings", json={"notes_level": "light"}).status_code == 200  # ordinary requests go through
+    assert c.post("/api/v1/tracks/movies/tt1/fit", content=b"1\n00:00:01,000 --> 00:00:02,000\nHi.\n").status_code == 404

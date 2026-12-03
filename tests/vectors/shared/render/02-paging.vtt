@@ -1,0 +1,11 @@
+WEBVTT
+
+1
+01:02:03.004 --> 01:02:10.704
+ⓘ This note is long enough that it needs
+more than two lines on screen, so the
+
+2
+01:02:10.704 --> 01:02:18.004
+converter splits it into pages and shares
+the time between them by length.
