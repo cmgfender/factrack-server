@@ -2,6 +2,17 @@
 {% block body %}
 <h1>Settings</h1><p class="sub">Changes save as you go.</p>
 <div class="stack">
+  <section class="card stack" id="whatsnew" hidden><div class="row"><h2 class="grow" style="margin:0">New in this version</h2>
+    <button class="btn small" id="wn-hide">Got it</button></div>
+    <ul class="wn">
+      <li><b>TV shows</b> get notes too. <a href="#plex">See which libraries get notes</a>.</li>
+      <li><b>Maximalist</b>: every note, and the AI fills quiet stretches. <a href="#amount">Amount</a>.</li>
+      <li><b>Gemini</b> can write notes, as well as Claude and others. <a href="#ai">AI provider</a>.</li>
+      <li><b>Research on the web too</b>: the AI can read articles besides Wikipedia. <a href="#research">Turn it on</a>.</li>
+      <li><b>Find more</b>: a title already has notes? Open it and choose More › Find more for new ones.</li>
+      <li><b>AI, not checked</b>: AI notes nobody has checked yet now say so, on the title page and in Plex.</li>
+    </ul>
+  </section>
   <section class="card stack" id="doctor"><div class="row"><div class="grow"><h2 style="margin:0">Check setup</h2>
     <div class="hint">Checks Plex, your folders, subtitles, note repositories and AI settings. Takes a few seconds; uses no AI.</div></div>
     <button class="btn" id="docrun">Check now</button></div>
@@ -11,20 +22,21 @@
   </section>
   <section class="card stack"><h2>How many notes</h2>
     <div class="grid2">
-      <div><label>Amount</label><select data-k="notes_level">
+      <div id="amount"><label>Amount</label><select data-k="notes_level">
         <option value="light">Light: a few of the best, at least 12 minutes apart</option>
         <option value="medium">Medium: about one every 5 minutes</option>
         <option value="heavy">Heavy: everything that fits</option>
         <option value="maximalist">Maximalist: every note, and the AI fills empty stretches</option></select></div>
-      <div><label>Maximalist: fill any stretch without a note for</label><select data-k="fill_every_s" data-num>
+      <div id="fill-row"><label>Maximalist: fill any stretch without a note for</label><select data-k="fill_every_s" data-num>
         <option value="60">1 minute</option><option value="120">2 minutes</option>
         <option value="180">3 minutes</option><option value="300">5 minutes</option></select>
         <div class="hint">Only with the Amount at Maximalist. The AI writes notes for those stretches from the same
           sources, with proof, and it counts toward your AI limits. "Which notes" doesn't apply: Maximalist shows
           every note, checked or not.</div></div>
-      <div><label>Which notes</label><select data-k="notes_set">
+      <div id="set-row"><label>Which notes</label><select data-k="notes_set">
         <option value="official">Reviewed notes only (checked and ranked by the community)</option>
-        <option value="all">Everything (adds notes nobody has checked yet)</option></select></div>
+        <option value="all">Everything (adds notes nobody has checked yet)</option></select>
+        <div class="hint">AI notes nobody has checked always end with "(AI, not checked)" in Plex, so viewers know.</div></div>
       <div><label>Where notes come from</label><select data-k="notes_source">
         <option value="both">Community notes plus your own (recommended)</option>
         <option value="server">Only notes made on this server</option>
@@ -45,13 +57,13 @@
     </div>
     <div class="hint">Changing these rewrites the subtitle files for every title that has notes; no AI needed.</div>
   </section>
-  <section class="card stack"><h2>AI notes</h2>
+  <section class="card stack" id="ai"><h2>AI notes</h2>
     <p class="hint" style="margin:0">Optional. For titles the community hasn't covered yet, an AI can write notes, each with a quote that proves it.
       This costs a little money per title on your own AI account. Leave the provider on None to use community notes only.</p>
     <div class="grid2">
       <div><label>AI provider</label><select data-k="ai_provider"><option value="none">None (community only)</option><option value="anthropic">Claude (Anthropic)</option><option value="gemini">Gemini (Google)</option><option value="openai">OpenAI-compatible</option><option value="ollama">Ollama</option></select></div>
-      <div><label>Model</label><input type="text" data-k="ai_model"></div>
-      <div><label>API base URL</label><input type="url" data-k="ai_base_url" placeholder="Only for OpenAI-compatible and Ollama"></div>
+      <div><label>Model</label><input type="text" data-k="ai_model"><div class="hint">Filled in for you. Change it only if you know you want another model.</div></div>
+      <div id="url-row"><label>API base URL</label><input type="url" data-k="ai_base_url" placeholder="Only for OpenAI-compatible and Ollama"></div>
       <div><label>API key</label><input type="password" data-k="ai_api_key" id="key"></div>
     </div>
     <div class="row"><button class="btn" id="test">Test AI connection</button><div class="msg grow" id="tmsg" hidden></div></div>
@@ -59,19 +71,23 @@
     <div class="hint">Community notes are always fetched first, and they're free. These choices only decide when the AI
       writes notes for titles the community hasn't covered yet, which is what costs money.</div>
     <label class="choice"><input type="radio" name="ai_when" value="new"><div><b>As soon as a title is added</b><span>Notes are ready before anyone presses play. Uses the most AI.</span></div></label>
-    <label class="choice"><input type="radio" name="ai_when" value="play"><div><b>The first time someone plays it</b><span>Only titles people actually watch use AI. Notes appear about a minute in. Needs the Plex webhook (Plex Pass).</span></div></label>
+    <label class="choice"><input type="radio" name="ai_when" value="play"><div><b>The first time someone plays it</b><span>Only titles people actually watch use AI. Notes appear about a minute in. Needs the Plex webhook (Plex Pass), or an app such as Factrack for Apple TV, which asks for notes itself.</span></div></label>
     <label class="choice"><input type="radio" name="ai_when" value="ask"><div><b>Only when I ask</b><span>Press Get notes on a title, or Get notes for every title in the Library.</span></div></label>
+    <div class="hint">Whatever you pick, a title that already has notes can get more: open it and choose More › Find more.
+      The AI adds new facts without repeating or moving the notes it already has.</div>
     <div class="grid2">
       <div><label>Most titles the AI writes per day</label><input type="number" min="0" data-k="ai_daily_limit"><div class="hint">0 means no limit. Applies to everything except a single title you start by hand.</div></div>
       <div><label>Most titles per month</label><input type="number" min="0" data-k="ai_monthly_limit"></div>
     </div>
     <div class="usage" id="usage">Loading usage…</div>
-    <label class="choice"><input type="checkbox" data-k="research_web"><div><b>Research on the web too</b><span>Besides Wikipedia, the AI also reads articles about the title: the ones Wikipedia cites, plus what a web search finds with Claude or Gemini. More notes, and costs more per title. Every note still quotes the page it came from, word for word. IMDb and other trivia sites are never used.</span></div></label>
+    <label class="choice" id="research"><input type="checkbox" data-k="research_web"><div><b>Research on the web too</b><span>Besides Wikipedia, the AI also reads articles about the title: the ones Wikipedia cites, plus what a web search finds with Claude or Gemini. More notes, and costs more per title. Every note still quotes the page it came from, word for word. IMDb and other trivia sites are never used.</span></div></label>
     <label class="choice"><input type="checkbox" data-k="app_generate"><div><b>Let apps ask for notes</b><span>Factrack for Apple TV and other apps can have the AI write notes for a title someone is about to watch, and show them as they arrive. Counts toward the limits above.</span></div></label>
     <label class="choice"><input type="checkbox" data-k="auto_publish"><div><b>Send new AI notes to Plex automatically</b><span>Off: new notes wait on the title's page until you review them and press Send to Plex.</span></div></label>
   </section>
-  <section class="card stack"><h2>Plex</h2>
+  <section class="card stack" id="plex"><h2>Plex</h2>
     <div class="row"><div class="grow">Connected to <b id="pn"></b> at <code id="pu"></code></div><a class="btn" href="/setup">Change server or libraries</a></div>
+    <div><label>Libraries that get notes</label><div class="row" id="libs" style="flex-wrap:wrap;gap:14px"><span class="hint">Loading…</span></div>
+      <div class="msg" id="libmsg" hidden></div></div>
     <div><label>Webhook URL (optional, needs Plex Pass)</label><input type="text" readonly id="wh">
       <div class="hint">Add this in Plex under Settings › Webhooks so new titles get notes right away, not just at the scheduled check (under Advanced settings).</div></div>
   </section>
@@ -158,6 +174,45 @@
   $("#pw-save").onclick = () => pwSend($("#pw-new").value);
   $("#pw-remove").onclick = () => pwSend("");
   $("#pw-out").onclick = async () => { await api("/api/ui/logout", { method: "POST" }); location.href = "/login"; };
+  try { if (localStorage.getItem("factrack-wn") !== "0.3.2") $("#whatsnew").hidden = false; } catch (e) { $("#whatsnew").hidden = false; }
+  $("#wn-hide").onclick = () => { $("#whatsnew").hidden = true; try { localStorage.setItem("factrack-wn", "0.3.2"); } catch (e) {} };
+  // Show only what applies: the fill length with Maximalist, the base URL for providers that need one,
+  // web research once there's an AI to do it.
+  const fit = () => {
+    const lvl = $('[data-k="notes_level"]').value, prov = $('[data-k="ai_provider"]').value;
+    $("#fill-row").hidden = lvl !== "maximalist";
+    $('[data-k="notes_set"]').disabled = lvl === "maximalist";
+    $("#url-row").hidden = !["openai", "ollama"].includes(prov);
+    $('[data-k="research_web"]').disabled = prov === "none";
+  };
+  async function showLibs() {
+    try {
+      const libs = await api("/api/ui/plex/libraries");
+      const kind = { movie: "Movies", show: "TV shows" };
+      $("#libs").innerHTML = libs.map((l, i) => `<label class="row" style="margin:0"><input type="checkbox" data-lib="${i}"
+        ${l.selected ? "checked" : ""}> ${esc(l.title)}${l.title.toLowerCase().includes(l.type === "show" ? "tv" : "movie") ? "" :
+        ` <span class="hint" style="margin:0">(${kind[l.type] || esc(l.type)})</span>`}</label>`).join("")
+        || `<span class="hint">Plex has no movie or TV libraries.</span>`;
+      const off = libs.filter(l => !l.selected).map(l => l.title);
+      if (off.length) show($("#libmsg"), `Not getting notes: ${off.join(", ")}. Tick a library to add it.`);
+      $all("[data-lib]").forEach(el => el.onchange = async () => {
+        const lib = libs[+el.dataset.lib];
+        if (el.checked && lib.paths.some(p => !p.ok)) {
+          el.checked = false;
+          show($("#libmsg"), `Factrack can't see ${lib.title}'s folder yet. Press Change server or libraries to point it there.`, "bad");
+          return;
+        }
+        lib.selected = el.checked;
+        try {
+          const keys = libs.filter(l => l.selected).map(l => l.key);
+          const paths = libs.flatMap(l => l.paths).filter(p => p.ok).map(p => ({ plex: p.plex, local: p.local }));
+          const r = await api("/api/ui/plex/libraries", { method: "POST", body: { keys, paths } });
+          show($("#libmsg"), `Saved. ${r.items} titles in the libraries you picked.`, "ok");
+        } catch (e) { el.checked = !el.checked; lib.selected = el.checked; show($("#libmsg"), e.message, "bad"); }
+      });
+    } catch (e) { $("#libs").innerHTML = `<span class="hint">Couldn't ask Plex for its libraries: ${esc(e.message || e)}</span>`; }
+  }
+  showLibs();
   $all('input[name="ai_when"]').forEach(r => {
     r.checked = r.value === S.ai_when;
     r.onchange = async () => { await api("/api/ui/settings", { method: "POST", body: { ai_when: r.value } }); show($("#msg"), "Saved.", "ok"); };
@@ -207,6 +262,8 @@
       catch (e) { show($("#msg"), e.message, "bad"); }
     };
   });
+  fit();
+  ["notes_level", "ai_provider"].forEach(k => $(`[data-k="${k}"]`).addEventListener("change", fit));
   const cats = $all("#cats input"), want = S.notes_categories || [];
   cats.forEach(c => { c.checked = !want.length || want.includes(c.value); c.onchange = async () => {
     const on = [...cats].filter(x => x.checked).map(x => x.value);
