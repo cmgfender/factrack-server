@@ -1,0 +1,34 @@
+{
+  "format": "factrack/0.2",
+  "title": "Vector",
+  "ids": {
+    "imdb": "tt0000001"
+  },
+  "reference": {
+    "runtime_ms": 7200000
+  },
+  "license": "CC-BY-SA-4.0",
+  "language": "en",
+  "notes": [
+    {
+      "id": "a",
+      "start_ms": 0,
+      "duration_ms": 6000,
+      "anchor": {
+        "text": "Line",
+        "cue_start_ms": 0
+      },
+      "text": "  Café   scenes were shot in   Montréal — “mostly” at night.  ",
+      "sources": [
+        {
+          "name": "Wikipedia: Example",
+          "url": "https://en.wikipedia.org/w/index.php?oldid=123456",
+          "quote": "An example passage that proves the note word for word.",
+          "retrieved": "2026-11-30"
+        }
+      ],
+      "origin": "human",
+      "reviewed": true
+    }
+  ]
+}

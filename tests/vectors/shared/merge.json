@@ -1,0 +1,1724 @@
+{
+  "merge_all": [
+    {
+      "name": "same copy: first to have an id wins, rankings follow in order",
+      "bundles": [
+        {
+          "format": "factrack-bundle/0.2",
+          "title": "Example",
+          "ids": {
+            "imdb": "tt0000001"
+          },
+          "license": "CC-BY-SA-4.0",
+          "reference": {
+            "runtime_ms": 523200
+          },
+          "official": [
+            "b",
+            "a"
+          ],
+          "notes": [
+            {
+              "id": "a",
+              "start_ms": 35000,
+              "duration_ms": 8000,
+              "anchor": {
+                "text": "The last keeper left in a hurry.",
+                "cue_start_ms": 35000,
+                "near": [
+                  {
+                    "text": "Welcome to Gull Rock, Mr. Hale.",
+                    "cue_start_ms": 8000
+                  },
+                  {
+                    "text": "Nobody stays out here past October.",
+                    "cue_start_ms": 70000
+                  }
+                ]
+              },
+              "lang": "en",
+              "text": "Note a at The last keeper left in a hurry.",
+              "sources": [
+                {
+                  "name": "Wikipedia: Example",
+                  "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                  "quote": "A passage from the source that is long enough to count."
+                }
+              ],
+              "origin": "human",
+              "reviewed": true
+            },
+            {
+              "id": "b",
+              "start_ms": 195000,
+              "duration_ms": 8000,
+              "anchor": {
+                "text": "My father built this tower in 1898.",
+                "cue_start_ms": 195000,
+                "near": [
+                  {
+                    "text": "You hear that? The foghorn's off again.",
+                    "cue_start_ms": 150000
+                  },
+                  {
+                    "text": "Don't go down to the lower rooms.",
+                    "cue_start_ms": 240000
+                  }
+                ]
+              },
+              "lang": "en",
+              "text": "Note b at My father built this tower in 1898.",
+              "sources": [
+                {
+                  "name": "Wikipedia: Example",
+                  "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                  "quote": "A passage from the source that is long enough to count."
+                }
+              ],
+              "origin": "human",
+              "reviewed": true
+            }
+          ]
+        },
+        {
+          "format": "factrack-bundle/0.2",
+          "title": "Example",
+          "ids": {
+            "imdb": "tt0000001"
+          },
+          "license": "CC-BY-SA-4.0",
+          "reference": {
+            "runtime_ms": 523200
+          },
+          "official": [
+            "c",
+            "b"
+          ],
+          "notes": [
+            {
+              "id": "b",
+              "start_ms": 195000,
+              "duration_ms": 8000,
+              "anchor": {
+                "text": "My father built this tower in 1898.",
+                "cue_start_ms": 195000,
+                "near": [
+                  {
+                    "text": "You hear that? The foghorn's off again.",
+                    "cue_start_ms": 150000
+                  },
+                  {
+                    "text": "Don't go down to the lower rooms.",
+                    "cue_start_ms": 240000
+                  }
+                ]
+              },
+              "lang": "en",
+              "text": "Another repository's wording; the default's wins.",
+              "sources": [
+                {
+                  "name": "Wikipedia: Example",
+                  "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                  "quote": "A passage from the source that is long enough to count."
+                }
+              ],
+              "origin": "human",
+              "reviewed": true
+            },
+            {
+              "id": "c",
+              "start_ms": 340000,
+              "duration_ms": 8000,
+              "anchor": {
+                "text": "I always knew the old map was a fake.",
+                "cue_start_ms": 340000,
+                "near": [
+                  {
+                    "text": "The storm's coming in from the east.",
+                    "cue_start_ms": 290000
+                  },
+                  {
+                    "text": "Get to the boat. Now!",
+                    "cue_start_ms": 395000
+                  }
+                ]
+              },
+              "lang": "en",
+              "text": "Note c at I always knew the old map was a fake.",
+              "sources": [
+                {
+                  "name": "Wikipedia: Example",
+                  "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                  "quote": "A passage from the source that is long enough to count."
+                }
+              ],
+              "origin": "human",
+              "reviewed": true
+            }
+          ]
+        }
+      ],
+      "srt": null,
+      "expected": {
+        "format": "factrack-bundle/0.2",
+        "title": "Example",
+        "ids": {
+          "imdb": "tt0000001"
+        },
+        "license": "CC-BY-SA-4.0",
+        "reference": {
+          "runtime_ms": 523200
+        },
+        "official": [
+          "b",
+          "a",
+          "c"
+        ],
+        "notes": [
+          {
+            "id": "a",
+            "start_ms": 35000,
+            "duration_ms": 8000,
+            "anchor": {
+              "text": "The last keeper left in a hurry.",
+              "cue_start_ms": 35000,
+              "near": [
+                {
+                  "text": "Welcome to Gull Rock, Mr. Hale.",
+                  "cue_start_ms": 8000
+                },
+                {
+                  "text": "Nobody stays out here past October.",
+                  "cue_start_ms": 70000
+                }
+              ]
+            },
+            "lang": "en",
+            "text": "Note a at The last keeper left in a hurry.",
+            "sources": [
+              {
+                "name": "Wikipedia: Example",
+                "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                "quote": "A passage from the source that is long enough to count."
+              }
+            ],
+            "origin": "human",
+            "reviewed": true
+          },
+          {
+            "id": "b",
+            "start_ms": 195000,
+            "duration_ms": 8000,
+            "anchor": {
+              "text": "My father built this tower in 1898.",
+              "cue_start_ms": 195000,
+              "near": [
+                {
+                  "text": "You hear that? The foghorn's off again.",
+                  "cue_start_ms": 150000
+                },
+                {
+                  "text": "Don't go down to the lower rooms.",
+                  "cue_start_ms": 240000
+                }
+              ]
+            },
+            "lang": "en",
+            "text": "Note b at My father built this tower in 1898.",
+            "sources": [
+              {
+                "name": "Wikipedia: Example",
+                "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                "quote": "A passage from the source that is long enough to count."
+              }
+            ],
+            "origin": "human",
+            "reviewed": true
+          },
+          {
+            "id": "c",
+            "start_ms": 340000,
+            "duration_ms": 8000,
+            "anchor": {
+              "text": "I always knew the old map was a fake.",
+              "cue_start_ms": 340000,
+              "near": [
+                {
+                  "text": "The storm's coming in from the east.",
+                  "cue_start_ms": 290000
+                },
+                {
+                  "text": "Get to the boat. Now!",
+                  "cue_start_ms": 395000
+                }
+              ]
+            },
+            "lang": "en",
+            "text": "Note c at I always knew the old map was a fake.",
+            "sources": [
+              {
+                "name": "Wikipedia: Example",
+                "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                "quote": "A passage from the source that is long enough to count."
+              }
+            ],
+            "origin": "human",
+            "reviewed": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "different copies with this copy's dialogue: all fitted to it",
+      "bundles": [
+        {
+          "format": "factrack-bundle/0.2",
+          "title": "Example",
+          "ids": {
+            "imdb": "tt0000001"
+          },
+          "license": "CC-BY-SA-4.0",
+          "reference": {
+            "runtime_ms": 523200
+          },
+          "official": [
+            "b",
+            "a"
+          ],
+          "notes": [
+            {
+              "id": "a",
+              "start_ms": 35000,
+              "duration_ms": 8000,
+              "anchor": {
+                "text": "The last keeper left in a hurry.",
+                "cue_start_ms": 35000,
+                "near": [
+                  {
+                    "text": "Welcome to Gull Rock, Mr. Hale.",
+                    "cue_start_ms": 8000
+                  },
+                  {
+                    "text": "Nobody stays out here past October.",
+                    "cue_start_ms": 70000
+                  }
+                ]
+              },
+              "lang": "en",
+              "text": "Note a at The last keeper left in a hurry.",
+              "sources": [
+                {
+                  "name": "Wikipedia: Example",
+                  "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                  "quote": "A passage from the source that is long enough to count."
+                }
+              ],
+              "origin": "human",
+              "reviewed": true
+            },
+            {
+              "id": "b",
+              "start_ms": 195000,
+              "duration_ms": 8000,
+              "anchor": {
+                "text": "My father built this tower in 1898.",
+                "cue_start_ms": 195000,
+                "near": [
+                  {
+                    "text": "You hear that? The foghorn's off again.",
+                    "cue_start_ms": 150000
+                  },
+                  {
+                    "text": "Don't go down to the lower rooms.",
+                    "cue_start_ms": 240000
+                  }
+                ]
+              },
+              "lang": "en",
+              "text": "Note b at My father built this tower in 1898.",
+              "sources": [
+                {
+                  "name": "Wikipedia: Example",
+                  "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                  "quote": "A passage from the source that is long enough to count."
+                }
+              ],
+              "origin": "human",
+              "reviewed": true
+            }
+          ]
+        },
+        {
+          "format": "factrack-bundle/0.2",
+          "title": "Example",
+          "ids": {
+            "imdb": "tt0000001"
+          },
+          "license": "CC-BY-SA-4.0",
+          "reference": {
+            "runtime_ms": 523200
+          },
+          "official": [
+            "c",
+            "b"
+          ],
+          "notes": [
+            {
+              "id": "b",
+              "start_ms": 195000,
+              "duration_ms": 8000,
+              "anchor": {
+                "text": "My father built this tower in 1898.",
+                "cue_start_ms": 195000,
+                "near": [
+                  {
+                    "text": "You hear that? The foghorn's off again.",
+                    "cue_start_ms": 150000
+                  },
+                  {
+                    "text": "Don't go down to the lower rooms.",
+                    "cue_start_ms": 240000
+                  }
+                ]
+              },
+              "lang": "en",
+              "text": "Another repository's wording; the default's wins.",
+              "sources": [
+                {
+                  "name": "Wikipedia: Example",
+                  "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                  "quote": "A passage from the source that is long enough to count."
+                }
+              ],
+              "origin": "human",
+              "reviewed": true
+            },
+            {
+              "id": "c",
+              "start_ms": 340000,
+              "duration_ms": 8000,
+              "anchor": {
+                "text": "I always knew the old map was a fake.",
+                "cue_start_ms": 340000,
+                "near": [
+                  {
+                    "text": "The storm's coming in from the east.",
+                    "cue_start_ms": 290000
+                  },
+                  {
+                    "text": "Get to the boat. Now!",
+                    "cue_start_ms": 395000
+                  }
+                ]
+              },
+              "lang": "en",
+              "text": "Note c at I always knew the old map was a fake.",
+              "sources": [
+                {
+                  "name": "Wikipedia: Example",
+                  "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                  "quote": "A passage from the source that is long enough to count."
+                }
+              ],
+              "origin": "human",
+              "reviewed": true
+            }
+          ]
+        },
+        {
+          "format": "factrack-bundle/0.2",
+          "title": "Example",
+          "ids": {
+            "imdb": "tt0000001"
+          },
+          "license": "CC-BY-SA-4.0",
+          "reference": {
+            "runtime_ms": 528200
+          },
+          "official": [
+            "d"
+          ],
+          "notes": [
+            {
+              "id": "d",
+              "start_ms": 115000,
+              "duration_ms": 8000,
+              "anchor": {
+                "text": "Light the lamp before the ferry comes in.",
+                "cue_start_ms": 115000,
+                "near": [
+                  {
+                    "text": "Nobody stays out here past October.",
+                    "cue_start_ms": 75000
+                  },
+                  {
+                    "text": "You hear that? The foghorn's off again.",
+                    "cue_start_ms": 155000
+                  }
+                ]
+              },
+              "lang": "en",
+              "text": "Note d at Light the lamp before the ferry comes in.",
+              "sources": [
+                {
+                  "name": "Wikipedia: Example",
+                  "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                  "quote": "A passage from the source that is long enough to count."
+                }
+              ],
+              "origin": "human",
+              "reviewed": true
+            },
+            {
+              "id": "a",
+              "start_ms": 40000,
+              "duration_ms": 8000,
+              "anchor": {
+                "text": "The last keeper left in a hurry.",
+                "cue_start_ms": 40000,
+                "near": [
+                  {
+                    "text": "Welcome to Gull Rock, Mr. Hale.",
+                    "cue_start_ms": 13000
+                  },
+                  {
+                    "text": "Nobody stays out here past October.",
+                    "cue_start_ms": 75000
+                  }
+                ]
+              },
+              "lang": "en",
+              "text": "Note a at The last keeper left in a hurry.",
+              "sources": [
+                {
+                  "name": "Wikipedia: Example",
+                  "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                  "quote": "A passage from the source that is long enough to count."
+                }
+              ],
+              "origin": "human",
+              "reviewed": true
+            }
+          ]
+        }
+      ],
+      "srt": "1\n00:00:20,000 --> 00:00:23,200\nWelcome to Gull Rock, Mr. Hale.\n\n2\n00:00:47,000 --> 00:00:50,200\nThe last keeper left in a hurry.\n\n3\n00:01:22,000 --> 00:01:25,200\nNobody stays out here past October.\n\n4\n00:02:02,000 --> 00:02:05,200\nLight the lamp before the ferry comes in.\n\n5\n00:02:42,000 --> 00:02:45,200\nYou hear that? The foghorn's off again.\n\n6\n00:03:27,000 --> 00:03:30,200\nMy father built this tower in 1898.\n\n7\n00:04:12,000 --> 00:04:15,200\nDon't go down to the lower rooms.\n\n8\n00:05:02,000 --> 00:05:05,200\nThe storm's coming in from the east.\n\n9\n00:05:52,000 --> 00:05:55,200\nI always knew the old map was a fake.\n\n10\n00:06:47,000 --> 00:06:50,200\nGet to the boat. Now!\n\n11\n00:07:42,000 --> 00:07:45,200\nThe light is still burning.\n\n12\n00:08:52,000 --> 00:08:55,200\nSome say he's still out there, keeping watch.\n",
+      "expected": {
+        "format": "factrack-bundle/0.2",
+        "title": "Example",
+        "ids": {
+          "imdb": "tt0000001"
+        },
+        "license": "CC-BY-SA-4.0",
+        "reference": {
+          "runtime_ms": 535200
+        },
+        "notes": [
+          {
+            "id": "a",
+            "start_ms": 47000,
+            "duration_ms": 8000,
+            "anchor": {
+              "text": "The last keeper left in a hurry.",
+              "cue_start_ms": 47000,
+              "near": [
+                {
+                  "text": "Welcome to Gull Rock, Mr. Hale.",
+                  "cue_start_ms": 20000
+                },
+                {
+                  "text": "Nobody stays out here past October.",
+                  "cue_start_ms": 82000
+                }
+              ]
+            },
+            "lang": "en",
+            "text": "Note a at The last keeper left in a hurry.",
+            "sources": [
+              {
+                "name": "Wikipedia: Example",
+                "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                "quote": "A passage from the source that is long enough to count."
+              }
+            ],
+            "origin": "human",
+            "reviewed": true
+          },
+          {
+            "id": "b",
+            "start_ms": 207000,
+            "duration_ms": 8000,
+            "anchor": {
+              "text": "My father built this tower in 1898.",
+              "cue_start_ms": 207000,
+              "near": [
+                {
+                  "text": "You hear that? The foghorn's off again.",
+                  "cue_start_ms": 162000
+                },
+                {
+                  "text": "Don't go down to the lower rooms.",
+                  "cue_start_ms": 252000
+                }
+              ]
+            },
+            "lang": "en",
+            "text": "Note b at My father built this tower in 1898.",
+            "sources": [
+              {
+                "name": "Wikipedia: Example",
+                "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                "quote": "A passage from the source that is long enough to count."
+              }
+            ],
+            "origin": "human",
+            "reviewed": true
+          },
+          {
+            "id": "c",
+            "start_ms": 352000,
+            "duration_ms": 8000,
+            "anchor": {
+              "text": "I always knew the old map was a fake.",
+              "cue_start_ms": 352000,
+              "near": [
+                {
+                  "text": "The storm's coming in from the east.",
+                  "cue_start_ms": 302000
+                },
+                {
+                  "text": "Get to the boat. Now!",
+                  "cue_start_ms": 407000
+                }
+              ]
+            },
+            "lang": "en",
+            "text": "Note c at I always knew the old map was a fake.",
+            "sources": [
+              {
+                "name": "Wikipedia: Example",
+                "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                "quote": "A passage from the source that is long enough to count."
+              }
+            ],
+            "origin": "human",
+            "reviewed": true
+          },
+          {
+            "id": "d",
+            "start_ms": 122000,
+            "duration_ms": 8000,
+            "anchor": {
+              "text": "Light the lamp before the ferry comes in.",
+              "cue_start_ms": 122000,
+              "near": [
+                {
+                  "text": "Nobody stays out here past October.",
+                  "cue_start_ms": 82000
+                },
+                {
+                  "text": "You hear that? The foghorn's off again.",
+                  "cue_start_ms": 162000
+                }
+              ]
+            },
+            "lang": "en",
+            "text": "Note d at Light the lamp before the ferry comes in.",
+            "sources": [
+              {
+                "name": "Wikipedia: Example",
+                "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                "quote": "A passage from the source that is long enough to count."
+              }
+            ],
+            "origin": "human",
+            "reviewed": true
+          }
+        ],
+        "official": [
+          "b",
+          "a",
+          "c",
+          "d"
+        ]
+      }
+    },
+    {
+      "name": "different copies without dialogue: only those timed like the first add notes",
+      "bundles": [
+        {
+          "format": "factrack-bundle/0.2",
+          "title": "Example",
+          "ids": {
+            "imdb": "tt0000001"
+          },
+          "license": "CC-BY-SA-4.0",
+          "reference": {
+            "runtime_ms": 523200
+          },
+          "official": [
+            "b",
+            "a"
+          ],
+          "notes": [
+            {
+              "id": "a",
+              "start_ms": 35000,
+              "duration_ms": 8000,
+              "anchor": {
+                "text": "The last keeper left in a hurry.",
+                "cue_start_ms": 35000,
+                "near": [
+                  {
+                    "text": "Welcome to Gull Rock, Mr. Hale.",
+                    "cue_start_ms": 8000
+                  },
+                  {
+                    "text": "Nobody stays out here past October.",
+                    "cue_start_ms": 70000
+                  }
+                ]
+              },
+              "lang": "en",
+              "text": "Note a at The last keeper left in a hurry.",
+              "sources": [
+                {
+                  "name": "Wikipedia: Example",
+                  "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                  "quote": "A passage from the source that is long enough to count."
+                }
+              ],
+              "origin": "human",
+              "reviewed": true
+            },
+            {
+              "id": "b",
+              "start_ms": 195000,
+              "duration_ms": 8000,
+              "anchor": {
+                "text": "My father built this tower in 1898.",
+                "cue_start_ms": 195000,
+                "near": [
+                  {
+                    "text": "You hear that? The foghorn's off again.",
+                    "cue_start_ms": 150000
+                  },
+                  {
+                    "text": "Don't go down to the lower rooms.",
+                    "cue_start_ms": 240000
+                  }
+                ]
+              },
+              "lang": "en",
+              "text": "Note b at My father built this tower in 1898.",
+              "sources": [
+                {
+                  "name": "Wikipedia: Example",
+                  "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                  "quote": "A passage from the source that is long enough to count."
+                }
+              ],
+              "origin": "human",
+              "reviewed": true
+            }
+          ]
+        },
+        {
+          "format": "factrack-bundle/0.2",
+          "title": "Example",
+          "ids": {
+            "imdb": "tt0000001"
+          },
+          "license": "CC-BY-SA-4.0",
+          "reference": {
+            "runtime_ms": 528200
+          },
+          "official": [
+            "d"
+          ],
+          "notes": [
+            {
+              "id": "d",
+              "start_ms": 115000,
+              "duration_ms": 8000,
+              "anchor": {
+                "text": "Light the lamp before the ferry comes in.",
+                "cue_start_ms": 115000,
+                "near": [
+                  {
+                    "text": "Nobody stays out here past October.",
+                    "cue_start_ms": 75000
+                  },
+                  {
+                    "text": "You hear that? The foghorn's off again.",
+                    "cue_start_ms": 155000
+                  }
+                ]
+              },
+              "lang": "en",
+              "text": "Note d at Light the lamp before the ferry comes in.",
+              "sources": [
+                {
+                  "name": "Wikipedia: Example",
+                  "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                  "quote": "A passage from the source that is long enough to count."
+                }
+              ],
+              "origin": "human",
+              "reviewed": true
+            },
+            {
+              "id": "a",
+              "start_ms": 40000,
+              "duration_ms": 8000,
+              "anchor": {
+                "text": "The last keeper left in a hurry.",
+                "cue_start_ms": 40000,
+                "near": [
+                  {
+                    "text": "Welcome to Gull Rock, Mr. Hale.",
+                    "cue_start_ms": 13000
+                  },
+                  {
+                    "text": "Nobody stays out here past October.",
+                    "cue_start_ms": 75000
+                  }
+                ]
+              },
+              "lang": "en",
+              "text": "Note a at The last keeper left in a hurry.",
+              "sources": [
+                {
+                  "name": "Wikipedia: Example",
+                  "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                  "quote": "A passage from the source that is long enough to count."
+                }
+              ],
+              "origin": "human",
+              "reviewed": true
+            }
+          ]
+        },
+        {
+          "format": "factrack-bundle/0.2",
+          "title": "Example",
+          "ids": {
+            "imdb": "tt0000001"
+          },
+          "license": "CC-BY-SA-4.0",
+          "reference": {
+            "runtime_ms": 523200
+          },
+          "official": [
+            "c",
+            "b"
+          ],
+          "notes": [
+            {
+              "id": "b",
+              "start_ms": 195000,
+              "duration_ms": 8000,
+              "anchor": {
+                "text": "My father built this tower in 1898.",
+                "cue_start_ms": 195000,
+                "near": [
+                  {
+                    "text": "You hear that? The foghorn's off again.",
+                    "cue_start_ms": 150000
+                  },
+                  {
+                    "text": "Don't go down to the lower rooms.",
+                    "cue_start_ms": 240000
+                  }
+                ]
+              },
+              "lang": "en",
+              "text": "Another repository's wording; the default's wins.",
+              "sources": [
+                {
+                  "name": "Wikipedia: Example",
+                  "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                  "quote": "A passage from the source that is long enough to count."
+                }
+              ],
+              "origin": "human",
+              "reviewed": true
+            },
+            {
+              "id": "c",
+              "start_ms": 340000,
+              "duration_ms": 8000,
+              "anchor": {
+                "text": "I always knew the old map was a fake.",
+                "cue_start_ms": 340000,
+                "near": [
+                  {
+                    "text": "The storm's coming in from the east.",
+                    "cue_start_ms": 290000
+                  },
+                  {
+                    "text": "Get to the boat. Now!",
+                    "cue_start_ms": 395000
+                  }
+                ]
+              },
+              "lang": "en",
+              "text": "Note c at I always knew the old map was a fake.",
+              "sources": [
+                {
+                  "name": "Wikipedia: Example",
+                  "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                  "quote": "A passage from the source that is long enough to count."
+                }
+              ],
+              "origin": "human",
+              "reviewed": true
+            }
+          ]
+        }
+      ],
+      "srt": null,
+      "expected": {
+        "format": "factrack-bundle/0.2",
+        "title": "Example",
+        "ids": {
+          "imdb": "tt0000001"
+        },
+        "license": "CC-BY-SA-4.0",
+        "reference": {
+          "runtime_ms": 523200
+        },
+        "official": [
+          "b",
+          "a",
+          "c"
+        ],
+        "notes": [
+          {
+            "id": "a",
+            "start_ms": 35000,
+            "duration_ms": 8000,
+            "anchor": {
+              "text": "The last keeper left in a hurry.",
+              "cue_start_ms": 35000,
+              "near": [
+                {
+                  "text": "Welcome to Gull Rock, Mr. Hale.",
+                  "cue_start_ms": 8000
+                },
+                {
+                  "text": "Nobody stays out here past October.",
+                  "cue_start_ms": 70000
+                }
+              ]
+            },
+            "lang": "en",
+            "text": "Note a at The last keeper left in a hurry.",
+            "sources": [
+              {
+                "name": "Wikipedia: Example",
+                "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                "quote": "A passage from the source that is long enough to count."
+              }
+            ],
+            "origin": "human",
+            "reviewed": true
+          },
+          {
+            "id": "b",
+            "start_ms": 195000,
+            "duration_ms": 8000,
+            "anchor": {
+              "text": "My father built this tower in 1898.",
+              "cue_start_ms": 195000,
+              "near": [
+                {
+                  "text": "You hear that? The foghorn's off again.",
+                  "cue_start_ms": 150000
+                },
+                {
+                  "text": "Don't go down to the lower rooms.",
+                  "cue_start_ms": 240000
+                }
+              ]
+            },
+            "lang": "en",
+            "text": "Note b at My father built this tower in 1898.",
+            "sources": [
+              {
+                "name": "Wikipedia: Example",
+                "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                "quote": "A passage from the source that is long enough to count."
+              }
+            ],
+            "origin": "human",
+            "reviewed": true
+          },
+          {
+            "id": "c",
+            "start_ms": 340000,
+            "duration_ms": 8000,
+            "anchor": {
+              "text": "I always knew the old map was a fake.",
+              "cue_start_ms": 340000,
+              "near": [
+                {
+                  "text": "The storm's coming in from the east.",
+                  "cue_start_ms": 290000
+                },
+                {
+                  "text": "Get to the boat. Now!",
+                  "cue_start_ms": 395000
+                }
+              ]
+            },
+            "lang": "en",
+            "text": "Note c at I always knew the old map was a fake.",
+            "sources": [
+              {
+                "name": "Wikipedia: Example",
+                "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                "quote": "A passage from the source that is long enough to count."
+              }
+            ],
+            "origin": "human",
+            "reviewed": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "missing repositories are skipped",
+      "bundles": [
+        null,
+        {
+          "format": "factrack-bundle/0.2",
+          "title": "Example",
+          "ids": {
+            "imdb": "tt0000001"
+          },
+          "license": "CC-BY-SA-4.0",
+          "reference": {
+            "runtime_ms": 528200
+          },
+          "official": [
+            "d"
+          ],
+          "notes": [
+            {
+              "id": "d",
+              "start_ms": 115000,
+              "duration_ms": 8000,
+              "anchor": {
+                "text": "Light the lamp before the ferry comes in.",
+                "cue_start_ms": 115000,
+                "near": [
+                  {
+                    "text": "Nobody stays out here past October.",
+                    "cue_start_ms": 75000
+                  },
+                  {
+                    "text": "You hear that? The foghorn's off again.",
+                    "cue_start_ms": 155000
+                  }
+                ]
+              },
+              "lang": "en",
+              "text": "Note d at Light the lamp before the ferry comes in.",
+              "sources": [
+                {
+                  "name": "Wikipedia: Example",
+                  "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                  "quote": "A passage from the source that is long enough to count."
+                }
+              ],
+              "origin": "human",
+              "reviewed": true
+            },
+            {
+              "id": "a",
+              "start_ms": 40000,
+              "duration_ms": 8000,
+              "anchor": {
+                "text": "The last keeper left in a hurry.",
+                "cue_start_ms": 40000,
+                "near": [
+                  {
+                    "text": "Welcome to Gull Rock, Mr. Hale.",
+                    "cue_start_ms": 13000
+                  },
+                  {
+                    "text": "Nobody stays out here past October.",
+                    "cue_start_ms": 75000
+                  }
+                ]
+              },
+              "lang": "en",
+              "text": "Note a at The last keeper left in a hurry.",
+              "sources": [
+                {
+                  "name": "Wikipedia: Example",
+                  "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                  "quote": "A passage from the source that is long enough to count."
+                }
+              ],
+              "origin": "human",
+              "reviewed": true
+            }
+          ]
+        },
+        null
+      ],
+      "srt": null,
+      "expected": {
+        "format": "factrack-bundle/0.2",
+        "title": "Example",
+        "ids": {
+          "imdb": "tt0000001"
+        },
+        "license": "CC-BY-SA-4.0",
+        "reference": {
+          "runtime_ms": 528200
+        },
+        "official": [
+          "d"
+        ],
+        "notes": [
+          {
+            "id": "d",
+            "start_ms": 115000,
+            "duration_ms": 8000,
+            "anchor": {
+              "text": "Light the lamp before the ferry comes in.",
+              "cue_start_ms": 115000,
+              "near": [
+                {
+                  "text": "Nobody stays out here past October.",
+                  "cue_start_ms": 75000
+                },
+                {
+                  "text": "You hear that? The foghorn's off again.",
+                  "cue_start_ms": 155000
+                }
+              ]
+            },
+            "lang": "en",
+            "text": "Note d at Light the lamp before the ferry comes in.",
+            "sources": [
+              {
+                "name": "Wikipedia: Example",
+                "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                "quote": "A passage from the source that is long enough to count."
+              }
+            ],
+            "origin": "human",
+            "reviewed": true
+          },
+          {
+            "id": "a",
+            "start_ms": 40000,
+            "duration_ms": 8000,
+            "anchor": {
+              "text": "The last keeper left in a hurry.",
+              "cue_start_ms": 40000,
+              "near": [
+                {
+                  "text": "Welcome to Gull Rock, Mr. Hale.",
+                  "cue_start_ms": 13000
+                },
+                {
+                  "text": "Nobody stays out here past October.",
+                  "cue_start_ms": 75000
+                }
+              ]
+            },
+            "lang": "en",
+            "text": "Note a at The last keeper left in a hurry.",
+            "sources": [
+              {
+                "name": "Wikipedia: Example",
+                "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                "quote": "A passage from the source that is long enough to count."
+              }
+            ],
+            "origin": "human",
+            "reviewed": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "untrusted: notes a reader can't use, repeated ids and odd master entries are ignored",
+      "bundles": [
+        {
+          "format": "factrack-bundle/0.2",
+          "title": "Example",
+          "ids": {
+            "imdb": "tt0000001"
+          },
+          "license": "CC-BY-SA-4.0",
+          "reference": {
+            "runtime_ms": 523200
+          },
+          "official": [
+            "b",
+            "a"
+          ],
+          "notes": [
+            {
+              "id": "a",
+              "start_ms": 35000,
+              "duration_ms": 8000,
+              "anchor": {
+                "text": "The last keeper left in a hurry.",
+                "cue_start_ms": 35000,
+                "near": [
+                  {
+                    "text": "Welcome to Gull Rock, Mr. Hale.",
+                    "cue_start_ms": 8000
+                  },
+                  {
+                    "text": "Nobody stays out here past October.",
+                    "cue_start_ms": 70000
+                  }
+                ]
+              },
+              "lang": "en",
+              "text": "Note a at The last keeper left in a hurry.",
+              "sources": [
+                {
+                  "name": "Wikipedia: Example",
+                  "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                  "quote": "A passage from the source that is long enough to count."
+                }
+              ],
+              "origin": "human",
+              "reviewed": true
+            },
+            {
+              "id": "b",
+              "start_ms": 195000,
+              "duration_ms": 8000,
+              "anchor": {
+                "text": "My father built this tower in 1898.",
+                "cue_start_ms": 195000,
+                "near": [
+                  {
+                    "text": "You hear that? The foghorn's off again.",
+                    "cue_start_ms": 150000
+                  },
+                  {
+                    "text": "Don't go down to the lower rooms.",
+                    "cue_start_ms": 240000
+                  }
+                ]
+              },
+              "lang": "en",
+              "text": "Note b at My father built this tower in 1898.",
+              "sources": [
+                {
+                  "name": "Wikipedia: Example",
+                  "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                  "quote": "A passage from the source that is long enough to count."
+                }
+              ],
+              "origin": "human",
+              "reviewed": true
+            }
+          ]
+        },
+        {
+          "format": "factrack-bundle/0.2",
+          "title": "Example",
+          "ids": {
+            "imdb": "tt0000001"
+          },
+          "license": "CC-BY-SA-4.0",
+          "reference": {
+            "runtime_ms": 523200
+          },
+          "official": [
+            "e",
+            3,
+            "e",
+            "c",
+            "nope"
+          ],
+          "notes": [
+            "junk",
+            {
+              "id": "x"
+            },
+            {
+              "id": "c",
+              "start_ms": 340000,
+              "duration_ms": 8000,
+              "anchor": {
+                "text": "I always knew the old map was a fake.",
+                "cue_start_ms": 340000,
+                "near": [
+                  {
+                    "text": "The storm's coming in from the east.",
+                    "cue_start_ms": 290000
+                  },
+                  {
+                    "text": "Get to the boat. Now!",
+                    "cue_start_ms": 395000
+                  }
+                ]
+              },
+              "lang": "en",
+              "text": "Note c at I always knew the old map was a fake.",
+              "sources": [
+                {
+                  "name": "Wikipedia: Example",
+                  "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                  "quote": "A passage from the source that is long enough to count."
+                }
+              ],
+              "origin": "human",
+              "reviewed": true
+            },
+            {
+              "id": "c",
+              "start_ms": 395000,
+              "duration_ms": 8000,
+              "anchor": {
+                "text": "Get to the boat. Now!",
+                "cue_start_ms": 395000,
+                "near": [
+                  {
+                    "text": "I always knew the old map was a fake.",
+                    "cue_start_ms": 340000
+                  },
+                  {
+                    "text": "The light is still burning.",
+                    "cue_start_ms": 450000
+                  }
+                ]
+              },
+              "lang": "en",
+              "text": "A second c: ignored.",
+              "sources": [
+                {
+                  "name": "Wikipedia: Example",
+                  "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                  "quote": "A passage from the source that is long enough to count."
+                }
+              ],
+              "origin": "human",
+              "reviewed": true
+            },
+            {
+              "id": "e",
+              "start_ms": 450000,
+              "duration_ms": 8000,
+              "anchor": {
+                "text": "The light is still burning.",
+                "cue_start_ms": 450000,
+                "near": [
+                  {
+                    "text": "Get to the boat. Now!",
+                    "cue_start_ms": 395000
+                  },
+                  {
+                    "text": "Some say he's still out there, keeping watch.",
+                    "cue_start_ms": 520000
+                  }
+                ]
+              },
+              "lang": "en",
+              "text": "Note e at The light is still burning.",
+              "sources": [
+                {
+                  "name": "Wikipedia: Example",
+                  "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                  "quote": "A passage from the source that is long enough to count."
+                }
+              ],
+              "origin": "human",
+              "reviewed": true
+            }
+          ]
+        }
+      ],
+      "srt": null,
+      "expected": {
+        "format": "factrack-bundle/0.2",
+        "title": "Example",
+        "ids": {
+          "imdb": "tt0000001"
+        },
+        "license": "CC-BY-SA-4.0",
+        "reference": {
+          "runtime_ms": 523200
+        },
+        "official": [
+          "b",
+          "a",
+          "e",
+          "c"
+        ],
+        "notes": [
+          {
+            "id": "a",
+            "start_ms": 35000,
+            "duration_ms": 8000,
+            "anchor": {
+              "text": "The last keeper left in a hurry.",
+              "cue_start_ms": 35000,
+              "near": [
+                {
+                  "text": "Welcome to Gull Rock, Mr. Hale.",
+                  "cue_start_ms": 8000
+                },
+                {
+                  "text": "Nobody stays out here past October.",
+                  "cue_start_ms": 70000
+                }
+              ]
+            },
+            "lang": "en",
+            "text": "Note a at The last keeper left in a hurry.",
+            "sources": [
+              {
+                "name": "Wikipedia: Example",
+                "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                "quote": "A passage from the source that is long enough to count."
+              }
+            ],
+            "origin": "human",
+            "reviewed": true
+          },
+          {
+            "id": "b",
+            "start_ms": 195000,
+            "duration_ms": 8000,
+            "anchor": {
+              "text": "My father built this tower in 1898.",
+              "cue_start_ms": 195000,
+              "near": [
+                {
+                  "text": "You hear that? The foghorn's off again.",
+                  "cue_start_ms": 150000
+                },
+                {
+                  "text": "Don't go down to the lower rooms.",
+                  "cue_start_ms": 240000
+                }
+              ]
+            },
+            "lang": "en",
+            "text": "Note b at My father built this tower in 1898.",
+            "sources": [
+              {
+                "name": "Wikipedia: Example",
+                "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                "quote": "A passage from the source that is long enough to count."
+              }
+            ],
+            "origin": "human",
+            "reviewed": true
+          },
+          {
+            "id": "c",
+            "start_ms": 340000,
+            "duration_ms": 8000,
+            "anchor": {
+              "text": "I always knew the old map was a fake.",
+              "cue_start_ms": 340000,
+              "near": [
+                {
+                  "text": "The storm's coming in from the east.",
+                  "cue_start_ms": 290000
+                },
+                {
+                  "text": "Get to the boat. Now!",
+                  "cue_start_ms": 395000
+                }
+              ]
+            },
+            "lang": "en",
+            "text": "Note c at I always knew the old map was a fake.",
+            "sources": [
+              {
+                "name": "Wikipedia: Example",
+                "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                "quote": "A passage from the source that is long enough to count."
+              }
+            ],
+            "origin": "human",
+            "reviewed": true
+          },
+          {
+            "id": "e",
+            "start_ms": 450000,
+            "duration_ms": 8000,
+            "anchor": {
+              "text": "The light is still burning.",
+              "cue_start_ms": 450000,
+              "near": [
+                {
+                  "text": "Get to the boat. Now!",
+                  "cue_start_ms": 395000
+                },
+                {
+                  "text": "Some say he's still out there, keeping watch.",
+                  "cue_start_ms": 520000
+                }
+              ]
+            },
+            "lang": "en",
+            "text": "Note e at The light is still burning.",
+            "sources": [
+              {
+                "name": "Wikipedia: Example",
+                "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                "quote": "A passage from the source that is long enough to count."
+              }
+            ],
+            "origin": "human",
+            "reviewed": true
+          }
+        ]
+      }
+    }
+  ],
+  "merge_bundles": [
+    {
+      "name": "a server's own notes plus the community's, fitted to the server's copy",
+      "own": {
+        "format": "factrack-bundle/0.2",
+        "title": "Example",
+        "ids": {
+          "imdb": "tt0000001"
+        },
+        "license": "CC-BY-SA-4.0",
+        "reference": {
+          "runtime_ms": 535200
+        },
+        "official": [
+          "mine"
+        ],
+        "notes": [
+          {
+            "id": "mine",
+            "start_ms": 302000,
+            "duration_ms": 8000,
+            "anchor": {
+              "text": "The storm's coming in from the east.",
+              "cue_start_ms": 302000,
+              "near": [
+                {
+                  "text": "Don't go down to the lower rooms.",
+                  "cue_start_ms": 252000
+                },
+                {
+                  "text": "I always knew the old map was a fake.",
+                  "cue_start_ms": 352000
+                }
+              ]
+            },
+            "lang": "en",
+            "text": "Note mine at The storm's coming in from the east.",
+            "sources": [
+              {
+                "name": "Wikipedia: Example",
+                "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                "quote": "A passage from the source that is long enough to count."
+              }
+            ],
+            "origin": "human",
+            "reviewed": true
+          }
+        ]
+      },
+      "community": {
+        "format": "factrack-bundle/0.2",
+        "title": "Example",
+        "ids": {
+          "imdb": "tt0000001"
+        },
+        "license": "CC-BY-SA-4.0",
+        "reference": {
+          "runtime_ms": 523200
+        },
+        "official": [
+          "b",
+          "a"
+        ],
+        "notes": [
+          {
+            "id": "a",
+            "start_ms": 35000,
+            "duration_ms": 8000,
+            "anchor": {
+              "text": "The last keeper left in a hurry.",
+              "cue_start_ms": 35000,
+              "near": [
+                {
+                  "text": "Welcome to Gull Rock, Mr. Hale.",
+                  "cue_start_ms": 8000
+                },
+                {
+                  "text": "Nobody stays out here past October.",
+                  "cue_start_ms": 70000
+                }
+              ]
+            },
+            "lang": "en",
+            "text": "Note a at The last keeper left in a hurry.",
+            "sources": [
+              {
+                "name": "Wikipedia: Example",
+                "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                "quote": "A passage from the source that is long enough to count."
+              }
+            ],
+            "origin": "human",
+            "reviewed": true
+          },
+          {
+            "id": "b",
+            "start_ms": 195000,
+            "duration_ms": 8000,
+            "anchor": {
+              "text": "My father built this tower in 1898.",
+              "cue_start_ms": 195000,
+              "near": [
+                {
+                  "text": "You hear that? The foghorn's off again.",
+                  "cue_start_ms": 150000
+                },
+                {
+                  "text": "Don't go down to the lower rooms.",
+                  "cue_start_ms": 240000
+                }
+              ]
+            },
+            "lang": "en",
+            "text": "Note b at My father built this tower in 1898.",
+            "sources": [
+              {
+                "name": "Wikipedia: Example",
+                "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                "quote": "A passage from the source that is long enough to count."
+              }
+            ],
+            "origin": "human",
+            "reviewed": true
+          }
+        ]
+      },
+      "srt": "1\n00:00:20,000 --> 00:00:23,200\nWelcome to Gull Rock, Mr. Hale.\n\n2\n00:00:47,000 --> 00:00:50,200\nThe last keeper left in a hurry.\n\n3\n00:01:22,000 --> 00:01:25,200\nNobody stays out here past October.\n\n4\n00:02:02,000 --> 00:02:05,200\nLight the lamp before the ferry comes in.\n\n5\n00:02:42,000 --> 00:02:45,200\nYou hear that? The foghorn's off again.\n\n6\n00:03:27,000 --> 00:03:30,200\nMy father built this tower in 1898.\n\n7\n00:04:12,000 --> 00:04:15,200\nDon't go down to the lower rooms.\n\n8\n00:05:02,000 --> 00:05:05,200\nThe storm's coming in from the east.\n\n9\n00:05:52,000 --> 00:05:55,200\nI always knew the old map was a fake.\n\n10\n00:06:47,000 --> 00:06:50,200\nGet to the boat. Now!\n\n11\n00:07:42,000 --> 00:07:45,200\nThe light is still burning.\n\n12\n00:08:52,000 --> 00:08:55,200\nSome say he's still out there, keeping watch.\n",
+      "expected": {
+        "format": "factrack-bundle/0.2",
+        "title": "Example",
+        "ids": {
+          "imdb": "tt0000001"
+        },
+        "license": "CC-BY-SA-4.0",
+        "reference": {
+          "runtime_ms": 535200
+        },
+        "official": [
+          "mine",
+          "b",
+          "a"
+        ],
+        "notes": [
+          {
+            "id": "mine",
+            "start_ms": 302000,
+            "duration_ms": 8000,
+            "anchor": {
+              "text": "The storm's coming in from the east.",
+              "cue_start_ms": 302000,
+              "near": [
+                {
+                  "text": "Don't go down to the lower rooms.",
+                  "cue_start_ms": 252000
+                },
+                {
+                  "text": "I always knew the old map was a fake.",
+                  "cue_start_ms": 352000
+                }
+              ]
+            },
+            "lang": "en",
+            "text": "Note mine at The storm's coming in from the east.",
+            "sources": [
+              {
+                "name": "Wikipedia: Example",
+                "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                "quote": "A passage from the source that is long enough to count."
+              }
+            ],
+            "origin": "human",
+            "reviewed": true
+          },
+          {
+            "id": "a",
+            "start_ms": 47000,
+            "duration_ms": 8000,
+            "anchor": {
+              "text": "The last keeper left in a hurry.",
+              "cue_start_ms": 47000,
+              "near": [
+                {
+                  "text": "Welcome to Gull Rock, Mr. Hale.",
+                  "cue_start_ms": 20000
+                },
+                {
+                  "text": "Nobody stays out here past October.",
+                  "cue_start_ms": 82000
+                }
+              ]
+            },
+            "lang": "en",
+            "text": "Note a at The last keeper left in a hurry.",
+            "sources": [
+              {
+                "name": "Wikipedia: Example",
+                "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                "quote": "A passage from the source that is long enough to count."
+              }
+            ],
+            "origin": "human",
+            "reviewed": true
+          },
+          {
+            "id": "b",
+            "start_ms": 207000,
+            "duration_ms": 8000,
+            "anchor": {
+              "text": "My father built this tower in 1898.",
+              "cue_start_ms": 207000,
+              "near": [
+                {
+                  "text": "You hear that? The foghorn's off again.",
+                  "cue_start_ms": 162000
+                },
+                {
+                  "text": "Don't go down to the lower rooms.",
+                  "cue_start_ms": 252000
+                }
+              ]
+            },
+            "lang": "en",
+            "text": "Note b at My father built this tower in 1898.",
+            "sources": [
+              {
+                "name": "Wikipedia: Example",
+                "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                "quote": "A passage from the source that is long enough to count."
+              }
+            ],
+            "origin": "human",
+            "reviewed": true
+          }
+        ]
+      }
+    }
+  ]
+}

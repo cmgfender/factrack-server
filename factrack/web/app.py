@@ -883,7 +883,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                     categories: str | None = None, spoilers: bool | None = None):
         _, t = _find_track(track_id, source)
         notes = [n for n in service.playable(t, *_pick(set, level, lang, categories, spoilers))["notes"]
-                 if n["start_ms"] + n["duration_ms"] >= from_ms and (to_ms is None or n["start_ms"] <= to_ms)]
+                 # on screen at some moment from from_ms to to_ms: start <= t < start + duration (SPEC 5)
+                 if n["start_ms"] + n["duration_ms"] > from_ms and (to_ms is None or n["start_ms"] <= to_ms)]
         return {"notes": notes}
 
     @app.get("/api/v1/tracks/{track_id:path}.srt", response_class=PlainTextResponse)
