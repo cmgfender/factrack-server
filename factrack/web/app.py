@@ -1072,7 +1072,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             out.update(state="failed", reason=out["message"])
         why = ("This server has no AI set up. Add one in the server's Settings." if s.ai_provider == "none"
                else service.ai_permission("app"))
-        return dict(out, can_start=why is None, reason=out["reason"] or why)
+        # Why it failed, and what stops another try (a limit reached, apps not allowed), both in words to show.
+        return dict(out, can_start=why is None, reason=" ".join(r for r in (out["reason"], why) if r) or None)
 
     @app.get("/api/v1/plex/{rating_key}/generate")
     def generation_status(rating_key: str):

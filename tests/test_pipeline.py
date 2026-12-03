@@ -2152,10 +2152,11 @@ def test_a_paid_web_search_counts_toward_the_ai_limits_even_when_it_finds_nothin
     svc.llm_factory = Model
     svc.scan = lambda: 1
     monkeypatch.setattr(service_mod, "fetch_wikipedia", lambda *a, **k: None)
+    asked = []
+    svc.enqueue = lambda key, trigger="manual", from_ms=None: asked.append((key, trigger))  # no worker: run it here
     for _ in range(4):
-        r = client.post("/api/v1/plex/7/generate").json()
-        if r.get("started"):
-            svc.process("7", trigger=svc._triggers.pop("7", "app"))
+        if client.post("/api/v1/plex/7/generate").json().get("started"):
+            svc.process(*asked.pop()[:1], trigger="app")
     u = store.usage()
     assert len(searches) == 2 and u["auto_today"] == 2 and u["today"]["calls"] == 2, (searches, u)
     now = client.get("/api/v1/plex/7/generate").json()
