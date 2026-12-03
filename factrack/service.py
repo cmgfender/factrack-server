@@ -84,6 +84,7 @@ class Service:
         self._community: dict[str, tuple[float, dict | None]] = {}
         self._bundles: dict[tuple, tuple] = {}  # (track key, source) -> (what it depends on, when, bundle)
         self.community_down = 0.0  # when a repository last failed to answer
+        self._index: dict[str, tuple[float, frozenset | None]] = {}  # per repository: the titles its index lists
         for key, st in list(store.state.items()):  # the queue doesn't survive a restart: don't show it as running
             if isinstance(st, dict) and st.get("status") in ("queued", "working"):
                 store.set_state(key, status="new", message="Stopped by a restart. It runs again at the next "
@@ -170,6 +171,9 @@ class Service:
             if not sources or sources[0][1] != self.store.settings.community_url:
                 return None
             url = sources[0][1]
+        listed = self.index_paths(url)
+        if listed is not None and track_key not in listed:
+            return None  # its index says it has nothing for this title: no request needed
         try:
             with httpx.Client(transport=self.http_transport, timeout=20, follow_redirects=True) as c:
                 full = f"{url.rstrip('/')}/{track_key}/bundle.json"
@@ -191,6 +195,39 @@ class Service:
             return None
         return usable_bundle(track)
 
+    INDEX_CACHE_S = 600
+    MAX_INDEX_BYTES = 64 << 20
+
+    def index_paths(self, url: str) -> frozenset | None:
+        """The titles a repository's index.json lists, or None when it can't be read (then every title is asked
+        for on its own, as before). A library of thousands of titles would otherwise ask the repository about
+        each one, nearly all of them answered "no notes": with the index, that is one request every ten minutes."""
+        hit = self._index.get(url)
+        if hit and time.time() - hit[0] < (self.INDEX_CACHE_S if hit[1] is not None else self.MISSING_CACHE_S):
+            return hit[1]
+        paths = None
+        try:
+            with httpx.Client(transport=self.http_transport, timeout=20, follow_redirects=True) as c:
+                full = f"{url.rstrip('/')}/index.json"
+                with c.stream("GET", full, headers=self.repo_headers(full)) as r:
+                    if r.status_code == 200:
+                        body = bytearray()
+                        for chunk in r.iter_bytes():
+                            body += chunk
+                            if len(body) > self.MAX_INDEX_BYTES:
+                                raise ValueError("index too big")
+                        data = json.loads(bytes(body))
+                        titles = data.get("titles") if isinstance(data, dict) else None
+                        if isinstance(titles, list) and str(data.get("format", "")).startswith("factrack-index/0."):
+                            paths = frozenset(t["path"] for t in titles
+                                              if isinstance(t, dict) and isinstance(t.get("path"), str))
+        except (httpx.HTTPError, ValueError, RecursionError):
+            paths = None
+        if paths is None and hit and hit[1] is not None:
+            paths = hit[1]  # couldn't read it this time: what it listed before is the better guess
+        self._index[url] = (time.time(), paths)
+        return paths
+
     COMMUNITY_CACHE_S = 3600
     MAX_BUNDLE_BYTES = 16 << 20  # the biggest real bundle is well under 1 MB
     MISSING_CACHE_S = 300
@@ -199,6 +236,14 @@ class Service:
         """Read a title's community notes afresh next time (pressing Get notes or Send to Plex does this)."""
         for k in [k for k in self._community if k[1] == track_key]:
             self._community.pop(k, None)
+        self._index.clear()  # a title published a minute ago is in the newest index only
+
+    def community_answered(self, track_key: str) -> bool:
+        """Did every switched-on repository answer for this title (now, or earlier while this server has been
+        running)? When one hasn't, "no community notes" only means it couldn't be reached: nothing should be
+        rewritten on the strength of it."""
+        self.community_bundles(track_key)
+        return all((url, track_key) in self._community for _, url in self.community_sources())
 
     def _community_one(self, track_key: str, url: str) -> dict | None:
         hit = self._community.get((url, track_key))

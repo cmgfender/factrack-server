@@ -2207,3 +2207,78 @@ def test_share_links_say_how_many_notes_and_which_part():
     assert len(titles) > 1 and all(len(u) <= 6500 for u in links)
     assert titles[0].startswith("Notes: Home Alone, ") and titles[0].endswith(f" notes, part 1 of {len(titles)}")
     assert "(" not in "".join(titles)
+
+
+def test_a_big_library_asks_the_community_once_not_once_per_title(tmp_path):
+    """With thousands of titles and a community that has notes for a few, the scheduled check used to ask the
+    repository about every title (nearly all answered 404). Its index lists what it has, so one request settles
+    the rest. A repository whose index can't be read is asked title by title, as before."""
+    import httpx
+    store, svc, c, video = _import_setup(tmp_path)
+    store.update_settings(community_enabled=True)
+    asked = []
+    bundle = {"format": "factrack-bundle/0.2", "title": "Film", "ids": {"imdb": "tt0000007"}, "official": [],
+              "notes": [dict(_note("c1", 601_000, "Where were you on the night of the storm?", 600_000))]}
+    index = {"format": "factrack-index/0.2", "titles": [{"path": "movies/tt0000007"}, {"nonsense": 1}, "x"]}
+
+    def web(r):
+        asked.append(r.url.path)
+        if r.url.path.endswith("/index.json"):
+            return httpx.Response(200, json=index)
+        return httpx.Response(200, json=bundle) if "tt0000007" in r.url.path else httpx.Response(404)
+    svc.http_transport = httpx.MockTransport(web)
+    for i in range(500):
+        assert svc.community_bundles(f"movies/tt{1000000 + i}") == []
+    assert [b["title"] for b in svc.community_bundles("movies/tt0000007")] == ["Film"]
+    assert len(asked) == 2 and asked[0].endswith("/index.json") and asked[1].endswith("tt0000007/bundle.json")
+
+    # A title published a minute ago isn't in the index we hold: pressing Get notes reads the newest one.
+    index["titles"].append({"path": "movies/tt1000001"})
+    svc.forget_community("movies/tt1000001")
+    asked.clear()
+    svc.community_bundles("movies/tt1000001")
+    assert [a.rsplit("/", 1)[-1] for a in asked] == ["index.json", "bundle.json"]
+
+    # No index, or one that isn't an index: every title is asked for, and nothing is lost.
+    for bad in (httpx.Response(404), httpx.Response(200, text="<html>"), httpx.Response(200, json={"titles": 5})):
+        svc._index.clear(), svc._community.clear(), asked.clear()
+        real, index_answer = web, bad
+        svc.http_transport = httpx.MockTransport(
+            lambda r: index_answer if r.url.path.endswith("/index.json") else real(r))
+        assert [b["title"] for b in svc.community_bundles("movies/tt0000007")] == ["Film"]
+        assert svc.community_bundles("movies/tt1000009") == []
+
+
+def test_an_unreachable_community_is_not_read_as_its_notes_being_removed(tmp_path):
+    """After a restart, with GitHub down or rate-limiting, "couldn't read the community's notes" looked the same as
+    "the community has none now": the scheduled check and the title's page queued every community title, and each
+    was rewritten without its community notes."""
+    from factrack.service import CommunityDown
+    from factrack.web.app import run_scheduled
+
+    store, svc, c, video = _import_setup(tmp_path)
+    store.update_settings(community_enabled=True, setup_complete=True)
+    community = {"format": "factrack-bundle/0.2", "title": "Film", "ids": {"imdb": "tt0000007"}, "official": [],
+                 "license": "CC-BY-SA-4.0", "reference": {"runtime_ms": 2_403_000},
+                 "notes": [{k: v for k, v in _note("c1", 601_000, "Where were you on the night of the storm?",
+                                                   600_000).items() if k != "format"}]}
+    svc.fetch_community = lambda key, url=None: community
+    svc.scan = lambda: 1
+    assert svc.process("7")["status"] == "ready"
+    sub = video.with_name("Film (1999).zxx.srt")
+    before = sub.read_text()
+    assert run_scheduled(store, svc) == []
+
+    def down(key, url=None):
+        raise CommunityDown("rate limited")
+    svc._community.clear()  # the server restarted: nothing remembered
+    svc.fetch_community = down
+    queued = []
+    real, svc.enqueue = svc.enqueue, lambda key, trigger="manual": queued.append(key)
+    assert run_scheduled(store, svc) == [] and queued == []
+    assert c.get("/api/ui/items/7").status_code == 200 and queued == []
+    assert sub.read_text() == before
+
+    svc.fetch_community = lambda key, url=None: None  # reachable again, and the notes really are gone: that counts
+    assert run_scheduled(store, svc) == ["7"]
+    svc.enqueue = real

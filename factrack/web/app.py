@@ -648,7 +648,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         st = store.get_state(key)
         if (store.settings.community_updates and st.get("status") in ("ready", "empty") and it.track_key):
             try:
-                if (service.community_ids(it.track_key) != st.get("community_ids", [])
+                if service.community_answered(it.track_key) and (
+                        service.community_ids(it.track_key) != st.get("community_ids", [])
                         or service.community_print(it.track_key) != st.get("community_print", "")):
                     service.enqueue(key, "nightly")
             except Exception:
@@ -1363,7 +1364,9 @@ def run_scheduled(store: Store, service: Service) -> list[str]:
             queued.append(key)
         elif s.community_updates and status in ("ready", "empty") and item.track_key:
             try:  # community notes added, removed, corrected, retimed or checked: refit and rewrite (no AI)
-                if (service.community_ids(item.track_key) != state.get("community_ids", [])
+                # A repository that can't be reached is not "its notes were removed": leave the title as it is.
+                if service.community_answered(item.track_key) and (
+                        service.community_ids(item.track_key) != state.get("community_ids", [])
                         or service.community_print(item.track_key) != state.get("community_print", "")):
                     service.enqueue(key, "nightly")
                     queued.append(key)
