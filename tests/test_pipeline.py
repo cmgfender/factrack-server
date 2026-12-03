@@ -1736,3 +1736,54 @@ def test_an_episode_uses_its_own_article_even_when_its_title_doesnt_name_the_sho
     assert episode_page(c, sunny, "The Gang Gets Racist", 1, None) == f"{sunny} season 1"  # not the album
     c = httpx.Client(transport=httpx.MockTransport(wiki({})))  # the episode's IMDb id, through Wikidata
     assert episode_page(c, "Breaking Bad", "Ozymandias", 5, None, "tt1234567") == "Ozymandias (Breaking Bad)"
+
+
+def test_web_research_connects_only_to_the_address_it_checked(monkeypatch):
+    """rc.5 attack test: a name that looks public when checked and points home when fetched (DNS rebinding) must
+    never be read. The connection itself looks the name up once, checks it, and connects to that address."""
+    import http.server
+    import httpx
+    import socket
+    import threading
+    from factrack import web_sources
+    hits = []
+
+    class Home(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            body = ("<html><title>Router</title><p>" + "secret " * 400 + "</p></html>").encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), Home)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    real = socket.getaddrinfo
+    calls = []
+
+    def rebinding(host, *a, **kw):  # public the first time, this machine after that
+        if host != "rebind.example":
+            return real(host, *a, **kw)
+        calls.append(host)
+        ip = "93.184.216.34" if len(calls) == 1 else "127.0.0.1"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port))]
+
+    monkeypatch.setattr(web_sources.socket, "getaddrinfo", rebinding)
+    try:
+        with httpx.Client(transport=web_sources.pinned_transport(), trust_env=False) as c:
+            assert web_sources.fetch_page(c, f"http://rebind.example:{port}/page") is None
+        assert hits == [] and len(calls) >= 2  # checked, then looked up again at connect time and refused
+    finally:
+        srv.shutdown()
+
+    for bad in ("127.0.0.1", "10.0.0.1", "192.168.68.69", "169.254.1.1", "::1", "fe80::1", "224.0.0.1", "ff02::1",
+                "64:ff9b::c0a8:4445", "64:ff9b:1::a00:1", "2002:c0a8:4445::1", "::ffff:192.168.1.1", "0.0.0.0", "nonsense"):
+        assert not web_sources.public_ip(bad), bad
+    for good in ("93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946", "::ffff:93.184.216.34"):
+        assert web_sources.public_ip(good), good

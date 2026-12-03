@@ -22,6 +22,7 @@ import urllib.parse
 from datetime import date
 from html.parser import HTMLParser
 
+import httpcore
 import httpx
 
 from .importer import trivia_site
@@ -60,15 +61,71 @@ def usable(url: str) -> bool:
     return bool(host) and "." in host and not trivia_site(url) and not _skipped_host(host)
 
 
+NAT64 = (ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("64:ff9b:1::/48"))  # reach IPv4 through a gateway
+SIX_TO_FOUR = ipaddress.ip_network("2002::/16")  # an IPv4 address wrapped in IPv6
+
+
+def public_ip(addr: str) -> bool:
+    """One address on the public internet: not this machine, the home network, multicast, or an IPv6 form that
+    leads back to an IPv4 address (a NAT64 gateway or 6to4 can carry a request to the router or to Plex)."""
+    try:
+        ip = ipaddress.ip_address(addr.split("%")[0])
+    except ValueError:
+        return False
+    if ip.is_multicast or not ip.is_global:
+        return False
+    if ip.version == 6:
+        if ip.ipv4_mapped is not None:
+            return public_ip(str(ip.ipv4_mapped))
+        if any(ip in n for n in NAT64) or ip in SIX_TO_FOUR:
+            return False
+    return True
+
+
+def resolve_public(host: str, port: int | None = None) -> list[str]:
+    """The addresses a name resolves to, or [] unless every one of them is public (public_ip)."""
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (socket.gaierror, UnicodeError, OSError):
+        return []
+    addrs = list(dict.fromkeys(i[4][0] for i in infos))
+    return addrs if addrs and all(public_ip(a) for a in addrs) else []
+
+
 def public_address(host: str) -> bool:
     """True only if every address the name resolves to is on the public internet. The server sits on a home
-    network: it must never be tricked into fetching the router, Plex, or itself."""
-    try:
-        infos = socket.getaddrinfo(host, None)
-    except (socket.gaierror, UnicodeError, OSError):
-        return False
-    addrs = {i[4][0] for i in infos}
-    return bool(addrs) and all(ipaddress.ip_address(a.split("%")[0]).is_global for a in addrs)
+    network: it must never be tricked into fetching the router, Plex, or itself. A quick first check: the
+    connection itself is pinned to checked addresses by pinned_transport(), so a name can't answer differently
+    the second time it's looked up."""
+    return bool(resolve_public(host))
+
+
+class _PinnedBackend(httpcore.SyncBackend):
+    """Looks the name up once, checks every address, and connects to a checked one. TLS still verifies the
+    certificate for the name itself (httpcore passes the name, not the address, as the TLS server name)."""
+
+    def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        addrs = resolve_public(host, port)
+        if not addrs:
+            raise httpcore.ConnectError(f"{host} isn't on the public internet")
+        last: Exception | None = None
+        for addr in addrs:
+            try:
+                return super().connect_tcp(addr, port, timeout, local_address, socket_options)
+            except httpcore.ConnectError as e:
+                last = e
+        raise last or httpcore.ConnectError(f"Couldn't connect to {host}")
+
+
+def pinned_transport() -> httpx.HTTPTransport:
+    """A transport that only ever connects to public addresses, checked at the moment of connecting. No proxy
+    from the environment: a proxy would look the name up again itself."""
+    t = httpx.HTTPTransport(retries=0)
+    pool = getattr(t, "_pool", None)
+    if not hasattr(pool, "_network_backend"):  # httpx changed inside: refuse rather than fetch unchecked
+        raise RuntimeError("Can't pin web addresses with this httpx version")
+    pool._network_backend = _PinnedBackend()
+    return t
 
 
 def wikipedia_references(client: httpx.Client, page_title: str) -> list[str]:
