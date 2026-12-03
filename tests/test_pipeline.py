@@ -1853,3 +1853,61 @@ def test_web_research_connects_only_to_the_address_it_checked(monkeypatch):
         assert not web_sources.public_ip(bad), bad
     for good in ("93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946", "::ffff:93.184.216.34"):
         assert web_sources.public_ip(good), good
+
+
+def test_a_late_file_is_matched_even_when_the_disc_splits_lines_differently(tmp_path):
+    """Like the real Ozymandias pair: the file has 707 lines with sound effects, the disc 504 (it joins short lines
+    and leaves sounds out), its times wobble by up to half a second, and the difference goes 28 s to 25 s with a jump
+    at a cut. Under a third of the file's lines start with a disc line, which is still far more than chance."""
+    import random
+    import shutil
+    import subprocess
+    import pytest
+    from factrack.media import find_subtitles, fit_times, spoken
+    from factrack.srt import format_time, read_srt
+    if not shutil.which("ffmpeg"):
+        pytest.skip("needs ffmpeg")
+    rng = random.Random(14)
+    truth, t = [], 3_000
+    while t < 2_800_000:  # 47 minutes of the video's own time
+        truth.append(t)
+        t += rng.randint(1_200, 6_500)
+    sounds = {i for i in range(len(truth)) if rng.random() < 0.08}
+
+    def late(v):  # 28 s late at the start, 25.5 s from a cut at 30:00, drifting to 25 s at the end
+        return v + (28_000 - 500 * v / 1_800_000 if v < 1_800_000 else 25_500 - 500 * (v - 1_800_000) / 1_000_000)
+
+    file_lines = [(round(late(v)), "[Gunshot echoes]" if i in sounds else f"Line {i}.") for i, v in enumerate(truth)]
+    disc, i = [], 0
+    while i < len(truth):
+        if i in sounds:
+            i += 1
+            continue
+        disc.append(truth[i] + rng.randint(-450, 450))
+        i += 2 if rng.random() < 0.45 else 1  # the disc often shows two short lines as one
+    assert 0.6 < len(disc) / len(file_lines) < 0.8
+
+    def srt(lines):
+        return "".join(f"{n}\n{format_time(s)} --> {format_time(s + 1_000)}\n{text}\n\n"
+                       for n, (s, text) in enumerate(lines, 1))
+
+    fit = fit_times([s for s, text in file_lines if spoken(text)], disc)
+    assert fit and fit["share"] > 3 * fit["chance"], fit
+
+    inside = tmp_path / "inside.srt"
+    inside.write_text(srt([(s, "x") for s in disc]), encoding="utf-8")
+    video = tmp_path / "Breaking Bad - S05E14 - Ozymandias.mkv"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=32x32:d=2810:r=1",
+                    "-i", str(inside), "-map", "0", "-map", "1", "-c:v", "libx264", "-preset", "ultrafast",
+                    "-c:s", "srt", "-metadata:s:s:0", "language=eng", str(video)], check=True)
+    side = video.with_name(video.stem + ".en.srt")
+    side.write_text(srt(file_lines), encoding="utf-8")
+    dest, where = find_subtitles(video, tmp_path / "cache")
+    assert "moved 28 to 25 s earlier to match the video" in where, where
+    cues = read_srt(dest)
+    off = sorted(abs(c.start_ms - v) for c, v in zip(cues, truth))
+    assert len(cues) == len(truth) and off[len(off) // 2] < 300 and off[int(len(off) * 0.9)] < 1_000, off[-20:]
+
+    # a file with these lines at random times is not taken for a match
+    noise = sorted(rng.randint(0, 2_830_000) for _ in file_lines)
+    assert fit_times(noise, disc) is None
