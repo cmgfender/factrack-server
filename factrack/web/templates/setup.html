@@ -49,6 +49,7 @@
       <p class="sub">Factrack always checks the free community tracks first. AI only fills in titles nobody has made a track for yet.</p></div>
       <label class="choice"><input type="radio" name="ai" value="none"><div><b>Community tracks only</b><span>Free, nothing to set up. Titles without a community track are skipped.</span></div></label>
       <label class="choice"><input type="radio" name="ai" value="anthropic"><div><b>Claude (Anthropic)</b><span>Most accurate. Roughly 30 to 50 cents per movie with the default model.</span></div></label>
+      <label class="choice"><input type="radio" name="ai" value="gemini"><div><b>Gemini (Google)</b><span>Paste a key from Google AI Studio (aistudio.google.com).</span></div></label>
       <label class="choice"><input type="radio" name="ai" value="openai"><div><b>Any OpenAI-compatible API</b><span>OpenAI, OpenRouter, LM Studio, vLLM and others.</span></div></label>
       <label class="choice"><input type="radio" name="ai" value="ollama"><div><b>Ollama on your network</b><span>Free and private. Local models make up more facts, so more notes get rejected.</span></div></label>
       <div id="ai-fields" class="stack" hidden>
@@ -122,6 +123,7 @@
 <script>
 let step = 0, S = {};
 const MODELS = { anthropic: ["claude-opus-5-5", "Default. Any Claude model ID works."],
+  gemini: ["gemini-2.5-pro", "Default. Any Gemini model ID works."],
   openai: ["", "For example gpt-5 or an OpenRouter model ID."], ollama: ["llama3.1:70b", "Any model you've pulled in Ollama."] };
 const URLS = { openai: "https://api.openai.com/v1", ollama: "http://YOUR-UNRAID-IP:11434/v1" };
 
@@ -214,7 +216,7 @@ function aiFields() {
   const v = (document.querySelector("input[name=ai]:checked") || {}).value || "none";
   $("#ai-fields").hidden = v === "none";
   if (v === "none") return;
-  $("#ai-url-wrap").hidden = v === "anthropic"; $("#ai-key-wrap").hidden = v === "ollama";
+  $("#ai-url-wrap").hidden = v === "anthropic" || v === "gemini"; $("#ai-key-wrap").hidden = v === "ollama";
   $("#ai-model-hint").textContent = MODELS[v][1];
   if (!$("#ai-model").value || Object.values(MODELS).some(m => m[0] === $("#ai-model").value)) $("#ai-model").value = MODELS[v][0];
   if (!$("#ai-url").value || Object.values(URLS).includes($("#ai-url").value)) $("#ai-url").value = URLS[v] || "";
@@ -224,7 +226,7 @@ $all("input[name=ai]").forEach(r => r.onchange = aiFields);
 async function saveAI() {
   const v = (document.querySelector("input[name=ai]:checked") || {}).value || "none";
   await api("/api/ui/settings", { method: "POST", body: { ai_provider: v, ai_model: $("#ai-model").value.trim(),
-    ai_base_url: v === "anthropic" ? "" : $("#ai-url").value.trim(), ai_api_key: $("#ai-key").value.trim() } });
+    ai_base_url: v === "anthropic" || v === "gemini" ? "" : $("#ai-url").value.trim(), ai_api_key: $("#ai-key").value.trim() } });
 }
 $("#ai-test").onclick = async () => { show($("#ai-msg"), "Testing…");
   try { await saveAI(); const r = await api("/api/ui/ai/test", { method: "POST" }); show($("#ai-msg"), r.message, "ok"); }

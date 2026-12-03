@@ -35,7 +35,7 @@ class Settings:
     community_extra: list = field(default_factory=list)
     # GitHub token for reading private note repositories. Sent only to GitHub hosts.
     github_token: str = ""
-    ai_provider: str = "none"  # none | anthropic | openai | ollama
+    ai_provider: str = "none"  # none | anthropic | gemini | openai | ollama
     ai_model: str = ""
     ai_base_url: str = ""
     ai_api_key: str = ""  # the key for ai_provider
@@ -49,6 +49,9 @@ class Settings:
     notes_categories: list = field(default_factory=list)  # categories or groups to show (trivia, goofs, details, other); empty: all
     notes_spoilers: bool = True  # False leaves out notes that give away something later in the film
     notes_source: str = "both"  # server (only this server's notes) | both (plus new community notes) | community
+    # Research on the web too: besides Wikipedia, the pages it cites and (with Claude or Gemini) what a web search
+    # finds. Every note still needs a word-for-word quote from a page the server itself read; never trivia sites.
+    research_web: bool = False
     max_notes: int = 40  # how many notes the AI may write per title; levels then pick from them
     min_gap_s: int = 30
     verify_notes: bool = True

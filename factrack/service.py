@@ -22,6 +22,7 @@ from .config import Store
 from .generate import generate_notes
 from .media import NoSubtitles, find_subtitles
 from .plex import PlexItem, PlexServer, _files, map_path, plex_subtitle_streams
+from . import web_sources
 from .sources import fetch_wikipedia, number_sources
 from .srt import read_srt
 from .sync import sync_track
@@ -69,6 +70,8 @@ class Service:
         self.store = store
         self.plex_transport = plex_transport
         self.http_transport = http_transport
+        self.web_transport: httpx.BaseTransport | None = None  # tests swap in a fake web
+        self.web_address_ok = web_sources.public_address  # only pages on the public internet
         self.llm_factory = llm_factory or self._llm_from_settings
         self.items: dict[str, PlexItem] = {}
         self.libraries: list[dict] = []
@@ -131,6 +134,8 @@ class Service:
         if s.ai_provider == "anthropic":
             return llm_mod.AnthropicLLM(model=s.ai_model or llm_mod.DEFAULT_ANTHROPIC_MODEL,
                                         api_key=s.ai_api_key or None)
+        if s.ai_provider == "gemini":  # Google's own address only: the key never goes anywhere else
+            return llm_mod.GeminiLLM(model=s.ai_model or llm_mod.DEFAULT_GEMINI_MODEL, api_key=s.ai_api_key or None)
         base = s.ai_base_url or ("http://localhost:11434/v1" if s.ai_provider == "ollama" else "https://api.openai.com/v1")
         return llm_mod.OpenAICompatibleLLM(model=s.ai_model, base_url=base, api_key=s.ai_api_key or None)
 
@@ -513,12 +518,23 @@ class Service:
             with self._http_client() as http:
                 wiki = fetch_wikipedia(item.imdb if item.kind == "movie" else None, item.title, client=http,
                                        episode=episode_info)
-            if wiki is None:
-                return st(rating_key, status="no-sources", message="No Wikipedia article found")
-            sources = number_sources([wiki])
+            web = []
+            if s.research_web:
+                st(rating_key, message="Reading articles about it on the web", progress=0.15)
+                what = (f'the TV episode "{item.title}" of {item.show_title}' if item.kind == "episode"
+                        else f'the film "{item.title}"' + (f" ({item.year})" if item.year else ""))
+                with self._web_client() as http:
+                    web = web_sources.gather(http, wiki, what, llm=getattr(model, "llm", model),
+                                             check_address=self.web_address_ok)
+                log.info("%s: read %d web page%s besides Wikipedia: %s", item.label, len(web), "" if len(web) == 1 else "s",
+                         ", ".join(p.name for p in web) or "none usable")
+            if wiki is None and not web:
+                return st(rating_key, status="no-sources", message="No Wikipedia article found"
+                          + (" and no web pages to read" if s.research_web else ""))
+            sources = number_sources(([wiki] if wiki else []) + web)
             st(rating_key, message="Writing and checking notes", progress=0.2)
             log.info("%s: asking %s (%s) to write notes from %s", item.label, s.ai_provider, getattr(model, "model", "?"),
-                     wiki.name if hasattr(wiki, "name") else "Wikipedia")
+                     ", ".join(x.name for x in sources))
             started = time.time()
             # What the title already has (the community's notes, and on Regenerate the ones of yours that stay):
             # the AI is told to skip those facts, and anything that still repeats one is dropped below.
@@ -721,6 +737,12 @@ class Service:
                                  message=f"Showing {shown} of {total} notes ({s.notes_level.title()})")
             done += 1
         return done
+
+    def _web_client(self) -> httpx.Client:
+        """For pages anywhere on the web: no redirects followed by httpx (web_sources checks every hop)."""
+        from .sources import USER_AGENT
+        return httpx.Client(transport=self.web_transport or self.http_transport,
+                            headers={"User-Agent": USER_AGENT}, timeout=20, follow_redirects=False)
 
     def _http_client(self) -> httpx.Client:
         from .sources import USER_AGENT
