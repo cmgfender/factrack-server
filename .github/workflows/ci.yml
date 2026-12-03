@@ -13,8 +13,18 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
-        timeout-minutes: 10
+      # The runner's Ubuntu mirror sometimes stalls halfway through a download and never recovers: give each
+      # try three minutes, then start over (a new try usually gets a healthy mirror).
+      - name: Install ffmpeg
+        timeout-minutes: 12
+        run: |
+          command -v ffmpeg && exit 0
+          apt="sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20"
+          for try in 1 2 3; do
+            if timeout 180 $apt update && timeout 180 $apt install -y --no-install-recommends ffmpeg; then exit 0; fi
+            echo "apt try $try stalled or failed"; sleep 5
+          done
+          exit 1
       - run: pip install -e '.[dev]' && python -m playwright install --with-deps chromium
       - name: Unit tests
         run: pytest -q
