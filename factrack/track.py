@@ -10,6 +10,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import client
 from .compile import DEFAULT_LANG, compile_track
 from .generate import Note
 from .render import DEFAULT_PREFIX, to_srt
@@ -18,9 +19,31 @@ from .srt import Cue
 FORMAT = "factrack-bundle/0.2"
 
 
+NEAR_REACH = 3  # look this many cues either side of the anchor for a near line
+NEAR_WINDOW_MS = 15 * 60_000  # a near line said again this close isn't one a fitter can trust
+
+
 def near_lines(cue: Cue, cues: list[Cue]) -> list[dict]:
-    """The lines just before and after the anchor, so other releases that word the anchor differently still match."""
-    return [{"text": c.text, "cue_start_ms": c.start_ms} for c in cues if c.index in (cue.index - 1, cue.index + 1)]
+    """A line just before and one just after the anchor, so other releases that word the anchor differently still
+    match. Each is the closest within NEAR_REACH cues that a fitter will try and can trust: at least two words
+    (SPEC 6.3 never tries a one-word line like "No!") and not said again within 15 minutes."""
+    order = sorted(cues, key=lambda c: c.index)
+    at = next((k for k, c in enumerate(order) if c.index == cue.index), None)
+    if at is None:
+        return []
+
+    def usable(c: Cue) -> bool:
+        if len(client.normalize(c.text)) < client.NEAR_MIN_WORDS:
+            return False
+        return not any(o is not c and abs(o.start_ms - c.start_ms) <= NEAR_WINDOW_MS and client.similar(c.text, o.text)
+                       for o in order)
+
+    out = []
+    for side in (range(at - 1, max(-1, at - 1 - NEAR_REACH), -1), range(at + 1, min(len(order), at + 1 + NEAR_REACH))):
+        pick = next((order[k] for k in side if usable(order[k])), None)
+        if pick is not None:
+            out.append({"text": pick.text, "cue_start_ms": pick.start_ms})
+    return sorted(out, key=lambda x: x["cue_start_ms"])
 
 
 def build_track(

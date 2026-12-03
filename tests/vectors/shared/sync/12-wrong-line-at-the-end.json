@@ -1,0 +1,223 @@
+{
+  "track": {
+    "format": "factrack/0.2",
+    "title": "Example",
+    "ids": {
+      "imdb": "tt0000001"
+    },
+    "reference": {
+      "runtime_ms": 200000
+    },
+    "license": "CC-BY-SA-4.0",
+    "language": "en",
+    "selection": {
+      "set": "all",
+      "level": "heavy"
+    },
+    "notes": [
+      {
+        "id": "e0",
+        "start_ms": 40000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "The ferry's late again.",
+          "cue_start_ms": 40000
+        },
+        "text": "Ending note 0",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "e1",
+        "start_ms": 80000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "Bring the lamp oil up.",
+          "cue_start_ms": 80000
+        },
+        "text": "Ending note 1",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "e2",
+        "start_ms": 120000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "Who left the door open?",
+          "cue_start_ms": 120000
+        },
+        "text": "Ending note 2",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "e3",
+        "start_ms": 160000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "We should have left yesterday.",
+          "cue_start_ms": 160000,
+          "near": [
+            {
+              "text": "Pack the boat before dark.",
+              "cue_start_ms": 157000
+            }
+          ]
+        },
+        "text": "Ending note 3",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      }
+    ]
+  },
+  "dialogue_srt": "1\n00:00:05,000 --> 00:00:07,000\nPack the boat before dark.\n\n2\n00:01:10,000 --> 00:01:13,000\nThe ferry's late again.\n\n3\n00:01:50,000 --> 00:01:53,000\nBring the lamp oil up.\n\n4\n00:02:30,000 --> 00:02:33,000\nWho left the door open?\n\n5\n00:03:07,000 --> 00:03:09,500\nGet the boat packed.\n\n6\n00:03:10,000 --> 00:03:12,500\nWe ought to have gone yesterday.\n",
+  "expected": {
+    "track": {
+      "format": "factrack/0.2",
+      "title": "Example",
+      "ids": {
+        "imdb": "tt0000001"
+      },
+      "reference": {
+        "runtime_ms": 192500
+      },
+      "license": "CC-BY-SA-4.0",
+      "language": "en",
+      "selection": {
+        "set": "all",
+        "level": "heavy"
+      },
+      "notes": [
+        {
+          "id": "e0",
+          "start_ms": 70000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "The ferry's late again.",
+            "cue_start_ms": 40000
+          },
+          "text": "Ending note 0",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        },
+        {
+          "id": "e1",
+          "start_ms": 110000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "Bring the lamp oil up.",
+            "cue_start_ms": 80000
+          },
+          "text": "Ending note 1",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        },
+        {
+          "id": "e2",
+          "start_ms": 150000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "Who left the door open?",
+            "cue_start_ms": 120000
+          },
+          "text": "Ending note 2",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        },
+        {
+          "id": "e3",
+          "start_ms": 190000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "We should have left yesterday.",
+            "cue_start_ms": 160000,
+            "near": [
+              {
+                "text": "Pack the boat before dark.",
+                "cue_start_ms": 157000
+              }
+            ]
+          },
+          "text": "Ending note 3",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "neighbour"
+          }
+        }
+      ]
+    },
+    "stats": {
+      "notes": 4,
+      "anchored": 3,
+      "hidden": [],
+      "speed": 1.0
+    }
+  }
+}

@@ -421,6 +421,8 @@ AGREE_MS = 1500  # neighbouring shifts this close count as the same shift
 WINDOW_MS = 15 * 60_000  # look for an anchor line this far either side of where it's expected
 JOIN_GAP_MS = 1500  # two back-to-back cues this close may be one line split in two
 WRONG_LINE_MS = 10_000  # a match this far off from both (agreeing) neighbours found the wrong copy of a line
+WRONG_RATIO = 4  # ... or, when the neighbours drift apart, this many times further off than they are from each other
+NEAR_MIN_WORDS = 2  # a one-word near line is never tried
 
 
 def _candidates(cues: list[dict]) -> list[list[tuple[int, str]]]:
@@ -448,7 +450,10 @@ def _match(text: str, expected: int, groups) -> tuple[str, int | None]:
 def _anchors(note: dict) -> list[tuple[str, int]]:
     a = note.get("anchor") or {}
     out = [(a.get("text", ""), a.get("cue_start_ms", note["start_ms"]))]
-    out += [(x.get("text", ""), x["cue_start_ms"]) for x in a.get("near", []) if "cue_start_ms" in x]
+    # A one-word near line ("No!", "Ryan.") is said all through a film and can only match exactly, so
+    # finding it once nearby proves nothing: it is skipped.
+    out += [(x.get("text", ""), x["cue_start_ms"]) for x in a.get("near", [])
+            if "cue_start_ms" in x and len(_words(x.get("text", ""))) >= NEAR_MIN_WORDS]
     return [(t, ms) for t, ms in out if t]
 
 
@@ -472,13 +477,17 @@ def sync(track: dict, cues: list[dict]) -> tuple[dict, dict]:
     groups = _candidates(cues)
     found: dict[int, tuple[int, int]] = {}  # note index -> (anchor time in the reference, time in this copy)
     absent: set[int] = set()  # notes with near lines, none of which this copy has: their scene was cut
+    by_near: set[int] = set()  # notes matched by one of their near lines rather than their anchor
     for i, n in enumerate(notes):
         kinds = []
-        for text, ref_ms in _anchors(n):  # the anchor line, then the lines around it
+        has_anchor = bool((n.get("anchor") or {}).get("text"))
+        for j, (text, ref_ms) in enumerate(_anchors(n)):  # the anchor line, then the lines around it
             kind, at = _match(text, ref_ms, groups)
             kinds.append(kind)
             if kind == "one":
                 found[i] = (ref_ms, at)
+                if j > 0 or not has_anchor:
+                    by_near.add(i)
                 break
         if len(kinds) > 1 and all(k == "none" for k in kinds):
             absent.add(i)
@@ -499,10 +508,20 @@ def sync(track: dict, cues: list[dict]) -> tuple[dict, dict]:
     offsets = {i: at - int(ref * speed) for i, (ref, at) in found.items()}
     # A match that disagrees with both neighbours, while they agree with each other, found the wrong copy
     # of a repeated line ("Zihuatanejo."): drop it, and the note borrows its neighbours' shift instead.
+    # Neighbours a couple of seconds apart still agree (releases drift): the match is wrong when it is further
+    # from both than WRONG_LINE_MS and than WRONG_RATIO times their own gap. The first and last matches have a
+    # neighbour on one side only; when a near line found them (weaker than the note's own line), they are checked
+    # against the two next to them. An anchor found there is kept: the copy may add or cut a scene right after it.
     order = sorted(offsets)
-    wrong = {i for p, i, q in zip(order, order[1:], order[2:])
-             if abs(offsets[p] - offsets[q]) <= AGREE_MS
-             and abs(offsets[i] - offsets[p]) > WRONG_LINE_MS and abs(offsets[i] - offsets[q]) > WRONG_LINE_MS}
+    triples = list(zip(order[:-2], order[1:-1], order[2:]))
+    if len(order) >= 3:
+        triples += [(p, i, q) for p, i, q in ((order[1], order[0], order[2]), (order[-3], order[-1], order[-2]))
+                    if i in by_near]
+
+    def far(i, p, q):
+        gap = max(WRONG_LINE_MS, WRONG_RATIO * abs(offsets[p] - offsets[q]))
+        return abs(offsets[i] - offsets[p]) > gap and abs(offsets[i] - offsets[q]) > gap
+    wrong = {i for p, i, q in triples if far(i, p, q)}
     offsets = {i: o for i, o in offsets.items() if i not in wrong}
     matched = sorted(offsets)
     uniform = bool(matched) and max(offsets.values()) - min(offsets.values()) <= AGREE_MS
