@@ -1911,3 +1911,48 @@ def test_a_late_file_is_matched_even_when_the_disc_splits_lines_differently(tmp_
     # a file with these lines at random times is not taken for a match
     noise = sorted(rng.randint(0, 2_830_000) for _ in file_lines)
     assert fit_times(noise, disc) is None
+
+
+def test_one_huge_subtitle_file_cant_tie_up_the_server(tmp_path):
+    """/fit needs no sign-in and any site may call it: 5 MB of one line repeated used to freeze every page and app
+    for about 30 s, and repeating it kept the server frozen. Now it's quick, and a file far bigger than any
+    title's dialogue is refused."""
+    import time
+    store, svc, c, video = _import_setup(tmp_path)
+    store.save_track("movies/tt0111161", {"format": "factrack-bundle/0.2", "title": "T", "ids": {"imdb": "tt0111161"},
+                                          "reference": {"runtime_ms": 7_200_000}, "license": "CC-BY-SA-4.0", "official": [],
+                                          "notes": [{"id": f"n{i}", "start_ms": i * 60_000, "duration_ms": 8000, "lang": "en",
+                                                     "text": "A fact.", "origin": "human", "reviewed": True,
+                                                     "anchor": {"text": "Get to the boat now", "cue_start_ms": i * 60_000},
+                                                     "sources": [{"name": "W", "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                                                                  "quote": "A passage long enough to count as proof."}]}
+                                                    for i in range(30)]})
+    clock = lambda ms: f"{ms // 3_600_000:02}:{ms // 60_000 % 60:02}:{ms // 1000 % 60:02},{ms % 1000:03}"  # noqa: E731
+    srt = lambda n: "".join(f"{i}\n{clock(i * 150)} --> {clock(i * 150 + 100)}\nGet to the boat now\n\n"  # noqa: E731
+                            for i in range(1, n + 1))
+    started = time.monotonic()
+    r = c.post("/api/v1/tracks/movies/tt0111161/fit", content=srt(19_000), headers={"content-type": "text/plain"})
+    assert r.status_code == 200 and time.monotonic() - started < 10, r.text
+    r = c.post("/api/v1/tracks/movies/tt0111161/fit", content=srt(40_000), headers={"content-type": "text/plain"})
+    assert r.status_code == 413 and "at most 20,000 lines" in r.json()["detail"]
+
+
+def test_export_reads_odd_notes_and_keeps_who_wrote_them_and_all_their_proof(tmp_path):
+    """Export then paste back: a note that doesn't say who wrote it stays AI (SPEC 5), a note with two sources keeps
+    both, and a repository note with broken sources is exported as far as it can be instead of failing the title."""
+    import json
+    from factrack.importer import export_note, parse
+    from factrack.srt import read_srt
+    store, svc, c, video = _import_setup(tmp_path)
+    cues = read_srt(video.parent / "Film (1999).en.srt")
+    a = {"name": "Wikipedia: Film", "url": "https://en.wikipedia.org/wiki/Film",
+         "quote": "The lighthouse scenes were filmed at Point Reyes in 1998."}
+    b = {"name": "Interview", "url": "https://example.org/interview", "quote": "We shot every lighthouse scene at Point Reyes."}
+    note = {"id": "x", "start_ms": 1_200_000, "duration_ms": 6000, "text": "Shot at Point Reyes in 1998.",
+            "anchor": {"text": "I was fixing the old lighthouse lamp.", "cue_start_ms": 1_200_000}, "sources": [a, b]}
+    out = export_note(note)
+    assert out["origin"] == "ai" and out["sources"] == [a, b]
+    back = parse(json.dumps([dict(out, text="Shot at Point Reyes, California, in 1998.")]), cues, [note])
+    assert back["updates"][0]["sources"] == [a, b] and back["updates"][0]["origin"] == "ai"
+    assert export_note(dict(note, sources=["just text", 5], anchor="x", spoiler="yes"))["source"] == {}
+    assert export_note(dict(note, sources="a string"))["spoiler"] is False

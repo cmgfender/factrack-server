@@ -40,6 +40,7 @@ from ..validate import validate_track
 HERE = Path(__file__).parent
 LEVELS_DEFAULT = "medium"
 MAX_DIALOGUE_BYTES = 5_000_000  # a feature film's dialogue is about 100 KB
+MAX_FIT_CUES = 20_000  # a feature film has about 1,500 subtitle lines, a 4-hour cut about 4,000
 # Any request body: a bundle is at most 16 MB (SPEC 12), and nothing the pages or apps send comes close. The fit endpoint
 # and the sign-in page need no sign-in, so without a cap a stranger could fill the server's memory with one request.
 MAX_BODY_BYTES = 16 << 20
@@ -945,11 +946,20 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         body = await request.body()
         if len(body) > MAX_DIALOGUE_BYTES:
             raise HTTPException(413, "That subtitle file is too big: send at most 5 MB of SubRip or WebVTT text")
-        cues = parse_srt(body.decode("utf-8", errors="replace"), ts_zero)
+        # Reading and fitting take real work, and anyone may call this: do it off the thread that answers every
+        # other request, so one big subtitle file can't stop the pages and apps answering meanwhile.
+        from starlette.concurrency import run_in_threadpool
+        cues = await run_in_threadpool(parse_srt, body.decode("utf-8", errors="replace"), ts_zero)
         if not cues:
             raise HTTPException(400, "No subtitle lines found: send the copy's dialogue as SubRip or WebVTT text")
-        _, t = _find_track(track_id, source)
-        track, stats = sync(service.playable(t, *_pick(set, level, lang, categories, spoilers)), cues)
+        if len(cues) > MAX_FIT_CUES:
+            raise HTTPException(413, f"That's {len(cues):,} subtitle lines: send one title's dialogue "
+                                     f"(at most {MAX_FIT_CUES:,} lines)")
+
+        def fit():
+            _, t = _find_track(track_id, source)
+            return sync(service.playable(t, *_pick(set, level, lang, categories, spoilers)), cues)
+        track, stats = await run_in_threadpool(fit)
         return {"track": track, "stats": stats}
 
     def _find_more(rating_key: str) -> dict:

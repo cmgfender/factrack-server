@@ -16,6 +16,7 @@ Or skip all of that: fk.fetch_track("tt0111161", level="light") is one GET of a 
 from __future__ import annotations
 
 import copy
+import functools
 import json
 import re
 import urllib.error
@@ -374,18 +375,24 @@ WIDE = ((0x2E80, 0x2FFF), (0x3001, 0x303F), (0x3040, 0x31FF), (0x3400, 0x4DBF), 
 
 def is_wide(ch: str) -> bool:
     o = ord(ch)
-    return any(a <= o <= b for a, b in WIDE)
+    return o >= 0x2E80 and any(a <= o <= b for a, b in WIDE)  # most text is below every wide range: answer at once
 
 
 def normalize(text: str) -> list[str]:
     """Words of a line for matching: lowercase, accents folded, anything but letters and digits is a space."""
+    return list(_words(text))
+
+
+@functools.lru_cache(maxsize=1 << 16)
+def _words(text: str) -> tuple[str, ...]:
+    # Fitting compares each note's lines with every dialogue line near it, so the same line is read many times.
     s = text.lower().translate(_FOLD)
-    return "".join((f" {ch} " if is_wide(ch) else ch) if ch.isalnum() else " " for ch in s).split()
+    return tuple("".join((f" {ch} " if is_wide(ch) else ch) if ch.isalnum() else " " for ch in s).split())
 
 
 def similar(a: str, b: str) -> bool:
     """Do two subtitle lines say the same thing? Tolerates splits, small rewordings and punctuation."""
-    wa, wb = normalize(a), normalize(b)
+    wa, wb = _words(a), _words(b)
     if not wa or not wb:
         return False
     if wa == wb:
