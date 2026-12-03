@@ -1341,8 +1341,9 @@ def run_scheduled(store: Store, service: Service) -> list[str]:
             service.enqueue(key, "nightly")
             queued.append(key)
         elif s.community_updates and status in ("ready", "empty") and item.track_key:
-            try:  # new or removed community notes: refit and rewrite the subtitles (no AI)
-                if service.community_ids(item.track_key) != state.get("community_ids", []):
+            try:  # community notes added, removed, corrected, retimed or checked: refit and rewrite (no AI)
+                if (service.community_ids(item.track_key) != state.get("community_ids", [])
+                        or service.community_print(item.track_key) != state.get("community_print", "")):
                     service.enqueue(key, "nightly")
                     queued.append(key)
             except Exception:

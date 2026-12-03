@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import logging
 import queue
@@ -435,6 +436,16 @@ class Service:
         return sorted({n["id"] for b in self.community_bundles(track_key) for n in b.get("notes") or []
                        if isinstance(n, dict) and isinstance(n.get("id"), str)})
 
+    def community_print(self, track_key: str) -> str:
+        """A fingerprint of everything the switched-on repositories say about a title's notes. Ids alone miss the
+        changes that matter most once a note is in: a person checking it (reviewed), a corrected fact, a retimed
+        moment. A different print means the subtitles in Plex and the Library's counts are out of date."""
+        notes = sorted((n for b in self.community_bundles(track_key) for n in b.get("notes") or [] if isinstance(n, dict)),
+                       key=lambda n: str(n.get("id")))
+        if not notes:
+            return ""
+        return hashlib.sha256(json.dumps(notes, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()[:16]
+
     def check_community(self, rating_key: str) -> dict:
         """Look at the community's notes for one title afresh and send them to Plex. Never asks the AI."""
         item = self.items[rating_key]
@@ -613,10 +624,12 @@ class Service:
         if origin == "generated" and not s.auto_publish:
             total = len(track.get("notes", []))
             return st(rating_key, status="review", progress=1, live=None, origin=origin, notes=0, available=total,
-                      unchecked=count_unchecked(track),
+                      unchecked=count_unchecked(track), community_print=self.community_print(item.track_key),
                       community_ids=self.community_ids(item.track_key), subtitles=where, finished=time.time(),
                       message=f"{total} new notes are ready to review. Press Send to Plex to show them.")
-        return self.publish(rating_key, cues=cues, origin=origin, where=where)
+        # Notes already saved here keep the origin the title showed ("written by AI", "edited here"...) when a
+        # scheduled check or a setting rewrites the subtitles.
+        return self.publish(rating_key, cues=cues, origin=None if origin == "saved" else origin, where=where)
 
     def _keep_yours(self, track_key: str, fresh: dict) -> dict:
         """Regenerate: the new AI notes, plus every note of the old layer the AI didn't write last time (written
@@ -665,12 +678,10 @@ class Service:
         total = len(track.get("notes", []))
         shown = sync["notes"]
         hidden = len(sync["hidden"])
-        msg = f"Showing {shown} of {total} notes ({s.notes_level.title()})" + (
-            f", {ORIGIN_WORDS[origin]}" if origin in ORIGIN_WORDS else "") + (
-            f". {hidden} left out: their scenes aren't in this copy" if hidden else "")
+        msg = showing(shown, total, s.notes_level, origin, hidden)
         log.info("%s: %s", item.label, msg)
         fields = dict(status="ready" if shown else "empty", origin=origin, notes=shown, available=total,
-                      unchecked=count_unchecked(track),
+                      unchecked=count_unchecked(track), community_print=self.community_print(item.track_key),
                       community_ids=self.community_ids(item.track_key), sidecar=str(srt), sync=sync, message=msg,
                       finished=time.time())
         if where:
@@ -745,8 +756,11 @@ class Service:
                 continue
             s = self.store.settings
             shown, total = stats["notes"], len(bundle.get("notes", []))
+            # The same status line as Send to Plex: where the notes came from and what this copy leaves out stay.
             self.store.set_state(key, status="ready" if shown else "empty", notes=shown, available=total, sync=stats,
-                                 message=f"Showing {shown} of {total} notes ({s.notes_level.title()})")
+                                 unchecked=count_unchecked(bundle),
+                                 message=showing(shown, total, s.notes_level, self.store.get_state(key).get("origin"),
+                                                 len(stats.get("hidden") or [])))
             done += 1
         return done
 
@@ -1087,6 +1101,15 @@ def _words(text: str) -> set[str]:
 # How a title's status line says where its notes came from.
 ORIGIN_WORDS = {"community": "from the community", "generated": "written by AI", "edited": "edited here",
                 "imported": "imported", "restored": "restored from a backup"}
+
+
+
+def showing(shown: int, total: int, level: str, origin: str | None, hidden: int) -> str:
+    """A title's status line: "Showing 12 of 15 notes (Heavy), written by AI. 2 left out: ..."."""
+    return f"Showing {shown} of {total} notes ({level.title()})" + (
+        f", {ORIGIN_WORDS[origin]}" if origin in ORIGIN_WORDS else "") + (
+        f". {hidden} left out: their scenes aren't in this copy" if hidden else "")
+
 
 NEAR_MS = 5 * 60_000
 

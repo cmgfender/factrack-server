@@ -2014,3 +2014,48 @@ def test_export_reads_odd_notes_and_keeps_who_wrote_them_and_all_their_proof(tmp
     assert back["updates"][0]["sources"] == [a, b] and back["updates"][0]["origin"] == "ai"
     assert export_note(dict(note, sources=["just text", 5], anchor="x", spoiler="yes"))["source"] == {}
     assert export_note(dict(note, sources="a string"))["spoiler"] is False
+
+
+def test_a_community_check_or_fix_reaches_plex_and_the_library(tmp_path):
+    """The community marks AI notes as checked, or corrects one, without changing any note's id. The scheduled
+    check used to compare ids only, so Plex kept showing "(AI, not checked)" and the old wording, and the Library
+    kept counting them as unchecked. A display setting change also dropped "written by AI" from the status line."""
+    from factrack.web.app import run_scheduled
+
+    store, svc, c, video = _import_setup(tmp_path)
+    store.update_settings(community_enabled=True, setup_complete=True)
+    lines = ["Where were you on the night of the storm?", "I was fixing the old lighthouse lamp."]
+
+    def note(i, k, text, reviewed):
+        n = dict(_note(i, 600_000 * k + 1000, lines[k - 1], 600_000 * k), text=text, origin="ai", reviewed=reviewed)
+        n.pop("format")
+        return n
+    base = {"format": "factrack-bundle/0.2", "title": "Film", "ids": {"imdb": "tt0000007"}, "license": "CC-BY-SA-4.0",
+            "reference": {"runtime_ms": 2_403_000}, "official": []}
+    community = dict(base, notes=[note("c1", 1, "The storm used two wind machines.", False),
+                                  note("c2", 2, "The lamp is a real Fresnel lens.", False)])
+    svc.fetch_community = lambda key, url=None: community
+    svc.scan = lambda: 1
+    assert svc.process("7")["status"] == "ready"
+    sub = video.with_name("Film (1999).zxx.srt")
+    flat = lambda: " ".join(sub.read_text().split())  # noqa: E731  (the label may wrap onto the next line)
+    assert store.get_state("7")["unchecked"] == 2 and flat().count("(AI, not checked)") == 2
+    assert run_scheduled(store, svc) == []  # nothing changed: nothing queued
+
+    # A person checks both and fixes a fact. Same ids.
+    community = dict(base, notes=[note("c1", 1, "The storm used three wind machines.", True),
+                                  note("c2", 2, "The lamp is a real Fresnel lens.", True)])
+    svc._community.clear()
+    queued = []
+    svc.enqueue, real = (lambda key, trigger="manual": queued.append(key)), svc.enqueue
+    assert run_scheduled(store, svc) == ["7"]
+    svc.enqueue = real
+    svc.process("7", trigger="nightly")
+    st = store.get_state("7")
+    assert st["unchecked"] == 0 and "(AI, not checked)" not in flat() and "three wind machines" in flat()
+    assert st["message"].endswith("from the community"), st["message"]  # a refresh keeps where the notes came from
+
+    # Changing a display setting rewrites every title: the status line keeps its origin, the count stays right.
+    store.update_settings(notes_level="light")
+    assert svc.rerender_all() == 1
+    assert store.get_state("7")["message"].startswith("Showing") and "from the community" in store.get_state("7")["message"]
