@@ -185,3 +185,4 @@ table.items .t a { display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orie
   table.items td:nth-child(3), table.items th:nth-child(3) { display: none; }
   table.items .btn.small { white-space: nowrap; padding-left: 8px; padding-right: 8px; }
 }
+.wn { margin: 0; padding-left: 18px; display: grid; gap: 6px; }
