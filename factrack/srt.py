@@ -65,6 +65,11 @@ def parse_srt(text: str) -> list[Cue]:
         except ValueError:
             continue  # one broken line (often an ad tacked on at the end) never costs the whole file
         cues.append(Cue(len(cues) + 1, start, end, body, raw))
+    # In time order, numbered again: a stray line out of place (an ad at 0:00:00 at the end of the file) must not
+    # end up last, where it would pass for the runtime.
+    cues.sort(key=lambda c: (c.start_ms, c.index))
+    for i, c in enumerate(cues, 1):
+        c.index = i
     return cues
 
 

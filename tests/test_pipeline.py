@@ -1551,8 +1551,9 @@ def test_a_broken_line_never_costs_the_whole_subtitle_file():
             "9999\n00:00:0,500 --> 00:00:2,00\nwww.tvsubtitles.net\n\n"  # a real ad tacked on the end of a file
             "10000\nnot a time --> nonsense\nJunk\n")
     cues = parse_srt(text)
-    assert [c.text for c in cues] == ["Hello.", "Goodbye.", "www.tvsubtitles.net"]
-    assert (cues[2].start_ms, cues[2].end_ms) == (500, 2000)
+    assert [c.text for c in cues] == ["www.tvsubtitles.net", "Hello.", "Goodbye."]  # in time order
+    assert (cues[0].start_ms, cues[0].end_ms) == (500, 2000) and [c.index for c in cues] == [1, 2, 3]
+    assert cues[-1].end_ms == 2_702_000  # the last line is the real one, so the runtime is right
 
 
 def test_an_episode_uses_its_own_article_even_when_its_title_doesnt_name_the_show():
