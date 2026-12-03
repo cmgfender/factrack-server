@@ -188,3 +188,35 @@ table.items .t a { display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orie
   table.items .btn.small { white-space: nowrap; padding-left: 8px; padding-right: 8px; }
 }
 .wn { margin: 0; padding-left: 18px; display: grid; gap: 6px; }
+/* Library: one tab per Plex library, shows folded by season */
+.libtabs { display: flex; gap: 4px; flex-wrap: wrap; border-bottom: 1px solid var(--line); margin: -4px 0 16px; }
+.libtabs:empty { display: none; }
+.libtab { background: none; border: 0; border-bottom: 2px solid transparent; padding: 8px 12px; cursor: pointer;
+  color: var(--muted); font: inherit; font-weight: 600; }
+.libtab .n { font-weight: 400; font-size: 12px; margin-left: 4px; }
+.libtab.on { color: var(--text); border-bottom-color: var(--accent); }
+.sortby { display: flex; gap: 6px; align-items: center; margin: 0 0 0 auto; font-size: 13px; color: var(--muted); }
+.sortby select { width: auto; }
+.libhead { margin: 22px 0 8px; font-size: 15px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.libhead:first-child { margin-top: 0; }
+details.show { border: 1px solid var(--line); border-radius: 10px; margin-bottom: 8px; background: var(--panel-2); }
+details.show > summary { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 10px 14px; cursor: pointer; }
+details.show > summary .sname { font-weight: 600; }
+details.show > summary .m { flex: 1; color: var(--muted); font-size: 13px; }
+details.show[open] > summary { border-bottom: 1px solid var(--line); }
+details.show .eps { padding: 4px 14px 10px; }
+.season { margin: 12px 0 4px; font-size: 13px; color: var(--muted); }
+@media (max-width: 600px) {
+  details.show .eps { padding: 4px 6px 10px; }
+  .items td.t { min-width: 120px; word-break: normal; }
+  .sortby { margin-left: 0; }
+}
+dialog.costwarn { max-width: 520px; width: calc(100% - 32px); border: 1px solid var(--line); border-radius: 14px;
+  background: var(--panel, #fff); color: var(--text); padding: 22px; }
+dialog.costwarn::backdrop { background: rgba(0, 0, 0, .45); }
+.warnbox { border: 1px solid color-mix(in srgb, #ea580c 45%, transparent); background: color-mix(in srgb, #ea580c 8%, transparent);
+  border-radius: 10px; padding: 12px 14px; }
+.warnbox p { margin: 6px 0 0; }
+.warnbox.big { border-width: 2px; border-color: var(--bad, #c0392b); background: color-mix(in srgb, #c0392b 10%, transparent); }
+.warnbox.big > b { color: var(--bad, #c0392b); font-size: 17px; }
+.btn.danger.primary, .btn.primary.danger { background: var(--bad, #c0392b); border-color: var(--bad, #c0392b); }

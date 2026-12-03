@@ -164,6 +164,15 @@ class Store:
                 "daily_limit": self.settings.ai_daily_limit, "monthly_limit": self.settings.ai_monthly_limit}
 
     # per-item status (keyed by Plex ratingKey)
+    def set_states(self, updates: dict[str, dict]) -> None:
+        """Several titles' fields at once, written in one go."""
+        if not updates:
+            return
+        with self._lock:
+            for key, fields in updates.items():
+                self.state.setdefault(key, {}).update(fields)
+            self._write_json(self.root / "state.json", self.state)
+
     def set_state(self, rating_key: str, **fields) -> dict:
         with self._lock:
             st = self.state.setdefault(rating_key, {})

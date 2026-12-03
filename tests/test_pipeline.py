@@ -1795,6 +1795,15 @@ def test_a_subtitle_file_from_another_release_is_moved_to_match_the_video(tmp_pa
     assert dest == side and "don't match the video's own subtitles" in where
 
 
+def test_library_counts_unchecked_ai_notes_per_title():
+    """The Library's "AI, not checked" filter: AI notes nobody has checked (missing origin counts as AI)."""
+    from factrack.service import count_unchecked
+    track = {"notes": [{"origin": "ai", "reviewed": False}, {"reviewed": "true"}, {"origin": "ai", "reviewed": True},
+                       {"origin": "human", "reviewed": False}, "junk"]}
+    assert count_unchecked(track) == 2
+    assert count_unchecked(None) == 0 and count_unchecked({}) == 0
+
+
 def test_web_research_connects_only_to_the_address_it_checked(monkeypatch):
     """rc.5 attack test: a name that looks public when checked and points home when fetched (DNS rebinding) must
     never be read. The connection itself looks the name up once, checks it, and connects to that address."""

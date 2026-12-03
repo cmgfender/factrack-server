@@ -6,46 +6,211 @@
   <button class="btn" id="rescan" title="Plex added something? This picks it up now instead of at the next scheduled check.">Find new titles in Plex</button>
   <button class="btn primary" id="run-missing" title="Looks for community notes for every title that has none; the AI writes the rest, within your limits in Settings.">Get notes for every title</button>
 </div>
+<dialog class="costwarn" id="costwarn" aria-labelledby="cw-title">
+  <form method="dialog" class="stack">
+    <h2 id="cw-title" style="margin:0">Before you start</h2>
+    <div id="cw-body"></div>
+    <div class="row" style="justify-content:flex-end;gap:8px">
+      <button class="btn" value="cancel">Cancel</button>
+      <button class="btn primary" value="go" id="cw-go">Get notes</button></div>
+  </form>
+</dialog>
 <div class="card stack" id="firstcheck" hidden style="margin-bottom:18px"></div>
 <div class="card">
+  <div class="libtabs" id="libtabs" role="tablist"></div>
   <div class="toolbar">
-    <input type="text" id="q" placeholder="Search titles">
+    <input type="text" id="q" placeholder="Search titles and shows" aria-label="Search titles and shows">
     <div class="counts" id="counts"></div>
+    <label class="sortby">Sort <select id="sort">
+      <option value="az">A to Z</option><option value="year">Newest first</option>
+      <option value="notes">Most notes</option><option value="attention">Needs attention first</option></select></label>
   </div>
-  <table class="items"><thead><tr><th>Title</th><th>Status</th><th>Notes</th><th></th></tr></thead>
-  <tbody id="rows"><tr><td colspan="4" class="empty">Loading…</td></tr></tbody></table>
-  <div class="more-rows" id="more" hidden><button class="btn" id="show-more"></button></div>
+  <div id="groups"><p class="empty">Loading…</p></div>
 </div>
 {% endblock %}
 {% block scripts %}
 <script>
 const PAGE = 200;  // drawing thousands of rows at once makes the page slow; more come on request
-let filter = "", timer, shown = PAGE;
-async function load() {
-  const r = await api(`/api/ui/items?q=${encodeURIComponent($("#q").value)}&status=${filter}&limit=${shown}`);
-  const total = Object.values(r.counts).reduce((a, b) => a + b, 0);
-  $("#summary").textContent = `${total} titles · ${r.counts.ready || 0} with trivia` + (r.queue || r.current ? ` · ${r.queue + (r.current ? 1 : 0)} in progress` : "");
-  $("#counts").innerHTML = `<button class="pill ${filter ? "" : "on"}" data-f="">All ${total}</button>` +
-    Object.entries(r.counts).map(([k, v]) => `<button class="pill ${k} ${filter === k ? "on" : ""}" data-f="${k}">${esc(STATUS[k] || k)} ${v}</button>`).join("");
-  $all("[data-f]").forEach(b => b.onclick = () => { filter = b.dataset.f; shown = PAGE; load(); });
-  $("#rows").innerHTML = r.items.map(it => `<tr>
-    <td class="t"><a href="/title/${it.rating_key}">${esc(it.label)}</a><div class="m">${esc(it.extra.library || "")}${it.track_key ? "" : it.kind === "episode" && (it.season == null || it.episode == null) ? " · no episode number in Plex" : it.kind === "episode" ? " · no show ID in Plex" : " · no IMDb or TMDB ID in Plex"}</div></td>
-    <td>${pill(it.state.status)}<div class="m clip" title="${esc(it.state.message || "")}">${esc(it.state.message || "")}</div></td>
-    <td>${it.state.notes ?? ""}</td>
-    <td style="text-align:right">${!it.track_key ? `<a class="btn small ghost" href="/title/${it.rating_key}" title="Plex hasn't matched this title, so there are no notes to get. Open it to see how to fix that.">How to fix</a>` : `<button class="btn small" title="${it.state.status === "ready" ? "Look again for new community notes (and AI notes, if allowed)" : "Find notes for this title"}" data-run="${it.rating_key}" ${["queued","working"].includes(it.state.status) ? "disabled" : ""}>${it.state.status === "ready" ? "Update" : "Get notes"}</button>`}</td>
-  </tr>`).join("") || `<tr><td colspan="4" class="empty">${total ? "No titles match this filter." : `No titles yet. Press <b>Find new titles in Plex</b>. If none show up, <a href="/setup">check which libraries Factrack looks at</a>.`}</td></tr>`;
+const FILTERS = [
+  ["", "All"], ["has", "Has notes"], ["unchecked", "AI, not checked"], ["none", "No notes yet"],
+  ["attention", "Needs attention"], ["progress", "In progress"]];
+const BUCKET = { ready: "has", review: "has", new: "none", missing: "none", empty: "none", "no-sources": "none",
+  error: "attention", skipped: "attention", "no-subs": "attention", queued: "progress", working: "progress" };
+const pref = (k, d) => { try { return localStorage.getItem("lib-" + k) ?? d; } catch (e) { return d; } };
+const keep = (k, v) => { try { localStorage.setItem("lib-" + k, v); } catch (e) {} };
+let ITEMS = [], tab = pref("tab", ""), filter = pref("filter", ""), timer, shown = PAGE;
+const open = new Set();  // shows opened by hand stay open across refreshes
+$("#sort").value = pref("sort", "az");
+
+const status = it => it.state.status || "new";
+const fits = (it, f) => !f || (f === "unchecked" ? (it.state.unchecked || 0) > 0 : BUCKET[status(it)] === f);
+const libOf = it => it.extra.library || (it.kind === "episode" ? "TV shows" : "Movies");
+const matches = (it, q) => !q || it.label.toLowerCase().includes(q) || (it.show_title || "").toLowerCase().includes(q);
+
+function noteCell(it) {
+  const n = it.state.notes, u = it.state.unchecked || 0;
+  return (n ?? "") + (u ? ` <span class="badge warn" title="Written by AI and not yet checked by a person. Open the title to check them.">${u} AI, not checked</span>` : "");
+}
+function action(it) {
+  if (!it.track_key) return `<a class="btn small ghost" href="/title/${it.rating_key}" title="Plex hasn't matched this title, so there are no notes to get. Open it to see how to fix that.">How to fix</a>`;
+  const s = status(it);
+  return `<button class="btn small" title="${s === "ready" ? "Look again for new community notes (and AI notes, if allowed)" : "Find notes for this title"}" data-run="${it.rating_key}" ${["queued", "working"].includes(s) ? "disabled" : ""}>${s === "ready" ? "Update" : "Get notes"}</button>`;
+}
+function why(it) {
+  if (it.track_key) return "";
+  return it.kind === "episode" && (it.season == null || it.episode == null) ? "No episode number in Plex"
+    : it.kind === "episode" ? "No show ID in Plex" : "No IMDb or TMDB ID in Plex";
+}
+function row(it, name) {
+  const w = why(it);
+  return `<tr><td class="t"><a href="/title/${it.rating_key}">${esc(name)}</a>${w ? `<div class="m">${esc(w)}</div>` : ""}</td>
+    <td>${pill(status(it))}<div class="m clip" title="${esc(it.state.message || "")}">${esc(it.state.message || "")}</div></td>
+    <td>${noteCell(it)}</td><td style="text-align:right">${action(it)}</td></tr>`;
+}
+const HEAD = `<thead><tr><th>Title</th><th>Status</th><th>Notes</th><th></th></tr></thead>`;
+const attention = its => its.filter(i => BUCKET[status(i)] === "attention").length;
+const noteSum = its => its.reduce((a, i) => a + (i.state.notes || 0), 0);
+function sortList(list, get) {
+  const by = $("#sort").value, name = x => get(x).name.toLowerCase();
+  const cmp = { az: (a, b) => name(a).localeCompare(name(b)),
+    year: (a, b) => (get(b).year || 0) - (get(a).year || 0) || name(a).localeCompare(name(b)),
+    notes: (a, b) => get(b).notes - get(a).notes || name(a).localeCompare(name(b)),
+    attention: (a, b) => get(b).attention - get(a).attention || name(a).localeCompare(name(b)) }[by];
+  return list.sort(cmp);
+}
+
+function moviesHTML(list) {
+  sortList(list, it => ({ name: it.title, year: it.year, notes: it.state.notes || 0, attention: BUCKET[status(it)] === "attention" ? 1 : 0 }));
+  const page = list.slice(0, shown), left = list.length - page.length;
+  return `<table class="items">${HEAD}<tbody>${page.map(it => row(it, it.label)).join("")}</tbody></table>` +
+    (left > 0 ? `<div class="more-rows"><button class="btn" data-more>Show ${Math.min(left, PAGE)} more (${left} not shown)</button></div>` : "");
+}
+function showsHTML(list, all, autoOpen) {
+  const shows = {};
+  for (const it of list) (shows[it.show_title || it.title] ||= []).push(it);
+  const names = Object.keys(shows);
+  const totals = {};  // a show's whole count, not just what this filter shows
+  for (const it of all) if (it.kind === "episode") (totals[it.show_title || it.title] ||= []).push(it);
+  const rows = names.map(n => ({ n, eps: shows[n], whole: totals[n] || shows[n] }));
+  sortList(rows, r => ({ name: r.n, year: Math.max(...r.whole.map(e => e.year || 0)), notes: noteSum(r.whole), attention: attention(r.whole) }));
+  return rows.map(({ n, eps, whole }) => {
+    const withNotes = whole.filter(e => BUCKET[status(e)] === "has").length, un = whole.reduce((a, e) => a + (e.state.unchecked || 0), 0);
+    const bad = attention(whole), busy = whole.filter(e => BUCKET[status(e)] === "progress").length;
+    const isOpen = autoOpen || open.has(n);
+    return `<details class="show" data-show="${esc(n)}" ${isOpen ? "open" : ""}><summary>
+      <span class="sname">${esc(n)}</span>
+      <span class="m">${whole.length} episode${whole.length === 1 ? "" : "s"} · ${withNotes} with notes` +
+      (un ? ` · <span class="badge warn">${un} AI, not checked</span>` : "") + (bad ? ` · ${bad} need${bad === 1 ? "s" : ""} attention` : "") +
+      (busy ? ` · ${busy} in progress` : "") + `</span>
+      <button class="btn small" data-show-run="${esc(n)}" title="Get notes for every episode of this show that has none yet">Get notes for this show</button>
+      </summary><div class="eps">${isOpen ? episodesHTML(eps) : ""}</div></details>`;
+  }).join("");
+}
+function episodesHTML(eps) {
+  const seasons = {};
+  for (const e of eps) (seasons[e.season ?? -1] ||= []).push(e);
+  return Object.keys(seasons).map(Number).sort((a, b) => a - b).map(sn => {
+    const list = seasons[sn].sort((a, b) => (a.episode ?? 1e9) - (b.episode ?? 1e9));
+    return `<h4 class="season">${sn < 0 ? "No season number" : sn === 0 ? "Specials" : "Season " + sn}</h4>
+      <table class="items">${HEAD}<tbody>${list.map(e => row(e, (e.episode != null ? `E${String(e.episode).padStart(2, "0")} · ` : "") + e.title)).join("")}</tbody></table>`;
+  }).join("");
+}
+
+function render() {
+  const q = $("#q").value.trim().toLowerCase();
+  const libs = {};
+  for (const it of ITEMS) (libs[libOf(it)] ||= []).push(it);
+  if (tab && !libs[tab]) tab = "";
+  const showCount = its => new Set(its.filter(i => i.kind === "episode").map(i => i.show_title || i.title)).size;
+  const tabLabel = (name, its) => { const s = showCount(its), m = its.length - its.filter(i => i.kind === "episode").length;
+    return `${esc(name)} <span class="n">${[m ? `${m} title${m === 1 ? "" : "s"}` : "", s ? `${s} show${s === 1 ? "" : "s"}` : ""].filter(Boolean).join(", ")}</span>`; };
+  $("#libtabs").innerHTML = Object.keys(libs).length > 1 ? [`<button role="tab" class="libtab ${tab ? "" : "on"}" data-tab="">Everything</button>`]
+    .concat(Object.entries(libs).map(([n, its]) => `<button role="tab" class="libtab ${tab === n ? "on" : ""}" data-tab="${esc(n)}">${tabLabel(n, its)}</button>`)).join("") : "";
+  $all("[data-tab]").forEach(b => b.onclick = () => { tab = b.dataset.tab; keep("tab", tab); shown = PAGE; render(); });
+
+  const scope = tab ? libs[tab] : ITEMS;
+  const searched = scope.filter(it => matches(it, q));
+  $("#counts").innerHTML = FILTERS.map(([k, label]) => {
+    const n = searched.filter(it => fits(it, k)).length;
+    return k && !n && filter !== k ? "" : `<button class="pill ${k ? "f-" + k : ""} ${filter === k ? "on" : ""}" data-f="${k}">${label} ${n}</button>`;
+  }).join("");
+  $all("[data-f]").forEach(b => b.onclick = () => { filter = b.dataset.f; keep("filter", filter); shown = PAGE; render(); });
+
+  const list = searched.filter(it => fits(it, filter));
+  const groups = tab ? [[tab, list]] : Object.keys(libs).map(n => [n, list.filter(it => libOf(it) === n)]);
+  const narrowed = Boolean(q || filter);
+  const html = groups.filter(([, its]) => its.length).map(([name, its]) => {
+    const movies = its.filter(i => i.kind !== "episode"), eps = its.filter(i => i.kind === "episode");
+    const shows = new Set(eps.map(e => e.show_title || e.title)).size;
+    return (tab ? "" : `<h3 class="libhead">${esc(name)}</h3>`) + (movies.length ? moviesHTML(movies) : "") +
+      (eps.length ? showsHTML(eps, ITEMS, narrowed && shows <= 5) : "");
+  }).join("");
+  $("#groups").innerHTML = html || `<p class="empty">${ITEMS.length ? (q ? "Nothing matches that search." : "No titles match this filter.")
+    : `No titles yet. Press <b>Find new titles in Plex</b>. If none show up, <a href="/settings#plex">check which libraries get notes</a>.`}</p>`;
+  bind(list);
+}
+function bind(list) {
   $all("[data-run]").forEach(b => b.onclick = async () => { b.disabled = true; await api(`/api/ui/items/${b.dataset.run}/run`, { method: "POST" }); load(); });
-  const left = (r.matching ?? r.items.length) - r.items.length;
-  $("#more").hidden = left <= 0;
-  $("#show-more").textContent = `Show ${Math.min(left, PAGE)} more (${left} not shown)`;
+  $all("[data-more]").forEach(b => b.onclick = () => { shown += PAGE; render(); });
+  $all("details.show").forEach(d => d.ontoggle = () => {
+    const n = d.dataset.show;
+    if (d.open) { open.add(n); const box = d.querySelector(".eps");
+      if (!box.innerHTML) { box.innerHTML = episodesHTML(list.filter(e => e.kind === "episode" && (e.show_title || e.title) === n)); bind(list); } }
+    else open.delete(n);
+  });
+  $all("[data-show-run]").forEach(b => b.onclick = async ev => {
+    ev.preventDefault(); ev.stopPropagation();
+    const q = `&show=${encodeURIComponent(b.dataset.showRun)}`;
+    if (!await confirmBulk(q, `in ${b.dataset.showRun}`)) return;
+    b.disabled = true;
+    const r = await api(`/api/ui/run-missing?${q.slice(1)}`, { method: "POST" });
+    b.textContent = r.queued ? `Queued ${r.queued}` : "Nothing to get"; setTimeout(load, 1500);
+  });
+}
+async function load() {
+  const r = await api("/api/ui/items");
+  ITEMS = r.items;
+  const has = ITEMS.filter(it => BUCKET[status(it)] === "has").length;
+  $("#summary").textContent = `${ITEMS.length} titles · ${has} with trivia` + (r.queue || r.current ? ` · ${r.queue + (r.current ? 1 : 0)} in progress` : "");
+  render();
   // Check often only while something is being made; otherwise once a minute, and not while the tab is hidden.
   clearTimeout(timer); timer = setTimeout(tick, (r.queue || r.current) ? 2000 : 60000);
 }
 function tick() { if (document.hidden) timer = setTimeout(tick, 5000); else load(); }
-$("#show-more").onclick = () => { shown += PAGE; load(); };
-$("#q").oninput = () => { clearTimeout(timer); shown = PAGE; timer = setTimeout(load, 250); };
+let typing;
+$("#q").oninput = () => { clearTimeout(typing); shown = PAGE; typing = setTimeout(render, 150); };
+$("#sort").onchange = () => { keep("sort", $("#sort").value); render(); };
 $("#rescan").onclick = async () => { $("#rescan").disabled = true; try { await api("/api/ui/scan", { method: "POST" }); } finally { $("#rescan").disabled = false; load(); } };
+const PROVIDERS = { anthropic: "Claude", gemini: "Gemini", openai: "your OpenAI-compatible AI", ollama: "Ollama" };
+// Getting notes for many titles at once can spend real money on the AI: say plainly how much could happen, first.
+async function confirmBulk(query, what) {
+  const p = await api(`/api/ui/run-missing?preview=true${query}`, { method: "POST" });
+  if (!p.titles) { $("#summary").textContent = `Every title ${what} already has notes or is being worked on.`; return false; }
+  const ai = PROVIDERS[p.provider] || p.provider, tok = p.tokens_per_title;
+  const noLimit = p.ai_on && p.ai_left === null;
+  let body = `<p>Factrack will look for notes for <b>${p.titles} title${p.titles === 1 ? "" : "s"}</b> ${esc(what)}.
+    Community notes come first and are free.</p>`;
+  if (!p.ai_on) body += `<p>No AI is set up, so only free community notes are used. Titles the community hasn't covered stay without notes.</p>`;
+  else {
+    body += `<div class="warnbox${noLimit ? " big" : ""}"><b>${noLimit ? "This could cost a lot." : "This uses your AI and costs money."}</b>
+      <p>For every title the community hasn't covered, ${esc(ai)} writes the notes on your own AI account, and you pay for it.
+      ${noLimit ? `<b>You have no daily or monthly limit, so the AI could write notes for all ${p.titles} titles.</b>`
+        : `Your limits let it write notes for <b>at most ${p.ai_most} title${p.ai_most === 1 ? "" : "s"}</b> right now; the rest get community notes only.`}</p>
+      ${tok ? `<p>So far this month a title has used about ${tok >= 1000 ? Math.round(tok / 1000) + "k" : tok} tokens of AI.${noLimit ? ` For ${p.titles} titles that's about ${Math.round(tok * p.titles / 1e6 * 10) / 10} million tokens.` : ""}</p>` : ""}
+      ${p.research_web ? `<p>Research on the web is on, which makes each title cost more.</p>` : ""}
+      <p class="hint" style="margin:0"><a href="/settings#ai">Set limits in Settings</a> to cap how many titles the AI writes a day or a month.</p></div>`;
+  }
+  $("#cw-body").innerHTML = body;
+  $("#cw-go").textContent = !p.ai_on ? "Get community notes" : noLimit ? `Yes, use AI for up to ${p.titles} titles` : "Get notes";
+  $("#cw-go").classList.toggle("danger", noLimit);
+  const d = $("#costwarn");
+  d.returnValue = "";
+  d.showModal();
+  if (noLimit) $("#costwarn [value=cancel]").focus();
+  return new Promise(res => d.addEventListener("close", () => res(d.returnValue === "go"), { once: true }));
+}
 $("#run-missing").onclick = async () => {
+  if (!await confirmBulk("", "in your library")) return;
   const r = await api("/api/ui/run-missing", { method: "POST" });
   $("#summary").textContent = `Queued ${r.queued} titles. Community notes come first; ` +
     (r.ai_left === null ? "the AI writes the rest (no limit set)." : `the AI writes at most ${r.ai_left} more today, your limit.`);
