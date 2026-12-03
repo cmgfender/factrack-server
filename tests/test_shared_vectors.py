@@ -57,3 +57,73 @@ def test_players_can_post_their_subtitles_and_get_fitted_notes(tmp_path):
     assert got["stats"]["anchored"] == 6 and all(n["sync"]["method"] for n in got["track"]["notes"])
     assert client.post(url, content="not subtitles").status_code == 400
     assert client.post("/api/v1/tracks/movies/tt9/fit?source=server", content=v["dialogue_srt"]).status_code == 404
+
+
+# The Reader, Merger and Renderer vectors too: a Server is all three (SPEC 1), so its vendored client.py must keep
+# passing them. Refresh tests/vectors/shared from cmgfender/factrack tests/vectors whenever they change there.
+
+@pytest.mark.parametrize("vec", sorted((SHARED / "compile").glob("*.json")), ids=lambda p: p.stem)
+def test_compile_vectors(vec):
+    v = json.loads(vec.read_text(encoding="utf-8"))
+    for key, want in v["expected"].items():
+        (which, level), lang = key.split(".")[0].split("-"), key.split(".")[1]
+        assert fk.compile_track(v["bundle"], which, level, lang) == want, key
+
+
+def test_compile_option_vectors():
+    for c in json.loads((SHARED / "compile-options.json").read_text(encoding="utf-8")):
+        assert fk.compile_track(c["bundle"], **c["args"]) == c["expected"], c["args"]
+
+
+def test_merge_vectors():
+    m = json.loads((SHARED / "merge.json").read_text(encoding="utf-8"))
+    for c in m["merge_all"]:
+        assert fk.merge_all(c["bundles"], fk.parse_srt(c["srt"]) if c["srt"] else None) == c["expected"], c["name"]
+    for c in m["merge_bundles"]:
+        assert fk.merge_bundles(c["own"], c["community"], fk.parse_srt(c["srt"]) if c["srt"] else None) == c["expected"], c["name"]
+
+
+@pytest.mark.parametrize("vec", sorted((SHARED / "render").glob("*.json")), ids=lambda p: p.stem)
+def test_render_vectors(vec):
+    track = json.loads(vec.read_text(encoding="utf-8"))
+    assert fk.to_srt(track) == vec.with_suffix(".srt").read_text(encoding="utf-8")
+    assert fk.to_vtt(track) == vec.with_suffix(".vtt").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("vec", sorted((SHARED / "render-combined").glob("*.json")), ids=lambda p: p.stem)
+def test_render_combined_vectors(vec):
+    v = json.loads(vec.read_text(encoding="utf-8"))
+    cues = fk.parse_srt(v["dialogue_srt"])
+    assert fk.to_combined_srt(v["track"], cues) == v["expected_srt"]
+    assert fk.to_combined_srt(v["track"], cues, italic=False) == v["expected_srt_no_italic"]
+
+
+def test_contribute_vectors():
+    for c in json.loads((SHARED / "contribute.json").read_text(encoding="utf-8")):
+        assert [list(p) for p in fk.contribute_params(c["note"], c["title"])] == c["params"]
+        assert fk.contribute_url(c["note"], c["title"]) == c["url"]
+
+
+def test_notes_window_holds_only_notes_on_screen_in_it(tmp_path):
+    """SPEC 10: /notes?from_ms=&to_ms= gives the notes on screen at some moment of the window. A note's last moment
+    is start + duration - 1 (SPEC 5), so one that ends exactly at from_ms isn't in it."""
+    from fastapi.testclient import TestClient
+    from factrack.config import Store
+    from factrack.service import Service
+    import factrack.web.app as appmod
+
+    v = json.loads((SHARED / "sync" / "01-logo-shift-split-and-reworded.json").read_text(encoding="utf-8"))
+    t = v["track"]
+    bundle = {"format": "factrack-bundle/0.2", "title": t["title"], "ids": t["ids"], "license": t["license"],
+              "reference": t["reference"], "official": [n["id"] for n in t["notes"]],
+              "notes": [dict(n, lang="en") for n in t["notes"]]}
+    store = Store(tmp_path)
+    store.save_track("movies/tt0000001", bundle)
+    c = TestClient(appmod.create_app(store, Service(store), background=False))
+    first = sorted(t["notes"], key=lambda n: n["start_ms"])[0]
+    end = first["start_ms"] + first["duration_ms"]
+    url = "/api/v1/tracks/movies/tt0000001/notes?source=server&set=all&level=heavy"
+    got = lambda a, b: [n["id"] for n in c.get(f"{url}&from_ms={a}&to_ms={b}").json()["notes"]]  # noqa: E731
+    assert first["id"] in got(end - 1, end - 1)
+    assert first["id"] not in got(end, end)
+    assert got(first["start_ms"], first["start_ms"])[:1] == [first["id"]]
