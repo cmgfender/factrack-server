@@ -28,7 +28,7 @@ from .srt import read_srt
 from .sync import sync_track
 from .render import to_combined_srt
 from .track import build_track, playable, track_to_srt, write_replacing
-from .client import SOURCES, merge_bundles
+from .client import SOURCES, merge_bundles, unchecked
 from . import fill as fill_mod
 
 log = logging.getLogger("factrack")
@@ -596,6 +596,7 @@ class Service:
         if origin == "generated" and not s.auto_publish:
             total = len(track.get("notes", []))
             return st(rating_key, status="review", progress=1, live=None, origin=origin, notes=0, available=total,
+                      unchecked=count_unchecked(track),
                       community_ids=self.community_ids(item.track_key), subtitles=where, finished=time.time(),
                       message=f"{total} new notes are ready to review. Press Send to Plex to show them.")
         return self.publish(rating_key, cues=cues, origin=origin, where=where)
@@ -652,6 +653,7 @@ class Service:
             f". {hidden} left out: their scenes aren't in this copy" if hidden else "")
         log.info("%s: %s", item.label, msg)
         fields = dict(status="ready" if shown else "empty", origin=origin, notes=shown, available=total,
+                      unchecked=count_unchecked(track),
                       community_ids=self.community_ids(item.track_key), sidecar=str(srt), sync=sync, message=msg,
                       finished=time.time())
         if where:
@@ -980,6 +982,11 @@ class _Metered:
         self.calls += 1
         self.chars += len(system) + len(user) + len(reply or "")
         return reply
+
+
+def count_unchecked(track: dict | None) -> int:
+    """How many of a title's notes the AI wrote and no person has checked yet (SPEC 5), for the Library."""
+    return sum(1 for n in (track or {}).get("notes") or [] if isinstance(n, dict) and unchecked(n))
 
 
 def clock(ms: int) -> str:
