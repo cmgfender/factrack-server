@@ -509,7 +509,7 @@ class Service:
             st(rating_key, message="Gathering sources", progress=0.1)
             title = item.show_title if item.kind == "episode" else item.title
             episode_info = {"show": item.show_title or "", "title": item.title, "season": item.season,
-                            "show_imdb": item.show_imdb} if item.kind == "episode" else None
+                            "show_imdb": item.show_imdb, "imdb": item.imdb} if item.kind == "episode" else None
             with self._http_client() as http:
                 wiki = fetch_wikipedia(item.imdb if item.kind == "movie" else None, item.title, client=http,
                                        episode=episode_info)
@@ -852,7 +852,7 @@ class Service:
         model = _Metered(model)
         title = item.show_title if item.kind == "episode" else item.title
         episode_info = {"show": item.show_title or "", "title": item.title, "season": item.season,
-                        "show_imdb": item.show_imdb} if item.kind == "episode" else None
+                        "show_imdb": item.show_imdb, "imdb": item.imdb} if item.kind == "episode" else None
         st(message="Gathering sources", progress=0.1)
         with self._http_client() as http:
             wiki = fetch_wikipedia(item.imdb if item.kind == "movie" else None, item.title, client=http,
@@ -936,17 +936,18 @@ def clock(ms: int) -> str:
 
 def live_parts(cues, from_ms: int | None, kind: str = "film") -> list[tuple]:
     """How to write a title: [(cues, what to tell the model, share of the dialogue, (from_ms, to_ms))].
-    One part normally. When someone is about to watch from from_ms: the next LIVE_FIRST_MS from there first, then
-    the rest, unless that first stretch is most of the title anyway."""
+    One part normally. When someone is about to watch from from_ms: the next LIVE_FIRST_MS from there first (a third
+    of a shorter title, so episodes get early notes too), then the rest, unless that first stretch is most of it."""
     end = cues[-1].end_ms if cues else 0
     whole = [(cues, "", 1.0, (0, end))]
     if from_ms is None or not cues:
         return whole
-    start = min(max(0, from_ms), max(0, end - LIVE_FIRST_MS))
-    stop = start + LIVE_FIRST_MS
+    first_ms = min(LIVE_FIRST_MS, max(5 * 60_000, end // 3))  # a half-hour episode: its first third
+    start = min(max(0, from_ms), max(0, end - first_ms))
+    stop = start + first_ms
     first = [c for c in cues if start <= c.start_ms < stop]
     rest = [c for c in cues if not start <= c.start_ms < stop]
-    if not first or len(rest) < len(cues) // 4:
+    if not first or not rest or len(rest) < len(cues) // 4:
         return whole
     return [(first, f"These subtitle cues are only {clock(start)} to {clock(stop)} of the {kind}, the part someone is "
                     "about to watch. Write notes for this stretch only.", len(first) / len(cues), (start, stop)),
