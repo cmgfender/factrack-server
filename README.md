@@ -224,7 +224,7 @@ It costs more per title, because the AI reads more.
 ## Development
 
 ```bash
-pip install -e '.[dev]' && pytest           # unit tests, offline
+pip install -e '.[dev]' -c constraints.txt && pytest           # unit tests, offline
 python -m playwright install chromium
 python tests/e2e/run_e2e.py /tmp/e2e        # whole product in a real browser, screenshots in /tmp/e2e/shots
 factrack serve                              # web UI on :8642 with settings in ./data

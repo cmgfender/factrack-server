@@ -25,7 +25,8 @@ jobs:
             echo "apt try $try stalled or failed"; sleep 5
           done
           exit 1
-      - run: pip install -e '.[dev]' && python -m playwright install --with-deps chromium
+      # With constraints.txt: test the versions the Docker image ships, not whatever was released this morning.
+      - run: pip install -e '.[dev]' -c constraints.txt && python -m playwright install --with-deps chromium
       - name: Unit tests
         run: pytest -q
       - name: End-to-end walkthrough in a browser
