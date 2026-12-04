@@ -62,13 +62,13 @@ function plexConnect(el, onDone) {
       const s = list[+$("input[name=plex-srv]:checked", el).value];
       x("use").disabled = true; msg("Connecting…");
       try { const r = await api("/api/ui/plex/connect", { method: "POST", body: { name: s.name, urls: s.connections } });
-        msg(`Connected to ${r.name}.`, "ok"); onDone({ kind: "plex", name: r.name });
+        msg(`Connected to ${r.name}.`, "ok"); onDone({ kind: "plex", name: r.name, replaced: r.replaced || [] });
       } catch (e) { msg(e.message, "bad"); } finally { x("use").disabled = false; }
     };
   }
   x("manual").onclick = async () => {
     try { const r = await api("/api/ui/plex/connect", { method: "POST", body: { url: x("url").value, token: x("token").value } });
-      msg(`Connected to ${r.name} (Plex ${r.version}).`, "ok"); onDone({ kind: "plex", name: r.name });
+      msg(`Connected to ${r.name} (Plex ${r.version}).`, "ok"); onDone({ kind: "plex", name: r.name, replaced: r.replaced || [] });
     } catch (e) { msg(e.message, "bad"); }
   };
 }
@@ -94,7 +94,7 @@ function serverConnect(el, kind, onDone) {
     </div>`;
   const x = n => $(`[data-x=${n}]`, el), msg = (t, k) => show(x("msg"), t, k);
   let polling = 0;
-  const done = r => { polling++; msg(`Connected to ${r.name || name}${r.user ? " as " + r.user : ""}.`, "ok"); onDone({ kind, name: r.name }); };
+  const done = r => { polling++; msg(`Connected to ${r.name || name}${r.user ? " as " + r.user : ""}.`, "ok"); onDone({ kind, name: r.name, replaced: r.replaced || [] }); };
   x("usepw").onclick = e => { e.preventDefault(); polling++; x("qc").hidden = true; x("pw").hidden = false; };
   x("check").onclick = async () => {
     const url = x("url").value.trim();

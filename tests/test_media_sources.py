@@ -314,17 +314,50 @@ def test_jellyfin_and_emby_sign_in_list_libraries_and_titles(tmp_path, kind, mon
     assert store.settings.sources() == []
 
 
-def test_one_source_down_keeps_the_others(tmp_path):
+def test_only_one_place_at_a_time(tmp_path):
+    """Hard rule: Factrack reads ONE place. Connecting another replaces it; notes already written are kept."""
+    media = tmp_path / "media"
+    _video(media, "Movies/Fargo (1996) tt0116282.mkv")
+    store = Store(tmp_path / "config")
+    store.update_settings(media_roots=[str(media)], community_enabled=False)
+    fake = FakeMediaServer("emby")
+    svc = Service(store, media_transport=httpx.MockTransport(fake))
+    c = TestClient(appmod.create_app(store, svc, background=False))
+    r = c.post("/api/ui/folders", json={"folders": [str(media / "Movies")]}).json()
+    assert r["videos"] == 1 and r["replaced"] == [] and store.settings.sources() == ["files"]
+    store.save_track("movies/tt0116282", _bundle("tt0116282", "Fargo"))
+
+    got = c.post("/api/ui/emby/signin", json={"url": "http://tower:8096", "username": "charles", "password": "right"}).json()
+    assert got["ok"] and got["replaced"] == ["files"]
+    assert store.settings.sources() == ["emby"] and store.settings.media_folders == []
+    assert not [it for it in svc.items.values() if it.source == "files"]  # its titles go at once
+    assert store.load_track("movies/tt0116282")  # its notes stay
+    assert [m["kind"] for m in c.get("/api/ui/media").json()["sources"]] == ["emby"]
+
+    # Back to folders: Emby is forgotten, token and all.
+    assert c.post("/api/ui/folders", json={"folders": [str(media / "Movies")]}).json()["replaced"] == ["emby"]
+    assert store.settings.sources() == ["files"] and not store.settings.emby_token
+
+
+def test_an_old_settings_file_with_several_places_reads_only_one(tmp_path):
     media = tmp_path / "media"
     _video(media, "Movies/Fargo (1996) tt0116282.mkv")
     store = Store(tmp_path / "config")
     store.update_settings(media_roots=[str(media)], media_folders=[str(media / "Movies")], jellyfin_url="http://tower:8096",
                           jellyfin_token="tok", jellyfin_user_id="u1", jellyfin_libraries=["lm"])
+    assert store.settings.sources() == ["jellyfin"]
+
+
+def test_the_place_down_says_so(tmp_path):
+    store = Store(tmp_path / "config")
+    store.update_settings(jellyfin_url="http://tower:8096", jellyfin_token="tok", jellyfin_user_id="u1",
+                          jellyfin_libraries=["lm"])
     svc = Service(store, media_transport=httpx.MockTransport(lambda r: httpx.Response(503)))
-    assert svc.scan() == 1 and "jellyfin" in svc.scan_errors
+    with pytest.raises(httpx.HTTPError):
+        svc.scan()
     c = TestClient(appmod.create_app(store, svc, background=False))
     srcs = c.get("/api/ui/media").json()["sources"]
-    assert [(s["kind"], s["experimental"], bool(s["error"])) for s in srcs] == [("jellyfin", True, True), ("files", True, False)]
+    assert [(s["kind"], s["experimental"], bool(s["error"])) for s in srcs] == [("jellyfin", True, True)]
 
 
 def test_jellyfin_webhook_needs_its_key_and_queues_new_titles(tmp_path):

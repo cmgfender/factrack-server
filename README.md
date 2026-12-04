@@ -67,7 +67,7 @@ Factrack's tracks never replace your real subtitles.
 | **Emby** | Emby's provider ids. Sign in with a user name and password | Next to the video; Emby is asked to refresh | Experimental |
 | **Folders** | Ids in the folder or file name (`{imdb-tt0113277}`), `.nfo` files, then a search of Wikidata by name and year ([SPEC Appendix D](https://github.com/cmgfender/factrack/blob/main/SPEC.md#appendix-d-finding-the-title-of-a-video-file)). Wrong or missing? **Fix match** on the title page | Next to the video, for any player | Experimental |
 
-You can use more than one at once (Settings › Where your media is). Folders must be inside `/media` in the container.
+Factrack reads one place at a time: connecting another (Settings › Where your media is) replaces the current one, and notes already written are kept. Folders must be inside `/media` in the container.
 With an OpenSubtitles API key in settings (`opensubtitles_api_key`), a file's hash is tried before its name. For
 plain folders the server also plays the files to apps on your own network (`/api/v1/media/files/{id}/stream`); it
 refuses anything from outside your network, even behind a reverse proxy.

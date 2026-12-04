@@ -86,8 +86,9 @@
   </section>
   <section class="card stack" id="media"><h2>Where your media is</h2>
     <div id="sources" class="stack"><span class="hint">Loading…</span></div>
-    <details id="add-media"><summary class="btn">Add another place</summary>
-      <div class="stack" style="margin-top:12px"><div id="add-choices" class="stack"></div><div id="add-connect"></div></div></details>
+    <details id="add-media"><summary class="btn" id="add-summary">Use a different place</summary>
+      <div class="stack" style="margin-top:12px"><div class="hint" id="add-hint"></div>
+        <div id="add-choices" class="stack"></div><div id="add-connect"></div></div></details>
     <div id="hooks" class="stack"></div>
   </section>
   <section class="card stack"><h2>Password</h2>
@@ -192,7 +193,12 @@
         <button class="btn small ghost" data-drop="${m.kind}">Disconnect</button></div>
       ${m.error ? `<div class="msg bad">Couldn't read its titles at the last check: ${esc(m.error)}</div>` : ""}
       <div data-edit="${m.kind}" class="stack" hidden></div><div class="msg" data-msg="${m.kind}" hidden></div></div>`).join("")
-      || `<div class="msg bad">No media set up. Add a place below so Factrack has titles to work on.</div>`;
+      || `<div class="msg bad">No media set up. Pick where it is below so Factrack has titles to work on.</div>`;
+    const cur = M[0];
+    $("#add-summary").textContent = cur ? "Use a different place" : "Pick where your media is";
+    $("#add-hint").textContent = cur
+      ? `Factrack reads one place at a time. Connecting another replaces ${mediaName(cur.kind)}; notes already written are kept.`
+      : "Factrack reads one place at a time.";
     $all("[data-drop]", box).forEach(b => b.onclick = async () => {
       const k = b.dataset.drop;
       if (!confirm(`Stop reading titles from ${mediaName(k)}? Notes already written are kept.`)) return;
@@ -211,10 +217,10 @@
     });
     mediaChoices($("#add-choices"), { taken: M.map(m => m.kind), onPick: kind =>
       mediaConnect($("#add-connect"), kind, { onDone: async got => {
+        if (got.replaced && got.replaced.length) show($("#msg"), `Switched to ${mediaName(got.kind)}. Factrack no longer reads ${got.replaced.map(mediaName).join(", ")}.`, "ok");
         $("#add-connect").innerHTML = ""; $("#add-media").open = false; await showSources();
         if (got.kind !== "files") $(`[data-change=${got.kind}]`).click();  // next: which of its libraries
       } }) });
-    $("#add-media").hidden = M.length >= MEDIA_KINDS.length;
     const kinds = M.map(m => m.kind), hook = location.origin + S.webhook_path;
     $("#hooks").innerHTML = (kinds.includes("plex") ? `<div><label>Plex webhook (optional, needs Plex Pass)</label>
         <input type="text" readonly value="${esc(hook)}">

@@ -445,8 +445,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             except httpx.HTTPError as e:
                 errors.append(f"{url}: {type(e).__name__}")
                 continue
+            switched = _only("plex")
             store.update_settings(plex_url=url, plex_token=token, plex_name=ident.get("name") or "")
-            return {"ok": True, "url": url, **ident}
+            return {"ok": True, "url": url, **ident, **switched}
         raise HTTPException(502, "Couldn't reach the server. Tried: " + "; ".join(errors))
 
     def _token_may_go(url: str) -> bool:
@@ -532,6 +533,25 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             out.append({"kind": src, "name": name or plexmod.media_app(src), "titles": counts.get(src, 0),
                         "experimental": src != "plex", "error": service.scan_errors.get(src)})
         return {"sources": out, "media_roots": s.media_roots}
+
+    def _only(kind: str) -> dict:
+        """Factrack reads ONE place at a time: connecting this one forgets the others (notes already written stay)."""
+        clear: dict = {}
+        if kind != "plex":
+            clear.update(plex_url="", plex_token="", plex_name="", libraries=[])
+        for k in jfmod.KINDS:
+            if k != kind:
+                clear.update({f"{k}_url": "", f"{k}_token": "", f"{k}_user_id": "", f"{k}_name": "",
+                              f"{k}_libraries": []})
+        if kind != "files":
+            clear["media_folders"] = []
+        was = [src for src in store.settings.sources() if src != kind]
+        store.update_settings(**clear)
+        service.items = {k: it for k, it in service.items.items() if it.source == kind}
+        service.libraries = [lib for lib in service.libraries if lib.get("source", "plex") == kind]
+        if was:
+            log.info("Switched media from %s to %s", ", ".join(was), kind)
+        return {"replaced": was}
 
     def _kind(kind: str) -> str:
         if kind not in jfmod.KINDS:
@@ -623,10 +643,11 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             name = srv.public_info()["name"]
         except httpx.HTTPError:
             name = ""
+        switched = _only(kind)
         store.update_settings(**{f"{kind}_url": url, f"{kind}_token": got["token"], f"{kind}_user_id": got["user_id"],
                                  f"{kind}_name": name or kind.title()})
         log.info("Connected to %s at %s as %s", kind.title(), url, got.get("user") or "a user")
-        return {"ok": True, "name": name, "user": got.get("user") or ""}
+        return {"ok": True, "name": name, "user": got.get("user") or "", **switched}
 
     @app.get("/api/ui/{kind}/libraries")
     def media_server_libraries(kind: str):
@@ -713,8 +734,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 raise HTTPException(400, f"{f} isn't a folder")
             if not any(p == q or q in p.parents or p in q.parents for q in map(Path, picked)):
                 picked.append(str(p))
+        switched = _only("files") if picked else {"replaced": []}
         store.update_settings(media_folders=picked)
-        got = _rescan_after_change()
+        got = {**_rescan_after_change(), **switched}
         files = [it for it in service.items.values() if it.source == "files"]
         return {**got, "videos": len(files), "matched": sum(1 for it in files if it.track_key),
                 "looking_up": sum(1 for it in files if not it.track_key and it.extra.get("by") == "name")}

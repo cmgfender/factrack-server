@@ -107,7 +107,8 @@ class Settings:
                 self.jellyfin_token, self.emby_token, self.opensubtitles_api_key, *self.ai_api_keys.values()]
 
     def sources(self) -> list[str]:
-        """Where this server's media is, in the order they were added: plex, jellyfin, emby, files."""
+        """Where this server's media is: one place only (plex, jellyfin, emby or files). Connecting another place
+        replaces it; if an old settings file still names several, the first in this order wins."""
         out = []
         if self.plex_url and self.plex_token:
             out.append("plex")
@@ -116,7 +117,7 @@ class Settings:
                 out.append(k)
         if self.media_folders:
             out.append("files")
-        return out
+        return out[:1]
 
 
 class Store:

@@ -37,7 +37,7 @@ Use the same media folder your media server uses (or the folder your videos are 
    - Emby: enter its address and sign in with your username and password.
    - Media folders: browse to the folders inside `/media` that hold your movies and shows.
 
-   Inside Docker, a server's LAN address works; `localhost` doesn't. You can add more places later in Settings.
+   Inside Docker, a server's LAN address works; `localhost` doesn't. Factrack reads one place at a time; you can switch to another later in Settings.
 2. Pick your movie library. The wizard suggests the folder mapping; it should show your movies as found. In Plex,
    make sure the library uses local media assets, so it picks up the subtitle files Factrack writes. With media
    folders, any title Factrack couldn't work out says so in the Library; open it and use **Fix match**.

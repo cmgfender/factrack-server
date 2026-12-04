@@ -16,7 +16,7 @@
       <div><h1>Welcome to Factrack</h1>
       <p class="sub">Trivia that pops up while you watch, each note with its proof. Setup takes about five minutes.</p></div>
       <div><h2 style="margin:0 0 4px">Where is your media?</h2>
-      <p class="hint" style="margin:0">Pick where your movies and shows live. You can add more places later in Settings.</p></div>
+      <p class="hint" style="margin:0">Pick where your movies and shows live. Factrack reads one place at a time; you can switch to another later in Settings.</p></div>
       <div id="media-done" class="stack" hidden></div>
       <div id="media-choices" class="stack"></div>
       <div id="media-connect"></div>
@@ -145,11 +145,11 @@ function mediaStep() {
   $("#media-done").hidden = !have.length;
   $("#media-done").innerHTML = have.map(m => `<div class="msg ok">Connected: <b>${esc(m.kind === "files" ? "Media folders" : mediaName(m.kind))}</b>
     ${m.kind === "files" ? "" : "(" + esc(m.name) + ")"} ${m.experimental ? EXPERIMENTAL : ""}</div>`).join("")
-    + (have.length ? `<div class="hint">Add another place below, or press Continue.</div>` : "");
+    + (have.length ? `<div class="hint">Press Continue, or pick a different place below to use it instead (Factrack reads one place at a time).</div>` : "");
   $("#next-0").disabled = !have.length;
   mediaChoices($("#media-choices"), { taken: have.map(m => m.kind), onPick: kind =>
     mediaConnect($("#media-connect"), kind, { onDone: async got => {
-      CONNECTED.push(got.kind); S.sources = (await api("/api/ui/media")).sources;
+      CONNECTED = [got.kind]; S.sources = (await api("/api/ui/media")).sources;
       $("#media-connect").innerHTML = ""; mediaStep(); go(1);
     } }) });
 }
