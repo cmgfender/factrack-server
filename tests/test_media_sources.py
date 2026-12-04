@@ -368,3 +368,74 @@ def test_jellyfin_webhook_needs_its_key_and_queues_new_titles(tmp_path):
     ok = c.post(f"/api/v1/media/webhook?kind=emby&key={store.settings.webhook_key}",
                 json={"Event": "system.notificationtest"})
     assert ok.json() == {"ok": True}
+
+
+# ---------- scan 6: what a stranger on the network can make the server do ----------
+
+def test_an_empty_library_is_not_scanned_again_on_every_request(tmp_path):
+    media, store, svc, c = folder_app(tmp_path)
+    c.post("/api/ui/folders", json={"folders": [str(media)]})
+    scans = []
+    real = svc.scan
+    svc.scan = lambda: scans.append(1) or real()
+    for _ in range(20):
+        assert c.get("/api/v1/tracks").status_code == 200
+        assert c.get("/api/v1/plex/nope/notes").status_code == 404
+    assert len(scans) <= 1
+
+
+def test_match_by_name_asks_the_catalogue_once(tmp_path):
+    asked = []
+    inner = wikidata(WD)
+
+    def counting(request):
+        asked.append(str(request.url))
+        return inner.handle_request(request)
+    media, store, svc, c = folder_app(tmp_path, httpx.MockTransport(counting))
+    for _ in range(5):
+        assert c.get("/api/v1/match", params={"name": "Heat (1995).mkv"}).json()["key"] == "movies/tt0113277"
+    first = len(asked)
+    for _ in range(5):
+        assert c.get("/api/v1/match", params={"name": "No Such Film At All (2031).mkv"}).status_code == 404
+    assert first <= 2 and len(asked) - first <= 2  # a search and its entities, once each
+
+
+def test_the_list_of_files_stays_on_the_home_network(tmp_path):
+    media, store, svc, c = folder_app(tmp_path)
+    _video(media, "Movies/The Shawshank Redemption (1994) {imdb-tt0111161}.mkv")
+    c.post("/api/ui/folders", json={"folders": [str(media)]})
+    assert c.get("/api/v1/media/files").json()["total"] == 1
+    assert TestClient(c.app, client=("8.8.8.8", 1)).get("/api/v1/media/files").status_code == 403
+    assert c.get("/api/v1/media/files", headers={"X-Forwarded-For": "8.8.8.8"}).status_code == 403
+    # Tailscale and other private overlays hand out 100.64.0.0/10: your own device, so it may play.
+    assert TestClient(c.app, client=("100.101.102.103", 1)).get("/api/v1/media/files").status_code == 200
+
+
+def test_a_damaged_community_file_never_breaks_the_list_of_titles(tmp_path):
+    """One repository file with members of the wrong type used to answer 500 for /api/v1/tracks: every title gone."""
+    from factrack.service import usable_bundle
+    bad = dict(_bundle(), ids=["n1"], episode=[1], reference=True, checks=5, rejected="x", title=[1], official=[["n1"], "n1", 7])
+    bad["notes"] = bad["notes"] + [{"id": "n2", "start_ms": 70000.0, "duration_ms": 8000, "lang": "en", "text": "No anchor, still a note."},
+                                   {"id": [[]], "start_ms": 1, "duration_ms": 1, "text": "x"}, 5, None]
+    got = usable_bundle(bad)
+    assert [n["id"] for n in got["notes"]] == ["n1"]  # 70000.0 is only whole once read with the spec's number rule
+    assert got["official"] == ["n1"] and got["title"] == "" and not {"ids", "episode", "reference", "checks", "rejected"} & set(got)
+    assert usable_bundle(dict(_bundle(), notes=5)) is None and usable_bundle(dict(_bundle(), official=5))["official"] == []
+
+    def repo(request):
+        if str(request.url).endswith("bundle.json"):
+            return httpx.Response(200, content=json.dumps(bad).encode())
+        return httpx.Response(404)
+    media = tmp_path / "media"
+    media.mkdir()
+    store = Store(tmp_path / "config")
+    store.update_settings(setup_complete=True, media_roots=[str(media)], community_enabled=True, community_repo="http://repo.test/dist")
+    svc = Service(store, http_transport=httpx.MockTransport(repo))
+    c = TestClient(appmod.create_app(store, svc, background=False), client=LAN)
+    _video(media, "Movies/The Shawshank Redemption (1994) {imdb-tt0111161}.mkv")
+    c.post("/api/ui/folders", json={"folders": [str(media)]})
+    fid = c.get("/api/v1/media/files").json()["files"][0]["id"]
+    assert c.get("/api/v1/tracks").status_code == 200
+    notes = c.get(f"/api/v1/media/files/{fid}/notes", params={"set": "all", "level": "heavy"}).json()["notes"]
+    assert [n["id"] for n in notes] == ["n1", "n2"]  # the note without an anchor plays, as it does in every app
+    assert all(n["contribute_url"].startswith("https://github.com/") for n in notes)

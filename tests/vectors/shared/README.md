@@ -19,6 +19,9 @@ every change. Never edit a vector by hand: change the rule, regenerate, and make
 | `merge.json` | Merger | `merge_all`: `{bundles, srt}`; `merge_bundles`: `{own, community, srt}` | Merge several (SPEC 7) with the parsed `srt` as cues (none when null), or merge two: `expected` |
 | `render/*.json` | Renderer | A track | Rendering it (SPEC 8.1, default prefix and unchecked-AI label, bottom of screen) gives the `.srt` file of the same name, and as WebVTT (8.3) the `.vtt` file |
 | `render-combined/*.json` | Renderer | `track`, `dialogue_srt` | The dialogue + trivia track (8.2): `expected_srt` with italics, `expected_srt_no_italic` without |
+| `identify.json` | Matcher | A list of `{path, nfo?, show_nfo?}` | Finding the title (Appendix D, steps 1 and 2, and the title and year to search for) gives `expected` |
+| `hash.json` | Matcher | A list of `{size}`: a file whose byte *i* is `(i × 31 + 7) mod 256` | Its hash (Appendix D) from its size and its first and last 64 KiB is `expected` |
+| `quality.json` | Grader | A list of `{name, bundle, lang, ratings}` | The quality tier and what the next one needs (SPEC 3.8): `factrack_client.quality(bundle, lang, ratings)` gives `expected` |
 | `contribute.json` | Contribute links (Appendix A) | `{note, title}` | The parameters `params`, in order, and the `url` |
 
 Some vectors are deliberately messy. Files with `untrusted` in their name, and `compile/03-tolerant-reading`, contain
