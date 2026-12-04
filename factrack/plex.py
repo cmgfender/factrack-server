@@ -91,6 +91,7 @@ class PlexItem:
     episode: int | None = None
     thumb: str | None = None
     extra: dict = field(default_factory=dict)
+    source: str = "plex"  # plex | jellyfin | emby | files: where the title lives (see media_app)
 
     @property
     def track_key(self) -> str | None:
@@ -112,13 +113,34 @@ class PlexItem:
             return " · ".join(x for x in (" ".join(x for x in (self.show_title or "", se) if x), self.title) if x) or "Episode"
         return f"{self.title} ({self.year})" if self.year else self.title
 
+    @property
+    def app(self) -> str:
+        """The app that plays this title, as people call it."""
+        return media_app(self.source)
+
     def unmatched_reason(self) -> str:
         """Why a title has no track key, and what to do about it."""
+        if self.source == "files":
+            if self.kind == "episode" and (self.season is None or self.episode is None):
+                return ("The file name has no season and episode number (like S01E02), so its notes can't be found. "
+                        "Rename the file, or use Fix match below and pick the episode.")
+            return ("Factrack couldn't tell which " + ("show" if self.kind == "episode" else "movie") + " this file is. "
+                    "Use Fix match below and pick it, or add its IMDb id to the folder name, like {imdb-tt0111161}.")
+        fix = "Fix Match" if self.source == "plex" else "Identify"
         if self.kind == "episode" and (self.season is None or self.episode is None):
-            return ("Plex has no season and episode number for this episode, so its notes can't be found. In Plex, check "
-                    "the show's episode ordering, or use Fix Match.")
-        return ("Plex has no " + ("IMDb, TMDB or TVDB ID for this show" if self.kind == "episode" else "IMDb or TMDB ID for this title")
-                + ", so its notes can't be found. In Plex, use Fix Match… and pick the right one.")
+            return (f"{self.app} has no season and episode number for this episode, so its notes can't be found. In "
+                    f"{self.app}, check the show's episode ordering, or use {fix}.")
+        return (f"{self.app} has no " + ("IMDb, TMDB or TVDB ID for this show" if self.kind == "episode" else "IMDb or TMDB ID for this title")
+                + f", so its notes can't be found. In {self.app}, use {fix}… and pick the right one.")
+
+
+MediaItem = PlexItem  # every library's titles use the same shape
+
+APPS = {"plex": "Plex", "jellyfin": "Jellyfin", "emby": "Emby", "files": "your player"}
+
+
+def media_app(source: str) -> str:
+    return APPS.get(source, "your player")
 
 
 class PlexBadAnswer(httpx.HTTPError):

@@ -1,0 +1,30 @@
+[
+  {
+    "size": 0,
+    "expected": "0000000000000000"
+  },
+  {
+    "size": 1,
+    "expected": "000000000000000f"
+  },
+  {
+    "size": 13,
+    "expected": "c18345fd81048a19"
+  },
+  {
+    "size": 65536,
+    "expected": "5f9fe02060a1c000"
+  },
+  {
+    "size": 65541,
+    "expected": "c000407fc0012005"
+  },
+  {
+    "size": 131072,
+    "expected": "5f9fe02060a2c000"
+  },
+  {
+    "size": 200003,
+    "expected": "003f7fc000436d43"
+  }
+]

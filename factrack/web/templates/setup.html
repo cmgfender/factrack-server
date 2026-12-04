@@ -3,7 +3,7 @@
 {% block body %}
 <div class="wizard">
   <ol class="steps" id="steps">
-    <li data-s="0"><span class="n">1</span>Connect Plex</li>
+    <li data-s="0"><span class="n">1</span>Where your media is</li>
     <li data-s="1"><span class="n">2</span>Libraries</li>
     <li data-s="2"><span class="n">3</span>Where trivia comes from</li>
     <li data-s="3"><span class="n">4</span>How it shows up</li>
@@ -11,33 +11,22 @@
   </ol>
 
   <div>
-    <!-- 1: Plex -->
+    <!-- 1: Where the media is -->
     <section class="step card stack" data-s="0">
       <div><h1>Welcome to Factrack</h1>
       <p class="sub">Trivia that pops up while you watch, each note with its proof. Setup takes about five minutes.</p></div>
-      <div id="plex-signed-out" class="stack">
-        <button class="btn primary" id="plex-signin">Sign in with Plex</button>
-        <div class="hint">Opens Plex in a new tab. Factrack only uses this to read your libraries and refresh titles.</div>
-        <details><summary class="hint" style="cursor:pointer">Use a server URL and token instead</summary>
-          <div class="stack" style="margin-top:12px">
-            <div><label>Server URL</label><input type="url" id="m-url" placeholder="http://192.168.1.10:32400"></div>
-            <div><label>Plex token</label><input type="password" id="m-token"></div>
-            <button class="btn" id="m-connect">Connect</button>
-          </div>
-        </details>
-      </div>
-      <div id="plex-servers" class="stack" hidden>
-        <label>Pick your server</label>
-        <div id="server-list" class="stack"></div>
-      </div>
-      <div class="msg" id="plex-msg" hidden></div>
+      <div><h2 style="margin:0 0 4px">Where is your media?</h2>
+      <p class="hint" style="margin:0">Pick where your movies and shows live. You can add more places later in Settings.</p></div>
+      <div id="media-done" class="stack" hidden></div>
+      <div id="media-choices" class="stack"></div>
+      <div id="media-connect"></div>
       <div class="step-actions"><span></span><button class="btn primary" id="next-0" disabled>Continue</button></div>
     </section>
 
     <!-- 2: Libraries -->
     <section class="step card stack" data-s="1">
-      <div><h1>Pick libraries</h1>
-      <p class="sub">Factrack reads each title's subtitles and writes a trivia subtitle file next to the video, so it needs to see the same files Plex does.</p></div>
+      <div><h1 id="lib-h">Pick libraries</h1>
+      <p class="sub" id="lib-sub">Factrack reads each title's subtitles and writes a trivia subtitle file next to the video, so it needs to see the same files your media server does.</p></div>
       <div id="libs" class="stack"><div class="hint">Loading libraries…</div></div>
       <div class="msg" id="lib-msg" hidden></div>
       <div class="step-actions"><button class="btn ghost" data-back>Back</button><button class="btn primary" id="next-1">Continue</button></div>
@@ -67,7 +56,7 @@
     <!-- 4: Display -->
     <section class="step card stack" data-s="3">
       <div><h1>How it shows up</h1>
-      <p class="sub">Trivia appears as an extra subtitle track. Turn it on in any Plex app (and Plezy or Infuse) like normal subtitles.</p></div>
+      <p class="sub">Trivia appears as an extra subtitle track. Turn it on like normal subtitles in Plex, Jellyfin, Emby, Infuse, Plezy, VLC or any other player.</p></div>
       <div class="preview"><div class="cap" id="prev-cap">ⓘ Morgan Freeman's character was written as an Irish redhead in the original novella.</div></div>
       <div class="grid2">
         <div><label>Subtitle language code</label>
@@ -78,7 +67,7 @@
             <option value="custom">Other…</option>
           </select>
           <input type="text" id="sub-lang-custom" placeholder="e.g. tlh" hidden style="margin-top:8px">
-          <div class="hint">Plex labels subtitle tracks by language, so pick a code you never use for real subtitles.</div></div>
+          <div class="hint">Players label subtitle tracks by language, so pick a code you never use for real subtitles.</div></div>
         <div><label>Prefix on each note</label><input type="text" id="sub-prefix">
           <div class="hint">Makes trivia easy to tell apart from dialogue.</div></div>
       </div>
@@ -95,7 +84,7 @@
       <label class="choice"><input type="checkbox" id="combined"><div><b>Also make a "dialogue + trivia" track</b><span>One track with the dialogue subtitles and the notes together, so you don't have to choose. Uses the code below.</span></div></label>
       <div><label>Code for the dialogue + trivia track</label><input type="text" id="combined-lang" style="max-width:200px"></div>
       <div class="trackhelp" id="trackhelp"></div>
-      <label class="choice"><input type="checkbox" id="auto-new"><div><b>Get notes for new titles automatically</b><span>Once a day at 3 AM (change when in Settings). Plex Pass owners can also add the webhook in Settings for instant pickup.</span></div></label>
+      <label class="choice"><input type="checkbox" id="auto-new"><div><b>Get notes for new titles automatically</b><span>Once a day at 3 AM (change when in Settings). Plex, Jellyfin and Emby can also tell Factrack the moment a title arrives: see the webhook in Settings.</span></div></label>
       <div class="step-actions"><button class="btn ghost" data-back>Back</button><button class="btn primary" id="next-3">Continue</button></div>
     </section>
 
@@ -110,7 +99,7 @@
       <div class="stack" id="pw-box">
         <div><label for="pw-new">Password for these pages (recommended)</label>
         <input type="password" id="pw-new" autocomplete="new-password" placeholder="At least 8 characters"></div>
-        <div class="hint">Without one, anyone on your network can open these pages and change settings. Plex apps and
+        <div class="hint">Without one, anyone on your network can open these pages and change settings. Your media apps and
           player apps keep working without it. You can set or change it later in Settings.</div>
       </div>
       <div class="msg" id="finish-msg" hidden></div>
@@ -138,7 +127,8 @@ $all("[data-back]").forEach(b => b.onclick = () => go(step - 1));
 
 async function init() {
   S = await api("/api/ui/settings");
-  if (S.plex_url && S.plex_token_set) { show($("#plex-msg"), `Connected to ${S.plex_name || S.plex_url}.`, "ok"); $("#next-0").disabled = false; }
+  S.sources = (await api("/api/ui/media")).sources;
+  mediaStep();
   const ai = document.querySelector(`input[name=ai][value=${S.ai_provider}]`); if (ai) ai.checked = true;
   $("#ai-model").value = S.ai_model; $("#ai-url").value = S.ai_base_url; aiFields();
   const preset = ["zxx", "und", "mis"].includes(S.sub_lang);
@@ -148,67 +138,44 @@ async function init() {
   go(0);
 }
 
-// ---- step 1
-$("#plex-signin").onclick = async () => {
-  const win = window.open("about:blank", "_blank");
-  try {
-    const pin = await api("/api/ui/plex/pin", { method: "POST" });
-    if (win) win.location = pin.auth_url; else window.open(pin.auth_url, "_blank");
-    show($("#plex-msg"), "Waiting for you to sign in to Plex in the other tab…");
-    for (let i = 0; i < 120; i++) {
-      await new Promise(r => setTimeout(r, 2000));
-      const res = await api(`/api/ui/plex/pin/${pin.id}`);
-      if (res.done) { if (win && !win.closed) win.close(); return showServers(res.servers); }
-    }
-    show($("#plex-msg"), "Sign-in timed out. Try again.", "bad");
-  } catch (e) { if (win) win.close(); show($("#plex-msg"), e.message, "bad"); }
-};
-function showServers(servers) {
-  if (!servers.length) return show($("#plex-msg"), "Signed in, but this Plex account has no servers.", "bad");
-  show($("#plex-msg"), "");
-  $("#plex-signed-out").hidden = true; $("#plex-servers").hidden = false;
-  $("#server-list").innerHTML = servers.map((s, i) => `<label class="choice"><input type="radio" name="srv" value="${i}" ${i ? "" : "checked"}>
-    <div><b>${esc(s.name)}</b><span>${esc(s.connections[0] || "")}</span></div></label>`).join("");
-  $("#next-0").disabled = false;
-  $("#next-0").onclick = async () => {
-    const s = servers[+document.querySelector("input[name=srv]:checked").value];
-    $("#next-0").disabled = true; show($("#plex-msg"), "Connecting…");
-    try { const r = await api("/api/ui/plex/connect", { method: "POST", body: { name: s.name, urls: s.connections } });
-      show($("#plex-msg"), `Connected to ${r.name}.`, "ok"); go(1);
-    } catch (e) { show($("#plex-msg"), e.message, "bad"); } finally { $("#next-0").disabled = false; }
-  };
+// ---- step 1: where the media is
+let CONNECTED = [];
+function mediaStep() {
+  const have = S.sources || [];
+  $("#media-done").hidden = !have.length;
+  $("#media-done").innerHTML = have.map(m => `<div class="msg ok">Connected: <b>${esc(m.kind === "files" ? "Media folders" : mediaName(m.kind))}</b>
+    ${m.kind === "files" ? "" : "(" + esc(m.name) + ")"} ${m.experimental ? EXPERIMENTAL : ""}</div>`).join("")
+    + (have.length ? `<div class="hint">Add another place below, or press Continue.</div>` : "");
+  $("#next-0").disabled = !have.length;
+  mediaChoices($("#media-choices"), { taken: have.map(m => m.kind), onPick: kind =>
+    mediaConnect($("#media-connect"), kind, { onDone: async got => {
+      CONNECTED.push(got.kind); S.sources = (await api("/api/ui/media")).sources;
+      $("#media-connect").innerHTML = ""; mediaStep(); go(1);
+    } }) });
 }
-$("#m-connect").onclick = async () => {
-  try { const r = await api("/api/ui/plex/connect", { method: "POST", body: { url: $("#m-url").value, token: $("#m-token").value } });
-    show($("#plex-msg"), `Connected to ${r.name} (Plex ${r.version}).`, "ok"); $("#next-0").disabled = false;
-    $("#next-0").onclick = () => go(1);
-  } catch (e) { show($("#plex-msg"), e.message, "bad"); }
-};
 $("#next-0").onclick = () => go(1);
 
-// ---- step 2
-let LIBS = [];
+// ---- step 2: libraries (or, for folders, what was found)
+let SAVERS = [];
 async function loadLibs() {
-  try { LIBS = await api("/api/ui/plex/libraries"); } catch (e) { return show($("#lib-msg"), e.message, "bad"); }
-  if (!LIBS.length) { $("#libs").innerHTML = `<div class="hint">No movie or TV libraries on this server.</div>`; return; }
-  const any = LIBS.some(l => l.selected);
-  $("#libs").innerHTML = LIBS.map((l, i) => `<div class="choice" style="display:block">
-    <label class="row" style="margin:0"><input type="checkbox" data-lib="${i}" ${l.selected || (!any && l.type === "movie") ? "checked" : ""}>
-      <b>${esc(l.title)}</b> <span class="pill">${l.type === "movie" ? "Movies" : "TV"}</span></label>
-    ${l.paths.map((p, j) => `<div class="pathrow"><code>${esc(p.plex)}</code><span>→</span>
-      <input type="text" data-path="${i}-${j}" value="${esc(p.local || "")}" placeholder="Folder in this container, e.g. /media/movies">
-      <span class="status-dot ${p.ok ? "ok" : ""}" title="${p.ok ? "Found" : "Not found"}"></span></div>`).join("")}
-  </div>`).join("") + `<div class="hint">Left: where Plex keeps the files. Right: the same folder as Factrack sees it. Green means found. In Docker, map your media share to /media.</div>`;
+  const have = (S.sources || []).map(m => m.kind);
+  const servers = have.filter(k => k !== "files");
+  $("#lib-h").textContent = servers.length ? "Pick libraries" : "Your folders";
+  $("#lib-sub").textContent = servers.length
+    ? "Factrack reads each title's subtitles and writes a trivia subtitle file next to the video, so it needs to see the same files your media server does."
+    : "Factrack reads each video's subtitles and writes a trivia subtitle file next to it, where your players find it.";
+  $("#libs").innerHTML = servers.map(k => `<div class="stack"><b>${esc(mediaName(k))}</b>
+    ${k === "plex" ? "" : EXPERIMENTAL}<div class="stack" data-libs="${k}"><div class="hint">Loading libraries…</div></div></div>`).join("")
+    + (have.includes("files") ? `<div class="stack"><b>Media folders</b> ${EXPERIMENTAL}<div class="hint" id="files-sum">Loading…</div></div>` : "");
+  SAVERS = await Promise.all(servers.map(k => mediaLibraries($(`[data-libs=${k}]`), k)));
+  if (have.includes("files")) {
+    const f = (S.sources || []).find(m => m.kind === "files");
+    $("#files-sum").textContent = `${f.titles} title${f.titles === 1 ? "" : "s"} in ${f.name}. Titles Factrack can't name yet show up in the Library with a Fix match button.`;
+  }
 }
 $("#next-1").onclick = async () => {
-  const keys = [], paths = [];
-  $all("[data-lib]").forEach(cb => { if (cb.checked) keys.push(LIBS[+cb.dataset.lib].key); });
-  $all("[data-path]").forEach(inp => { const [i, j] = inp.dataset.path.split("-").map(Number);
-    if (keys.includes(LIBS[i].key)) paths.push({ plex: LIBS[i].paths[j].plex, local: inp.value.trim() }); });
-  if (!keys.length) return show($("#lib-msg"), "Pick at least one library.", "bad");
-  try { const r = await api("/api/ui/plex/libraries", { method: "POST", body: { keys, paths } });
-    show($("#lib-msg"), ""); go(2);
-  } catch (e) { show($("#lib-msg"), e.message, "bad"); }
+  try { for (const save of SAVERS) await save(); show($("#lib-msg"), ""); go(2); }
+  catch (e) { show($("#lib-msg"), e.message, "bad"); }
 };
 
 // ---- step 3
