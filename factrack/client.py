@@ -134,7 +134,7 @@ def repo_base(repo: str) -> str:
 def _community(path: str, file: str, base: str, extra, cues, pick: dict | None):
     """The community's file for a title: one GET from `base`, or with `extra` repositories, every repository's
     bundle merged (see merge_all) and, for a track, compiled here."""
-    if not extra:
+    if not extra and not (pick and _narrows(pick)):
         return _get_json(f"{base}/{path}/{file}")
     bundles = []
     for b in [base, *extra]:
@@ -147,6 +147,17 @@ def _community(path: str, file: str, base: str, extra, cues, pick: dict | None):
     if merged is None or pick is None:
         return merged
     return compile_track(merged, **pick)
+
+
+def _narrows(pick: dict) -> bool:
+    """Does a pick ask for only some categories, or no spoilers? The ready-made files have every kind of note."""
+    return bool(pick.get("categories")) or pick.get("spoilers") is False
+
+
+def _pick_query(categories, spoilers: bool) -> str:
+    """The server's ?categories= and ?spoilers= (SPEC 10), left out when they don't narrow anything."""
+    q = f"&categories={','.join(categories)}" if categories else ""
+    return q + ("" if spoilers else "&spoilers=false")
 
 
 def _from(source: str, server: str | None, server_path: str, community):
@@ -181,15 +192,22 @@ def fetch_bundle(imdb: str, season: int | None = None, episode: int | None = Non
 
 def fetch_track(imdb: str, season: int | None = None, episode: int | None = None, set: str = DEFAULT_SET,
                 level: str = DEFAULT_LEVEL, lang: str = DEFAULT_LANG, base: str = DIST,
-                source: str = "community", server: str | None = None, extra=(), cues=None) -> dict | None:
+                source: str = "community", server: str | None = None, extra=(), cues=None, categories=None,
+                spoilers: bool = True) -> dict | None:
     """A ready-to-play track: one GET, nothing to compute (with `extra` repositories, built here from them all).
 
+    `categories` (e.g. ["goofs"]) and `spoilers=False` pick as compile_track does; from the community that reads
+    the title's bundle and picks here, because the ready-made files hold every kind of note.
     Pass `cues` (this copy's dialogue, from parse_srt) to get it already fitted to this copy, from any source: the
     same as calling sync on the result. Call sync yourself instead when you want its stats."""
     path = title_path(imdb, season, episode)
-    track = _from(source, server, f"{path}?set={set}&level={level}&lang={lang}",
-                  lambda: _community(path, f"{set}-{level}.{lang}.json", base, extra, cues,
-                                     {"set": set, "level": level, "lang": lang}))
+    categories = list(categories or [])
+    expand_categories(categories)  # an unknown name is an error here, whatever the source (SPEC 3.3)
+    pick = {"set": set, "level": level, "lang": lang}
+    if categories or not spoilers:
+        pick.update(categories=categories, spoilers=spoilers)
+    track = _from(source, server, f"{path}?set={set}&level={level}&lang={lang}{_pick_query(categories, spoilers)}",
+                  lambda: _community(path, f"{set}-{level}.{lang}.json", base, extra, cues, pick))
     return sync(track, cues)[0] if track is not None and cues else track
 
 
@@ -898,11 +916,15 @@ class Session:
         self._fit()
         return self
 
-    def change(self, set: str | None = None, level: str | None = None, lang: str | None = None) -> "Session":
-        """Another set, level or language: fetched again, then fitted on the dialogue so far."""
+    def change(self, set: str | None = None, level: str | None = None, lang: str | None = None,
+               categories=None, spoilers: bool | None = None) -> "Session":
+        """Another set, level, language, categories ([] for every kind) or spoilers choice: fetched again, then
+        fitted on the dialogue so far. Anything left out stays as it was."""
         if self._refetch is None:
             raise ValueError("this session wasn't opened with open_session, so it can't fetch another track")
-        self.unfitted = self._refetch({k: v for k, v in (("set", set), ("level", level), ("lang", lang)) if v})
+        self.unfitted = self._refetch({k: v for k, v in (("set", set), ("level", level), ("lang", lang),
+                                                         ("categories", categories), ("spoilers", spoilers))
+                                       if v is not None and v != ""})
         self._fit()
         return self
 
@@ -918,10 +940,10 @@ class Session:
 
 def open_session(imdb: str, season: int | None = None, episode: int | None = None, ts_zero: int = TS_ZERO,
                  **options) -> Session:
-    """Fetch the track for what's playing (options as for fetch_track: source, server, set, level, lang, base,
-    extra) and return a Session to feed this copy's dialogue to."""
+    """Fetch the track for what's playing (options as for fetch_track: source, server, set, level, lang,
+    categories, spoilers, base, extra) and return a Session to feed this copy's dialogue to."""
     options.pop("cues", None)
-    pick = {k: options.pop(k) for k in ("set", "level", "lang") if k in options}
+    pick = {k: options.pop(k) for k in ("set", "level", "lang", "categories", "spoilers") if k in options}
 
     def refetch(change: dict) -> dict | None:
         pick.update(change)
