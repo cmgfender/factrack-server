@@ -66,7 +66,7 @@ function why(it) {
 }
 function row(it, name) {
   const w = why(it);
-  return `<tr><td class="t"><a href="/title/${it.rating_key}">${esc(name)}</a>${w ? `<div class="m">${esc(w)}</div>` : ""}</td>
+  return `<tr><td class="t"><a href="/title/${it.rating_key}">${esc(name)}${medal(it.quality)}</a>${w ? `<div class="m">${esc(w)}</div>` : ""}</td>
     <td>${pill(status(it))}<div class="m clip" title="${esc(it.state.message || "")}">${esc(it.state.message || "")}</div></td>
     <td>${noteCell(it)}</td><td style="text-align:right">${action(it)}</td></tr>`;
 }

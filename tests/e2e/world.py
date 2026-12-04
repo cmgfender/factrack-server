@@ -221,7 +221,14 @@ class World:
             if req.url.path.endswith("/movies/tt9000002/bundle.json"):
                 return httpx.Response(200, json=FRIEND_TRACK if friend else COMMUNITY_TRACK)
             if req.url.path.endswith("/index.json"):
-                return httpx.Response(200, json={"titles": [{"path": "movies/tt9000002"}]})
+                if friend:  # an older repository that grades nothing (the server grades it, SPEC 3.8)
+                    return httpx.Response(200, json={"titles": [{"path": "movies/tt9000002"}]})
+                return httpx.Response(200, json={"format": "factrack-index/0.2", "titles": [
+                    {"path": "movies/tt9000002", "title": "T", "quality": {"en": "silver"}}]})
+            if req.url.path.endswith("/movies/tt9000002/quality.json") and not friend:
+                return httpx.Response(200, json={"en": {"tier": "silver", "next": [
+                    {"need": "master-coverage", "window_ms": 300000, "have": 0.62, "want": 0.8},
+                    {"need": "gap", "from_ms": 5224000, "to_ms": 6307000, "longest_ms": 900000}]}})
             return httpx.Response(404, text="404: Not Found")
         return httpx.Response(404)
 

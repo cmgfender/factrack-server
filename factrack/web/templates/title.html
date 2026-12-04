@@ -1,7 +1,7 @@
 {% extends "base.html" %}{% set nav = "library" %}
 {% block body %}
 <p><a href="/" class="hint">← Library</a></p>
-<div style="margin-bottom:14px"><h1 id="t">…</h1><p class="sub" style="margin:0" id="meta"></p></div>
+<div style="margin-bottom:14px"><h1 id="t">…</h1><p class="sub" style="margin:0" id="meta"></p><div id="quality"></div></div>
 <div class="row" style="margin-bottom:18px">
   <button class="btn primary" id="get" hidden title="Looks for community notes first (free), then has the AI write some if none exist">Get notes</button>
   <button class="btn primary" id="publish" title="Write this title's subtitle files now and ask your media server to refresh it">Send to Plex</button>
@@ -109,6 +109,10 @@ async function load() {
   $("#t").textContent = D.label;
   $("#meta").innerHTML = `${pill(D.state.status)} ${esc(D.state.message || "")}` + (D.state.subtitles ? `. Timed to ${esc(D.state.subtitles)}.` : "");
   if (D.track_key) $("#dl").href = `/api/v1/tracks/${D.track_key}/bundle`;
+  if (D.track_key) api(`/api/v1/tracks/${D.track_key}/quality`).then(r => {
+    $("#quality").innerHTML = (r.repositories || []).map((repo, i) =>  // the default repository is "the community" everywhere on this server
+      qualityLine(i === 0 ? { ...repo, name: "Community" } : repo, SETTINGS.notes_lang || "en")).join("");
+  }).catch(() => { $("#quality").innerHTML = ""; });  // no repository grades it: nothing to show
   if (["queued", "working"].includes(D.state.status)) { $("#editor").hidden = true; return setTimeout(load, 1500); }
   $("#share-all").hidden = !D.to_share; $("#share-all").textContent = `Share my notes (${D.to_share || 0})`;
   APP = D.app === "your player" ? "Your player" : D.app; $("#publish").textContent = D.send_label;

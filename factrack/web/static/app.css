@@ -234,3 +234,19 @@ dialog.costwarn::backdrop { background: rgba(0, 0, 0, .45); }
 .chip a { color: var(--muted); text-decoration: none; }
 .source { border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
 .source h3 { margin: 0; font-size: 16px; }
+
+/* Quality tiers (SPEC 3.8): a small medal, never the loudest thing on the page */
+.medal { display: inline-block; width: 10px; height: 10px; border-radius: 50%; vertical-align: 1px; margin-left: 6px;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .18), 0 0 0 1px color-mix(in srgb, var(--line) 70%, transparent); }
+.medal.bronze { background: linear-gradient(135deg, #d9a46b, #9c6332); }
+.medal.silver { background: linear-gradient(135deg, #eef1f4, #9aa3ad); }
+.medal.gold { background: linear-gradient(135deg, #f6d66b, #c08a12); }
+.medal.platinum { background: linear-gradient(135deg, #f4fbff, #9fd4ea); }
+details.quality { margin: 6px 0 0; }
+details.quality > summary { cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: 6px;
+  color: var(--muted); font-size: 14px; }
+details.quality > summary::-webkit-details-marker { display: none; }
+details.quality > summary .medal { margin-left: 0; }
+details.quality > summary b { color: var(--text); font-weight: 600; }
+details.quality .q-body { margin-top: 8px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; max-width: 640px; }
+details.quality .q-body ul { margin: 6px 0 0; padding-left: 18px; }

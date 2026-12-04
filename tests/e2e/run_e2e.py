@@ -254,6 +254,19 @@ def main(root: Path) -> None:
         page.locator("#imp").scroll_into_view_if_needed()
         shot("11-import")
         ok("pasted JSON notes are checked before anything is added, each problem named")
+
+        # 12. Quality tiers (SPEC 3.8): a small medal by the community's name, its meaning one click away
+        page.goto(BASE + "/")
+        expect(page.locator('tr:has-text("Harbor Lights") .medal.silver')).to_have_count(1, timeout=10000)
+        page.goto(BASE + "/title/102")
+        q = page.locator("#quality details.quality").first
+        expect(q.locator(".medal.silver")).to_have_attribute("aria-label", "Community: Silver")
+        expect(q).to_contain_text("Silver")
+        q.locator("summary").click()
+        expect(q).to_contain_text("To reach Gold")
+        expect(q).to_contain_text("No fact from 1:27:04 to 1:45:07")
+        shot("12-quality")
+        ok("community tiers show as a small medal in the Library and on the title page, with what the next tier needs")
         browser.close()
 
     # ---- check what landed on disk ----
@@ -347,6 +360,10 @@ def main(root: Path) -> None:
     assert s3["community_extra"] == [{"name": "Friend", "repo": "friend/notes", "enabled": True,
                                       "url": "https://raw.githubusercontent.com/friend/notes/dist"}], s3
     assert httpx.post(BASE + "/api/ui/settings", json={"community_extra": [{"repo": "not a repo"}]}).status_code == 400
+    repos = httpx.get(BASE + "/api/v1/tracks/movies/tt9000002/quality").json()["repositories"]
+    assert [r["name"] for r in repos] == ["cmgfender/factrack", "Friend"], repos
+    assert repos[0]["quality"]["en"]["tier"] == "silver" and repos[1]["quality"]["en"]["tier"] in ("bronze", "silver", "gold")
+    ok("each note repository's tier: the default's as published, a friend's that grades nothing graded here")
     tested = httpx.post(BASE + "/api/ui/community/test").json()
     assert "cmgfender/factrack: 1 title" in tested["message"] and "Friend: 1 title" in tested["message"], tested
     many = httpx.get(BASE + "/api/v1/plex/102/notes", params={"source": "community", "level": "heavy"}).json()

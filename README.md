@@ -84,6 +84,7 @@ refuses anything from outside your network, even behind a reverse proxy.
 | `GET /api/v1/tracks/{imdb_id}/notes?from_ms=&to_ms=` | Notes in a time window |
 | `POST /api/v1/tracks/{imdb_id}/fit` | Send your copy's subtitles (SubRip or WebVTT text) and get the track fitted to it, with stats |
 | `GET /api/v1/tracks/{imdb_id}.srt` | Subtitle rendering per the spec |
+| `GET /api/v1/tracks/{imdb_id}/quality` | Each note repository's quality tier for the title (Bronze, Silver, Gold, Platinum, SPEC 3.8) and what its next tier needs. A repository's own tiers are passed on as published; one that grades nothing is graded here. This server's own notes never get a tier. `GET /api/v1/tracks` also gives each title the community's tiers as `quality` |
 | `POST /api/v1/plex/{ratingKey}/generate?from_ms=` | A title has no notes: have the AI write some now, starting with the 20 minutes from `from_ms` |
 | `POST /api/v1/plex/{ratingKey}/generate?fill=true` | Maximalist: the title keeps its notes, and the AI writes notes for stretches of dialogue with none for the server's fill time (default 2 minutes). Poll the same way |
 | `POST /api/v1/plex/{ratingKey}/generate?more=true` | Find more: the title keeps every note, and the AI looks for facts none of them covers, anywhere in the film, placed clear of the existing notes. Also at the spec's `POST /api/v1/tracks/{path}/more` (poll `GET` of the same address). Poll the same way |
