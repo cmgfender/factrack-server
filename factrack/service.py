@@ -474,8 +474,16 @@ class Service:
         theirs = {n.get("id") for n in community}
         # Shared already (the community has the same fact, maybe still waiting for review): not offered again.
         # A note whose only proof is a trivia site can't be shared: the community doesn't accept that as proof.
-        from .importer import only_trivia_sites
-        return [shown[n["id"]] for n in own.get("notes") or [] if n["id"] in shown and n["id"] not in theirs
+        # A trivia-site source next to a good one is left out of what's shared: the community refuses any note that
+        # cites one, since its proof quote would republish that site's text.
+        from .importer import only_trivia_sites, trivia_site
+
+        def shareable(n: dict) -> dict:
+            if include_trivia:
+                return n
+            return dict(n, sources=[s for s in n.get("sources") or []
+                                    if not (isinstance(s, dict) and trivia_site(s.get("url")))])
+        return [shareable(shown[n["id"]]) for n in own.get("notes") or [] if n["id"] in shown and n["id"] not in theirs
                 and not any(same_note_fact(n, c) for c in community) and (include_trivia or not only_trivia_sites(n.get("sources")))]
 
     def community_ids(self, track_key: str) -> list[str]:

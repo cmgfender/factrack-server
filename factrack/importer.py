@@ -24,8 +24,10 @@ CATEGORIES = ["production", "cast", "music", "location", "adaptation", "history"
 MAX_IMPORT = 500
 # Trivia sites: the community doesn't take them as proof (their trivia is often unchecked, and their text isn't ours to
 # copy). A note needs a source that isn't one of these: Wikipedia, an interview, a news story, a book.
+# Copies of Wikipedia aren't proof either: link Wikipedia itself. Same list as the notes repo's tools/validate.py.
 TRIVIA_SITES = ("imdb.com", "imdb.to", "moviemistakes.com", "trivia.com", "mentalfloss.com", "tvtropes.org",
-                "funtrivia.com", "factinate.com", "ranker.com", "cbr.com", "screenrant.com", "looper.com")
+                "funtrivia.com", "factinate.com", "ranker.com", "cbr.com", "screenrant.com", "looper.com",
+                "kiddle.co", "wikiwand.com", "dbpedia.org", "alchetron.com", "wikizero.com", "everybodywiki.com")
 
 
 def trivia_site(url) -> bool:

@@ -8,7 +8,7 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/cmgfender/factrack-server/issues</Support>
   <Project>https://github.com/cmgfender/factrack-server</Project>
-  <Overview>Trivia pop-ups for your Plex movies and shows, like the story notes some TV channels show. Every note comes with proof (the exact source passage and a link). Notes appear as an extra subtitle track in any Plex app, Plezy or Infuse. Open the web UI and the setup wizard walks you through the rest.</Overview>
+  <Overview>Trivia pop-ups for your Plex movies and shows, like the story notes some TV channels show. Every note comes with proof (the exact source passage and a link). Notes appear as an extra subtitle track in any Plex app, Plezy or Infuse. Open the web UI and the setup wizard walks you through the rest. Not affiliated with Plex Inc.</Overview>
   <Category>MediaServer:Video Tools:</Category>
   <WebUI>http://[IP]:[PORT:8642]/</WebUI>
   <Icon>https://raw.githubusercontent.com/cmgfender/factrack-server/main/unraid/icon.png</Icon>
