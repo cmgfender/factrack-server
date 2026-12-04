@@ -131,7 +131,7 @@ Notes are always rewritten in the AI's own words, never copied.
 
 ## Where notes come from
 
-By default the server reads the shared repository, `cmgfender/factrack`. In **Settings > Trivia sources** you can:
+By default the server reads the shared repository, `cmgfender/factrack`. In **Settings > Advanced settings > Community notes** you can:
 
 - **Change the default** to a fork, your group's repository, or a mirror (any host serving the same `dist` files).
   Leave it empty to go back. Shared notes go to whichever repository is the default.
@@ -166,7 +166,7 @@ community note is left out. On a title's page:
 - **More > Backups** lists earlier versions of your notes (saved before the AI rewrites them or an import replaces them). **Restore** puts one
   back and keeps the current notes as another backup.
 
-Settings > *When notes are made* > *Scheduled check* sets how often the server looks for new titles and new community notes (every
+Settings > Advanced settings > *Schedule* > *Scheduled check* sets how often the server looks for new titles and new community notes (every
 hour to once a week, starting at an hour you pick).
 
 ## Other AI providers

@@ -817,6 +817,14 @@ def test_a_title_with_community_notes_your_notes_and_shares_over_time(tmp_path):
     frm = {n["id"]: n["from"] for n in c.get("/api/v1/plex/7/notes?set=all&level=heavy&source=both").json()["notes"]}
     assert frm["c1"] == frm["c4"] == frm["c5"] == "community" and frm["c2"] == "server"
     assert {frm[i] for i in ours if i in frm} <= {"server"}
+    # Shown in a translation, a community note is still the community's (it was compared with the original wording).
+    community["notes"][3]["translations"] = {"es": {"text": "Una unidad filmó la costa.", "origin": "human",
+                                                    "reviewed": True}}
+    fresh()
+    es = {n["id"]: n["from"] for n in c.get("/api/v1/plex/7/notes?set=all&level=heavy&source=both&lang=es").json()["notes"]}
+    assert es == {"c4": "community"}, es
+    del community["notes"][3]["translations"]
+    fresh()
 
     assert {c.get("/api/ui/items/7").json()["from"][i] for i in ours} == {"yours"}  # not shared yet
     # 5. Share: only your two notes, in one link, never the community's own or your edit of theirs.

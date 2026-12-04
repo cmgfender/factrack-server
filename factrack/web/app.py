@@ -29,7 +29,7 @@ from ..llm import AI_DEFAULTS, ai_mismatch, explain as explain_ai_error
 from ..config import TRACK_KEY, Store
 from ..logs import version as _version
 from ..service import Service, count_unchecked
-from ..client import (CATEGORIES, CATEGORY_GROUPS, COMMUNITY_REPO, SOURCES, TS_ZERO, contribute_url,
+from ..client import (CATEGORIES, CATEGORY_GROUPS, COMMUNITY_REPO, SOURCES, TS_ZERO, contribute_url, note_text,
                       expand_categories, parse_srt, sync)
 from ..compile import LEVELS, SETS, languages
 from ..fill import AMOUNTS, MAXIMALIST, pick
@@ -1048,9 +1048,13 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         repo = store.settings.community_repo or COMMUNITY_REPO
         # Where each note comes from, so a player mixing sources can say so: "community" for a note the community
         # repository has under this id, "server" for one written or kept here.
-        # A community note changed here (same id, other words) is this server's.
-        theirs = {n["id"]: n.get("text") for b in service.community_bundles(it.track_key)
-                  for n in b.get("notes") or [] if isinstance(n, dict) and isinstance(n.get("id"), str)}
+        # A community note changed here (same id, other words) is this server's. Compared in the track's language,
+        # so a community note shown in a translation is still the community's.
+        theirs = {}
+        for b in service.community_bundles(it.track_key):
+            for n in b.get("notes") or []:
+                if isinstance(n, dict) and isinstance(n.get("id"), str) and isinstance(n.get("text"), str):
+                    theirs.setdefault(n["id"], (note_text(n, track["language"]) or {}).get("text"))
         return {"title": it.label, "ids": track.get("ids"), "language": track["language"],
                 "selection": track["selection"], "fitted_to_file": bool(cues), "sync": stats,
                 "notes": [dict({k: v for k, v in n.items() if k != "sync"},
