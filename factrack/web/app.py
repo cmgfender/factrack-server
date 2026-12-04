@@ -902,11 +902,20 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 "repositories": [{"name": n, "url": u} for n, u in service.community_sources()]}
 
     @app.get("/api/v1/tracks")
-    def list_tracks():
+    def list_tracks(source: str | None = None):
+        """Every title this server serves notes for, from `source` (default: the server's setting), counted as
+        GET /api/v1/tracks/{id} serves them: the community's notes, this server's, or both merged."""
+        if source is not None and source not in SOURCES:
+            raise HTTPException(400, f"source must be one of {', '.join(SOURCES)}")
+        ensure_scanned()
+        keys = set(store.all_tracks()) | {it.track_key for it in service.items.values() if it.track_key}
         out = []
-        for key in sorted(store.all_tracks()):
-            b = store.load_track(key)
-            if b:
+        for key in sorted(keys):
+            try:
+                b = service.bundle_for(key, source)
+            except KeyError:  # a saved file whose name isn't a title id
+                continue
+            if b and b.get("notes"):
                 out.append({"id": key, "title": b.get("title"), "ids": b.get("ids"), "languages": languages(b),
                             "notes": len(b.get("notes", [])), "official": len(b.get("official", []))})
         return {"tracks": out, "levels": list(LEVELS), "sets": list(SETS),

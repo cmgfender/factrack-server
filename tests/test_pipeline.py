@@ -774,6 +774,11 @@ def test_a_title_with_community_notes_your_notes_and_shares_over_time(tmp_path):
     # 1. Community notes arrive: shown and written for Plex, nothing copied into this server's own notes.
     assert svc.process("7")["status"] == "ready" and store.load_track("movies/tt0000007") is None
     assert set(shown()) == {"c1", "c2", "c3"}
+    # Apps listing this server's titles see what it serves: the community's notes count, though none are saved here.
+    listed = {t["id"]: t for t in c.get("/api/v1/tracks").json()["tracks"]}
+    assert (listed["movies/tt0000007"]["notes"], listed["movies/tt0000007"]["official"]) == (3, 3), listed
+    assert c.get("/api/v1/tracks?source=server").json()["tracks"] == []
+    assert c.get("/api/v1/tracks?source=nope").status_code == 400
 
     # 2. You add notes of your own (pasted from an AI chat that was given the current notes).
     t = c.get("/api/ui/items/7/import-template?with_notes=true").text
@@ -786,6 +791,8 @@ def test_a_title_with_community_notes_your_notes_and_shares_over_time(tmp_path):
     assert (len(r["notes"]), len(r["duplicates"]), r["applied"]) == (2, 1, True), r["problems"]
     ours = [n["id"] for n in store.load_track("movies/tt0000007")["notes"]]
     assert len(ours) == 2 and len(shown()) == 5
+    counts = lambda q="": c.get("/api/v1/tracks" + q).json()["tracks"][0]["notes"]  # noqa: E731
+    assert (counts(), counts("?source=server"), counts("?source=community")) == (5, 2, 3)  # as /tracks/{id} serves
 
     # 3. You edit a community note and hide another in the editor.
     track = c.get("/api/ui/items/7").json()["track"]
