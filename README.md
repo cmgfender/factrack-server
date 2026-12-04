@@ -244,3 +244,14 @@ The end-to-end test uses real video files (made with ffmpeg) and a simulated Ple
 
 MIT. Community notes are CC BY-SA 4.0 (see the [Factrack repository](https://github.com/cmgfender/factrack)).
 
+The Docker image is built on the official Python image and Debian's `ffmpeg` package, each under its own license;
+their sources are at [hub.docker.com/_/python](https://hub.docker.com/_/python) and
+[sources.debian.org](https://sources.debian.org/src/ffmpeg/).
+
+When it researches on the web, factrack-server names itself
+(`factrack-server/<version> (+https://github.com/cmgfender/factrack-server)`) and skips pages a site's robots.txt
+asks it not to read.
+
+Factrack is an independent project, not affiliated with or endorsed by Plex, Jellyfin, Emby, Unraid or any studio
+or TV channel. Their names are used only to say what Factrack works with.
+

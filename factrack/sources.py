@@ -8,7 +8,13 @@ from pathlib import Path
 
 import httpx
 
-USER_AGENT = "factrack/0.1 (+https://github.com/factrack)"
+def _user_agent() -> str:
+    """Wikimedia's User-Agent policy asks for a name, version and a way to reach whoever runs the tool."""
+    from .logs import version
+    return f"factrack-server/{version()} (+https://github.com/cmgfender/factrack-server)"
+
+
+USER_AGENT = _user_agent()
 WIKIDATA_API = "https://www.wikidata.org/w/api.php"
 WIKIPEDIA_API = "https://en.wikipedia.org/w/api.php"
 

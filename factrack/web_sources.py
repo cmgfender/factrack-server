@@ -19,6 +19,7 @@ import logging
 import re
 import socket
 import urllib.parse
+import urllib.robotparser
 from datetime import date
 from html.parser import HTMLParser
 
@@ -182,6 +183,34 @@ def page_text(html: str) -> tuple[str, str]:
     return re.sub(r"\s+", " ", p.title).strip(), text
 
 
+MAX_ROBOTS_BYTES = 200_000
+_robots: dict[str, urllib.robotparser.RobotFileParser | None] = {}
+
+
+def robots_allow(client: httpx.Client, url: str) -> bool:
+    """Whether the site's robots.txt lets factrack-server read this page. No robots.txt, or one that can't be read,
+    allows it (as crawlers do); a 401 or 403 for robots.txt itself means stay out. One read per site per run."""
+    parts = urllib.parse.urlsplit(url)
+    site = f"{parts.scheme}://{parts.netloc}".lower()
+    if site not in _robots:
+        rules: urllib.robotparser.RobotFileParser | None = None
+        try:
+            r = client.get(site + "/robots.txt", follow_redirects=False, timeout=10)
+            if r.status_code in (401, 403):
+                rules = urllib.robotparser.RobotFileParser()
+                rules.disallow_all = True
+            elif r.status_code == 200:
+                rules = urllib.robotparser.RobotFileParser()
+                rules.parse(r.text[:MAX_ROBOTS_BYTES].splitlines())
+        except (httpx.HTTPError, ValueError, UnicodeError) as e:
+            log.info("Couldn't read robots.txt for %s: %s", site, e)
+        if len(_robots) > 1000:
+            _robots.clear()
+        _robots[site] = rules
+    rules = _robots[site]
+    return rules is None or rules.can_fetch("factrack-server", url)
+
+
 def fetch_page(client: httpx.Client, url: str, check_address=public_address) -> Source | None:
     """One page as a source, or None. Every hop of a redirect is checked: public addresses only, never a
     trivia site. Only HTML and plain text, and only the first MAX_PAGE_BYTES."""
@@ -190,6 +219,9 @@ def fetch_page(client: httpx.Client, url: str, check_address=public_address) -> 
         if not re.match(r"https?://", url, re.I) or not host or not check_address(host):
             return None
         if trivia_site(url) or (_skipped_host(host) and host != GOOGLE_REDIRECT):
+            return None
+        if host != GOOGLE_REDIRECT and not robots_allow(client, url):
+            log.info("%s asks robots not to read %s; skipped", host, url)
             return None
         try:
             with client.stream("GET", url, follow_redirects=False, timeout=20,
