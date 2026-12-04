@@ -29,7 +29,7 @@ from ..llm import AI_DEFAULTS, ai_mismatch, explain as explain_ai_error
 from ..config import TRACK_KEY, Store
 from ..logs import version as _version
 from ..service import Service, count_unchecked
-from ..client import (CATEGORIES, CATEGORY_GROUPS, COMMUNITY_REPO, SOURCES, TS_ZERO, contribute_url,
+from ..client import (CATEGORIES, CATEGORY_GROUPS, COMMUNITY_REPO, SOURCES, TS_ZERO, contribute_url, note_text,
                       expand_categories, parse_srt, sync)
 from ..compile import LEVELS, SETS, languages
 from ..fill import AMOUNTS, MAXIMALIST, pick
@@ -902,11 +902,20 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 "repositories": [{"name": n, "url": u} for n, u in service.community_sources()]}
 
     @app.get("/api/v1/tracks")
-    def list_tracks():
+    def list_tracks(source: str | None = None):
+        """Every title this server serves notes for, from `source` (default: the server's setting), counted as
+        GET /api/v1/tracks/{id} serves them: the community's notes, this server's, or both merged."""
+        if source is not None and source not in SOURCES:
+            raise HTTPException(400, f"source must be one of {', '.join(SOURCES)}")
+        ensure_scanned()
+        keys = set(store.all_tracks()) | {it.track_key for it in service.items.values() if it.track_key}
         out = []
-        for key in sorted(store.all_tracks()):
-            b = store.load_track(key)
-            if b:
+        for key in sorted(keys):
+            try:
+                b = service.bundle_for(key, source)
+            except KeyError:  # a saved file whose name isn't a title id
+                continue
+            if b and b.get("notes"):
                 out.append({"id": key, "title": b.get("title"), "ids": b.get("ids"), "languages": languages(b),
                             "notes": len(b.get("notes", [])), "official": len(b.get("official", []))})
         return {"tracks": out, "levels": list(LEVELS), "sets": list(SETS),
@@ -1048,9 +1057,13 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         repo = store.settings.community_repo or COMMUNITY_REPO
         # Where each note comes from, so a player mixing sources can say so: "community" for a note the community
         # repository has under this id, "server" for one written or kept here.
-        # A community note changed here (same id, other words) is this server's.
-        theirs = {n["id"]: n.get("text") for b in service.community_bundles(it.track_key)
-                  for n in b.get("notes") or [] if isinstance(n, dict) and isinstance(n.get("id"), str)}
+        # A community note changed here (same id, other words) is this server's. Compared in the track's language,
+        # so a community note shown in a translation is still the community's.
+        theirs = {}
+        for b in service.community_bundles(it.track_key):
+            for n in b.get("notes") or []:
+                if isinstance(n, dict) and isinstance(n.get("id"), str) and isinstance(n.get("text"), str):
+                    theirs.setdefault(n["id"], (note_text(n, track["language"]) or {}).get("text"))
         return {"title": it.label, "ids": track.get("ids"), "language": track["language"],
                 "selection": track["selection"], "fitted_to_file": bool(cues), "sync": stats,
                 "notes": [dict({k: v for k, v in n.items() if k != "sync"},

@@ -8,7 +8,7 @@ match, the step says where to look.
 - **Plex** with at least one movie that has English subtitles. Text ones only: a `.srt` next to the file, a text
   track inside it, or subtitles Plex downloaded (in Plex: play the movie, Subtitles > Search). Picture-based (PGS)
   subtitles from Blu-ray rips can't be read.
-- **The Shawshank Redemption** in your library makes the best first test: it's the title with prepared notes.
+- **The Shawshank Redemption** in your library makes the best first test: the community has checked notes for it.
 
 ## 1. Start it
 
@@ -32,8 +32,8 @@ Use the same media folder Plex uses, without `:ro`: the server writes subtitle f
 4. Make a track for one title from the wizard (pick Shawshank if you have it), then **Finish setup**.
 
 **You should see** the library page with a **Check setup** box at the top. Everything green, or only yellow, means
-ready. Each red line says what to fix. The line for `cmgfender/factrack` should list the titles it has (Shawshank and
-Christmas Vacation to start with).
+ready. Each red line says what to fix. The line for `cmgfender/factrack` should list the titles it has (Shawshank is
+one of them).
 
 ## 3. Watch
 
@@ -46,7 +46,7 @@ Christmas Vacation to start with).
    | Dialogue and trivia together (`.mis.srt`) | Uncoded language (SRT External) | MIS | the code, or Unknown |
 
    Factrack uses these codes because they aren't real languages, so its tracks never replace your real subtitles.
-   You can change both codes in Settings > Display, and the server's title pages show the names for your codes.
+   You can change both codes in Settings > Advanced settings > Subtitle tracks, and the server's title pages show the names for your codes.
 
 **You should see** notes starting with ⓘ, each a few seconds after the line it's about. On Apple TV and some smart
 TVs, the Plex app may need the subtitle style set to show the whole line.
@@ -65,12 +65,12 @@ assets* on.
 
 ## 5. Then try the AI (optional)
 
-Add a provider in Settings > Trivia sources, press **Test**, and set *When notes are made* to **Only when I ask**.
+Pick a provider in Settings > AI notes, press **Test AI connection**, and set *When the AI writes notes* to **Only when I ask**.
 Open a title without notes and press **Get notes**. Settings shows what it used today and this month.
 
 ## If something's wrong
 
-Open **Settings**, press **Download diagnostics** under Check setup, and send me the zip. It has the server's logs,
+Open **Settings**, press **Download diagnostics** under Check setup, and attach the zip to a [new issue](https://github.com/cmgfender/factrack-server/issues/new/choose). It has the server's logs,
 your settings with every token and key removed, a fresh setup check and each title's status. It never contains
 subtitles, notes, tokens or keys.
 
