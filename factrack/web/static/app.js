@@ -75,12 +75,12 @@ function explainNeed(n) {
   const mins = ms => Math.round((ms || 0) / 60000);
   switch (n.need) {
     case "notes": return "No notes in this language yet.";
-    case "coverage": return `Checked facts in ${pct(n.have)} of its ${mins(n.window_ms)}-minute stretches${n.spoilers === false ? " (spoilers aside)" : ""}; needs ${pct(n.want)}.`
+    case "coverage": return `Checked facts in ${pct(n.have)} ${n.window_ms > 0 ? `of its ${mins(n.window_ms)}-minute stretches` : "of the title"}${n.spoilers === false ? " (spoilers aside)" : ""}; needs ${pct(n.want)}.`
       + (n.gap ? ` The longest stretch without one is ${hms(n.gap[0])} to ${hms(n.gap[1])}.` : "");
     case "runtime": return "The title's running time isn't recorded yet.";
     case "master": return "No ranked set of best notes yet.";
     case "master-coverage": return `The ranked notes cover ${pct(n.have)} of 5-minute stretches; needs ${pct(n.want)}.`;
-    case "gap": return `No fact from ${hms(n.from_ms)} to ${hms(n.to_ms)}${n.spoilers === false ? " with spoilers hidden" : ""}; at most ${mins(n.longest_ms)} minutes.`;
+    case "gap": return `No fact from ${hms(n.from_ms)} to ${hms(n.to_ms)}${n.spoilers === false ? " with spoilers hidden" : ""}${n.longest_ms > 0 ? `; at most ${mins(n.longest_ms)} minutes.` : "."}`;
     case "proof": return `${Object.keys(n.notes || {}).length} ranked notes need stronger proof (a permanent link, the original source, every number in the quote).`;
     case "repeats": return `The ranked notes say the same fact twice (${(n.notes || []).length}).`;
     case "check": return `${(n.notes || []).length} notes still need a person to check them.`;
