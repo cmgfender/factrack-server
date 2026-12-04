@@ -15,6 +15,7 @@ Or skip all of that: fk.fetch_track("tt0111161", level="light") is one GET of a 
 
 from __future__ import annotations
 
+import bisect
 import copy
 import functools
 import json
@@ -75,6 +76,13 @@ def title_path(imdb: str, season: int | None = None, episode: int | None = None)
     return f"movies/{imdb}"
 
 
+def _number(text: str):
+    """SPEC 11.1: JSON has one kind of number, so 1000.0 in a file is the whole number 1000 (as it already is to a
+    JavaScript or Swift reader). Without this a note timed `1000.0` would be shown by some apps and not others."""
+    f = float(text)
+    return int(f) if f.is_integer() and abs(f) < 2 ** 53 else f
+
+
 MAX_FILE_BYTES = 16 << 20  # SPEC 12: refuse a file larger than 16 MB ...
 MAX_NOTES = 10_000  # ... or a bundle with more than 10,000 notes
 
@@ -93,7 +101,7 @@ def _get_json(url: str, timeout: float = 20):
     if len(body) > MAX_FILE_BYTES:
         raise OSError(f"Factrack: {url} is larger than 16 MB, so it was refused")
     try:
-        data = json.loads(body.decode("utf-8"))
+        data = json.loads(body.decode("utf-8"), parse_float=_number)
     except (ValueError, RecursionError) as e:
         raise OSError(f"Factrack: {url} didn't send Factrack data (is the address right?)") from e
     if isinstance(data, dict) and isinstance(data.get("notes"), list) and len(data["notes"]) > MAX_NOTES:
@@ -228,17 +236,18 @@ def _title_key(title: dict) -> str:
 def contribute_params(note: dict, title: dict) -> list[tuple[str, str]]:
     """The fields of the community's "Add a trivia note" form, filled in from a note (see contribute_url)."""
     ms = note["start_ms"]
-    src = (note.get("sources") or [{}])[0]
-    ep = title.get("episode") or None
+    src = _dict((_list(note.get("sources")) or [{}])[0])
+    ep = _dict(title.get("episode"))
+    ep = ep if _int(ep.get("season"), 0) and _int(ep.get("episode"), 0) else None  # a damaged title: no episode
     return [
         ("template", "note.yml"), ("labels", "note"), ("title", "Note: " + note["text"][:60]),
-        ("imdb", _title_key(title)), ("film", title.get("title", "")),
+        ("imdb", _title_key(title)), ("film", _str(title.get("title"), "")),
         ("episode", f"S{ep['season']:02}E{ep['episode']:02}" if ep else ""),
         ("time", f"{ms // 3_600_000}:{ms // 60_000 % 60:02}:{ms // 1000 % 60:02}"),
-        ("line", (note.get("anchor") or {}).get("text", "")), ("text", note["text"]),
-        ("source", src.get("name", "")), ("url", src.get("url", "")), ("quote", src.get("quote", "")),
-        ("category", note.get("category") or "other"),
-        ("lang", note.get("lang") or title.get("language") or DEFAULT_LANG),
+        ("line", _dict(note.get("anchor")).get("text") or ""), ("text", note["text"]),
+        ("source", src.get("name") or ""), ("url", src.get("url") or ""), ("quote", src.get("quote") or ""),
+        ("category", _str(note.get("category"), "other")),
+        ("lang", _str(note.get("lang"), "") or _str(title.get("language"), DEFAULT_LANG)),
         ("origin", AI_ORIGIN_ANSWER if note.get("origin") == "ai" else "Me"),
     ] + ([("spoiler", SPOILER_ANSWER)] if note.get("spoiler") is True else [])
 
@@ -255,6 +264,19 @@ def contribute_url(note: dict, title: dict, repo: str = COMMUNITY_REPO) -> str:
 
 def _int(v, least: int) -> bool:
     return isinstance(v, int) and not isinstance(v, bool) and v >= least
+
+
+def _list(v) -> list:
+    """A list as it is; anything else (a file where `notes` is a number, say) reads as empty, never an error."""
+    return v if isinstance(v, list) else []
+
+
+def _dict(v) -> dict:
+    return v if isinstance(v, dict) else {}
+
+
+def _runtime(doc):
+    return _dict(_dict(doc).get("reference")).get("runtime_ms")
 
 
 def usable(note) -> bool:
@@ -289,11 +311,11 @@ def note_text(note: dict, lang: str) -> dict | None:
 def ranked(bundle: dict, which: str) -> list[dict]:
     """Candidates, best first. official: the master's order. all: the master, then every other note."""
     by_id = {}
-    for n in bundle.get("notes") or []:
+    for n in _list(bundle.get("notes")):
         if usable(n) and n["id"] not in by_id:  # the first note with an id wins
             by_id[n["id"]] = n
     official, listed = [], set()
-    for i in bundle.get("official") or []:
+    for i in _list(bundle.get("official")):
         if isinstance(i, str) and i in by_id and i not in listed:
             official.append(by_id[i])
             listed.add(i)
@@ -332,7 +354,7 @@ def compile_track(bundle: dict, set: str = DEFAULT_SET, level: str = DEFAULT_LEV
     gap = LEVELS[level]
     chosen: list[dict] = []
     for note in ranked(bundle, set):
-        if wanted is not None and (note.get("category") or "other") not in wanted:
+        if wanted is not None and _str(note.get("category"), "other") not in wanted:
             continue
         if not spoilers and note.get("spoiler") is True:  # it gives away something that happens later
             continue
@@ -360,7 +382,7 @@ def compile_track(bundle: dict, set: str = DEFAULT_SET, level: str = DEFAULT_LEV
 
 def languages(bundle: dict) -> list[str]:
     langs = set()
-    for n in bundle.get("notes") or []:
+    for n in _list(bundle.get("notes")):
         if not usable(n):
             continue
         langs.add(_str(n.get("lang"), DEFAULT_LANG))
@@ -374,7 +396,7 @@ def notes_at(track: dict | None, ms: int) -> list[dict]:
     none, so a player can call this on every tick without checking first."""
     if not track or isinstance(ms, bool) or not isinstance(ms, (int, float)) or ms != ms:
         return []
-    return [n for n in track.get("notes") or [] if usable(n) and n["start_ms"] <= ms < n["start_ms"] + n["duration_ms"]]
+    return [n for n in _list(track.get("notes")) if usable(n) and n["start_ms"] <= ms < n["start_ms"] + n["duration_ms"]]
 
 
 # ---------------------------------------------------------------- matching dialogue lines
@@ -466,12 +488,16 @@ def _match(text: str, expected: int, groups) -> tuple[str, int | None]:
 
 
 def _anchors(note: dict) -> list[tuple[str, int]]:
-    a = note.get("anchor") or {}
-    out = [(a.get("text", ""), a.get("cue_start_ms", note["start_ms"]))]
+    # Read tolerantly (SPEC 11.1): an anchor that isn't an object, a line whose text isn't a string or whose time
+    # isn't a whole number from 0 up, is simply not a line to look for.
+    a = _dict(note.get("anchor"))
+    text = a.get("text") if isinstance(a.get("text"), str) else ""
+    out = [(text, a["cue_start_ms"] if _int(a.get("cue_start_ms"), 0) else note["start_ms"])]
     # A one-word near line ("No!", "Ryan.") is said all through a film and can only match exactly, so
     # finding it once nearby proves nothing: it is skipped.
-    out += [(x.get("text", ""), x["cue_start_ms"]) for x in a.get("near", [])
-            if "cue_start_ms" in x and len(_words(x.get("text", ""))) >= NEAR_MIN_WORDS]
+    out += [(x["text"], x["cue_start_ms"]) for x in _list(a.get("near"))
+            if isinstance(x, dict) and isinstance(x.get("text"), str) and _int(x.get("cue_start_ms"), 0)
+            and len(_words(x["text"])) >= NEAR_MIN_WORDS]
     return [(t, ms) for t, ms in out if t]
 
 
@@ -490,7 +516,7 @@ def sync(track: dict, cues: list[dict]) -> tuple[dict, dict]:
     shown on the wrong scene. The input is not modified.
     """
     out = copy.deepcopy(track)
-    notes = sorted(out["notes"], key=lambda n: (n["start_ms"], n["id"]))
+    notes = sorted((n for n in _list(out.get("notes")) if usable(n)), key=lambda n: (n["start_ms"], n["id"]))
     cues = [c for c in cues or [] if _cue_ok(c)]  # None, or cues that aren't cues, fit nothing
     groups = _candidates(cues)
     found: dict[int, tuple[int, int]] = {}  # note index -> (anchor time in the reference, time in this copy)
@@ -498,7 +524,8 @@ def sync(track: dict, cues: list[dict]) -> tuple[dict, dict]:
     by_near: set[int] = set()  # notes matched by one of their near lines rather than their anchor
     for i, n in enumerate(notes):
         kinds = []
-        has_anchor = bool((n.get("anchor") or {}).get("text"))
+        a_text = _dict(n.get("anchor")).get("text")
+        has_anchor = isinstance(a_text, str) and a_text != ""
         for j, (text, ref_ms) in enumerate(_anchors(n)):  # the anchor line, then the lines around it
             kind, at = _match(text, ref_ms, groups)
             kinds.append(kind)
@@ -519,7 +546,9 @@ def sync(track: dict, cues: list[dict]) -> tuple[dict, dict]:
     if found:
         speed = min(SPEEDS, key=fit)
     else:
-        ref = (track.get("reference") or {}).get("runtime_ms") or track.get("reference_runtime_ms")
+        ref = _runtime(track) or track.get("reference_runtime_ms")
+        if isinstance(ref, bool) or not isinstance(ref, (int, float)):
+            ref = None  # a runtime that isn't a number says nothing about the speed
         ratio = cues[-1]["end_ms"] / ref if (ref and cues) else 1.0
         speed = next((sp for sp in SPEEDS if abs(ratio - sp) <= 0.01), 1.0)
 
@@ -569,7 +598,7 @@ def sync(track: dict, cues: list[dict]) -> tuple[dict, dict]:
         kept.append(n)
     out["notes"] = kept
     if cues:
-        out["reference"] = dict(out.get("reference") or {}, runtime_ms=cues[-1]["end_ms"])
+        out["reference"] = dict(_dict(out.get("reference")), runtime_ms=cues[-1]["end_ms"])
     return out, {"notes": len(kept), "anchored": len(offsets), "hidden": hidden, "speed": round(speed, 4)}
 
 
@@ -584,13 +613,13 @@ def merge_bundles(own: dict | None, community: dict | None, cues: list[dict] | N
     if own is None or community is None:
         return copy.deepcopy(own if own is not None else community)
     out = copy.deepcopy(own)
-    have = {n["id"] for n in out.get("notes") or [] if usable(n)}
+    have = {n["id"] for n in _list(out.get("notes")) if usable(n)}
     extra, seen = [], set()
-    for n in community.get("notes") or []:
+    for n in _list(community.get("notes")):
         if usable(n) and n["id"] not in have and n["id"] not in seen:
             extra.append(copy.deepcopy(n))
             seen.add(n["id"])
-    runtime = lambda b: (b.get("reference") or {}).get("runtime_ms")  # noqa: E731
+    runtime = _runtime
     if extra and runtime(own) != runtime(community):
         if not cues:
             extra = []
@@ -607,13 +636,13 @@ def merge_bundles(own: dict | None, community: dict | None, cues: list[dict] | N
                     if isinstance(line, dict) and _int(line.get("cue_start_ms"), -2**53):
                         line["cue_start_ms"] = max(0, line["cue_start_ms"] + moved)
                 extra.append(n)
-    out["notes"] = (out.get("notes") or []) + extra
+    out["notes"] = _list(out.get("notes")) + extra
     ids = {n["id"] for n in out["notes"] if usable(n)}
     mine = []
-    for i in out.get("official") or []:
+    for i in _list(out.get("official")):
         if isinstance(i, str) and i in ids and i not in mine:
             mine.append(i)
-    out["official"] = mine + [i for i in dict.fromkeys(x for x in community.get("official") or [] if isinstance(x, str))
+    out["official"] = mine + [i for i in dict.fromkeys(x for x in _list(community.get("official")) if isinstance(x, str))
                               if i in ids and i not in mine]
     return out
 
@@ -629,14 +658,15 @@ def merge_all(bundles: list, cues: list[dict] | None = None) -> dict | None:
     bundles = [b for b in bundles if b]
     if not bundles:
         return None
-    runtime = lambda b: (b.get("reference") or {}).get("runtime_ms")  # noqa: E731
+    runtime = _runtime
+    cues = [c for c in cues or [] if _cue_ok(c)]
     if all(runtime(b) == runtime(bundles[0]) for b in bundles) or not cues:
         merged = copy.deepcopy(bundles[0])
         for b in bundles[1:]:
             merged = merge_bundles(merged, b, cues)
         return merged
     base = {k: copy.deepcopy(v) for k, v in bundles[0].items() if k not in ("notes", "official", "rejected")}
-    base.update(notes=[], official=[], reference=dict(bundles[0].get("reference") or {}, runtime_ms=cues[-1]["end_ms"]))
+    base.update(notes=[], official=[], reference=dict(_dict(bundles[0].get("reference")), runtime_ms=cues[-1]["end_ms"]))
     merged = base
     for b in bundles:
         merged = merge_bundles(merged, b, cues)
@@ -860,7 +890,7 @@ def split_duration(start: int, duration: int, page_list: list[list[str]]) -> lis
 
 def _note_pages(track: dict, prefix: str, label: str = UNCHECKED_LABEL) -> list[tuple[int, int, list[str]]]:
     out = []
-    for note in sorted([n for n in (track or {}).get("notes") or [] if usable(n)], key=lambda n: (n["start_ms"], n["id"])):
+    for note in sorted([n for n in _list((track or {}).get("notes")) if usable(n)], key=lambda n: (n["start_ms"], n["id"])):
         body = plain(clean(note["text"]))
         text = clean(prefix + body) if _trim(prefix) else body
         if unchecked(note) and _trim(label):  # SPEC 8.1 step 2: say it's unchecked AI, in the subtitle itself
@@ -969,8 +999,8 @@ def to_combined_srt(track: dict, dialogue: list[dict], prefix: str = DEFAULT_PRE
                     unchecked_label: str = UNCHECKED_LABEL) -> str:
     """One track with the copy's dialogue (from parse_srt) and the trivia together, never overlapping."""
     events = [(s, e, "t", lines) for s, e, lines in _note_pages(track, prefix, unchecked_label)]
-    events += [(c["start_ms"], c["end_ms"], "d", c.get("lines") or [c["text"]]) for c in dialogue
-               if c["end_ms"] > c["start_ms"]]
+    events += [(c["start_ms"], c["end_ms"], "d", c.get("lines") or [c["text"]]) for c in dialogue or []
+               if _cue_ok(c) and c["end_ms"] > c["start_ms"]]
     cuts = sorted({t for s, e, _, _ in events for t in (s, e)})
     slices: list[list] = []
     for a, b in zip(cuts, cuts[1:]):
@@ -1194,7 +1224,7 @@ def numbers_in(text: str) -> set[str]:
 
 def unproven_numbers(note: dict) -> list[str]:
     """Numbers and years a note states that none of its proof quotes contains (SPEC 3.8). "1990s" covers 1990."""
-    quotes = " ".join(str(s.get("quote") or "") for s in note.get("sources") or [] if isinstance(s, dict))
+    quotes = " ".join(str(s.get("quote") or "") for s in _list(note.get("sources")) if isinstance(s, dict))
     have = numbers_in(quotes)
     return [n for n in sorted(numbers_in(note.get("text") or "") - have, key=lambda x: (len(x), x))
             if not any(h.startswith(n) and len(n) >= 3 for h in have)]
@@ -1211,7 +1241,10 @@ def _fact_words(text: str) -> set[str]:
 def same_fact(a: str, b: str, near: bool = False) -> bool:
     """Do two notes say the same thing? At least half the shorter note's telling words (4 or more) are in the
     other; for notes within 5 minutes of each other (near), 3 shared words making up a third is enough."""
-    wa, wb = _fact_words(a), _fact_words(b)
+    return _same_words(_fact_words(a), _fact_words(b), near)
+
+
+def _same_words(wa: set, wb: set, near: bool = False) -> bool:
     short = min(len(wa), len(wb))
     if short < 3:
         return False
@@ -1227,13 +1260,13 @@ def proof_issues(note: dict) -> list[str]:
     """Why a note's proof isn't strong enough for a Gold master (SPEC 3.8): "weak-source", "not-permanent",
     "unproven-number". Empty when it is."""
     out = []
-    for s in note.get("sources") or []:
+    for s in _list(note.get("sources")):
         if not isinstance(s, dict):
             continue
         host = _host(s.get("url") or "").lower()
         if any(host == w or host.endswith("." + w) for w in WEAK_HOSTS):
             out.append("weak-source")
-        elif host.endswith("wikipedia.org") and "oldid=" not in str(s.get("url")):
+        elif (host == "wikipedia.org" or host.endswith(".wikipedia.org")) and "oldid=" not in str(s.get("url")):
             out.append("not-permanent")
     if unproven_numbers(note):
         out.append("unproven-number")
@@ -1254,39 +1287,98 @@ def master_fingerprint(bundle: dict, lang: str) -> str:
     """What a reviewer signed off on (SPEC 3.8): the master's notes in this language, in order. Any change to
     one of them (its time, length, words or place in the master) gives another fingerprint."""
     import hashlib
-    by_id = {n["id"]: n for n in bundle.get("notes") or [] if usable(n)}
+    by_id = {n["id"]: n for n in _list(bundle.get("notes")) if usable(n)}
     rows = []
     for i in _master_ids(bundle):
         n = by_id[i]
         t = note_text(n, lang)
-        if t:
+        if t and _checked_in(n, lang):  # the master of 3.8: official notes checked in this language
             rows.append([i, n["start_ms"], n["duration_ms"], t["text"]])
     return hashlib.sha256(json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()[:16]
 
 
 def _master_ids(bundle: dict) -> list[str]:
-    ids = {n["id"] for n in bundle.get("notes") or [] if usable(n)}
+    ids = {n["id"] for n in _list(bundle.get("notes")) if usable(n)}
     out = []
-    for i in bundle.get("official") or []:
+    for i in _list(bundle.get("official")):
         if isinstance(i, str) and i in ids and i not in out:
             out.append(i)
     return out
 
 
+def _quiet(stretches, span: int) -> list[tuple[int, int, int]]:
+    """Silent stretches tidied for counting: clipped to the title, sorted, overlapping ones joined (so no moment is
+    counted twice), each as (from, to, silent time before it)."""
+    out: list[list[int]] = []
+    for q0, q1 in sorted((max(0, q[0]), min(span, q[1])) for q in stretches):
+        if q0 >= q1:
+            continue
+        if out and q0 <= out[-1][1]:
+            out[-1][1] = max(out[-1][1], q1)
+        else:
+            out.append([q0, q1])
+    done, before = [], 0
+    for q0, q1 in out:
+        done.append((q0, q1, before))
+        before += q1 - q0
+    return done
+
+
+def _quiet_before(x: float, quiet) -> float:
+    i = bisect.bisect_right(quiet, (x, float("inf"), 0)) - 1  # the last silent stretch starting at or before x
+    if i < 0:
+        return 0
+    q0, q1, before = quiet[i]
+    return before + min(x, q1) - q0
+
+
 def _quiet_in(a: float, b: float, quiet) -> float:
-    return sum(max(0, min(b, q1) - max(a, q0)) for q0, q1 in quiet)
+    """How much of [a, b) is silent. `quiet` comes from _quiet, so a title with thousands of silent stretches and
+    notes still grades quickly."""
+    if not quiet:
+        return 0
+    if b - a > 3_600_000:  # a long run (the whole title, a gap between notes): by the running totals
+        return _quiet_before(b, quiet) - _quiet_before(a, quiet)
+    i = max(0, bisect.bisect_right(quiet, (a, float("inf"), 0)) - 1)  # a short one: add up the few it touches
+    total = 0
+    while i < len(quiet) and quiet[i][0] < b:
+        total += max(0, min(b, quiet[i][1]) - max(a, quiet[i][0]))
+        i += 1
+    return total
+
+
+def _round(x: float) -> int:
+    """The nearest whole number, halves going up, so every Grader counts the same stretches (Python's own round
+    sends 2.5 to 2 and JavaScript's to 3)."""
+    return int(x + 0.5)
 
 
 def _coverage(times: list[int], span: int, window: int, quiet) -> float:
     """Share of the title's equal stretches (about `window` long; mostly silent ones left out) holding a fact."""
-    n = max(1, round(span / window))
-    hit = total = 0
-    for k in range(n):
+    n = max(1, _round(span / window))
+
+    def left_out(k: int) -> bool:  # a stretch at least half silent doesn't count
         a, b = span * k / n, span * (k + 1) / n
-        if _quiet_in(a, b, quiet) >= (b - a) * QUIET_HALF:
-            continue
-        total += 1
-        hit += any(a <= t < b for t in times)
+        return _quiet_in(a, b, quiet) >= (b - a) * QUIET_HALF
+    # Only the stretches a silent stretch touches can be left out. Those wholly inside one are; the one at each
+    # end is measured. Nothing here walks every stretch, so a file claiming a runtime of years costs nothing.
+    inner: list[tuple[int, int]] = []  # runs of stretches wholly inside a silent stretch
+    ends: set[int] = set()
+    for q0, q1, _ in quiet:
+        k0, k1 = q0 * n // span, min(n - 1, (q1 * n - 1) // span)
+        ends.update((k0, k1))
+        if k1 - k0 > 1:
+            inner.append((k0 + 1, k1 - 1))
+    gone = {k for k in ends if left_out(k)}
+    starts = [a for a, _ in inner]
+
+    def counts(k: int) -> bool:
+        if k in gone:
+            return False
+        i = bisect.bisect_right(starts, k) - 1
+        return not (i >= 0 and inner[i][0] <= k <= inner[i][1])
+    total = n - sum(b - a + 1 for a, b in inner) - len(gone)
+    hit = sum(1 for k in {t * n // span for t in times if 0 <= t < span} if counts(k))
     return hit / total if total else 1.0
 
 
@@ -1300,12 +1392,12 @@ def _gap(times: list[int], span: int, quiet) -> tuple[int, int, int]:
 
 
 def _timing_ok(bundle: dict, notes: list[dict]) -> tuple[bool, list[str], list]:
-    t = (bundle.get("checks") or {}).get("timing")
+    t = _dict(bundle.get("checks")).get("timing")
     if not isinstance(t, dict) or not isinstance(t.get("notes"), dict):
         return False, [n["id"] for n in notes], []
-    off = [n["id"] for n in notes if t["notes"].get(n["id"]) != n["start_ms"]]
-    quiet = [q for q in t.get("quiet") or [] if isinstance(q, list) and len(q) == 2
-             and all(isinstance(x, int) for x in q) and q[0] < q[1]]
+    off = [n["id"] for n in notes if not _int(t["notes"].get(n["id"]), 0) or t["notes"][n["id"]] != n["start_ms"]]
+    quiet = [q for q in _list(t.get("quiet")) if isinstance(q, list) and len(q) == 2
+             and all(_int(x, 0) for x in q) and q[0] < q[1]]
     return not off, off, quiet
 
 
@@ -1316,17 +1408,18 @@ def quality(bundle: dict, lang: str = DEFAULT_LANG, ratings: dict | None = None)
     between this tier and the one above, each {"need": code, ...details}, empty at Platinum. None means no tier:
     no note has text in the language. `ratings` is the title's ratings.json (Appendix C), if any."""
     # Only notes with proof count: a note without any is invalid (3.2) and earns nothing.
-    notes = [n for n in (bundle.get("notes") or []) if usable(n) and note_text(n, lang)
-             and any(isinstance(s, dict) and s.get("url") and s.get("quote") for s in n.get("sources") or [])]
+    bundle, ratings = _dict(bundle), _dict(ratings)
+    notes = [n for n in _list(bundle.get("notes")) if usable(n) and note_text(n, lang)
+             and any(isinstance(s, dict) and s.get("url") and s.get("quote") for s in _list(n.get("sources")))]
     if not notes:
         return {"tier": None, "next": [{"need": "notes"}]}
     ref = bundle.get("reference") if isinstance(bundle.get("reference"), dict) else {}
-    runtime = ref.get("runtime_ms") if isinstance(ref.get("runtime_ms"), int) and ref["runtime_ms"] > 0 else None
+    runtime = ref["runtime_ms"] if _int(ref.get("runtime_ms"), 1) else None
     span = runtime or max(n["start_ms"] + n["duration_ms"] for n in notes)
     checked = [n for n in notes if _checked_in(n, lang)]
     timing_ok, unconfirmed, quiet = _timing_ok(bundle, checked)
-    if not timing_ok:
-        quiet = []  # silent stretches count only while the check that found them still matches every note
+    # Silent stretches count only while the check that found them still matches every note.
+    quiet = _quiet(quiet, span) if timing_ok else []
     times = [n["start_ms"] for n in checked]
 
     # Silver: a person has checked facts across the whole title.
@@ -1355,8 +1448,9 @@ def quality(bundle: dict, lang: str = DEFAULT_LANG, ratings: dict | None = None)
         weak = {n["id"]: proof_issues(n) for n in master if proof_issues(n)}
         if weak:
             nxt.append({"need": "proof", "notes": weak})
-        reps = [[a["id"], b["id"]] for i, a in enumerate(master) for b in master[i + 1:]
-                if same_fact(note_text(a, lang)["text"], note_text(b, lang)["text"])]
+        words = [_fact_words(note_text(n, lang)["text"]) for n in master]  # once per note, not once per pair
+        reps = [[a["id"], b["id"]] for i, a in enumerate(master) for j, b in enumerate(master[i + 1:], i + 1)
+                if _same_words(words[i], words[j])]
         if reps:
             nxt.append({"need": "repeats", "notes": reps})
     if nxt:
@@ -1378,24 +1472,24 @@ def quality(bundle: dict, lang: str = DEFAULT_LANG, ratings: dict | None = None)
         nxt.append({"need": "gap", "from_ms": g[1], "to_ms": g[2], "longest_ms": LONGEST_GAP["platinum"],
                     "spoilers": False})
     talk = span - _quiet_in(0, span, quiet)
-    want = max(FACTS_LEAST, round(talk / FACTS_EVERY_MS))
+    want = max(FACTS_LEAST, _round(talk / FACTS_EVERY_MS))
     if len(checked) < want:
         nxt.append({"need": "facts", "have": len(checked), "want": want})
-    timing = (bundle.get("checks") or {}).get("timing") or {}
+    timing = _dict(_dict(bundle.get("checks")).get("timing"))
     if not timing_ok:
         nxt.append({"need": "timing", "notes": unconfirmed})
-    elif not isinstance(timing.get("runtime_ms"), int) or abs(timing["runtime_ms"] - span) > span * 0.02:
+    elif not _int(timing.get("runtime_ms"), 0) or abs(timing["runtime_ms"] - span) > span * 0.02:
         nxt.append({"need": "timing-runtime"})
-    sign = ((bundle.get("checks") or {}).get("signoff") or {}).get(lang)
+    sign = _dict(_dict(bundle.get("checks")).get("signoff")).get(lang)
     if not isinstance(sign, dict) or sign.get("notes") != master_fingerprint(bundle, lang):
         nxt.append({"need": "signoff"})
-    votes = (ratings or {}).get("notes") if isinstance((ratings or {}).get("notes"), dict) else {}
+    votes = _dict(ratings.get("notes"))
     ids = {n["id"] for n in notes}
     down = sorted(i for i, v in votes.items() if i in ids and isinstance(v, dict)
                   and _count(v.get("down")) >= DOWN_VOTES_LEAST and _count(v.get("down")) > _count(v.get("up")))
     if down:
         nxt.append({"need": "voted-down", "notes": down})
-    people = (ratings or {}).get("people") if isinstance((ratings or {}).get("people"), dict) else {}
+    people = _dict(ratings.get("people"))
     up, dn = _count(people.get("up")), _count(people.get("down"))
     if up + dn < PEOPLE_LEAST:
         nxt.append({"need": "people", "have": up + dn, "want": PEOPLE_LEAST})

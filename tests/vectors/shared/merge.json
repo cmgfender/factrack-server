@@ -1482,6 +1482,175 @@
           }
         ]
       }
+    },
+    {
+      "name": "no runtime and a null runtime are the same: they don't differ",
+      "bundles": [
+        {
+          "format": "factrack-bundle/0.2",
+          "title": "Example",
+          "ids": {
+            "imdb": "tt0000001"
+          },
+          "license": "CC-BY-SA-4.0",
+          "official": [
+            "a"
+          ],
+          "notes": [
+            {
+              "id": "a",
+              "start_ms": 35000,
+              "duration_ms": 8000,
+              "anchor": {
+                "text": "The last keeper left in a hurry.",
+                "cue_start_ms": 35000,
+                "near": [
+                  {
+                    "text": "Welcome to Gull Rock, Mr. Hale.",
+                    "cue_start_ms": 8000
+                  },
+                  {
+                    "text": "Nobody stays out here past October.",
+                    "cue_start_ms": 70000
+                  }
+                ]
+              },
+              "lang": "en",
+              "text": "Note a at The last keeper left in a hurry.",
+              "sources": [
+                {
+                  "name": "Wikipedia: Example",
+                  "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                  "quote": "A passage from the source that is long enough to count."
+                }
+              ],
+              "origin": "human",
+              "reviewed": true
+            }
+          ]
+        },
+        {
+          "format": "factrack-bundle/0.2",
+          "title": "Example",
+          "ids": {
+            "imdb": "tt0000001"
+          },
+          "license": "CC-BY-SA-4.0",
+          "reference": {
+            "runtime_ms": null
+          },
+          "official": [
+            "c"
+          ],
+          "notes": [
+            {
+              "id": "c",
+              "start_ms": 340000,
+              "duration_ms": 8000,
+              "anchor": {
+                "text": "I always knew the old map was a fake.",
+                "cue_start_ms": 340000,
+                "near": [
+                  {
+                    "text": "The storm's coming in from the east.",
+                    "cue_start_ms": 290000
+                  },
+                  {
+                    "text": "Get to the boat. Now!",
+                    "cue_start_ms": 395000
+                  }
+                ]
+              },
+              "lang": "en",
+              "text": "Note c at I always knew the old map was a fake.",
+              "sources": [
+                {
+                  "name": "Wikipedia: Example",
+                  "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                  "quote": "A passage from the source that is long enough to count."
+                }
+              ],
+              "origin": "human",
+              "reviewed": true
+            }
+          ]
+        }
+      ],
+      "srt": null,
+      "expected": {
+        "format": "factrack-bundle/0.2",
+        "title": "Example",
+        "ids": {
+          "imdb": "tt0000001"
+        },
+        "license": "CC-BY-SA-4.0",
+        "official": [
+          "a",
+          "c"
+        ],
+        "notes": [
+          {
+            "id": "a",
+            "start_ms": 35000,
+            "duration_ms": 8000,
+            "anchor": {
+              "text": "The last keeper left in a hurry.",
+              "cue_start_ms": 35000,
+              "near": [
+                {
+                  "text": "Welcome to Gull Rock, Mr. Hale.",
+                  "cue_start_ms": 8000
+                },
+                {
+                  "text": "Nobody stays out here past October.",
+                  "cue_start_ms": 70000
+                }
+              ]
+            },
+            "lang": "en",
+            "text": "Note a at The last keeper left in a hurry.",
+            "sources": [
+              {
+                "name": "Wikipedia: Example",
+                "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                "quote": "A passage from the source that is long enough to count."
+              }
+            ],
+            "origin": "human",
+            "reviewed": true
+          },
+          {
+            "id": "c",
+            "start_ms": 340000,
+            "duration_ms": 8000,
+            "anchor": {
+              "text": "I always knew the old map was a fake.",
+              "cue_start_ms": 340000,
+              "near": [
+                {
+                  "text": "The storm's coming in from the east.",
+                  "cue_start_ms": 290000
+                },
+                {
+                  "text": "Get to the boat. Now!",
+                  "cue_start_ms": 395000
+                }
+              ]
+            },
+            "lang": "en",
+            "text": "Note c at I always knew the old map was a fake.",
+            "sources": [
+              {
+                "name": "Wikipedia: Example",
+                "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                "quote": "A passage from the source that is long enough to count."
+              }
+            ],
+            "origin": "human",
+            "reviewed": true
+          }
+        ]
+      }
     }
   ],
   "merge_bundles": [

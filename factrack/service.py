@@ -33,6 +33,7 @@ from .sync import sync_track
 from .render import to_combined_srt
 from .track import build_track, playable, track_to_srt, write_replacing
 from .client import SOURCES, TIERS, languages, merge_bundles, quality, unchecked
+from .client import _number as fk_number, usable as fk_usable
 from . import fill as fill_mod
 
 log = logging.getLogger("factrack")
@@ -360,7 +361,7 @@ class Service:
                         if len(body) > self.MAX_BUNDLE_BYTES:
                             log.warning("%s: bundle bigger than %d MB, ignored", full, self.MAX_BUNDLE_BYTES >> 20)
                             return None
-            track = json.loads(bytes(body))
+            track = json.loads(bytes(body), parse_float=fk_number)  # 1000.0 is the whole number 1000 (SPEC 11.1)
         except httpx.HTTPError as e:
             raise CommunityDown(f"{url}: {e}") from e
         except (ValueError, RecursionError):
@@ -1432,17 +1433,28 @@ def usable_bundle(bundle) -> dict | None:
     title. Only something that isn't a Factrack bundle at all is refused."""
     if not isinstance(bundle, dict) or not str(bundle.get("format", "")).startswith("factrack-bundle/0."):
         return None
-    def ok(n):
-        a = n.get("anchor") if isinstance(n, dict) else None
-        return (isinstance(n, dict) and isinstance(n.get("id"), str) and isinstance(n.get("text"), str)
-                and n["text"].strip() and isinstance(n.get("start_ms"), int) and n["start_ms"] >= 0
-                and isinstance(n.get("duration_ms"), int) and n["duration_ms"] > 0
-                and isinstance(a, dict) and isinstance(a.get("text"), str))
-    notes = [n for n in bundle.get("notes") or [] if ok(n)]
+    # The same rule as every reference library (client.usable, SPEC 11.1), so this server and an app reading the
+    # community's files directly always show the same notes. (It used to also want an anchor, so a note without
+    # one played in apps and not here; and `notes` or `official` of the wrong type raised.)
+    notes = [n for n in (bundle.get("notes") if isinstance(bundle.get("notes"), list) else []) if fk_usable(n)]
     if not notes:
         return None
     ids = {n["id"] for n in notes}
-    return dict(bundle, notes=notes, official=[i for i in bundle.get("official") or [] if i in ids])
+    official = bundle.get("official") if isinstance(bundle.get("official"), list) else []
+    out = dict(bundle, notes=notes, official=[i for i in official if isinstance(i, str) and i in ids])
+    # The rest of a title, in the shapes the spec gives them: a repository anyone may add can publish anything, and
+    # one damaged file must never take down the list of every title (it did: /api/v1/tracks answered 500).
+    for name, kind in (("ids", dict), ("reference", dict), ("checks", dict), ("episode", dict), ("rejected", list),
+                       ("generated", dict)):
+        if name in out and not isinstance(out[name], kind):
+            del out[name]
+    ep = out.get("episode")
+    if ep is not None and not all(isinstance(ep.get(k), int) and not isinstance(ep.get(k), bool) and ep[k] >= 0
+                                  for k in ("season", "episode")):
+        del out["episode"]
+    if not isinstance(out.get("title"), str):
+        out["title"] = ""
+    return out
 
 
 _WORD = re.compile(r"[a-z0-9]+")

@@ -48,6 +48,7 @@ MAX_FIT_CUES = 20_000  # a feature film has about 1,500 subtitle lines, a 4-hour
 # Any request body: a bundle is at most 16 MB (SPEC 12), and nothing the pages or apps send comes close. The fit endpoint
 # and the sign-in page need no sign-in, so without a cap a stranger could fill the server's memory with one request.
 MAX_BODY_BYTES = 16 << 20
+RESCAN_EVERY_S = 30  # with no titles found, look again this often at most (ensure_scanned)
 # settings that change what's in the subtitle files: changing one rewrites them for every title
 RENDER_KEYS = ("notes_source", "notes_categories", "notes_spoilers", "notes_set", "notes_level", "notes_lang", "sub_prefix", "sub_lang", "sub_combined", "sub_combined_lang")
 log = logging.getLogger("factrack")
@@ -241,11 +242,21 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                  else "Media folders" for k in s.sources()]
         return " · ".join(parts)
 
+    scan_lock, last_scan_try = threading.Lock(), [float("-inf")]
+
     def ensure_scanned():
-        if store.settings.setup_complete and not service.items:
+        """Read the libraries on first use. With nothing found (the media server is off, or the library is empty)
+        this is tried again at most every RESCAN_EVERY_S, by one request at a time: every app request used to
+        start its own scan, so a few players polling could keep a slow or stopped Plex busy and tie up the server."""
+        if not store.settings.setup_complete or service.items:
+            return
+        with scan_lock:
+            if service.items or time.monotonic() - last_scan_try[0] < RESCAN_EVERY_S:
+                return
+            last_scan_try[0] = time.monotonic()
             try:
                 service.scan()
-            except httpx.HTTPError as e:
+            except (httpx.HTTPError, OSError, ValueError) as e:
                 log.warning("scan failed: %s", e)
 
     # ---------------- pages ----------------
@@ -1502,8 +1513,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         return generate_now(_media_key(library, item), from_ms, fill, more)
 
     @app.get("/api/v1/media/files")
-    def media_files(q: str = "", limit: int = 200):
-        """The titles in the media folders, for an app that plays them from this server."""
+    def media_files(request: Request, q: str = "", limit: int = 200):
+        """The titles in the media folders, for an app that plays them from this server. Like the videos
+        themselves, the list of what you own goes only to devices on your own network."""
+        _lan_only(request)
         ensure_scanned()
         ql = q.lower().strip()
         out = []
@@ -1523,7 +1536,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         def private(host: str) -> bool:
             try:
                 ip = ipaddress.ip_address(host.strip().strip("[]"))
-                return ip.is_private or ip.is_loopback or ip.is_link_local
+                ip = getattr(ip, "ipv4_mapped", None) or ip  # ::ffff:192.168.1.5 is 192.168.1.5
+                # 100.64.0.0/10 is what Tailscale and other private overlays give your own devices.
+                return ip.is_private or ip.is_loopback or ip.is_link_local or ip in ipaddress.ip_network("100.64.0.0/10")
             except ValueError:
                 return False
         hops = [request.client.host if request.client else ""]
@@ -1545,6 +1560,32 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             raise HTTPException(404, "That file isn't there any more")
         video = videos[min(max(version, 0), len(videos) - 1)]
         return FileResponse(video, filename=video.name, content_disposition_type="inline")
+
+    lookups_seen: dict[tuple, tuple[float, dict | None]] = {}
+    lookups_running = threading.BoundedSemaphore(2)
+
+    def _lookup_by_name(title: str, year, kind: str) -> dict | None:
+        """A title looked up in the catalogue by name, remembered (a miss for ten minutes, a hit for a day). Anyone
+        who can reach this server can call /match, so without this each call was a new request to Wikidata, and
+        any number ran at once: a loop could get this server's address refused there and tie up every worker."""
+        title = title[:200]
+        sig = (lookup_mod.norm(title), year, kind)
+        seen = lookups_seen.get(sig)
+        if seen and time.monotonic() - seen[0] < (86400 if seen[1] else 600):
+            return seen[1]
+        if not lookups_running.acquire(timeout=10):
+            raise HTTPException(503, "Busy looking up other titles: try again in a moment")
+        try:
+            with httpx.Client(transport=service.lookup_transport, timeout=20) as c:
+                hit = lookup_mod.best(lookup_mod.search(title, year, kind, client=c), title, year, kind)
+        except httpx.HTTPError:
+            return None  # not remembered: the catalogue may answer next time
+        finally:
+            lookups_running.release()
+        if len(lookups_seen) >= 2000:
+            lookups_seen.clear()
+        lookups_seen[sig] = (time.monotonic(), hit)
+        return hit
 
     @app.get("/api/v1/match")
     def match(name: str = "", hash: str = "", size: int = 0):
@@ -1577,12 +1618,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             return {"key": found["key"], "title": found["title"], "year": found["year"], "kind": found["kind"],
                     "by": found["by"], "same_copy": bool(hash and ref.get("hash") == hash and ref.get("size") == size)}
         if found and found.get("title"):
-            try:
-                with httpx.Client(transport=service.lookup_transport, timeout=20) as c:
-                    hit = lookup_mod.best(lookup_mod.search(found["title"], found["year"], found["kind"], client=c),
-                                          found["title"], found["year"], found["kind"])
-            except httpx.HTTPError:
-                hit = None
+            hit = _lookup_by_name(found["title"], found["year"], found["kind"])
             if hit:
                 ids = hit["ids"]
                 show = ids.get("imdb") or (f"tmdb-{ids['tmdb']}" if ids.get("tmdb") else f"tvdb-{ids['tvdb']}" if ids.get("tvdb") else None)

@@ -1,0 +1,282 @@
+{
+  "track": {
+    "format": "factrack/0.2",
+    "title": "Example",
+    "ids": {
+      "imdb": "tt0000001"
+    },
+    "reference": {
+      "runtime_ms": 500000
+    },
+    "license": "CC-BY-SA-4.0",
+    "language": "en",
+    "selection": {
+      "set": "all",
+      "level": "heavy"
+    },
+    "notes": [
+      {
+        "id": "t0",
+        "start_ms": 50000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "The ferry leaves at dawn tomorrow.",
+          "cue_start_ms": 50000
+        },
+        "text": "Untrusted note 0",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "t1",
+        "start_ms": 150000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "İstanbul İzmir İstasyon.",
+          "cue_start_ms": 150000
+        },
+        "text": "Untrusted note 1",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "bad",
+        "start_ms": "250000",
+        "duration_ms": 8000,
+        "text": "Not usable."
+      },
+      {
+        "id": "t2",
+        "start_ms": 250000,
+        "duration_ms": 8000,
+        "anchor": "Nobody told me about the bridge.",
+        "text": "Untrusted note 2",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "t3",
+        "start_ms": 350000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "A line this copy words differently.",
+          "cue_start_ms": 350000,
+          "near": [
+            {
+              "text": "Keep the lantern lit tonight.",
+              "cue_start_ms": "352000"
+            },
+            {
+              "text": 7,
+              "cue_start_ms": 352000
+            },
+            "Keep the lantern lit tonight.",
+            {
+              "text": "Keep the lantern lit tonight.",
+              "cue_start_ms": 352000
+            }
+          ]
+        },
+        "text": "Untrusted note 3",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "t4",
+        "start_ms": 450000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "We are almost at the harbour.",
+          "cue_start_ms": 450000
+        },
+        "text": "Untrusted note 4",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      }
+    ]
+  },
+  "dialogue_srt": "1\n00:00:54,000 --> 00:00:57,000\nThe ferry leaves at dawn tomorrow.\n\n2\n00:02:34,000 --> 00:02:37,000\nistanbul izmir istasyon.\n\n3\n00:04:14,000 --> 00:04:17,000\nNobody told me about the bridge.\n\n4\n00:05:56,000 --> 00:05:59,000\nKeep the lantern lit tonight.\n\n5\n00:07:34,000 --> 00:07:37,000\nWe are almost at the harbour.\n",
+  "expected": {
+    "track": {
+      "format": "factrack/0.2",
+      "title": "Example",
+      "ids": {
+        "imdb": "tt0000001"
+      },
+      "reference": {
+        "runtime_ms": 457000
+      },
+      "license": "CC-BY-SA-4.0",
+      "language": "en",
+      "selection": {
+        "set": "all",
+        "level": "heavy"
+      },
+      "notes": [
+        {
+          "id": "t0",
+          "start_ms": 54000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "The ferry leaves at dawn tomorrow.",
+            "cue_start_ms": 50000
+          },
+          "text": "Untrusted note 0",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        },
+        {
+          "id": "t1",
+          "start_ms": 154000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "İstanbul İzmir İstasyon.",
+            "cue_start_ms": 150000
+          },
+          "text": "Untrusted note 1",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "neighbour"
+          }
+        },
+        {
+          "id": "t2",
+          "start_ms": 254000,
+          "duration_ms": 8000,
+          "anchor": "Nobody told me about the bridge.",
+          "text": "Untrusted note 2",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "neighbour"
+          }
+        },
+        {
+          "id": "t3",
+          "start_ms": 354000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "A line this copy words differently.",
+            "cue_start_ms": 350000,
+            "near": [
+              {
+                "text": "Keep the lantern lit tonight.",
+                "cue_start_ms": "352000"
+              },
+              {
+                "text": 7,
+                "cue_start_ms": 352000
+              },
+              "Keep the lantern lit tonight.",
+              {
+                "text": "Keep the lantern lit tonight.",
+                "cue_start_ms": 352000
+              }
+            ]
+          },
+          "text": "Untrusted note 3",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        },
+        {
+          "id": "t4",
+          "start_ms": 454000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "We are almost at the harbour.",
+            "cue_start_ms": 450000
+          },
+          "text": "Untrusted note 4",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        }
+      ]
+    },
+    "stats": {
+      "notes": 5,
+      "anchored": 3,
+      "hidden": [],
+      "speed": 1.0
+    }
+  }
+}
