@@ -1513,9 +1513,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         return generate_now(_media_key(library, item), from_ms, fill, more)
 
     @app.get("/api/v1/media/files")
-    def media_files(request: Request, q: str = "", limit: int = 200):
+    def media_files(request: Request, q: str = "", limit: int = 200, offset: int = 0):
         """The titles in the media folders, for an app that plays them from this server. Like the videos
-        themselves, the list of what you own goes only to devices on your own network."""
+        themselves, the list of what you own goes only to devices on your own network. A big collection
+        comes a page at a time: ask again from `next_offset` until it is null."""
         _lan_only(request)
         ensure_scanned()
         ql = q.lower().strip()
@@ -1527,8 +1528,13 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                         "key": it.track_key, "show": it.show_title, "season": it.season, "episode": it.episode,
                         "name": Path(it.files[0]).name if it.files else "",
                         "stream": f"/api/v1/media/files/{key.split('-', 1)[1]}/stream"})
-        out.sort(key=lambda x: (x["show"] or x["title"] or "").lower() + f"{x['season'] or 0:04}{x['episode'] or 0:05}")
-        return {"files": out[:max(1, min(limit, 5000))], "total": len(out)}
+        # The id breaks ties, so two pages never share a file or skip one.
+        out.sort(key=lambda x: ((x["show"] or x["title"] or "").lower() + f"{x['season'] or 0:04}{x['episode'] or 0:05}",
+                                x["id"]))
+        start = max(0, min(offset, len(out)))
+        page = out[start:start + max(1, min(limit, 5000))]
+        end = start + len(page)
+        return {"files": page, "total": len(out), "offset": start, "next_offset": end if end < len(out) else None}
 
     def _lan_only(request: Request) -> None:
         """Your video files go only to devices on your own network (an Apple TV, a laptop), never across the

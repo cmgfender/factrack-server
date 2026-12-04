@@ -77,7 +77,7 @@ refuses anything from outside your network, even behind a reverse proxy.
 | Endpoint | Returns |
 | --- | --- |
 | `GET /api/v1/media/{library}/{item}/notes` | Notes already picked and timed to that exact file. The easiest integration. `library` is `plex`, `jellyfin`, `emby` or `files` (from `GET /api/v1/media`); `item` is that library's own id (Plex's ratingKey, Jellyfin's or Emby's item id, a file id from `GET /api/v1/media/files`). `GET /api/v1/plex/{ratingKey}/notes` still works |
-| `GET /api/v1/media/files` | The titles in the media folders, each with its `id` and a `stream` address. Answers only on your own network, like the videos |
+| `GET /api/v1/media/files` | The titles in the media folders, each with its `id` and a `stream` address. A big collection comes in pages: `?limit=` (200 unless you ask, 5,000 at most) and `?offset=`, and the answer carries `total` and `next_offset` (null on the last page). Answers only on your own network, like the videos |
 | `GET /api/v1/match?name=&hash=&size=` | Which title a file is, from its path or name and/or its OpenSubtitles hash and size. `same_copy: true` means this server's notes were made on that exact file |
 | `GET /api/v1/tracks/{imdb_id}` | The ready-to-play track (the server's chosen level) |
 | `GET /api/v1/tracks/{imdb_id}/bundle` | Every note plus the ranked official master, for apps that offer their own choices |
