@@ -874,9 +874,14 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                           and "unchecked" not in store.get_state(it.rating_key)
                           and store.get_state(it.rating_key).get("status") in ("ready", "review", "empty")})
         out = []
+        lang = store.settings.notes_lang or "en"
         for it in service.items.values():
             d = service.item_dict(it)
             st = d["state"]
+            if d.get("track_key"):  # the community's tier for it (SPEC 3.8): one cached index read, not a request each
+                tier = service.index_quality(d["track_key"]).get(lang)
+                if tier:
+                    d["quality"] = tier
             if q and q.lower() not in d["label"].lower():
                 continue
             if status and (st.get("status") or "new") != status:
@@ -1194,7 +1199,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 "generate": bool(store.settings.app_generate and store.settings.ai_provider != "none"),
                 "more": bool(store.settings.app_generate and store.settings.ai_provider != "none"),
                 "repositories": [{"name": n, "url": u} for n, u in service.community_sources()],
-                "libraries": _libraries(), "match": True}
+                "libraries": _libraries(), "match": True, "quality": True}
 
     def _libraries() -> list[dict]:
         s = store.settings
@@ -1218,6 +1223,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             if b and b.get("notes"):
                 out.append({"id": key, "title": b.get("title"), "ids": b.get("ids"), "languages": languages(b),
                             "notes": len(b.get("notes", [])), "official": len(b.get("official", []))})
+                q = service.index_quality(key)  # the default repository's tiers (SPEC 3.8), never our own notes
+                if q:
+                    out[-1]["quality"] = q
         return {"tracks": out, "levels": list(LEVELS), "sets": list(SETS),
                 "sources": list(SOURCES), "category_groups": CATEGORY_GROUPS, "categories": CATEGORIES,
                 "default": {"spoilers": store.settings.notes_spoilers, "categories": store.settings.notes_categories, "source": store.settings.notes_source,
@@ -1306,6 +1314,17 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if not keys:
             raise HTTPException(404, "No title in this server's libraries has that track")
         return next((k for k in keys if service.local_video(service.items[k])), keys[0])
+
+    @app.get("/api/v1/tracks/{track_id:path}/quality")
+    def track_quality(track_id: str):
+        """SPEC 10: each repository's quality tiers for a title (SPEC 3.8), the default first."""
+        tid = track_id.strip("/")
+        for c in (tid, f"movies/{tid}", f"movies/tmdb-{tid}"):
+            if TRACK_KEY.fullmatch(c):
+                repos = service.quality(c)
+                if repos:
+                    return {"repositories": repos}
+        raise HTTPException(404, "No repository grades that title")
 
     @app.get("/api/v1/tracks/{track_id:path}/more")
     def find_more_status(track_id: str):

@@ -32,7 +32,7 @@ from .srt import read_srt
 from .sync import sync_track
 from .render import to_combined_srt
 from .track import build_track, playable, track_to_srt, write_replacing
-from .client import SOURCES, merge_bundles, unchecked
+from .client import SOURCES, TIERS, languages, merge_bundles, quality, unchecked
 from . import fill as fill_mod
 
 log = logging.getLogger("factrack")
@@ -95,6 +95,8 @@ class Service:
         self._bundles: dict[tuple, tuple] = {}  # (track key, source) -> (what it depends on, when, bundle)
         self.community_down = 0.0  # when a repository last failed to answer
         self._index: dict[str, tuple[float, frozenset | None]] = {}  # per repository: the titles its index lists
+        self._index_quality: dict[str, dict[str, dict]] = {}  # per repository: {path: {lang: tier}} it publishes
+        self._small: dict[str, tuple[float, object]] = {}  # quality.json / ratings.json, cached
         for key, st in list(store.state.items()):  # the queue doesn't survive a restart: don't show it as running
             if isinstance(st, dict) and st.get("status") in ("queued", "working"):
                 store.set_state(key, status="new", message="Stopped by a restart. It runs again at the next "
@@ -391,12 +393,81 @@ class Service:
                         if isinstance(titles, list) and str(data.get("format", "")).startswith("factrack-index/0."):
                             paths = frozenset(t["path"] for t in titles
                                               if isinstance(t, dict) and isinstance(t.get("path"), str))
+                            # The tiers it grades (SPEC 3.8); a repository that grades none isn't in this map
+                            graded = {t["path"]: {k: v for k, v in t["quality"].items() if v in TIERS}
+                                      for t in titles if isinstance(t, dict) and isinstance(t.get("path"), str)
+                                      and isinstance(t.get("quality"), dict)}
+                            if graded or any(isinstance(t, dict) and "quality" in t for t in titles):
+                                self._index_quality[url] = graded
+                            else:
+                                self._index_quality.pop(url, None)
         except (httpx.HTTPError, ValueError, RecursionError):
             paths = None
         if paths is None and hit and hit[1] is not None:
             paths = hit[1]  # couldn't read it this time: what it listed before is the better guess
         self._index[url] = (time.time(), paths)
         return paths
+
+    # ---- Quality tiers (SPEC 3.8) ----
+    MAX_SMALL_BYTES = 1 << 20
+
+    def _small_json(self, full: str):
+        """A small JSON file from a repository (quality.json, ratings.json), cached like bundles; None if absent."""
+        hit = self._small.get(full)
+        if hit and time.time() - hit[0] < (self.COMMUNITY_CACHE_S if hit[1] is not None else self.MISSING_CACHE_S):
+            return hit[1]
+        got = None
+        try:
+            with httpx.Client(transport=self.http_transport, timeout=20, follow_redirects=True) as c:
+                with c.stream("GET", full, headers=self.repo_headers(full)) as r:
+                    if r.status_code == 200:
+                        body = bytearray()
+                        for chunk in r.iter_bytes():
+                            body += chunk
+                            if len(body) > self.MAX_SMALL_BYTES:
+                                raise ValueError("too big")
+                        got = json.loads(bytes(body))
+        except (httpx.HTTPError, ValueError, RecursionError):
+            return hit[1] if hit else None  # couldn't read it now: keep what we had
+        self._small[full] = (time.time(), got)
+        return got
+
+    def index_quality(self, track_key: str) -> dict:
+        """The default repository's tiers for a title, {lang: tier}, from its index (one cached request)."""
+        sources = self.community_sources()
+        if not sources:
+            return {}
+        url = sources[0][1]
+        self.index_paths(url)
+        return dict((self._index_quality.get(url) or {}).get(track_key) or {})
+
+    def quality(self, track_key: str) -> list[dict]:
+        """Each repository's tiers for a title (SPEC 10, /quality): [{"name", "url", "quality": {lang: {"tier",
+        "next"}}}], the default first. A repository's own tiers are passed on as published; only a repository that
+        grades nothing is graded here, from its bundle and votes. This server's own notes never get a tier."""
+        if not re.match(r"^(movies|tv)/", track_key):
+            return []
+        out = []
+        for name, url in self.community_sources():
+            paths = self.index_paths(url)
+            if paths is not None and track_key not in paths:
+                continue
+            base = url.rstrip("/")
+            if url in self._index_quality:
+                q = self._small_json(f"{base}/{track_key}/quality.json")
+                if not isinstance(q, dict):  # published in the index, but its details couldn't be read
+                    q = {lang: {"tier": t, "next": []} for lang, t in (self._index_quality[url].get(track_key) or {}).items()}
+                q = {k: v for k, v in q.items() if isinstance(v, dict) and (v.get("tier") in TIERS or v.get("tier") is None)}
+            else:
+                bundle = self._community_one(track_key, url)
+                if not bundle:
+                    continue
+                ratings = self._small_json(f"{base}/{track_key}/ratings.json")
+                q = {lang: quality(bundle, lang, ratings if isinstance(ratings, dict) else None)
+                     for lang in languages(bundle)}
+            if q:
+                out.append({"name": name, "url": url, "quality": q})
+        return out
 
     COMMUNITY_CACHE_S = 3600
     MAX_BUNDLE_BYTES = 16 << 20  # the biggest real bundle is well under 1 MB

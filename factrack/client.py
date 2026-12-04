@@ -26,7 +26,7 @@ import urllib.request
 __all__ = [
     "DIST", "LEVELS", "SETS", "CATEGORIES", "CATEGORY_GROUPS", "expand_categories", "SOURCES", "COMMUNITY_REPO", "title_path", "contribute_url", "fetch_index", "fetch_ratings", "rate_url", "fetch_bundle", "fetch_track", "compile_track",
     "languages", "note_text", "unchecked", "UNCHECKED_LABEL", "UNCHECKED_WARNING", "sync", "merge_bundles", "merge_all", "repo_base", "usable", "columns", "is_wide", "notes_at", "to_srt", "to_vtt", "to_combined_srt", "parse_srt", "parse_vtt", "normalize",
-    "similar", "Session", "open_session", "TS_ZERO",
+    "similar", "TIERS", "TIER_NAMES", "quality", "fetch_quality", "proof_issues", "same_fact", "master_fingerprint", "Session", "open_session", "TS_ZERO", "identify", "hash_parts", "file_hash", "VIDEO_EXTENSIONS",
 ]
 
 COMMUNITY_REPO = "cmgfender/factrack"
@@ -1154,3 +1154,264 @@ def file_hash(path) -> tuple[str, int]:
         f.seek(size - n)
         tail = f.read(n)
     return hash_parts(size, head, tail), size
+
+
+# ---- Quality tiers (SPEC 3.8) ---------------------------------------------------------------------------------
+# A Grader (the repository's build, or a server publishing a repository that has none) works out each title's tier
+# per language. Apps only read it: from the index's `quality`, or {path}/quality.json for what's missing.
+
+TIERS = ("bronze", "silver", "gold", "platinum")
+TIER_NAMES = {"bronze": "Bronze", "silver": "Silver", "gold": "Gold", "platinum": "Platinum"}
+_WINDOWS = {"silver": 600_000, "gold": 300_000, "platinum": 180_000}  # a checked fact in most stretches this long
+COVER_SHARE = 0.8  # ... "most" is 80% of them
+LONGEST_GAP = {"gold": 900_000, "platinum": 480_000}  # and no stretch longer than this without one
+QUIET_HALF = 0.5  # a stretch at least half silent (a timing check found no dialogue there) doesn't count
+FACTS_EVERY_MS, FACTS_LEAST = 150_000, 5  # Platinum: one checked fact per 2.5 minutes of dialogue, at least 5
+DOWN_VOTES_LEAST = 3  # a note is voted down when at least this many voted it down, and more down than up
+PEOPLE_LEAST, PEOPLE_LIKED = 10, 0.8  # Platinum: at least 10 people rated the title, 80% of them liked it
+WEAK_HOSTS = ("kiddle.co", "fandom.com", "fandomwire.com", "tvtropes.org", "wikiwand.com", "everybodywiki.com",
+              "dbpedia.org", "alchetron.com")  # copies of other sites: proof must link the source itself
+_NUM_WORDS = {w: str(i) for i, w in enumerate(
+    "two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen "
+    "eighteen nineteen twenty".split(), start=2)}
+_NUM_WORDS.update({"thirty": "30", "forty": "40", "fifty": "50", "sixty": "60", "seventy": "70", "eighty": "80",
+                   "ninety": "90", "hundred": "100", "thousand": "1000"})
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+_FACT_WORD = re.compile(r"[a-z0-9]+")
+_COMMON = {"that", "this", "with", "from", "were", "was", "have", "been", "they", "their", "there", "which", "when",
+           "what", "into", "about", "after", "before", "only", "also", "than", "then", "them", "film", "movie",
+           "scene", "here", "made", "came", "many", "more", "most", "some", "used", "while"}
+
+
+def numbers_in(text: str) -> set[str]:
+    """Every number in a text as digits: "1,200" and "1200" are the same, "$16" is 16, and number words count
+    ("twelve" is 12; "one" doesn't, since "one of the" is rarely a count)."""
+    t = str(text)
+    out = {m.replace(",", "") for m in _NUMBER.findall(t)}
+    out |= {_NUM_WORDS[w] for w in re.findall(r"[a-z]+", t.lower().translate(_FOLD)) if w in _NUM_WORDS}
+    return {n[:-2] if n.endswith(".0") else n for n in out}
+
+
+def unproven_numbers(note: dict) -> list[str]:
+    """Numbers and years a note states that none of its proof quotes contains (SPEC 3.8). "1990s" covers 1990."""
+    quotes = " ".join(str(s.get("quote") or "") for s in note.get("sources") or [] if isinstance(s, dict))
+    have = numbers_in(quotes)
+    return [n for n in sorted(numbers_in(note.get("text") or "") - have, key=lambda x: (len(x), x))
+            if not any(h.startswith(n) and len(n) >= 3 for h in have)]
+
+
+def _fact_words(text: str) -> set[str]:
+    out = set()
+    for w in _FACT_WORD.findall(str(text).lower().translate(_FOLD).replace("'", "")):
+        if len(w) > 3 and w not in _COMMON:
+            out.add(w[:-1] if w.endswith("s") and len(w) > 4 else w)  # "giants" and "giant" are the same word
+    return out
+
+
+def same_fact(a: str, b: str, near: bool = False) -> bool:
+    """Do two notes say the same thing? At least half the shorter note's telling words (4 or more) are in the
+    other; for notes within 5 minutes of each other (near), 3 shared words making up a third is enough."""
+    wa, wb = _fact_words(a), _fact_words(b)
+    short = min(len(wa), len(wb))
+    if short < 3:
+        return False
+    shared = len(wa & wb)
+    return (short >= 4 and shared / short >= 0.5) or (near and shared >= 3 and shared / short >= 0.3)
+
+
+def _host(url: str) -> str:
+    return urllib.parse.urlsplit(str(url)).hostname or ""
+
+
+def proof_issues(note: dict) -> list[str]:
+    """Why a note's proof isn't strong enough for a Gold master (SPEC 3.8): "weak-source", "not-permanent",
+    "unproven-number". Empty when it is."""
+    out = []
+    for s in note.get("sources") or []:
+        if not isinstance(s, dict):
+            continue
+        host = _host(s.get("url") or "").lower()
+        if any(host == w or host.endswith("." + w) for w in WEAK_HOSTS):
+            out.append("weak-source")
+        elif host.endswith("wikipedia.org") and "oldid=" not in str(s.get("url")):
+            out.append("not-permanent")
+    if unproven_numbers(note):
+        out.append("unproven-number")
+    return sorted(set(out))
+
+
+def _checked_in(note: dict, lang: str) -> bool:
+    """Checked in a language: a person checked the fact against its proof, and the words shown in that language."""
+    if note.get("reviewed") is not True:
+        return False
+    if _str(note.get("lang"), DEFAULT_LANG) == lang:
+        return True
+    tr = _translations(note).get(lang)
+    return isinstance(tr, dict) and bool(tr.get("text")) and tr.get("reviewed") is True
+
+
+def master_fingerprint(bundle: dict, lang: str) -> str:
+    """What a reviewer signed off on (SPEC 3.8): the master's notes in this language, in order. Any change to
+    one of them (its time, length, words or place in the master) gives another fingerprint."""
+    import hashlib
+    by_id = {n["id"]: n for n in bundle.get("notes") or [] if usable(n)}
+    rows = []
+    for i in _master_ids(bundle):
+        n = by_id[i]
+        t = note_text(n, lang)
+        if t:
+            rows.append([i, n["start_ms"], n["duration_ms"], t["text"]])
+    return hashlib.sha256(json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()[:16]
+
+
+def _master_ids(bundle: dict) -> list[str]:
+    ids = {n["id"] for n in bundle.get("notes") or [] if usable(n)}
+    out = []
+    for i in bundle.get("official") or []:
+        if isinstance(i, str) and i in ids and i not in out:
+            out.append(i)
+    return out
+
+
+def _quiet_in(a: float, b: float, quiet) -> float:
+    return sum(max(0, min(b, q1) - max(a, q0)) for q0, q1 in quiet)
+
+
+def _coverage(times: list[int], span: int, window: int, quiet) -> float:
+    """Share of the title's equal stretches (about `window` long; mostly silent ones left out) holding a fact."""
+    n = max(1, round(span / window))
+    hit = total = 0
+    for k in range(n):
+        a, b = span * k / n, span * (k + 1) / n
+        if _quiet_in(a, b, quiet) >= (b - a) * QUIET_HALF:
+            continue
+        total += 1
+        hit += any(a <= t < b for t in times)
+    return hit / total if total else 1.0
+
+
+def _gap(times: list[int], span: int, quiet) -> tuple[int, int, int]:
+    """The longest stretch with no fact, silent parts not counted: (length, from, to)."""
+    pts = [0] + sorted(t for t in times if 0 <= t <= span) + [span]
+    best = (0, 0, 0)
+    for a, b in zip(pts, pts[1:]):
+        best = max(best, (int(b - a - _quiet_in(a, b, quiet)), a, b))
+    return best
+
+
+def _timing_ok(bundle: dict, notes: list[dict]) -> tuple[bool, list[str], list]:
+    t = (bundle.get("checks") or {}).get("timing")
+    if not isinstance(t, dict) or not isinstance(t.get("notes"), dict):
+        return False, [n["id"] for n in notes], []
+    off = [n["id"] for n in notes if t["notes"].get(n["id"]) != n["start_ms"]]
+    quiet = [q for q in t.get("quiet") or [] if isinstance(q, list) and len(q) == 2
+             and all(isinstance(x, int) for x in q) and q[0] < q[1]]
+    return not off, off, quiet
+
+
+def quality(bundle: dict, lang: str = DEFAULT_LANG, ratings: dict | None = None) -> dict:
+    """A title's quality tier in one language (SPEC 3.8), and what it needs for the next one.
+
+    Returns {"tier": "bronze" | "silver" | "gold" | "platinum" | None, "next": [...]}: `next` lists what stands
+    between this tier and the one above, each {"need": code, ...details}, empty at Platinum. None means no tier:
+    no note has text in the language. `ratings` is the title's ratings.json (Appendix C), if any."""
+    # Only notes with proof count: a note without any is invalid (3.2) and earns nothing.
+    notes = [n for n in (bundle.get("notes") or []) if usable(n) and note_text(n, lang)
+             and any(isinstance(s, dict) and s.get("url") and s.get("quote") for s in n.get("sources") or [])]
+    if not notes:
+        return {"tier": None, "next": [{"need": "notes"}]}
+    ref = bundle.get("reference") if isinstance(bundle.get("reference"), dict) else {}
+    runtime = ref.get("runtime_ms") if isinstance(ref.get("runtime_ms"), int) and ref["runtime_ms"] > 0 else None
+    span = runtime or max(n["start_ms"] + n["duration_ms"] for n in notes)
+    checked = [n for n in notes if _checked_in(n, lang)]
+    timing_ok, unconfirmed, quiet = _timing_ok(bundle, checked)
+    if not timing_ok:
+        quiet = []  # silent stretches count only while the check that found them still matches every note
+    times = [n["start_ms"] for n in checked]
+
+    # Silver: a person has checked facts across the whole title.
+    cov = _coverage(times, span, _WINDOWS["silver"], quiet)
+    if cov < COVER_SHARE:
+        return {"tier": "bronze", "next": [{"need": "coverage", "window_ms": _WINDOWS["silver"], "have": round(cov, 2),
+                                            "want": COVER_SHARE, "gap": list(_gap(times, span, quiet)[1:])}]}
+
+    # Gold: a ranked master of checked notes with strong proof, spread through the title.
+    nxt = []
+    by_id = {n["id"]: n for n in notes}
+    master = [by_id[i] for i in _master_ids(bundle) if i in by_id and _checked_in(by_id[i], lang)]
+    mt = [n["start_ms"] for n in master]
+    if not runtime:
+        nxt.append({"need": "runtime"})
+    if not master:
+        nxt.append({"need": "master"})
+    else:
+        mcov = _coverage(mt, span, _WINDOWS["gold"], quiet)
+        if mcov < COVER_SHARE:
+            nxt.append({"need": "master-coverage", "window_ms": _WINDOWS["gold"], "have": round(mcov, 2),
+                        "want": COVER_SHARE})
+        g = _gap(mt, span, quiet)
+        if g[0] > LONGEST_GAP["gold"]:
+            nxt.append({"need": "gap", "from_ms": g[1], "to_ms": g[2], "longest_ms": LONGEST_GAP["gold"]})
+        weak = {n["id"]: proof_issues(n) for n in master if proof_issues(n)}
+        if weak:
+            nxt.append({"need": "proof", "notes": weak})
+        reps = [[a["id"], b["id"]] for i, a in enumerate(master) for b in master[i + 1:]
+                if same_fact(note_text(a, lang)["text"], note_text(b, lang)["text"])]
+        if reps:
+            nxt.append({"need": "repeats", "notes": reps})
+    if nxt:
+        return {"tier": "silver", "next": nxt}
+
+    # Platinum: everything checked, dense even with spoilers hidden, timing confirmed, a reviewer watched it
+    # through, and the people who rated it liked it.
+    shown = [n for n in checked if n.get("spoiler") is not True]
+    st = [n["start_ms"] for n in shown]
+    left = [n["id"] for n in notes if not _checked_in(n, lang)]
+    if left:
+        nxt.append({"need": "check", "notes": left})
+    pcov = _coverage(st, span, _WINDOWS["platinum"], quiet)
+    if pcov < COVER_SHARE:
+        nxt.append({"need": "coverage", "window_ms": _WINDOWS["platinum"], "have": round(pcov, 2),
+                    "want": COVER_SHARE, "spoilers": False})
+    g = _gap(st, span, quiet)
+    if g[0] > LONGEST_GAP["platinum"]:
+        nxt.append({"need": "gap", "from_ms": g[1], "to_ms": g[2], "longest_ms": LONGEST_GAP["platinum"],
+                    "spoilers": False})
+    talk = span - _quiet_in(0, span, quiet)
+    want = max(FACTS_LEAST, round(talk / FACTS_EVERY_MS))
+    if len(checked) < want:
+        nxt.append({"need": "facts", "have": len(checked), "want": want})
+    timing = (bundle.get("checks") or {}).get("timing") or {}
+    if not timing_ok:
+        nxt.append({"need": "timing", "notes": unconfirmed})
+    elif not isinstance(timing.get("runtime_ms"), int) or abs(timing["runtime_ms"] - span) > span * 0.02:
+        nxt.append({"need": "timing-runtime"})
+    sign = ((bundle.get("checks") or {}).get("signoff") or {}).get(lang)
+    if not isinstance(sign, dict) or sign.get("notes") != master_fingerprint(bundle, lang):
+        nxt.append({"need": "signoff"})
+    votes = (ratings or {}).get("notes") if isinstance((ratings or {}).get("notes"), dict) else {}
+    ids = {n["id"] for n in notes}
+    down = sorted(i for i, v in votes.items() if i in ids and isinstance(v, dict)
+                  and _count(v.get("down")) >= DOWN_VOTES_LEAST and _count(v.get("down")) > _count(v.get("up")))
+    if down:
+        nxt.append({"need": "voted-down", "notes": down})
+    people = (ratings or {}).get("people") if isinstance((ratings or {}).get("people"), dict) else {}
+    up, dn = _count(people.get("up")), _count(people.get("down"))
+    if up + dn < PEOPLE_LEAST:
+        nxt.append({"need": "people", "have": up + dn, "want": PEOPLE_LEAST})
+    elif up / (up + dn) < PEOPLE_LIKED:
+        nxt.append({"need": "liked", "have": round(up / (up + dn), 2), "want": PEOPLE_LIKED})
+    return {"tier": "gold" if nxt else "platinum", "next": nxt}
+
+
+def _count(v) -> int:
+    return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else 0
+
+
+def fetch_quality(imdb: str, season: int | None = None, episode: int | None = None, base: str = DIST) -> dict:
+    """The title's {path}/quality.json (SPEC 3.8): {lang: {"tier", "next"}}. {} when it has none."""
+    try:
+        got = _get_json(f"{base}/{title_path(imdb, season, episode)}/quality.json")
+    except (OSError, ValueError):
+        got = None
+    return got if isinstance(got, dict) else {}
