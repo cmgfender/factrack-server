@@ -16,7 +16,7 @@ from pathlib import Path
 
 import httpx
 from fastapi import Body, FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse, HTMLResponse, PlainTextResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, HTMLResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
@@ -25,10 +25,14 @@ from fastapi.templating import Jinja2Templates
 from . import auth
 
 from .. import plex as plexmod
+from .. import folders as folders_mod
+from .. import jellyfin as jfmod
+from .. import lookup as lookup_mod
 from ..llm import AI_DEFAULTS, ai_mismatch, explain as explain_ai_error
 from ..config import TRACK_KEY, Store
 from ..logs import version as _version
 from ..service import Service, count_unchecked
+from ..client import identify as client_identify
 from ..client import (CATEGORIES, CATEGORY_GROUPS, COMMUNITY_REPO, SOURCES, TS_ZERO, contribute_url, note_text,
                       expand_categories, parse_srt, sync)
 from ..compile import LEVELS, SETS, languages
@@ -226,7 +230,16 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     templates = Jinja2Templates(directory=HERE / "templates")
 
     def page(request: Request, name: str, **ctx):
-        return templates.TemplateResponse(request, name, {"settings": store.settings.public(), "version": _version(), **ctx})
+        return templates.TemplateResponse(request, name, {"settings": store.settings.public(), "version": _version(),
+                                                          "media_label": _media_label(), **ctx})
+
+    def _media_label() -> str:
+        """The header's 'Plex: Tower', or every place the media is."""
+        s = store.settings
+        names = {"plex": s.plex_name, "jellyfin": s.jellyfin_name, "emby": s.emby_name}
+        parts = [f"{plexmod.media_app(k)}: {names[k]}" if names.get(k) else plexmod.media_app(k) if k != "files"
+                 else "Media folders" for k in s.sources()]
+        return " · ".join(parts)
 
     def ensure_scanned():
         if store.settings.setup_complete and not service.items:
@@ -269,11 +282,20 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     def post_settings(changes: dict = Body(...)):
         for private in ("ui_password_hash", "session_secret", "webhook_key", "client_id", "plex_name"):  # never set here
             changes.pop(private, None)
+        for kind in jfmod.KINDS:  # the same rule for Jellyfin and Emby: only their own Connect sets them
+            if any(changes.get(f"{kind}_{k}") for k in ("url", "token", "user_id")):
+                raise HTTPException(400, f"Connect to {kind.title()} from Settings › Where your media is, not by "
+                                    "changing its address here")
+            for k in ("url", "token", "user_id", "name"):
+                changes.pop(f"{kind}_{k}", None)
+        if "media_folders" in changes:
+            raise HTTPException(400, "Pick media folders from Settings › Where your media is")
+        changes.pop("file_matches", None)  # set by Fix match on a title page
         if changes.get("plex_url") or changes.get("plex_token"):
             # Only Connect (/api/ui/plex/connect) chooses the Plex server: it sends the saved token only to your own Plex.
             # Changing the address here would send that token to any address someone typed.
             raise HTTPException(400, "Connect to a Plex server from Settings › Plex, not by changing its address here")
-        for secret in ("plex_token", "ai_api_key", "github_token"):
+        for secret in ("plex_token", "ai_api_key", "github_token", "opensubtitles_api_key"):
             if secret in changes and not changes[secret]:
                 changes.pop(secret)  # blank means "keep what's saved"
         pasted_key = changes.get("ai_api_key") or ""  # typed with this change, not a saved one brought back below
@@ -423,8 +445,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             except httpx.HTTPError as e:
                 errors.append(f"{url}: {type(e).__name__}")
                 continue
+            switched = _only("plex")
             store.update_settings(plex_url=url, plex_token=token, plex_name=ident.get("name") or "")
-            return {"ok": True, "url": url, **ident}
+            return {"ok": True, "url": url, **ident, **switched}
         raise HTTPException(502, "Couldn't reach the server. Tried: " + "; ".join(errors))
 
     def _token_may_go(url: str) -> bool:
@@ -489,6 +512,277 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         store.update_settings(libraries=body.get("keys", []), path_mappings={**store.settings.path_mappings, **mappings})
         count = service.scan()
         return {"items": count}
+
+    @app.post("/api/ui/plex/disconnect")
+    def plex_disconnect():
+        store.update_settings(plex_url="", plex_token="", plex_name="", libraries=[])
+        return _rescan_after_change()
+
+    # ---------------- UI API: where the media is ----------------
+    @app.get("/api/ui/media")
+    def media_sources():
+        """Every place this server reads titles from, for the setup page and Settings."""
+        s = store.settings
+        counts: dict[str, int] = {}
+        for it in service.items.values():
+            counts[it.source] = counts.get(it.source, 0) + 1
+        out = []
+        for src in s.sources():
+            name = (s.plex_name if src == "plex" else getattr(s, f"{src}_name", "") if src in jfmod.KINDS
+                    else ", ".join(s.media_folders))
+            out.append({"kind": src, "name": name or plexmod.media_app(src), "titles": counts.get(src, 0),
+                        "experimental": src != "plex", "error": service.scan_errors.get(src)})
+        return {"sources": out, "media_roots": s.media_roots}
+
+    def _only(kind: str) -> dict:
+        """Factrack reads ONE place at a time: connecting this one forgets the others (notes already written stay)."""
+        clear: dict = {}
+        if kind != "plex":
+            clear.update(plex_url="", plex_token="", plex_name="", libraries=[])
+        for k in jfmod.KINDS:
+            if k != kind:
+                clear.update({f"{k}_url": "", f"{k}_token": "", f"{k}_user_id": "", f"{k}_name": "",
+                              f"{k}_libraries": []})
+        if kind != "files":
+            clear["media_folders"] = []
+        was = [src for src in store.settings.sources() if src != kind]
+        store.update_settings(**clear)
+        service.items = {k: it for k, it in service.items.items() if it.source == kind}
+        service.libraries = [lib for lib in service.libraries if lib.get("source", "plex") == kind]
+        if was:
+            log.info("Switched media from %s to %s", ", ".join(was), kind)
+        return {"replaced": was}
+
+    def _kind(kind: str) -> str:
+        if kind not in jfmod.KINDS:
+            raise HTTPException(404, "No such media server kind")
+        return kind
+
+    def _rescan_after_change() -> dict:
+        try:
+            count = service.scan()
+        except httpx.HTTPError as e:
+            return {"items": 0, "warning": str(e)}
+        return {"items": count}
+
+    def _server_at(kind: str, url: str, token: str = "", user_id: str = "") -> jfmod.MediaServer:
+        url = (url or "").strip()
+        if not re.match(r"^https?://[^\s/]+", url):
+            raise HTTPException(400, f"{kind.title()}'s address should start with http:// or https://, like "
+                                "http://192.168.1.10:8096")
+        return jfmod.MediaServer(kind, url, token, user_id, device_id=store.settings.client_id or "factrack",
+                                 transport=service.media_transport)
+
+    @app.post("/api/ui/{kind}/check")
+    def media_server_check(kind: str, body: dict = Body(...)):
+        """Is this address a Jellyfin or Emby server? Says which, so the page can warn about a mix-up."""
+        srv = _server_at(_kind(kind), body.get("url"))
+        try:
+            info = srv.public_info()
+        except httpx.HTTPError as e:
+            raise HTTPException(502, f"Couldn't reach {srv.name} at that address ({type(e).__name__}). Check the "
+                                "address and port (Jellyfin and Emby usually use 8096).")
+        quick = False
+        if kind == "jellyfin":
+            try:
+                quick = srv._get("/QuickConnect/Enabled") is True
+            except httpx.HTTPError:
+                quick = False
+        return {**info, "quick_connect": quick, "same_kind": info["product"] == kind}
+
+    @app.post("/api/ui/{kind}/quickconnect")
+    def quick_connect_start(kind: str, body: dict = Body(...)):
+        if _kind(kind) != "jellyfin":
+            raise HTTPException(400, "Emby has no Quick Connect: sign in with a user name and password")
+        url = (body.get("url") or "").strip()
+        srv = _server_at(kind, url)
+        try:
+            got = srv.quick_connect_start()
+        except httpx.HTTPError as e:
+            raise HTTPException(502, str(e) if isinstance(e, jfmod.MediaServerError) else
+                                f"Jellyfin didn't start Quick Connect ({type(e).__name__})")
+        pending = getattr(app.state, "quick_connect", {})
+        pending[got["secret"]] = url
+        app.state.quick_connect = dict(list(pending.items())[-20:])
+        return got
+
+    @app.post("/api/ui/{kind}/quickconnect/check")
+    def quick_connect_check(kind: str, body: dict = Body(...)):
+        secret = str(body.get("secret") or "")
+        url = getattr(app.state, "quick_connect", {}).get(secret)
+        if _kind(kind) != "jellyfin" or not url:
+            raise HTTPException(400, "Start Quick Connect again")
+        srv = _server_at(kind, url)
+        try:
+            if not srv.quick_connect_done(secret):
+                return {"done": False}
+            got = srv.quick_connect_finish(secret)
+        except httpx.HTTPError as e:
+            raise HTTPException(502, f"Jellyfin didn't finish signing in ({type(e).__name__})")
+        app.state.quick_connect.pop(secret, None)
+        return {"done": True, **_save_server(kind, url, got)}
+
+    @app.post("/api/ui/{kind}/signin")
+    def media_server_signin(kind: str, body: dict = Body(...)):
+        url = (body.get("url") or "").strip()
+        srv = _server_at(_kind(kind), url)
+        try:
+            got = srv.sign_in(str(body.get("username") or ""), str(body.get("password") or ""))
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code in (401, 403):
+                raise HTTPException(400, "That user name and password didn't work")
+            raise HTTPException(502, f"{srv.name} didn't sign in ({e.response.status_code})")
+        except httpx.HTTPError as e:
+            raise HTTPException(502, str(e) if isinstance(e, jfmod.MediaServerError) else
+                                f"Couldn't reach {srv.name} ({type(e).__name__})")
+        return _save_server(kind, url, got)
+
+    def _save_server(kind: str, url: str, got: dict) -> dict:
+        srv = _server_at(kind, url, got["token"], got["user_id"])
+        try:
+            name = srv.public_info()["name"]
+        except httpx.HTTPError:
+            name = ""
+        switched = _only(kind)
+        store.update_settings(**{f"{kind}_url": url, f"{kind}_token": got["token"], f"{kind}_user_id": got["user_id"],
+                                 f"{kind}_name": name or kind.title()})
+        log.info("Connected to %s at %s as %s", kind.title(), url, got.get("user") or "a user")
+        return {"ok": True, "name": name, "user": got.get("user") or "", **switched}
+
+    @app.get("/api/ui/{kind}/libraries")
+    def media_server_libraries(kind: str):
+        s = store.settings
+        if not getattr(s, f"{_kind(kind)}_token"):
+            raise HTTPException(400, f"Connect to {kind.title()} first")
+        try:
+            libs = service.media_server(kind).libraries()
+        except httpx.HTTPError as e:
+            raise HTTPException(502, f"{kind.title()} didn't answer: {e}")
+        chosen = set(getattr(s, f"{kind}_libraries"))
+        for lib in libs:
+            lib["selected"] = lib["key"] in chosen
+            lib["paths"] = []
+            for loc in lib["locations"]:
+                mapped = s.path_mappings.get(loc) or plexmod.suggest_mapping(loc, s.media_roots)
+                lib["paths"].append({"plex": loc, "local": mapped, "ok": bool(mapped and Path(mapped).is_dir())})
+        return libs
+
+    @app.post("/api/ui/{kind}/libraries")
+    def media_server_save_libraries(kind: str, body: dict = Body(...)):
+        _kind(kind)
+        mappings = {m["plex"]: m["local"] for m in body.get("paths", []) if isinstance(m, dict) and m.get("local")}
+        bad = [p for p in mappings.values() if not Path(p).is_dir()]
+        if bad:
+            raise HTTPException(400, "These folders don't exist inside the container: " + ", ".join(bad))
+        keys = body.get("keys", [])
+        if not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
+            raise HTTPException(400, "keys must be a list of library ids")
+        store.update_settings(**{f"{kind}_libraries": keys}, path_mappings={**store.settings.path_mappings, **mappings})
+        return _rescan_after_change()
+
+    @app.post("/api/ui/{kind}/disconnect")
+    def media_server_disconnect(kind: str):
+        _kind(kind)
+        store.update_settings(**{f"{kind}_url": "", f"{kind}_token": "", f"{kind}_user_id": "", f"{kind}_name": "",
+                                 f"{kind}_libraries": []})
+        return _rescan_after_change()
+
+    # ---- plain folders ----
+    def _inside_roots(path: str) -> Path:
+        """A folder inside one of the media roots (where Docker mounts media), resolved. Nothing else is listed or read."""
+        try:
+            p = Path(path).resolve()
+        except (OSError, RuntimeError, ValueError):
+            raise HTTPException(400, "That isn't a folder")
+        for root in store.settings.media_roots:
+            r = Path(root).resolve()
+            if p == r or r in p.parents:
+                return p
+        raise HTTPException(400, "Pick a folder inside " + " or ".join(store.settings.media_roots)
+                            + " (where your media is mounted into the container)")
+
+    @app.get("/api/ui/folders/browse")
+    def browse_folders(path: str = ""):
+        """The folders inside a media root, to pick which hold movies and shows."""
+        roots = [r for r in store.settings.media_roots if Path(r).is_dir()]
+        if not path:
+            return {"path": "", "parent": None, "folders": [{"path": r, "name": r} for r in roots],
+                    "videos": 0, "missing": [r for r in store.settings.media_roots if r not in roots]}
+        p = _inside_roots(path)
+        if not p.is_dir():
+            raise HTTPException(404, "That folder isn't there")
+        try:
+            subs = sorted((c for c in p.iterdir() if c.is_dir() and not c.name.startswith(".")),
+                          key=lambda c: c.name.lower())[:500]
+            videos = sum(1 for c in p.iterdir() if c.is_file() and c.suffix.lower() in folders_mod.VIDEO)
+        except OSError as e:
+            raise HTTPException(400, f"Can't read that folder: {e.strerror or e}")
+        parent = str(p.parent) if any(Path(r).resolve() in p.parents for r in roots) else ""
+        return {"path": str(p), "parent": parent, "folders": [{"path": str(c), "name": c.name} for c in subs],
+                "videos": videos}
+
+    @app.post("/api/ui/folders")
+    def save_folders(body: dict = Body(...)):
+        """The folders to read (experimental). Empty switches plain folders off."""
+        wanted = body.get("folders", [])
+        if not isinstance(wanted, list) or not all(isinstance(f, str) for f in wanted):
+            raise HTTPException(400, "folders must be a list of folders")
+        picked = []
+        for f in wanted:
+            p = _inside_roots(f)
+            if not p.is_dir():
+                raise HTTPException(400, f"{f} isn't a folder")
+            if not any(p == q or q in p.parents or p in q.parents for q in map(Path, picked)):
+                picked.append(str(p))
+        switched = _only("files") if picked else {"replaced": []}
+        store.update_settings(media_folders=picked)
+        got = {**_rescan_after_change(), **switched}
+        files = [it for it in service.items.values() if it.source == "files"]
+        return {**got, "videos": len(files), "matched": sum(1 for it in files if it.track_key),
+                "looking_up": sum(1 for it in files if not it.track_key and it.extra.get("by") == "name")}
+
+    @app.get("/api/ui/lookup")
+    def lookup_titles(q: str, year: int | None = None, kind: str = "movie"):
+        """Search for a film or show by name, for Fix match."""
+        if kind not in ("movie", "episode"):
+            raise HTTPException(400, "kind must be movie or episode")
+        try:
+            with httpx.Client(transport=service.lookup_transport, timeout=20) as c:
+                found = lookup_mod.search(q, year, kind, client=c)
+        except httpx.HTTPError as e:
+            raise HTTPException(502, f"Couldn't search just now ({type(e).__name__}). Try again, or type the IMDb id.")
+        return {"results": found[:10]}
+
+    @app.post("/api/ui/items/{key}/match")
+    def match_item(key: str, body: dict = Body(...)):
+        """Fix match for a file: which title it is (an IMDb id, or ids from the search), or null to guess again."""
+        ensure_scanned()
+        it = service.items.get(key)
+        if it is None:
+            raise HTTPException(404, "No such title")
+        ids = body.get("ids") if isinstance(body.get("ids"), dict) else {}
+        imdb = str(body.get("imdb") or ids.get("imdb") or "").strip()
+        m = re.search(r"tt\d{7,9}", imdb)
+        show = m.group(0) if m else (f"tmdb-{int(ids['tmdb'])}" if str(ids.get("tmdb") or "").isdigit()
+                                       else f"tvdb-{int(ids['tvdb'])}" if str(ids.get("tvdb") or "").isdigit() else None)
+        if body.get("clear"):
+            track_key = None
+        elif not show:
+            raise HTTPException(400, "Pick a title from the search, or type its IMDb id (like tt0111161)")
+        elif it.kind == "episode":
+            season, episode = body.get("season", it.season), body.get("episode", it.episode)
+            if not isinstance(season, int) or not isinstance(episode, int) or season < 0 or episode < 0:
+                raise HTTPException(400, "Give the season and episode numbers too")
+            track_key = f"tv/{show}/s{season:02}e{episode:02}"
+        else:
+            if show.startswith("tvdb-"):
+                raise HTTPException(400, "That's a show. Pick a movie")
+            track_key = f"movies/{show}"
+        try:
+            new = service.match_file(key, track_key, body.get("title"), body.get("year") if isinstance(body.get("year"), int) else None)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return service.item_dict(new)
 
     # ---------------- UI API: AI ----------------
     @app.post("/api/ui/community/test")
@@ -899,7 +1193,13 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 "sources": list(SOURCES), "formats": ["json", "srt", "vtt"],
                 "generate": bool(store.settings.app_generate and store.settings.ai_provider != "none"),
                 "more": bool(store.settings.app_generate and store.settings.ai_provider != "none"),
-                "repositories": [{"name": n, "url": u} for n, u in service.community_sources()]}
+                "repositories": [{"name": n, "url": u} for n, u in service.community_sources()],
+                "libraries": _libraries(), "match": True}
+
+    def _libraries() -> list[dict]:
+        s = store.settings
+        names = {"plex": s.plex_name, "jellyfin": s.jellyfin_name, "emby": s.emby_name, "files": "Media folders"}
+        return [{"id": src, "kind": src, "name": names.get(src) or plexmod.media_app(src)} for src in s.sources()]
 
     @app.get("/api/v1/tracks")
     def list_tracks(source: str | None = None):
@@ -1064,7 +1364,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             for n in b.get("notes") or []:
                 if isinstance(n, dict) and isinstance(n.get("id"), str) and isinstance(n.get("text"), str):
                     theirs.setdefault(n["id"], (note_text(n, track["language"]) or {}).get("text"))
-        return {"title": it.label, "ids": track.get("ids"), "language": track["language"],
+        return {"key": it.track_key, "title": it.label, "ids": track.get("ids"), "language": track["language"],
                 "selection": track["selection"], "fitted_to_file": bool(cues), "sync": stats,
                 "notes": [dict({k: v for k, v in n.items() if k != "sync"},
                                contribute_url=contribute_url(as_written[n["id"]], track, repo),
@@ -1146,6 +1446,168 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         log.info("An app asked for notes for %s (from %s)", now["title"], from_ms)
         service.enqueue(rating_key, "app", from_ms=from_ms)
         return dict(_generation(rating_key), started=True)
+
+    # ---------------- Apps: any media library (SPEC 10, Media libraries) ----------------
+    def _media_key(library: str, item: str) -> str:
+        """A library's own id for a title, as this server's key. Plex keys are Plex's ratingKeys."""
+        if library not in store.settings.sources():
+            raise HTTPException(404, f"This server has no {library} library")
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", item or ""):
+            raise HTTPException(404, "Not in Factrack's libraries")
+        return item if library == "plex" else folders_mod.item_key(item) if library == "files" else jfmod.item_key(library, item)
+
+    @app.get("/api/v1/media")
+    def media_libraries():
+        """Where this server's titles come from: an app asks for notes by that library's own ids below."""
+        return {"libraries": _libraries()}
+
+    @app.get("/api/v1/media/{library}/{item}/notes")
+    def media_item_notes(library: str, item: str, set: str | None = None, level: str | None = None,
+                         lang: str | None = None, source: str | None = None, categories: str | None = None,
+                         spoilers: bool | None = None):
+        """Notes for one title of a library, picked and already timed to that exact file (SPEC 10). item is Plex's
+        ratingKey, Jellyfin's or Emby's item id, or for media folders the file id from /match or /api/v1/media/files."""
+        key = _media_key(library, item)
+        ensure_scanned()
+        it = service.items.get(key)
+        if it is not None and not it.track_key:
+            raise HTTPException(404, it.unmatched_reason())
+        return plex_item_notes(key, set, level, lang, source, categories, spoilers)
+
+    @app.get("/api/v1/media/{library}/{item}/generate")
+    def media_generation_status(library: str, item: str):
+        return generation_status(_media_key(library, item))
+
+    @app.post("/api/v1/media/{library}/{item}/generate")
+    def media_generate_now(library: str, item: str, from_ms: int = 0, fill: bool = False, more: bool = False):
+        return generate_now(_media_key(library, item), from_ms, fill, more)
+
+    @app.get("/api/v1/media/files")
+    def media_files(q: str = "", limit: int = 200):
+        """The titles in the media folders, for an app that plays them from this server."""
+        ensure_scanned()
+        ql = q.lower().strip()
+        out = []
+        for key, it in service.items.items():
+            if it.source != "files" or (ql and ql not in it.label.lower()):
+                continue
+            out.append({"id": key.split("-", 1)[1], "title": it.label, "kind": it.kind, "year": it.year,
+                        "key": it.track_key, "show": it.show_title, "season": it.season, "episode": it.episode,
+                        "name": Path(it.files[0]).name if it.files else "",
+                        "stream": f"/api/v1/media/files/{key.split('-', 1)[1]}/stream"})
+        out.sort(key=lambda x: (x["show"] or x["title"] or "").lower() + f"{x['season'] or 0:04}{x['episode'] or 0:05}")
+        return {"files": out[:max(1, min(limit, 5000))], "total": len(out)}
+
+    def _lan_only(request: Request) -> None:
+        """Your video files go only to devices on your own network (an Apple TV, a laptop), never across the
+        internet, even with this server published behind a reverse proxy."""
+        def private(host: str) -> bool:
+            try:
+                ip = ipaddress.ip_address(host.strip().strip("[]"))
+                return ip.is_private or ip.is_loopback or ip.is_link_local
+            except ValueError:
+                return False
+        hops = [request.client.host if request.client else ""]
+        fwd = request.headers.get("x-forwarded-for") or ""
+        hops += [h for h in fwd.split(",") if h.strip()]
+        hops += re.findall(r"for=\"?\[?([0-9a-fA-F.:]+)", request.headers.get("forwarded") or "")
+        if not all(private(h) for h in hops):
+            raise HTTPException(403, "Videos play only on your own network")
+
+    @app.get("/api/v1/media/files/{item}/stream")
+    def stream_file(item: str, request: Request, version: int = 0):
+        """The video itself, with seeking (HTTP range requests), for a player on your network (SPEC 10)."""
+        _lan_only(request)
+        key = _media_key("files", item)
+        ensure_scanned()
+        it = service.items.get(key)
+        videos = service.local_videos(it) if it else []
+        if not videos:
+            raise HTTPException(404, "That file isn't there any more")
+        video = videos[min(max(version, 0), len(videos) - 1)]
+        return FileResponse(video, filename=video.name, content_disposition_type="inline")
+
+    @app.get("/api/v1/match")
+    def match(name: str = "", hash: str = "", size: int = 0):
+        """Which title is this file? From its path or name and/or its hash and size (SPEC 10, Appendix D)."""
+        if not name and not hash:
+            raise HTTPException(400, "Give the file's name, its hash and size, or both")
+        if hash and not re.fullmatch(r"[0-9a-fA-F]{16}", hash):
+            raise HTTPException(400, "hash is 16 hexadecimal digits (the OpenSubtitles hash)")
+        ensure_scanned()
+        hash = hash.lower()
+        # A file this server has: the same hash and size, or the same file name.
+        for key, it in service.items.items():
+            if it.source != "files" or not it.track_key:
+                continue
+            for f in it.files:
+                if name and Path(name.replace("\\", "/")).name != Path(f).name:
+                    continue
+                if hash:
+                    try:
+                        if Path(f).stat().st_size != size or service.file_hash(f) != hash:
+                            continue
+                    except OSError:
+                        continue
+                return {"key": it.track_key, "title": it.label, "year": it.year, "kind": it.kind,
+                        "by": it.extra.get("by") or "tag", "same_copy": bool(hash), "file": key.split("-", 1)[1]}
+        found = client_identify(name) if name else None
+        if found and found["key"]:
+            own = store.load_track(found["key"]) or {}
+            ref = own.get("reference") or {}
+            return {"key": found["key"], "title": found["title"], "year": found["year"], "kind": found["kind"],
+                    "by": found["by"], "same_copy": bool(hash and ref.get("hash") == hash and ref.get("size") == size)}
+        if found and found.get("title"):
+            try:
+                with httpx.Client(transport=service.lookup_transport, timeout=20) as c:
+                    hit = lookup_mod.best(lookup_mod.search(found["title"], found["year"], found["kind"], client=c),
+                                          found["title"], found["year"], found["kind"])
+            except httpx.HTTPError:
+                hit = None
+            if hit:
+                ids = hit["ids"]
+                show = ids.get("imdb") or (f"tmdb-{ids['tmdb']}" if ids.get("tmdb") else f"tvdb-{ids['tvdb']}" if ids.get("tvdb") else None)
+                key = (f"tv/{show}/s{found['season']:02}e{found['episode']:02}" if found["kind"] == "episode" and show
+                       and found["season"] is not None and found["episode"] is not None
+                       else f"movies/{show}" if found["kind"] == "movie" and show and not show.startswith("tvdb-") else None)
+                if key:
+                    return {"key": key, "title": hit["title"], "year": hit.get("year"), "kind": found["kind"], "by": "name",
+                            "same_copy": False}
+        raise HTTPException(404, "Couldn't tell which title that is")
+
+    @app.post("/api/v1/media/webhook")
+    async def media_webhook(request: Request, kind: str = "jellyfin"):
+        """Jellyfin's Webhook plugin or Emby's webhooks (Settings shows the address): new titles get notes right away."""
+        if not auth.same(request.query_params.get("key", ""), store.settings.webhook_key):
+            raise HTTPException(403, "This webhook address needs its key. Copy it from Factrack's Settings page.")
+        if kind not in jfmod.KINDS:
+            raise HTTPException(400, "kind must be jellyfin or emby")
+        try:
+            payload = await request.json()
+        except (ValueError, RecursionError):
+            try:
+                form = await request.form()
+                payload = json.loads(str(form.get("data") or "{}"))
+            except (ValueError, RecursionError, TypeError):
+                payload = None
+        if not isinstance(payload, dict):
+            return {"ok": False}
+        event = str(payload.get("NotificationType") or payload.get("Event") or "")
+        it = payload.get("Item") if isinstance(payload.get("Item"), dict) else {}
+        item_id = str(payload.get("ItemId") or it.get("Id") or "")
+        key = jfmod.item_key(kind, item_id) if item_id else ""
+        log.info("%s webhook: %s for %s", kind.title(), event, key or "nothing")
+        if event in ("ItemAdded", "library.new") and store.settings.auto_new_media:
+            with new_lock:
+                if len(new_pending) < 500:
+                    new_pending.append((key, {}))
+                start = not new_busy
+                new_busy[:] = [True]
+            if start:
+                threading.Thread(target=_webhook_new_batch, daemon=True).start()
+        elif event in ("PlaybackStart", "playback.start") and store.settings.ai_when == "play" and key:
+            _webhook_play(key)
+        return {"ok": True}
 
     @app.post("/api/v1/plex/webhook")
     async def plex_webhook(request: Request):

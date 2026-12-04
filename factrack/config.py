@@ -28,6 +28,22 @@ class Settings:
     libraries: list[str] = field(default_factory=list)  # section keys to process
     path_mappings: dict[str, str] = field(default_factory=dict)  # plex path -> local path
     media_roots: list[str] = field(default_factory=lambda: ["/media"])
+    # Jellyfin and Emby (experimental): the same shape as Plex. libraries are their library ids.
+    jellyfin_url: str = ""
+    jellyfin_token: str = ""
+    jellyfin_user_id: str = ""
+    jellyfin_name: str = ""
+    jellyfin_libraries: list[str] = field(default_factory=list)
+    emby_url: str = ""
+    emby_token: str = ""
+    emby_user_id: str = ""
+    emby_name: str = ""
+    emby_libraries: list[str] = field(default_factory=list)
+    # Plain folders of video files (experimental): folders inside the container to read, such as /media/Movies
+    media_folders: list[str] = field(default_factory=list)
+    # The owner's own picks for files: {file path: {"key": title path, "title", "year"}}
+    file_matches: dict = field(default_factory=dict)
+    opensubtitles_api_key: str = ""  # optional: lets a file's hash say what it is before its name is searched
     community_enabled: bool = True
     community_url: str = DEFAULT_COMMUNITY
     community_repo: str = "cmgfender/factrack"  # where "Share with the community" sends notes
@@ -78,7 +94,7 @@ class Settings:
 
     def public(self) -> dict:
         d = asdict(self)
-        for secret in ("plex_token", "ai_api_key", "github_token"):
+        for secret in ("plex_token", "ai_api_key", "github_token", "jellyfin_token", "emby_token", "opensubtitles_api_key"):
             d[secret + "_set"] = bool(d.pop(secret))
         d["ai_api_keys_set"] = sorted(k for k, v in d.pop("ai_api_keys").items() if v)
         d["ui_password_set"] = bool(d.pop("ui_password_hash"))
@@ -88,7 +104,20 @@ class Settings:
 
     def secrets(self) -> list[str]:
         return [self.plex_token, self.ai_api_key, self.github_token, self.session_secret, self.webhook_key,
-                *self.ai_api_keys.values()]
+                self.jellyfin_token, self.emby_token, self.opensubtitles_api_key, *self.ai_api_keys.values()]
+
+    def sources(self) -> list[str]:
+        """Where this server's media is: one place only (plex, jellyfin, emby or files). Connecting another place
+        replaces it; if an old settings file still names several, the first in this order wins."""
+        out = []
+        if self.plex_url and self.plex_token:
+            out.append("plex")
+        for k in ("jellyfin", "emby"):
+            if getattr(self, f"{k}_url") and getattr(self, f"{k}_token"):
+                out.append(k)
+        if self.media_folders:
+            out.append("files")
+        return out[:1]
 
 
 class Store:
@@ -259,6 +288,21 @@ class Store:
     def all_tracks(self) -> dict[str, Path]:
         base = self.root / "tracks"
         return {str(p.relative_to(base))[:-5]: p for p in base.rglob("*.json")}
+
+    # files the name couldn't settle: what a lookup by hash or name found (or that it found nothing, and when)
+    def lookups(self) -> dict:
+        """Read once, then kept in memory (the Library asks for every file's on each refresh). A copy: don't edit."""
+        with self._lock:
+            if getattr(self, "_lookups", None) is None:
+                got = self._read_json(self.root / "lookups.json", {})
+                self._lookups = got if isinstance(got, dict) else {}
+            return dict(self._lookups)
+
+    def save_lookup(self, path: str, found: dict) -> None:
+        with self._lock:
+            self.lookups()
+            self._lookups[path] = found
+            self._write_json(self.root / "lookups.json", self._lookups)
 
     @staticmethod
     def _read_json(path: Path, default):

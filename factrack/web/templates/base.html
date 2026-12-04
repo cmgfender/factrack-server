@@ -9,6 +9,7 @@
 <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon.png">
 <link rel="apple-touch-icon" href="/static/icon.png">
 <script src="/static/app.js?v={{ version }}"></script>
+<script src="/static/media.js?v={{ version }}"></script>
 </head>
 <body>
 <header class="top">
@@ -21,7 +22,7 @@
   </nav>
   {% endif %}
   <div class="spacer"></div>
-  {% if settings.plex_name %}<div class="server">Plex: {{ settings.plex_name }}</div>{% endif %}
+  {% if media_label %}<div class="server">{{ media_label }}</div>{% endif %}
 </header>
 <main>{% block body %}{% endblock %}</main>
 <footer class="appfoot">Factrack {{ version }} · <a href="https://github.com/cmgfender/factrack-server#help-and-problems" target="_blank" rel="noopener">Help</a> · Not affiliated with Plex, Jellyfin or Emby</footer>

@@ -4,7 +4,7 @@
 <div style="margin-bottom:14px"><h1 id="t">…</h1><p class="sub" style="margin:0" id="meta"></p></div>
 <div class="row" style="margin-bottom:18px">
   <button class="btn primary" id="get" hidden title="Looks for community notes first (free), then has the AI write some if none exist">Get notes</button>
-  <button class="btn primary" id="publish" title="Write this title's subtitle files now and ask Plex to refresh it">Send to Plex</button>
+  <button class="btn primary" id="publish" title="Write this title's subtitle files now and ask your media server to refresh it">Send to Plex</button>
   <button class="btn" id="share-all" hidden title="Opens GitHub with every note of yours the community doesn't have yet, ready to submit">Share my notes</button>
   <button class="btn" id="imp-open" title="Add notes written by you or by any AI chat">Import notes</button>
   <details class="more"><summary class="btn">More</summary>
@@ -18,6 +18,17 @@
   </details>
 </div>
 <div class="msg" id="msg" hidden></div>
+<section class="card stack" id="fix" hidden><h2 style="margin:0">Fix match <span class="pill exp" title="Plain folders are newer and less tested than Plex">Experimental</span></h2>
+  <p class="hint" style="margin:0" id="fix-file"></p>
+  <div class="row"><input type="text" class="grow" id="fix-q" placeholder="Title"><input type="number" id="fix-y" placeholder="Year" style="max-width:110px">
+    <button class="btn" id="fix-go">Search</button></div>
+  <div id="fix-ep" class="row" hidden><label>Season <input type="number" id="fix-s" min="0" style="max-width:90px"></label>
+    <label>Episode <input type="number" id="fix-e" min="0" style="max-width:90px"></label></div>
+  <div id="fix-res" class="stack"></div>
+  <div class="row"><input type="text" class="grow" id="fix-imdb" placeholder="Or paste its IMDb link or id (tt0111161)"><button class="btn" id="fix-use">Use this id</button></div>
+  <div class="row"><span class="grow"></span><button class="btn ghost small" id="fix-clear" hidden>Go back to guessing from the name</button></div>
+  <div class="msg" id="fix-msg" hidden></div>
+</section>
 <div class="card guide" id="guide" hidden style="margin-bottom:18px"></div>
 <details class="howto" style="margin-bottom:18px"><summary>How do I see these notes while watching?</summary>
   <div class="trackhelp" data-lang="{{ settings.sub_lang }}" data-combined-lang="{{ settings.sub_combined_lang }}" data-combined="{{ 'true' if settings.sub_combined else 'false' }}"></div></details>
@@ -50,11 +61,11 @@
   <div id="notes"></div>
   <div class="savebar" id="savebar" hidden><span class="grow" id="dirty"></span>
     <button class="btn" id="undo" title="Throw away the changes since you last saved">Undo changes</button>
-    <button class="btn primary" id="save" title="Keep your changes and update the subtitles Plex shows">Save changes</button></div>
+    <button class="btn primary" id="save" title="Keep your changes and update the subtitles your players show">Save changes</button></div>
 </div>
 <div class="card stack" id="rej-card" hidden style="margin-top:18px">
   <h2>Notes that failed the fact-check</h2>
-  <p class="hint" style="margin:0">Factrack threw these out because their proof didn't hold up, so Plex never shows them.
+  <p class="hint" style="margin:0">Factrack threw these out because their proof didn't hold up, so they're never shown.
     You don't need to do anything here. If you know one is true, press Put it back, then give it a time and proof.</p>
   <ul class="rejected" id="rej"></ul>
 </div>
@@ -62,7 +73,36 @@
 {% block scripts %}
 <script>
 const KEY = "{{ key }}";
-let D, T, SUBS = [];
+let D, T, SUBS = [], APP = "Plex";
+// Plain files: say which title a file is (search by name, or paste an IMDb id). Media servers fix matches themselves.
+function fixMatch() {
+  const box = $("#fix");
+  box.hidden = D.source !== "files"; if (box.hidden) return;
+  $("#fix-file").innerHTML = `File: <code>${esc((D.files || [])[0] || "")}</code>` + (D.track_key
+    ? ` · matched ${D.matched_by === "viewer" ? "by you" : D.matched_by === "name" ? "by searching its name" : D.matched_by === "hash" ? "by its hash" : "from its name"} to <code>${esc(D.track_key)}</code>. Wrong? Search below.` : "");
+  if (!$("#fix-q").value) { $("#fix-q").value = D.kind === "episode" ? (D.show_title || "") : D.title; $("#fix-y").value = D.kind === "episode" ? "" : (D.year || ""); }
+  $("#fix-ep").hidden = D.kind !== "episode"; $("#fix-s").value = D.season ?? ""; $("#fix-e").value = D.episode ?? "";
+  $("#fix-clear").hidden = D.matched_by !== "viewer";
+}
+async function useMatch(body) {
+  if (D.kind === "episode") Object.assign(body, { season: parseInt($("#fix-s").value), episode: parseInt($("#fix-e").value) });
+  try { await api(`/api/ui/items/${KEY}/match`, { method: "POST", body }); show($("#fix-msg"), "Matched. Press Get notes.", "ok"); load(); }
+  catch (e) { show($("#fix-msg"), e.message, "bad"); }
+}
+document.addEventListener("DOMContentLoaded", () => {
+  $("#fix-go").onclick = async () => {
+    show($("#fix-msg"), "Searching…");
+    try {
+      const r = await api(`/api/ui/lookup?kind=${D.kind}&q=${encodeURIComponent($("#fix-q").value)}` + ($("#fix-y").value ? `&year=${+$("#fix-y").value}` : ""));
+      show($("#fix-msg"), r.results.length ? "" : "Nothing found. Try another spelling, or paste the IMDb id.");
+      $("#fix-res").innerHTML = r.results.map((c, i) => `<div class="row choice" style="cursor:default"><div class="grow"><b>${esc(c.title)}${c.year ? ` (${c.year})` : ""}</b>
+        <span>${esc(c.description || "")}${c.ids.imdb ? " · " + esc(c.ids.imdb) : ""}</span></div><button class="btn small" data-pick="${i}">This one</button></div>`).join("");
+      $all("[data-pick]").forEach(b => b.onclick = () => { const c = r.results[+b.dataset.pick]; useMatch({ ids: c.ids, title: c.title, year: c.year }); });
+    } catch (e) { show($("#fix-msg"), e.message, "bad"); }
+  };
+  $("#fix-use").onclick = () => useMatch({ imdb: $("#fix-imdb").value });
+  $("#fix-clear").onclick = () => useMatch({ clear: true });
+});
 const SETTINGS = {{ settings | tojson }};
 async function load() {
   D = await api(`/api/ui/items/${KEY}`); T = D.track;
@@ -71,10 +111,12 @@ async function load() {
   if (D.track_key) $("#dl").href = `/api/v1/tracks/${D.track_key}/bundle`;
   if (["queued", "working"].includes(D.state.status)) { $("#editor").hidden = true; return setTimeout(load, 1500); }
   $("#share-all").hidden = !D.to_share; $("#share-all").textContent = `Share my notes (${D.to_share || 0})`;
-  if (!D.track_key) {  // Plex hasn't matched it, so there's nothing to fetch, import or send yet
-    for (const id of ["#publish", "#imp-open", "#share-all"]) $(id).hidden = true;
+  APP = D.app === "your player" ? "Your player" : D.app; $("#publish").textContent = D.send_label;
+  fixMatch();
+  if (!D.track_key) {  // not matched to a title, so there's nothing to fetch, import or send yet
+    for (const id of ["#publish", "#imp-open", "#share-all", "#get"]) $(id).hidden = true;
     $(".more").hidden = true; $(".howto").hidden = true;
-    show($("#msg"), D.unmatched || "Plex hasn't matched this title yet.", "bad"); return;
+    show($("#msg"), D.unmatched || "This title isn't matched yet.", "bad"); return;
   }
   // Only what makes sense for this title: with no notes, Get notes and Check community; with notes, the rest.
   $("#get").hidden = !!T; $("#publish").hidden = !T;
@@ -121,7 +163,7 @@ function render() {
   const gapLine = !G.length ? "" : lvl === "maximalist"
     ? ` <b>${G.length} stretch${G.length > 1 ? "es" : ""}</b> (shaded) go ${mins}+ minutes without a note. <a href="#" id="fill">Fill the gaps</a> has the AI write notes for them, with proof.`
     : ` ${G.length} stretch${G.length > 1 ? "es" : ""} (shaded) go ${mins}+ minutes without a note. The Maximalist amount fills them.`;
-  $("#levels-hint").innerHTML = `Plex shows <b>${(LV[lvl] || []).length} of these ${T.notes.length}</b>, because your amount is set to ${esc(lvlName)} `
+  $("#levels-hint").innerHTML = `${esc(APP)} shows <b>${(LV[lvl] || []).length} of these ${T.notes.length}</b>, because your amount is set to ${esc(lvlName)} `
     + `(<a href="/settings">change it</a>). The best notes are at the top: press Move up on a note to make it more likely to show.` + gapLine;
   const fillLink = $("#fill");
   if (fillLink) fillLink.onclick = async e => { e.preventDefault();
@@ -139,8 +181,8 @@ function render() {
   $("#guide").innerHTML = todo ? `<b>${todo === 1 ? "1 note still needs" : todo + " notes still need"} checking.</b> For each one:
       <ol><li>Read the note, then the <b>proof</b> under it (a quote from a source like Wikipedia). Click the source's name to see it.</li>
       <li>If the proof backs the note up, tick <b>This is right</b>. If it's wrong, press <b>Delete</b>, or fix the words.</li>
-      <li>Press <b>Save changes</b> at the bottom when you're done. Plex picks up the change by itself.</li></ol>
-      <span class="hint">Notes you haven't checked still show in Plex. Checking them is how you make sure they're true.</span>` + commLine
+      <li>Press <b>Save changes</b> at the bottom when you're done. ${esc(APP)} picks up the change by itself.</li></ol>
+      <span class="hint">Notes you haven't checked still show in ${esc(APP)}. Checking them is how you make sure they're true.</span>` + commLine
     : `<b>Nothing left to check.</b> <span class="hint">Nothing to do here. You can still fix a note, add your own, or share yours with everyone.</span>` + commLine;
   const end = (T.reference || {}).runtime_ms || T.reference_runtime_ms || Math.max(...T.notes.map(n => n.start_ms + n.duration_ms), 1);
   $("#tl").innerHTML = G.map(([a, b]) => `<div class="gap" style="left:${(a / end * 100).toFixed(2)}%;width:${((b - a) / end * 100).toFixed(2)}%" title="No note from ${fmt(a)} to ${fmt(b)}"></div>`).join("") + T.notes.map((n, i) => `<div class="tick ${unchecked(n) ? "unreviewed" : ""}" data-i="${i}" style="left:${(n.start_ms / end * 100).toFixed(2)}%" title="${fmt(n.start_ms)}"></div>`).join("");
@@ -155,7 +197,7 @@ function render() {
           : from === "shared" ? `<span class="badge">Waiting for the community to check it</span>`
           : n.reviewed ? `<span class="badge ok">✓ Checked</span>` : `<span class="badge todo">Needs checking</span>`}
           ${unchecked(n) ? `<span class="badge warn" title="${esc(UNCHECKED_WARNING)}">${UNCHECKED_LABEL}</span>` : ""}
-          <span class="badge">${(LV[lvl] || []).includes(n.id) ? "Plex shows it" : "Plex doesn't show it at " + esc(lvlName)}</span></div>
+          <span class="badge">${(LV[lvl] || []).includes(n.id) ? esc(APP) + " shows it" : esc(APP) + " doesn't show it at " + esc(lvlName)}</span></div>
         <textarea data-text="${i}" rows="2" aria-label="Note text">${esc(n.text)}</textarea>
         ${unchecked(n) ? `<p class="ctx warn-ai">${esc(UNCHECKED_WARNING)}${from === "community" || from === "shared"
           ? " The community's reviewers will check it." : ""}</p>` : ""}
@@ -226,7 +268,7 @@ $("#add").onclick = () => addNote();
 $("#save").onclick = async () => {
   try { T.notes.forEach(n => n.duration_ms = Math.max(6000, Math.min(12000, Math.round(n.text.length * 1000 / 15))));
     await api(`/api/ui/items/${KEY}/track`, { method: "PUT", body: T }); unsaved = false;
-    $("#savebar").classList.add("done"); $("#dirty").textContent = "Saved. Plex will show the change the next time you play it.";
+    $("#savebar").classList.add("done"); $("#dirty").textContent = `Saved. ${APP} will show the change the next time you play it.`;
     hideBar = setTimeout(() => { if (!unsaved) $("#savebar").hidden = true; }, 6000); load();
   } catch (e) { show($("#msg"), "Not saved: " + e.message, "bad"); $("#dirty").textContent = "Not saved yet. The reason is at the top of the page."; $("#msg").scrollIntoView({ behavior: "smooth" }); }
 };
@@ -248,7 +290,7 @@ $("#regen").onclick = async () => {
   $(".more").open = false;
   if (!confirm("Have the AI write new notes for this title? This uses AI credits. Only the notes the AI wrote before are replaced: notes you wrote or imported, and your edits, stay. A backup of the old notes is kept.")) return; await api(`/api/ui/items/${KEY}/run?regenerate=true`, { method: "POST" }); load(); };
 $("#publish").onclick = async () => {
-  show($("#msg"), "Sending to Plex…");
+  show($("#msg"), D.source === "files" ? "Writing the subtitle files…" : `Sending to ${APP}…`);
   try { const r = await api(`/api/ui/items/${KEY}/publish`, { method: "POST" }); show($("#msg"), r.message, r.status === "ready" ? "ok" : "bad"); load(); }
   catch (e) { show($("#msg"), e.message, "bad"); } };
 async function loadBackups() {

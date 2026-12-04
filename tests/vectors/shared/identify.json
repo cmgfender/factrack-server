@@ -1,0 +1,390 @@
+[
+  {
+    "path": "Movies/The Shawshank Redemption (1994) {imdb-tt0111161}/The Shawshank Redemption (1994).mkv",
+    "expected": {
+      "kind": "movie",
+      "key": "movies/tt0111161",
+      "ids": {
+        "imdb": "tt0111161"
+      },
+      "title": "The Shawshank Redemption",
+      "year": 1994,
+      "season": null,
+      "episode": null,
+      "by": "tag"
+    }
+  },
+  {
+    "path": "Movies/Heat (1995) [tmdbid-949]/Heat (1995) - 1080p.mkv",
+    "expected": {
+      "kind": "movie",
+      "key": "movies/tmdb-949",
+      "ids": {
+        "tmdb": 949
+      },
+      "title": "Heat",
+      "year": 1995,
+      "season": null,
+      "episode": null,
+      "by": "tag"
+    }
+  },
+  {
+    "path": "/media/movies/Alien (1979) [imdbid-tt0078748] [tmdbid-348]/Alien.mkv",
+    "expected": {
+      "kind": "movie",
+      "key": "movies/tt0078748",
+      "ids": {
+        "imdb": "tt0078748",
+        "tmdb": 348
+      },
+      "title": "Alien",
+      "year": 1979,
+      "season": null,
+      "episode": null,
+      "by": "tag"
+    }
+  },
+  {
+    "path": "D:\\Films\\Fargo (1996) tt0116282.mkv",
+    "expected": {
+      "kind": "movie",
+      "key": "movies/tt0116282",
+      "ids": {
+        "imdb": "tt0116282"
+      },
+      "title": "Fargo",
+      "year": 1996,
+      "season": null,
+      "episode": null,
+      "by": "tag"
+    }
+  },
+  {
+    "path": "Movies/Heat (1995)/movie.mkv",
+    "expected": {
+      "kind": "movie",
+      "key": null,
+      "ids": {},
+      "title": "Heat",
+      "year": 1995,
+      "season": null,
+      "episode": null,
+      "by": "name"
+    }
+  },
+  {
+    "path": "Movies/Heat (1995)/Heat.mkv",
+    "nfo": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<movie>\n  <title>Heat</title>\n  <tmdbid>949</tmdbid>\n  <uniqueid type=\"imdb\" default=\"true\">tt0113277</uniqueid>\n</movie>\n",
+    "expected": {
+      "kind": "movie",
+      "key": "movies/tt0113277",
+      "ids": {
+        "imdb": "tt0113277",
+        "tmdb": 949
+      },
+      "title": "Heat",
+      "year": 1995,
+      "season": null,
+      "episode": null,
+      "by": "nfo"
+    }
+  },
+  {
+    "path": "Movies/Some Film/Some Film.mkv",
+    "nfo": "https://www.themoviedb.org/movie/603-the-matrix",
+    "expected": {
+      "kind": "movie",
+      "key": "movies/tmdb-603",
+      "ids": {
+        "tmdb": 603
+      },
+      "title": "Some Film",
+      "year": null,
+      "season": null,
+      "episode": null,
+      "by": "nfo"
+    }
+  },
+  {
+    "path": "Blade.Runner.2049.2017.1080p.BluRay.x264-GROUP.mkv",
+    "expected": {
+      "kind": "movie",
+      "key": null,
+      "ids": {},
+      "title": "Blade Runner 2049",
+      "year": 2017,
+      "season": null,
+      "episode": null,
+      "by": "name"
+    }
+  },
+  {
+    "path": "2001.A.Space.Odyssey.1968.REMASTERED.mkv",
+    "expected": {
+      "kind": "movie",
+      "key": null,
+      "ids": {},
+      "title": "2001 A Space Odyssey",
+      "year": 1968,
+      "season": null,
+      "episode": null,
+      "by": "name"
+    }
+  },
+  {
+    "path": "1917 (2019).mp4",
+    "expected": {
+      "kind": "movie",
+      "key": null,
+      "ids": {},
+      "title": "1917",
+      "year": 2019,
+      "season": null,
+      "episode": null,
+      "by": "name"
+    }
+  },
+  {
+    "path": "Charlotte's Web.avi",
+    "expected": {
+      "kind": "movie",
+      "key": null,
+      "ids": {},
+      "title": "Charlotte's Web",
+      "year": null,
+      "season": null,
+      "episode": null,
+      "by": "name"
+    }
+  },
+  {
+    "path": "Mr. Smith Goes to Washington (1939).mkv",
+    "expected": {
+      "kind": "movie",
+      "key": null,
+      "ids": {},
+      "title": "Mr. Smith Goes to Washington",
+      "year": 1939,
+      "season": null,
+      "episode": null,
+      "by": "name"
+    }
+  },
+  {
+    "path": "The_Thing_1982_DVDRip.avi",
+    "expected": {
+      "kind": "movie",
+      "key": null,
+      "ids": {},
+      "title": "The Thing",
+      "year": 1982,
+      "season": null,
+      "episode": null,
+      "by": "name"
+    }
+  },
+  {
+    "path": "Home Videos/Christmas morning.mov",
+    "expected": {
+      "kind": "movie",
+      "key": null,
+      "ids": {},
+      "title": "Christmas morning",
+      "year": null,
+      "season": null,
+      "episode": null,
+      "by": "name"
+    }
+  },
+  {
+    "path": "Movies/{imdb-tt0099785}/{imdb-tt0099785}.mkv",
+    "expected": {
+      "kind": "movie",
+      "key": "movies/tt0099785",
+      "ids": {
+        "imdb": "tt0099785"
+      },
+      "title": "",
+      "year": null,
+      "season": null,
+      "episode": null,
+      "by": "tag"
+    }
+  },
+  {
+    "path": "Movies/Bad Tag [imdbid-12345]/Bad Tag.mkv",
+    "expected": {
+      "kind": "movie",
+      "key": null,
+      "ids": {},
+      "title": "Bad Tag",
+      "year": null,
+      "season": null,
+      "episode": null,
+      "by": "name"
+    }
+  },
+  {
+    "path": "TV/Breaking Bad (2008) [tvdbid-81189]/Season 01/Breaking Bad - S01E02 - Cat's in the Bag.mkv",
+    "expected": {
+      "kind": "episode",
+      "key": "tv/tvdb-81189/s01e02",
+      "ids": {
+        "tvdb": 81189
+      },
+      "title": "Breaking Bad",
+      "year": null,
+      "season": 1,
+      "episode": 2,
+      "by": "tag"
+    }
+  },
+  {
+    "path": "TV/It's Always Sunny in Philadelphia {imdb-tt0472954}/Season 03/S03E04.mkv",
+    "expected": {
+      "kind": "episode",
+      "key": "tv/tt0472954/s03e04",
+      "ids": {
+        "imdb": "tt0472954"
+      },
+      "title": "It's Always Sunny in Philadelphia",
+      "year": null,
+      "season": 3,
+      "episode": 4,
+      "by": "tag"
+    }
+  },
+  {
+    "path": "TV/The Office (US)/Season 2/the.office.us.2x05.hdtv.avi",
+    "expected": {
+      "kind": "episode",
+      "key": null,
+      "ids": {},
+      "title": "the office us",
+      "year": null,
+      "season": 2,
+      "episode": 5,
+      "by": "name"
+    }
+  },
+  {
+    "path": "TV/Example Show/Season 1/Example Show - s01e01.mkv",
+    "show_nfo": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\" ?>\n<tvshow>\n  <title>Example Show</title>\n  <uniqueid type=\"tvdb\" default=\"true\">81189</uniqueid>\n  <uniqueid type=\"imdb\">tt0903747</uniqueid>\n</tvshow>\n",
+    "expected": {
+      "kind": "episode",
+      "key": "tv/tt0903747/s01e01",
+      "ids": {
+        "tvdb": 81189,
+        "imdb": "tt0903747"
+      },
+      "title": "Example Show",
+      "year": null,
+      "season": 1,
+      "episode": 1,
+      "by": "nfo"
+    }
+  },
+  {
+    "path": "TV/Example Show/Specials/Example Show S00E03 Behind the Scenes.mkv",
+    "show_nfo": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\" ?>\n<tvshow>\n  <title>Example Show</title>\n  <uniqueid type=\"tvdb\" default=\"true\">81189</uniqueid>\n  <uniqueid type=\"imdb\">tt0903747</uniqueid>\n</tvshow>\n",
+    "expected": {
+      "kind": "episode",
+      "key": "tv/tt0903747/s00e03",
+      "ids": {
+        "tvdb": 81189,
+        "imdb": "tt0903747"
+      },
+      "title": "Example Show",
+      "year": null,
+      "season": 0,
+      "episode": 3,
+      "by": "nfo"
+    }
+  },
+  {
+    "path": "TV/Example Show/Season 1/Pilot.mkv",
+    "nfo": "<episodedetails><title>Pilot</title><season>1</season><episode>1</episode></episodedetails>",
+    "show_nfo": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\" ?>\n<tvshow>\n  <title>Example Show</title>\n  <uniqueid type=\"tvdb\" default=\"true\">81189</uniqueid>\n  <uniqueid type=\"imdb\">tt0903747</uniqueid>\n</tvshow>\n",
+    "expected": {
+      "kind": "episode",
+      "key": "tv/tt0903747/s01e01",
+      "ids": {
+        "tvdb": 81189,
+        "imdb": "tt0903747"
+      },
+      "title": "Example Show",
+      "year": null,
+      "season": 1,
+      "episode": 1,
+      "by": "nfo"
+    }
+  },
+  {
+    "path": "TV/Doctor Who (2005) {tmdb-57243}/Season 4/Doctor.Who.2005.S04E01E02.720p.mkv",
+    "expected": {
+      "kind": "episode",
+      "key": "tv/tmdb-57243/s04e01",
+      "ids": {
+        "tmdb": 57243
+      },
+      "title": "Doctor Who",
+      "year": 2005,
+      "season": 4,
+      "episode": 1,
+      "by": "tag"
+    }
+  },
+  {
+    "path": "TV/Daily Show/Season 2024/The Daily Show 2024-01-15.mkv",
+    "expected": {
+      "kind": "episode",
+      "key": null,
+      "ids": {},
+      "title": "Daily Show",
+      "year": null,
+      "season": null,
+      "episode": null,
+      "by": "name"
+    }
+  },
+  {
+    "path": "Shows/Twin Peaks/s1e1.mkv",
+    "expected": {
+      "kind": "episode",
+      "key": null,
+      "ids": {},
+      "title": "Twin Peaks",
+      "year": null,
+      "season": 1,
+      "episode": 1,
+      "by": "name"
+    }
+  },
+  {
+    "path": "Resolution.1920x1080.Test.mkv",
+    "expected": {
+      "kind": "movie",
+      "key": null,
+      "ids": {},
+      "title": "Resolution 1920x1080 Test",
+      "year": null,
+      "season": null,
+      "episode": null,
+      "by": "name"
+    }
+  },
+  {
+    "path": "",
+    "expected": {
+      "kind": "movie",
+      "key": null,
+      "ids": {},
+      "title": "",
+      "year": null,
+      "season": null,
+      "episode": null,
+      "by": "name"
+    }
+  }
+]
