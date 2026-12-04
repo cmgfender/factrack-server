@@ -439,3 +439,26 @@ def test_a_damaged_community_file_never_breaks_the_list_of_titles(tmp_path):
     notes = c.get(f"/api/v1/media/files/{fid}/notes", params={"set": "all", "level": "heavy"}).json()["notes"]
     assert [n["id"] for n in notes] == ["n1", "n2"]  # the note without an anchor plays, as it does in every app
     assert all(n["contribute_url"].startswith("https://github.com/") for n in notes)
+
+
+def test_the_list_of_files_comes_a_page_at_a_time(tmp_path):
+    media, store, svc, c = folder_app(tmp_path)
+    for i in range(7):
+        _video(media, f"Movies/Film {i} (199{i}).mkv")
+    c.post("/api/ui/folders", json={"folders": [str(media)]})
+    seen, offset, pages = [], 0, 0
+    while offset is not None:
+        page = c.get("/api/v1/media/files", params={"limit": 3, "offset": offset}).json()
+        assert page["total"] == 7 and page["offset"] == offset
+        seen += [f["id"] for f in page["files"]]
+        offset, pages = page["next_offset"], pages + 1
+    assert pages == 3 and len(seen) == 7 == len(set(seen))
+    whole = c.get("/api/v1/media/files").json()
+    assert [f["id"] for f in whole["files"]] == seen and whole["next_offset"] is None
+    # Past the end, or nonsense: an empty last page, never an error.
+    for odd in (7, 99, -5):
+        page = c.get("/api/v1/media/files", params={"offset": odd, "limit": 3}).json()
+        assert page["total"] == 7 and (page["files"] == [] or odd < 0) and (odd < 0 or page["next_offset"] is None)
+    # A search pages the same way, and its total counts only what matched.
+    page = c.get("/api/v1/media/files", params={"q": "film 3"}).json()
+    assert page["total"] == 1 and page["next_offset"] is None
