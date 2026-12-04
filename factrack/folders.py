@@ -1,0 +1,159 @@
+"""Plain folders of video files: find the videos, and work out which movie or episode each one is (SPEC Appendix D).
+
+No media server needed. The files are read where they are (folders mounted into the container, such as /media on
+Unraid), and the trivia subtitle files are written next to them, where Infuse, VLC, Kodi and every other player find
+them. A title the name and .nfo files can't settle is looked up by name (lookup.py) in the background, and the
+owner can always correct a match on its title page.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import os
+import re
+from pathlib import Path
+
+from . import client as fk
+from .plex import MediaItem
+
+log = logging.getLogger("factrack")
+
+VIDEO = {"." + e for e in fk.VIDEO_EXTENSIONS}
+SKIP_DIRS = {"extras", "featurettes", "behind the scenes", "deleted scenes", "trailers", "samples", "sample",
+             "interviews", "scenes", "shorts", "other", "@eadir", "#recycle", "#snapshot", "$recycle.bin",
+             "lost+found", ".trash", ".trashes"}
+SAMPLE = re.compile(r"(^|[ ._-])sample$", re.I)
+MAX_FILES = 100_000  # a mount of a whole disk shouldn't freeze the server
+
+
+def file_id(path: str | Path) -> str:
+    """A short, stable id for a file, from its full path (so a renamed file is a new title)."""
+    return hashlib.sha1(str(path).encode("utf-8", "surrogatepass")).hexdigest()[:16]
+
+
+def item_key(fid: str) -> str:
+    return f"file-{fid}"
+
+
+def videos(roots: list[str]) -> list[Path]:
+    """Every video file under the folders, in a stable order. Hidden files and folders, extras and samples are not
+    titles (SPEC Appendix D). Doesn't follow links to folders, so a loop can't trap it."""
+    out: list[Path] = []
+    for root in roots:
+        base = Path(root)
+        if not base.is_dir():
+            log.warning("Media folder %s isn't there (is it mounted into the container?)", root)
+            continue
+        for dirpath, dirnames, filenames in os.walk(base, onerror=lambda e: log.warning("Can't read %s", e.filename)):
+            dirnames[:] = sorted(d for d in dirnames if not d.startswith(".") and d.lower() not in SKIP_DIRS)
+            for f in sorted(filenames):
+                p = Path(dirpath) / f
+                if f.startswith(".") or p.suffix.lower() not in VIDEO or SAMPLE.search(p.stem):
+                    continue
+                out.append(p)
+                if len(out) >= MAX_FILES:
+                    log.warning("Stopped at %d video files; pick narrower media folders", MAX_FILES)
+                    return out
+    return out
+
+
+def _read_small(p: Path, limit: int = 256 * 1024) -> str | None:
+    try:
+        if p.is_file() and p.stat().st_size <= limit:
+            return p.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        pass
+    return None
+
+
+def nfo_for(video: Path) -> tuple[str | None, str | None]:
+    """The .nfo beside the video (or movie.nfo in its folder), and tvshow.nfo in the show's folder."""
+    nfo = _read_small(video.with_suffix(".nfo")) or _read_small(video.parent / "movie.nfo")
+    show = _read_small(video.parent / "tvshow.nfo") or _read_small(video.parent.parent / "tvshow.nfo")
+    return nfo, show
+
+
+def _episode_title(stem: str) -> str:
+    """'Breaking Bad - S01E02 - Cat's in the Bag' -> "Cat's in the Bag"."""
+    m = fk._SXXEXX.search(stem) or fk._NXNN.search(stem)
+    if not m:
+        return ""
+    rest = re.sub(r"^(?:[ ._-]?e\d{1,4})+", "", stem[m.end():], flags=re.I)  # S01E01E02
+    rest = fk._clean_name(rest)
+    r = fk._RELEASE.search(rest)
+    return fk._tidy(rest[:r.start()] if r else rest)
+
+
+def to_item(video: Path, found: dict, root: str = "") -> MediaItem:
+    """A file as a library title, from what identify() (or a lookup, or the owner) said it is."""
+    ids = found.get("ids") or {}
+    common = dict(rating_key=item_key(file_id(video)), files=[str(video)], source="files",
+                  extra={"path": str(video), "by": found.get("by"), "root": root})
+    if found.get("kind") == "episode":
+        return MediaItem(kind="episode", title=_episode_title(video.stem) or video.stem, year=None,
+                         show_title=found.get("title") or video.parent.name, show_imdb=ids.get("imdb"),
+                         show_tmdb=ids.get("tmdb"), show_tvdb=ids.get("tvdb"), season=found.get("season"),
+                         episode=found.get("episode"), **common)
+    return MediaItem(kind="movie", title=found.get("title") or video.stem, year=found.get("year"),
+                     imdb=ids.get("imdb"), tmdb=ids.get("tmdb"), **common)
+
+
+def from_key(key: str | None) -> dict:
+    """Ids and numbers from a title path someone picked: movies/tt…, movies/tmdb-…, tv/{show}/s01e02."""
+    m = re.fullmatch(r"movies/(tt\d{7,9}|tmdb-(\d+))", key or "")
+    if m:
+        return {"kind": "movie", "ids": {"tmdb": int(m.group(2))} if m.group(2) else {"imdb": m.group(1)}}
+    m = re.fullmatch(r"tv/(tt\d{7,9}|tmdb-(\d+)|tvdb-(\d+))/s(\d+)e(\d+)", key or "")
+    if m:
+        ids = {"tmdb": int(m.group(2))} if m.group(2) else {"tvdb": int(m.group(3))} if m.group(3) else {"imdb": m.group(1)}
+        return {"kind": "episode", "ids": ids, "season": int(m.group(4)), "episode": int(m.group(5))}
+    return {}
+
+
+def identify(video: Path, root: str = "", matches: dict | None = None, looked_up: dict | None = None) -> dict:
+    """What a file is: the owner's own pick first, then names and .nfo files, then an earlier lookup."""
+    rel = str(video.relative_to(root)) if root and str(video).startswith(str(Path(root)) + os.sep) else video.name
+    nfo, show_nfo = nfo_for(video)
+    found = fk.identify(rel if root else str(video), nfo, show_nfo)
+    picked = (matches or {}).get(str(video))
+    if isinstance(picked, dict) and picked.get("key"):
+        got = from_key(picked["key"])
+        if got:
+            return {**found, **got, "key": picked["key"], "title": picked.get("title") or found["title"],
+                    "year": picked.get("year", found.get("year")), "by": "viewer"}
+    if found["key"] is None and looked_up:
+        hit = looked_up.get(str(video))
+        if isinstance(hit, dict) and hit.get("ids"):
+            ids = hit["ids"]
+            if found["kind"] == "episode":
+                show = ids.get("imdb") or (f"tmdb-{ids['tmdb']}" if ids.get("tmdb") else None) or \
+                    (f"tvdb-{ids['tvdb']}" if ids.get("tvdb") else None)
+                key = (f"tv/{show}/s{found['season']:02}e{found['episode']:02}"
+                       if show and found["season"] is not None and found["episode"] is not None else None)
+            else:
+                key = f"movies/{ids['imdb']}" if ids.get("imdb") else f"movies/tmdb-{ids['tmdb']}" if ids.get("tmdb") else None
+            if key:
+                return {**found, "ids": ids, "key": key, "title": hit.get("title") or found["title"],
+                        "year": hit.get("year") or found["year"], "by": hit.get("by") or "name"}
+    return found
+
+
+def scan(roots: list[str], matches: dict | None = None, looked_up: dict | None = None) -> tuple[list[MediaItem], list[dict]]:
+    """Every title in the folders, and what still needs a lookup: [{"path", "title", "year", "kind"}]."""
+    items, todo, seen = [], [], {}
+    for video in videos(roots):
+        root = next((r for r in roots if str(video).startswith(str(Path(r)) + os.sep)), "")
+        found = identify(video, root, matches, looked_up)
+        # Two versions of one title in one folder (a 4K and a 1080p file) are one title, as in Plex.
+        group = (str(video.parent), found["key"] or (found["title"], found.get("year"), found.get("season"), found.get("episode")))
+        if found["kind"] == "movie" and group in seen:
+            seen[group].files.append(str(video))
+            continue
+        it = to_item(video, found, root)
+        if found["kind"] == "movie":
+            seen[group] = it
+        items.append(it)
+        if found["key"] is None and found.get("title") and found.get("by") != "viewer":
+            todo.append({"path": str(video), "title": found["title"], "year": found.get("year"), "kind": found["kind"]})
+    return items, todo

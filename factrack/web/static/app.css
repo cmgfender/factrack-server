@@ -220,3 +220,17 @@ dialog.costwarn::backdrop { background: rgba(0, 0, 0, .45); }
 .warnbox.big { border-width: 2px; border-color: var(--bad, #c0392b); background: color-mix(in srgb, #c0392b 10%, transparent); }
 .warnbox.big > b { color: var(--bad, #c0392b); font-size: 17px; }
 .btn.danger.primary, .btn.primary.danger { background: var(--bad, #c0392b); border-color: var(--bad, #c0392b); }
+
+/* Where the media is (setup and Settings) */
+.choice b .pill { margin-left: 6px; vertical-align: 1px; }
+.pill.exp { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, var(--line)); }
+.pill.rec { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); }
+.qcode { font-size: 40px; font-weight: 700; letter-spacing: .18em; font-variant-numeric: tabular-nums; text-align: center;
+  padding: 14px; border: 1px dashed var(--line); border-radius: 12px; }
+.folderpick { border: 1px solid var(--line); border-radius: 12px; padding: 12px; max-height: 320px; overflow: auto; }
+.folderpick .folder { display: block; padding: 6px 8px; border-radius: 8px; color: var(--text); text-decoration: none; }
+.folderpick .folder:hover, .folderpick .folder:focus-visible { background: var(--panel-2); }
+.chip { display: inline-flex; gap: 6px; align-items: center; padding: 4px 10px; border: 1px solid var(--line); border-radius: 99px; }
+.chip a { color: var(--muted); text-decoration: none; }
+.source { border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+.source h3 { margin: 0; font-size: 16px; }

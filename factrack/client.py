@@ -987,3 +987,170 @@ def to_combined_srt(track: dict, dialogue: list[dict], prefix: str = DEFAULT_PRE
         else:
             slices.append([a, b, body])
     return "\n".join(f"{i}\n{fmt(a)} --> {fmt(b)}\n{body}\n" for i, (a, b, body) in enumerate(slices, 1))
+
+
+# ---------- Identifying a video file (SPEC Appendix D) ----------
+
+VIDEO_EXTENSIONS = ("3gp", "avi", "divx", "flv", "iso", "m2ts", "m4v", "mkv", "mov", "mp4", "mpeg", "mpg", "mts",
+                    "ogm", "ogv", "ts", "vob", "webm", "wmv")
+_TAG = re.compile(r"[\[{](imdb|tmdb|tvdb)(?:id)?[-=](tt\d{7,9}|\d{1,12})[\]}]", re.I)
+_BARE_IMDB = re.compile(r"(?<![a-z0-9])(tt\d{7,9})(?![a-z0-9])", re.I)
+_SXXEXX = re.compile(r"(?<![a-z0-9])s(\d{1,3})[ ._-]?e(\d{1,4})", re.I)
+_NXNN = re.compile(r"(?<![a-z0-9])(\d{1,2})x(\d{2,3})(?![a-z0-9])", re.I)
+_SEASON_DIR = re.compile(r"(season|series|staffel|saison|temporada)[ ._-]*\d{1,4}|specials|s\d{1,3}", re.I)
+_YEAR = re.compile(r"(?<![0-9])(18[89][0-9]|19[0-9][0-9]|20[0-9][0-9])(?![0-9]|x[0-9])", re.I)
+_RELEASE = re.compile(r"(?<![a-z0-9])(2160p|1080p|1080i|720p|576p|480p|4k|uhd|bluray|blu-ray|bdrip|brrip|bdremux|"
+                      r"web-dl|webdl|webrip|hdtv|dvdrip|dvd|remux|x264|x265|h264|h265|h\.264|h\.265|hevc|avc|hdr|"
+                      r"hdr10|dv|proper|repack|extended|unrated|imax)(?![a-z0-9])", re.I)
+_EXT = re.compile(r"\.[a-z0-9]{2,5}$", re.I)
+_NFO_UNIQUE = re.compile(r"<uniqueid\b[^>]*\btype\s*=\s*[\"'](imdb|tmdb|tvdb)[\"'][^>]*>\s*([^<\s]+)\s*</uniqueid>", re.I)
+_NFO_ID = re.compile(r"<(imdb|tmdb|tvdb)id>\s*([^<\s]+)\s*<", re.I)
+_NFO_TMDB_URL = re.compile(r"themoviedb\.org/(?:movie|tv)/(\d{1,12})", re.I)
+_NFO_NUM = {k: re.compile(rf"<{k}>\s*(\d{{1,4}})\s*</{k}>", re.I) for k in ("season", "episode")}
+_ID_OK = {"imdb": re.compile(r"tt\d{7,9}"), "tmdb": re.compile(r"[1-9]\d{0,11}"), "tvdb": re.compile(r"[1-9]\d{0,11}")}
+
+
+def _add_id(ids: dict, kind: str, value: str) -> None:
+    kind, value = kind.lower(), value.strip()
+    if kind == "imdb":
+        value = value.lower()
+    if kind not in ids and _ID_OK[kind].fullmatch(value):
+        ids[kind] = value if kind == "imdb" else int(value)
+
+
+def _tag_ids(text: str) -> dict:
+    ids: dict = {}
+    for m in _TAG.finditer(text):
+        _add_id(ids, m.group(1), m.group(2))
+    if "imdb" not in ids:
+        m = _BARE_IMDB.search(text)
+        if m:
+            _add_id(ids, "imdb", m.group(1))
+    return ids
+
+
+def _nfo_ids(nfo: str | None) -> dict:
+    ids: dict = {}
+    if not nfo:
+        return ids
+    for m in _NFO_UNIQUE.finditer(nfo):
+        _add_id(ids, m.group(1), m.group(2))
+    for m in _NFO_ID.finditer(nfo):
+        _add_id(ids, m.group(1), m.group(2))
+    if "imdb" not in ids:
+        m = _BARE_IMDB.search(nfo)
+        if m:
+            _add_id(ids, "imdb", m.group(1))
+    if "tmdb" not in ids:
+        m = _NFO_TMDB_URL.search(nfo)
+        if m:
+            _add_id(ids, "tmdb", m.group(1))
+    return ids
+
+
+def _clean_name(s: str) -> str:
+    s = _TAG.sub(" ", s)
+    s = s.replace("_", " ") if " " in s else re.sub(r"[._]", " ", s)
+    return s
+
+
+def _tidy(s: str) -> str:
+    s = re.sub(r"[ \t]+", " ", s).strip()
+    return re.sub(r"[\s\-\[\](){}.,]+$", "", re.sub(r"^[\s\-\[\](){}.,]+", "", s))
+
+
+def _title_year(name: str) -> tuple[str, int | None]:
+    s = _clean_name(name)
+    years = [m for m in _YEAR.finditer(s) if _tidy(s[:m.start()])]
+    if years:
+        m = years[-1]
+        return _tidy(s[:m.start()]), int(m.group(1))
+    r = _RELEASE.search(s)
+    return _tidy(s[:r.start()] if r else s), None
+
+
+def identify(path: str, nfo: str | None = None, show_nfo: str | None = None) -> dict:
+    """What a video file is, from its path (SPEC Appendix D): {kind, key, ids, title, year, season, episode, by}.
+    nfo is the text of the .nfo file beside the video, show_nfo of tvshow.nfo in the show's folder. key is the
+    title path (SPEC 9.1) when the ids say it, else None: then search for title and year, or ask the viewer."""
+    parts = [p for p in re.split(r"[\\/]", path or "") if p]
+    file = parts[-1] if parts else ""
+    stem = _EXT.sub("", file)
+    folders = parts[:-1][::-1]  # nearest first
+    m = _SXXEXX.search(stem) or _NXNN.search(stem)
+    season = episode = None
+    if m:
+        season, episode = int(m.group(1)), int(m.group(2))
+    elif nfo and re.search(r"<episodedetails\b", nfo, re.I):
+        s, e = _NFO_NUM["season"].search(nfo), _NFO_NUM["episode"].search(nfo)
+        season, episode = (int(s.group(1)) if s else None), (int(e.group(1)) if e else None)
+    in_season = bool(folders) and bool(_SEASON_DIR.fullmatch(_tidy(folders[0])))
+    kind = "episode" if m or in_season or (nfo and re.search(r"<episodedetails\b", nfo, re.I)) else "movie"
+    ids: dict = {}
+    by = "name"
+    if kind == "movie":
+        for text in [stem] + folders[:1]:
+            ids = _tag_ids(text)
+            if ids:
+                break
+        if ids:
+            by = "tag"
+        else:
+            ids = _nfo_ids(nfo)
+            by = "nfo" if ids else "name"
+        title, year = _title_year(stem)
+        if (year is None or not title) and folders:
+            ft, fy = _title_year(folders[0])
+            if ft and (fy is not None or not title):
+                title, year = ft, fy
+        key = (f"movies/{ids['imdb']}" if "imdb" in ids else f"movies/tmdb-{ids['tmdb']}" if "tmdb" in ids else None)
+    else:
+        show_dir = folders[1] if in_season and len(folders) > 1 else folders[0] if folders and not in_season else ""
+        for text in folders[:2]:
+            ids = _tag_ids(text)
+            if ids:
+                break
+        if ids:
+            by = "tag"
+        else:
+            ids = _nfo_ids(show_nfo)
+            by = "nfo" if ids else "name"
+        before = _tidy(_clean_name(stem[:m.start()])) if m else ""
+        title, year = _title_year(before) if before else ("", None)
+        if not title and show_dir:
+            title, year = _title_year(show_dir)
+        show = (ids.get("imdb") or (f"tmdb-{ids['tmdb']}" if "tmdb" in ids else None)
+                or (f"tvdb-{ids['tvdb']}" if "tvdb" in ids else None))
+        key = f"tv/{show}/s{season:02}e{episode:02}" if show and season is not None and episode is not None else None
+        if key is None and by != "name" and show is None:
+            by = "name"
+    return {"kind": kind, "key": key, "ids": ids, "title": title, "year": year, "season": season,
+            "episode": episode, "by": by}
+
+
+HASH_CHUNK = 65536
+_MASK64 = (1 << 64) - 1
+
+
+def hash_parts(size: int, head: bytes, tail: bytes) -> str:
+    """The OpenSubtitles hash (SPEC Appendix D): the file's size plus every little-endian 64-bit word of its
+    first and last 64 KiB (head and tail; a short last word is padded with zeros), modulo 2^64, as 16 hex digits."""
+    h = size & _MASK64
+    for chunk in (head, tail):
+        padded = chunk + b"\0" * (-len(chunk) % 8)
+        for i in range(0, len(padded), 8):
+            h = (h + int.from_bytes(padded[i:i + 8], "little")) & _MASK64
+    return f"{h:016x}"
+
+
+def file_hash(path) -> tuple[str, int]:
+    """(hash, size) of a file on disk."""
+    with open(path, "rb") as f:
+        f.seek(0, 2)
+        size = f.tell()
+        n = min(HASH_CHUNK, size)
+        f.seek(0)
+        head = f.read(n)
+        f.seek(size - n)
+        tail = f.read(n)
+    return hash_parts(size, head, tail), size

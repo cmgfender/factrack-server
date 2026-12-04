@@ -127,3 +127,16 @@ def test_notes_window_holds_only_notes_on_screen_in_it(tmp_path):
     assert first["id"] in got(end - 1, end - 1)
     assert first["id"] not in got(end, end)
     assert got(first["start_ms"], first["start_ms"])[:1] == [first["id"]]
+
+
+def test_identify_vectors():
+    """SPEC Appendix D: the same answer as every library for a plain file's path and .nfo files."""
+    for case in json.loads((SHARED / "identify.json").read_text(encoding="utf-8")):
+        assert fk.identify(case["path"], case.get("nfo"), case.get("show_nfo")) == case["expected"], case["path"]
+
+
+def test_hash_vectors():
+    for case in json.loads((SHARED / "hash.json").read_text(encoding="utf-8")):
+        data = bytes((i * 31 + 7) & 255 for i in range(case["size"]))
+        n = min(fk.HASH_CHUNK, case["size"])
+        assert fk.hash_parts(case["size"], data[:n], data[case["size"] - n:]) == case["expected"]

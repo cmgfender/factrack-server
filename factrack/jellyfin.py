@@ -1,0 +1,235 @@
+"""Talk to Jellyfin or Emby: sign in, list libraries and titles, read subtitles, refresh items.
+
+The two share most of their API (Jellyfin began as a fork of Emby). The differences that matter here: how a request
+says who it is (Jellyfin: the Authorization header; Emby: X-Emby-Authorization and X-Emby-Token), and Quick Connect,
+Jellyfin's sign-in with a code, which Emby doesn't have (Emby signs in with a user name and password).
+"""
+
+from __future__ import annotations
+
+import httpx
+
+from .plex import MediaItem, PlexBadAnswer
+
+VERSION = "0.3"
+KINDS = ("jellyfin", "emby")
+PAGE = 500
+SUB_CODECS = {"srt": "srt", "subrip": "srt", "ass": "ass", "ssa": "ssa", "vtt": "vtt", "webvtt": "vtt"}
+
+
+class MediaServerError(httpx.HTTPError):
+    """Jellyfin or Emby answered, but not with what they send."""
+
+
+def _auth_value(device_id: str, token: str | None) -> str:
+    parts = [f'Client="Factrack"', 'Device="Factrack server"', f'DeviceId="{device_id}"', f'Version="{VERSION}"']
+    if token:
+        parts.append(f'Token="{token}"')
+    return "MediaBrowser " + ", ".join(parts)
+
+
+def headers(kind: str, device_id: str, token: str | None = None) -> dict:
+    h = {"Accept": "application/json"}
+    if kind == "emby":
+        h["X-Emby-Authorization"] = _auth_value(device_id, None)
+        if token:
+            h["X-Emby-Token"] = token
+    else:
+        h["Authorization"] = _auth_value(device_id, token)
+    return h
+
+
+def _json(r: httpx.Response, kind: str):
+    try:
+        return r.json()
+    except (ValueError, RecursionError) as e:
+        raise MediaServerError(f"{kind.title()} sent something that isn't {kind.title()} data. Is the address right?") from e
+
+
+def _int(v) -> int | None:
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _ids(item: dict) -> dict:
+    """ProviderIds as Factrack ids: {"imdb": "tt…", "tmdb": 278, "tvdb": 81189}, leaving out anything malformed."""
+    raw = item.get("ProviderIds") if isinstance(item.get("ProviderIds"), dict) else {}
+    low = {str(k).lower(): str(v).strip() for k, v in raw.items() if v not in (None, "")}
+    out: dict = {}
+    if low.get("imdb", "").startswith("tt") and low["imdb"][2:].isdigit():
+        out["imdb"] = low["imdb"]
+    for k in ("tmdb", "tvdb"):
+        n = _int(low.get(k))
+        if n and n > 0:
+            out[k] = n
+    return out
+
+
+def item_key(kind: str, item_id: str) -> str:
+    """The key this server uses for a Jellyfin or Emby title (Plex titles keep Plex's own ratingKey)."""
+    return f"{kind}-{item_id}"
+
+
+class MediaServer:
+    """One Jellyfin or Emby server, signed in as one user."""
+
+    def __init__(self, kind: str, url: str, token: str = "", user_id: str = "", device_id: str = "factrack",
+                 transport: httpx.BaseTransport | None = None, verify: bool = False):
+        if kind not in KINDS:
+            raise ValueError(kind)
+        self.kind, self.url, self.user_id, self.device_id = kind, url.rstrip("/"), user_id, device_id
+        self.client = httpx.Client(base_url=self.url, headers=headers(kind, device_id, token or None), timeout=30,
+                                   transport=transport, verify=verify)
+
+    @property
+    def name(self) -> str:
+        return "Emby" if self.kind == "emby" else "Jellyfin"
+
+    def _req(self, method: str, path: str, **kw):
+        r = self.client.request(method, path, **kw)
+        r.raise_for_status()
+        return _json(r, self.kind) if r.content else None
+
+    def _get(self, path: str, **params):
+        return self._req("GET", path, params=params)
+
+    # ---- who it is ----
+    def public_info(self) -> dict:
+        """No sign-in needed: name, version, and which product answered."""
+        body = self._get("/System/Info/Public")
+        if not isinstance(body, dict) or not body.get("Id"):
+            raise MediaServerError(f"That address didn't answer like a {self.name} server.")
+        product = str(body.get("ProductName") or "")
+        return {"name": body.get("ServerName") or self.name, "version": body.get("Version"),
+                "id": body.get("Id"), "product": "jellyfin" if "jellyfin" in product.lower() else "emby"}
+
+    def identity(self) -> dict:
+        info = self.public_info()
+        return {"name": info["name"], "version": info["version"]}
+
+    # ---- signing in ----
+    def quick_connect_start(self) -> dict:
+        """Jellyfin only: a code the person types in any signed-in Jellyfin app (Settings > Quick Connect)."""
+        body = self._req("POST", "/QuickConnect/Initiate")
+        if not isinstance(body, dict) or not body.get("Secret") or not body.get("Code"):
+            raise MediaServerError("Quick Connect is turned off on this Jellyfin server. Turn it on in Dashboard > "
+                                   "General, or sign in with a user name and password.")
+        return {"secret": body["Secret"], "code": str(body["Code"])}
+
+    def quick_connect_done(self, secret: str) -> bool:
+        body = self._get("/QuickConnect/Connect", Secret=secret)
+        return isinstance(body, dict) and bool(body.get("Authenticated"))
+
+    def quick_connect_finish(self, secret: str) -> dict:
+        return self._signed_in(self._req("POST", "/Users/AuthenticateWithQuickConnect", json={"Secret": secret}))
+
+    def sign_in(self, username: str, password: str) -> dict:
+        return self._signed_in(self._req("POST", "/Users/AuthenticateByName", json={"Username": username, "Pw": password}))
+
+    def _signed_in(self, body) -> dict:
+        user = body.get("User") if isinstance(body, dict) else None
+        if not isinstance(user, dict) or not body.get("AccessToken") or not user.get("Id"):
+            raise MediaServerError(f"{self.name} didn't sign in. Check the user name and password.")
+        return {"token": body["AccessToken"], "user_id": str(user["Id"]), "user": user.get("Name") or ""}
+
+    # ---- libraries and titles ----
+    def libraries(self) -> list[dict]:
+        views = self._get(f"/Users/{self.user_id}/Views")
+        rows = views.get("Items") if isinstance(views, dict) else None
+        if not isinstance(rows, list):
+            raise MediaServerError(f"{self.name} sent something unexpected for its libraries.")
+        try:  # where each library's folders are (admins only): used to suggest folder mappings
+            folders = self._get("/Library/VirtualFolders")
+        except httpx.HTTPError:
+            folders = []
+        where = {str(f.get("ItemId")): [p for p in f.get("Locations") or [] if isinstance(p, str)]
+                 for f in folders if isinstance(f, dict)} if isinstance(folders, list) else {}
+        out = []
+        for v in rows:
+            if not isinstance(v, dict) or not v.get("Id"):
+                continue
+            ctype = str(v.get("CollectionType") or "").lower()
+            if ctype not in ("movies", "tvshows", "mixed", "homevideos", ""):
+                continue
+            out.append({"key": str(v["Id"]), "title": str(v.get("Name") or "Library"),
+                        "type": "show" if ctype == "tvshows" else "movie" if ctype == "movies" else "mixed",
+                        "locations": where.get(str(v["Id"]), [])})
+        return out
+
+    def _all(self, **params) -> list[dict]:
+        out, start = [], 0
+        while True:
+            body = self._get(f"/Users/{self.user_id}/Items", StartIndex=start, Limit=PAGE, Recursive="true",
+                             EnableImages="false", EnableUserData="false", **params)
+            rows = body.get("Items") if isinstance(body, dict) else None
+            if not isinstance(rows, list):
+                raise MediaServerError(f"{self.name} sent something unexpected for a library's titles.")
+            out += [r for r in rows if isinstance(r, dict) and r.get("Id")]
+            total = _int(body.get("TotalRecordCount"))
+            start += len(rows)
+            if not rows or total is None or start >= total:
+                return out
+
+    def items(self, library: dict) -> list[MediaItem]:
+        lib = library["key"]
+        shows = {str(s["Id"]): (s.get("Name"), _ids(s))
+                 for s in self._all(ParentId=lib, IncludeItemTypes="Series", Fields="ProviderIds")}
+        out = []
+        for it in self._all(ParentId=lib, IncludeItemTypes="Movie,Episode", Fields="ProviderIds,Path,MediaSources"):
+            files = [m["Path"] for m in it.get("MediaSources") or [] if isinstance(m, dict) and isinstance(m.get("Path"), str)]
+            if not files and isinstance(it.get("Path"), str):
+                files = [it["Path"]]
+            ids = _ids(it)
+            common = dict(rating_key=item_key(self.kind, str(it["Id"])), title=str(it.get("Name") or ""),
+                          year=_int(it.get("ProductionYear")), files=files, imdb=ids.get("imdb"), tmdb=ids.get("tmdb"),
+                          source=self.kind, extra={"id": str(it["Id"])})
+            if it.get("Type") == "Episode":
+                show_title, show_ids = shows.get(str(it.get("SeriesId")), (it.get("SeriesName"), {}))
+                out.append(MediaItem(kind="episode", show_title=show_title, show_imdb=show_ids.get("imdb"),
+                                     show_tmdb=show_ids.get("tmdb"), show_tvdb=show_ids.get("tvdb"),
+                                     season=_int(it.get("ParentIndexNumber")), episode=_int(it.get("IndexNumber")),
+                                     **common))
+            elif it.get("Type") == "Movie":
+                out.append(MediaItem(kind="movie", **common))
+        return out
+
+    def item(self, item_id: str) -> dict:
+        body = self._get(f"/Users/{self.user_id}/Items/{item_id}", Fields="MediaSources,Path,ProviderIds")
+        return body if isinstance(body, dict) else {}
+
+    def subtitle_streams(self, meta: dict, file: str | None = None) -> list[dict]:
+        """English text subtitles the server has for a file (its downloads and sidecars it indexed), best first.
+        Embedded ones are read from the file itself with ffprobe instead; Factrack's own (zxx, mis) never count."""
+        out = []
+        for src in meta.get("MediaSources") or []:
+            if not isinstance(src, dict) or (file and src.get("Path") != file):
+                continue
+            for s in src.get("MediaStreams") or []:
+                if not isinstance(s, dict) or s.get("Type") != "Subtitle" or not s.get("IsExternal"):
+                    continue
+                codec = str(s.get("Codec") or "").lower()
+                lang = str(s.get("Language") or "").lower()
+                title = str(s.get("Title") or s.get("DisplayTitle") or "").lower()
+                if (codec not in SUB_CODECS or s.get("IsForced") or "forced" in title or "trivia" in title
+                        or lang.split("-")[0] not in ("en", "eng") or _int(s.get("Index")) is None):
+                    continue
+                out.append({"id": f"{src.get('Id')}-{s['Index']}", "ext": "srt", "lang": lang,
+                            "title": s.get("DisplayTitle") or "",
+                            "key": f"/Videos/{meta.get('Id')}/{src.get('Id')}/Subtitles/{s['Index']}/Stream.srt"})
+        return out
+
+    def download(self, path: str) -> bytes:
+        r = self.client.get(path)
+        r.raise_for_status()
+        return r.content
+
+    def refresh(self, item_id: str) -> None:
+        """Ask the server to look at the title's folder again, so it finds the new subtitle files."""
+        self.client.post(f"/Items/{item_id}/Refresh", params={"Recursive": "false", "MetadataRefreshMode": "Default",
+                                                              "ImageRefreshMode": "None", "ReplaceAllMetadata": "false"}
+                         ).raise_for_status()
+
+
+__all__ = ["MediaServer", "MediaServerError", "KINDS", "headers", "item_key", "PlexBadAnswer"]

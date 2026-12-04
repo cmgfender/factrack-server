@@ -2,8 +2,8 @@
 {% block body %}
 <div class="row" style="margin-bottom:18px">
   <div class="grow"><h1>Library</h1><p class="sub" style="margin:0" id="summary">Loading…</p>
-    <p class="hint" style="margin:4px 0 0">Factrack adds trivia to your movies and TV shows as an extra subtitle track in Plex. Click a title to read and check its notes.</p></div>
-  <button class="btn" id="rescan" title="Plex added something? This picks it up now instead of at the next scheduled check.">Find new titles in Plex</button>
+    <p class="hint" style="margin:4px 0 0">Factrack adds trivia to your movies and TV shows as an extra subtitle track. Click a title to read and check its notes.</p></div>
+  <button class="btn" id="rescan" title="Added something? This picks it up now instead of at the next scheduled check.">Find new titles</button>
   <button class="btn primary" id="run-missing" title="Looks for community notes for every title that has none; the AI writes the rest, within your limits in Settings.">Get notes for every title</button>
 </div>
 <dialog class="costwarn" id="costwarn" aria-labelledby="cw-title">
@@ -52,14 +52,17 @@ function noteCell(it) {
   return (n ?? "") + (u ? ` <span class="badge warn" title="Written by AI and not yet checked by a person. Open the title to check them.">${u} AI, not checked</span>` : "");
 }
 function action(it) {
-  if (!it.track_key) return `<a class="btn small ghost" href="/title/${it.rating_key}" title="Plex hasn't matched this title, so there are no notes to get. Open it to see how to fix that.">How to fix</a>`;
+  if (!it.track_key) return `<a class="btn small ghost" href="/title/${it.rating_key}" title="${it.source === "files" ? "Factrack couldn't tell which title this file is" : esc(it.app) + " hasn't matched this title"}, so there are no notes to get. Open it to see how to fix that.">${it.source === "files" ? "Fix match" : "How to fix"}</a>`;
   const s = status(it);
   return `<button class="btn small" title="${s === "ready" ? "Look again for new community notes (and AI notes, if allowed)" : "Find notes for this title"}" data-run="${it.rating_key}" ${["queued", "working"].includes(s) ? "disabled" : ""}>${s === "ready" ? "Update" : "Get notes"}</button>`;
 }
 function why(it) {
   if (it.track_key) return "";
-  return it.kind === "episode" && (it.season == null || it.episode == null) ? "No episode number in Plex"
-    : it.kind === "episode" ? "No show ID in Plex" : "No IMDb or TMDB ID in Plex";
+  if (it.source === "files") return it.kind === "episode" && (it.season == null || it.episode == null)
+    ? "No episode number in the file name" : it.lookup === "searching" ? "Looking it up by name…" : "Couldn't tell which title this is";
+  const where = it.app;
+  return it.kind === "episode" && (it.season == null || it.episode == null) ? `No episode number in ${where}`
+    : it.kind === "episode" ? `No show ID in ${where}` : `No IMDb or TMDB ID in ${where}`;
 }
 function row(it, name) {
   const w = why(it);
@@ -146,7 +149,7 @@ function render() {
       (eps.length ? showsHTML(eps, ITEMS, narrowed && shows <= 5) : "");
   }).join("");
   $("#groups").innerHTML = html || `<p class="empty">${ITEMS.length ? (q ? "Nothing matches that search." : "No titles match this filter.")
-    : `No titles yet. Press <b>Find new titles in Plex</b>. If none show up, <a href="/settings#plex">check which libraries get notes</a>.`}</p>`;
+    : `No titles yet. Press <b>Find new titles</b>. If none show up, <a href="/settings#media">check where your media is</a>.`}</p>`;
   bind(list);
 }
 function bind(list) {

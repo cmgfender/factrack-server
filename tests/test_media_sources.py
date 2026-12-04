@@ -1,0 +1,370 @@
+"""Plex isn't the only place media lives: Jellyfin, Emby and plain folders of files (all experimental).
+
+Fakes stand in for Jellyfin, Emby and Wikidata, with the shapes their real APIs send; the files are real files."""
+
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from factrack.config import Store
+from factrack.service import Service
+from factrack.web import app as appmod
+
+SRT = ("1\n00:00:10,000 --> 00:00:12,000\nWelcome to Gull Rock.\n\n"
+       "2\n00:01:10,000 --> 00:01:12,000\nNobody stays out here past October.\n\n")
+LAN = ("192.168.1.40", 50000)
+
+
+def _bundle(imdb="tt0111161", title="The Shawshank Redemption", episode=None):
+    note = {"id": "n1", "start_ms": 10_000, "duration_ms": 8000, "lang": "en", "origin": "human", "reviewed": True,
+            "text": "The lighthouse is real.", "anchor": {"text": "Welcome to Gull Rock.", "cue_start_ms": 10_000},
+            "sources": [{"name": "Wikipedia", "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                         "quote": "A passage long enough to count as proof."}]}
+    return {"format": "factrack-bundle/0.2", "title": title, "ids": {"imdb": imdb}, "episode": episode,
+            "license": "CC-BY-SA-4.0", "official": ["n1"], "notes": [note]}
+
+
+def _video(root: Path, rel: str, srt: bool = True) -> Path:
+    p = root / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(b"\0" * 2048)
+    if srt:
+        p.with_name(p.stem + ".en.srt").write_text(SRT, encoding="utf-8")
+    return p
+
+
+# ---------- plain folders ----------
+
+def wikidata(entities: dict):
+    """A fake Wikidata: search by label, then the entities' claims."""
+    def handler(request: httpx.Request):
+        q = request.url.params
+        if q.get("action") == "wbsearchentities":
+            term = q.get("search", "").lower()
+            return httpx.Response(200, json={"search": [{"id": k, "label": e["label"]} for k, e in entities.items()
+                                                        if term in e["label"].lower()]})
+        if q.get("action") == "wbgetentities":
+            out = {}
+            for k in q.get("ids", "").split("|"):
+                e = entities[k]
+                claims = {p: [{"mainsnak": {"datavalue": {"value": v}}}] for p, v in e["claims"].items()}
+                out[k] = {"labels": {"en": {"value": e["label"]}}, "descriptions": {"en": {"value": e["desc"]}},
+                          "claims": claims}
+            return httpx.Response(200, json={"entities": out})
+        return httpx.Response(404)
+    return httpx.MockTransport(handler)
+
+
+WD = {
+    "Q1": {"label": "Heat", "desc": "1995 film by Michael Mann",
+           "claims": {"P345": "tt0113277", "P577": {"time": "+1995-12-15T00:00:00Z"}, "P4947": "949"}},
+    "Q2": {"label": "Heat", "desc": "1986 film directed by Dick Richards",
+           "claims": {"P345": "tt0093164", "P577": {"time": "+1986-01-01T00:00:00Z"}}},
+    "Q3": {"label": "Twin Peaks", "desc": "American television series",
+           "claims": {"P345": "tt0098936", "P580": {"time": "+1990-04-08T00:00:00Z"}, "P4835": "70533"}},
+}
+
+
+def folder_app(tmp_path, transport=None):
+    media = tmp_path / "media"
+    media.mkdir()
+    store = Store(tmp_path / "config")
+    store.update_settings(setup_complete=True, media_roots=[str(media)], community_enabled=False)
+    svc = Service(store, http_transport=transport or wikidata(WD))
+    return media, store, svc, TestClient(appmod.create_app(store, svc, background=False), client=LAN)
+
+
+def wait_lookups(svc):
+    if svc._lookup_thread:
+        svc._lookup_thread.join(10)
+
+
+def test_folders_find_titles_by_tags_nfo_and_name(tmp_path):
+    media, store, svc, c = folder_app(tmp_path)
+    _video(media, "Movies/The Shawshank Redemption (1994) {imdb-tt0111161}/The Shawshank Redemption (1994).mkv")
+    _video(media, "Movies/Heat (1995)/Heat (1995).mkv")  # only a name: looked up
+    _video(media, "Movies/Alien (1979)/Alien.mkv").with_name("Alien.nfo").write_text(
+        '<movie><uniqueid type="imdb">tt0078748</uniqueid></movie>')
+    _video(media, "TV/Twin Peaks/Season 1/Twin Peaks - S01E02 - Traces to Nowhere.mkv")
+    _video(media, "Movies/Heat (1995)/Extras/Making of.mkv")  # extras aren't titles
+    _video(media, "Movies/.hidden/Secret (2000).mkv")
+    (media / "Movies" / "notes.txt").write_text("not a video")
+
+    r = c.post("/api/ui/folders", json={"folders": [str(media / "Movies"), str(media / "TV")]})
+    assert r.status_code == 200, r.text
+    assert r.json()["videos"] == 4 and r.json()["matched"] == 2
+    wait_lookups(svc)
+    by_name = {it.label: it for it in svc.items.values()}
+    assert by_name["The Shawshank Redemption (1994)"].track_key == "movies/tt0111161"
+    assert by_name["Alien (1979)"].track_key == "movies/tt0078748"
+    assert by_name["Heat (1995)"].track_key == "movies/tt0113277"  # the 1995 film, not the 1986 one
+    ep = next(it for it in svc.items.values() if it.kind == "episode")
+    assert ep.track_key == "tv/tt0098936/s01e02" and ep.title == "Traces to Nowhere" and ep.show_title == "Twin Peaks"
+    assert all(it.source == "files" and it.app == "your player" for it in svc.items.values())
+    # A lookup is remembered: a rescan doesn't ask again.
+    assert store.lookups()[str(media / "Movies/Heat (1995)/Heat (1995).mkv")]["by"] == "name"
+
+
+def test_folders_must_be_inside_the_media_mount(tmp_path):
+    media, store, svc, c = folder_app(tmp_path)
+    assert c.post("/api/ui/folders", json={"folders": ["/etc"]}).status_code == 400
+    assert c.post("/api/ui/folders", json={"folders": [str(media / ".." / "config")]}).status_code == 400
+    assert c.get("/api/ui/folders/browse", params={"path": "/"}).status_code == 400
+    (media / "Movies").mkdir()
+    listing = c.get("/api/ui/folders/browse", params={"path": str(media)}).json()
+    assert [f["name"] for f in listing["folders"]] == ["Movies"]
+    assert c.post("/api/ui/settings", json={"media_folders": ["/etc"]}).status_code == 400
+
+
+def test_fix_match_for_a_file_sticks_and_can_be_undone(tmp_path):
+    media, store, svc, c = folder_app(tmp_path, transport=wikidata({}))
+    v = _video(media, "Movies/Home video.mkv")
+    c.post("/api/ui/folders", json={"folders": [str(media / "Movies")]})
+    wait_lookups(svc)
+    key = next(iter(svc.items))
+    assert svc.items[key].track_key is None and "Fix match" in svc.items[key].unmatched_reason()
+    assert c.post(f"/api/ui/items/{key}/match", json={"imdb": "not an id"}).status_code == 400
+    got = c.post(f"/api/ui/items/{key}/match", json={"imdb": "https://www.imdb.com/title/tt0099785/", "title": "Home Alone",
+                                                     "year": 1990}).json()
+    assert got["track_key"] == "movies/tt0099785" and got["matched_by"] == "viewer"
+    svc.scan()
+    assert svc.items[key].track_key == "movies/tt0099785"  # survives a rescan
+    assert store.settings.file_matches[str(v)]["key"] == "movies/tt0099785"
+    c.post(f"/api/ui/items/{key}/match", json={"clear": True})
+    assert svc.items[key].track_key is None
+
+
+def test_apps_get_notes_and_the_video_for_a_file(tmp_path):
+    media, store, svc, c = folder_app(tmp_path)
+    v = _video(media, "Movies/The Shawshank Redemption (1994) {imdb-tt0111161}/The Shawshank Redemption (1994).mkv")
+    c.post("/api/ui/folders", json={"folders": [str(media / "Movies")]})
+    store.save_track("movies/tt0111161", _bundle())
+    assert c.get("/.well-known/factrack").json()["libraries"] == [{"id": "files", "kind": "files", "name": "Media folders"}]
+    files = c.get("/api/v1/media/files").json()["files"]
+    assert len(files) == 1 and files[0]["key"] == "movies/tt0111161"
+    fid = files[0]["id"]
+    notes = c.get(f"/api/v1/media/files/{fid}/notes").json()
+    assert notes["key"] == "movies/tt0111161" and notes["fitted_to_file"] and [n["id"] for n in notes["notes"]] == ["n1"]
+    # Plays with seeking on your network...
+    r = c.get(f"/api/v1/media/files/{fid}/stream", headers={"Range": "bytes=0-99"})
+    assert r.status_code == 206 and len(r.content) == 100
+    # ...but never across the internet, even behind a proxy on your network.
+    assert TestClient(c.app, client=("8.8.8.8", 1)).get(f"/api/v1/media/files/{fid}/stream").status_code == 403
+    assert c.get(f"/api/v1/media/files/{fid}/stream", headers={"X-Forwarded-For": "8.8.8.8"}).status_code == 403
+    # An app with only the file finds its title by name or by hash.
+    by_name = c.get("/api/v1/match", params={"name": "C:\\Videos\\The Shawshank Redemption (1994).mkv"}).json()
+    assert by_name["key"] == "movies/tt0111161" and by_name["file"] == fid
+    from factrack.client import file_hash
+    h, size = file_hash(v)
+    assert c.get("/api/v1/match", params={"hash": h, "size": size}).json()["same_copy"] is True
+    assert c.get("/api/v1/match", params={"name": "Fargo (1996) tt0116282.mkv"}).json()["key"] == "movies/tt0116282"
+    assert c.get("/api/v1/match", params={"hash": "zz"}).status_code == 400
+    assert c.get("/api/v1/media/plex/1/notes").status_code == 404  # no Plex on this server
+    assert c.get("/api/v1/media/files/../../etc/notes").status_code == 404
+
+
+def test_the_trivia_subtitles_go_next_to_the_file(tmp_path):
+    media, store, svc, c = folder_app(tmp_path)
+    v = _video(media, "Movies/The Shawshank Redemption (1994) {imdb-tt0111161}/The Shawshank Redemption (1994).mkv")
+    c.post("/api/ui/folders", json={"folders": [str(media / "Movies")]})
+    store.save_track("movies/tt0111161", _bundle())
+    key = next(iter(svc.items))
+    st = svc.publish(key)
+    assert st["status"] == "ready", st
+    assert "The lighthouse is real." in v.with_name(v.stem + ".zxx.srt").read_text(encoding="utf-8")
+    d = c.get(f"/api/ui/items/{key}").json()
+    assert d["app"] == "your player" and d["send_label"] == "Update subtitles"
+
+
+def test_a_file_without_subtitles_says_how_to_add_them(tmp_path):
+    media, store, svc, c = folder_app(tmp_path)
+    _video(media, "Movies/Fargo (1996) tt0116282.mkv", srt=False)
+    c.post("/api/ui/folders", json={"folders": [str(media / "Movies")]})
+    st = svc.process(next(iter(svc.items)))
+    assert st["status"] == "no-subs" and ".srt file next to the video" in st["message"] and "Plex" not in st["message"]
+
+
+# ---------- Jellyfin and Emby ----------
+
+class FakeMediaServer:
+    """Jellyfin (or Emby) with one movie library and one show library, and Quick Connect."""
+
+    def __init__(self, kind="jellyfin", path_root="/data"):
+        self.kind, self.root, self.refreshed, self.qc_ok = kind, path_root, [], False
+        self.token = "tok-123"
+
+    def authed(self, request):
+        if self.kind == "emby":
+            return request.headers.get("x-emby-token") == self.token
+        return f'Token="{self.token}"' in request.headers.get("authorization", "")
+
+    def __call__(self, request: httpx.Request):
+        p, q = request.url.path, request.url.params
+        if p == "/System/Info/Public":
+            return httpx.Response(200, json={"ServerName": "Tower", "Version": "10.11.2", "Id": "abc",
+                                             **({"ProductName": "Jellyfin Server"} if self.kind == "jellyfin" else {})})
+        if p == "/QuickConnect/Enabled":
+            return httpx.Response(200, json=True)
+        if p == "/QuickConnect/Initiate":
+            return httpx.Response(200, json={"Secret": "s3cret", "Code": "123456"})
+        if p == "/QuickConnect/Connect":
+            return httpx.Response(200, json={"Authenticated": self.qc_ok})
+        if p in ("/Users/AuthenticateWithQuickConnect", "/Users/AuthenticateByName"):
+            body = json.loads(request.content)
+            if p.endswith("ByName") and body.get("Pw") != "right":
+                return httpx.Response(401)
+            return httpx.Response(200, json={"AccessToken": self.token, "User": {"Id": "u1", "Name": "charles"}})
+        if not self.authed(request):
+            return httpx.Response(401)
+        if p == "/Users/u1/Views":
+            return httpx.Response(200, json={"Items": [{"Id": "lm", "Name": "Movies", "CollectionType": "movies"},
+                                                       {"Id": "lt", "Name": "Shows", "CollectionType": "tvshows"},
+                                                       {"Id": "lx", "Name": "Music", "CollectionType": "music"}]})
+        if p == "/Library/VirtualFolders":
+            return httpx.Response(200, json=[{"ItemId": "lm", "Locations": [f"{self.root}/movies"]},
+                                             {"ItemId": "lt", "Locations": [f"{self.root}/tv"]}])
+        if p == "/Users/u1/Items":
+            rows = self.items(q.get("ParentId"), q.get("IncludeItemTypes"))
+            start, limit = int(q.get("StartIndex", 0)), int(q.get("Limit", 100))
+            return httpx.Response(200, json={"Items": rows[start:start + limit], "TotalRecordCount": len(rows)})
+        if p == "/Users/u1/Items/m1":
+            return httpx.Response(200, json={"Id": "m1", "MediaSources": [{"Id": "ms1", "Path": f"{self.root}/movies/Heat (1995)/Heat.mkv",
+                "MediaStreams": [{"Type": "Subtitle", "Index": 3, "Codec": "subrip", "Language": "eng", "IsExternal": True,
+                                  "DisplayTitle": "English - SUBRIP - External"},
+                                 {"Type": "Subtitle", "Index": 4, "Codec": "subrip", "Language": "zxx", "IsExternal": True}]}]})
+        if p == "/Videos/m1/ms1/Subtitles/3/Stream.srt":
+            return httpx.Response(200, content=SRT.encode())
+        if p.startswith("/Items/") and p.endswith("/Refresh") and request.method == "POST":
+            self.refreshed.append(p.split("/")[2])
+            return httpx.Response(204)
+        return httpx.Response(404)
+
+    def items(self, parent, types):
+        if parent == "lm" and types == "Movie,Episode":
+            return [{"Id": "m1", "Type": "Movie", "Name": "Heat", "ProductionYear": 1995,
+                     "ProviderIds": {"Imdb": "tt0113277", "Tmdb": "949"},
+                     "MediaSources": [{"Id": "ms1", "Path": f"{self.root}/movies/Heat (1995)/Heat.mkv"}]},
+                    {"Id": "m2", "Type": "Movie", "Name": "Unknown", "ProviderIds": {}, "Path": f"{self.root}/movies/x.mkv"}]
+        if parent == "lt" and types == "Series":
+            return [{"Id": "s1", "Type": "Series", "Name": "Twin Peaks", "ProviderIds": {"Tvdb": "70533"}}]
+        if parent == "lt" and types == "Movie,Episode":
+            return [{"Id": f"e{i}", "Type": "Episode", "Name": f"Episode {i}", "SeriesId": "s1", "SeriesName": "Twin Peaks",
+                     "ParentIndexNumber": 1, "IndexNumber": i, "ProviderIds": {"Imdb": f"tt00{i:05}"},
+                     "MediaSources": [{"Id": f"mse{i}", "Path": f"{self.root}/tv/Twin Peaks/S01E{i:02}.mkv"}]}
+                    for i in range(1, 8)]
+        return []
+
+
+@pytest.mark.parametrize("kind", ["jellyfin", "emby"])
+def test_jellyfin_and_emby_sign_in_list_libraries_and_titles(tmp_path, kind, monkeypatch):
+    monkeypatch.setattr("factrack.jellyfin.PAGE", 3)  # several pages of titles
+    media = tmp_path / "media"
+    heat = _video(media, "movies/Heat (1995)/Heat.mkv", srt=False)
+    fake = FakeMediaServer(kind)
+    store = Store(tmp_path / "config")
+    store.update_settings(media_roots=[str(media)], community_enabled=False)
+    svc = Service(store, media_transport=httpx.MockTransport(fake))
+    c = TestClient(appmod.create_app(store, svc, background=False))
+
+    info = c.post(f"/api/ui/{kind}/check", json={"url": "http://tower:8096"}).json()
+    assert info["name"] == "Tower" and info["same_kind"] and info["quick_connect"] == (kind == "jellyfin")
+    if kind == "jellyfin":
+        code = c.post("/api/ui/jellyfin/quickconnect", json={"url": "http://tower:8096"}).json()
+        assert code["code"] == "123456"
+        assert c.post("/api/ui/jellyfin/quickconnect/check", json={"secret": code["secret"]}).json() == {"done": False}
+        fake.qc_ok = True
+        assert c.post("/api/ui/jellyfin/quickconnect/check", json={"secret": code["secret"]}).json()["done"]
+    else:
+        assert c.post("/api/ui/emby/quickconnect", json={"url": "http://tower:8096"}).status_code == 400
+        bad = c.post("/api/ui/emby/signin", json={"url": "http://tower:8096", "username": "charles", "password": "wrong"})
+        assert bad.status_code == 400 and "didn't work" in bad.json()["detail"]
+        assert c.post("/api/ui/emby/signin", json={"url": "http://tower:8096", "username": "charles", "password": "right"}).json()["ok"]
+    assert getattr(store.settings, f"{kind}_token") == "tok-123"
+    assert c.get("/api/ui/settings").json()[f"{kind}_token_set"] is True  # never sent back to the page
+    # Nobody can point the saved token at another address through plain settings.
+    assert c.post("/api/ui/settings", json={f"{kind}_url": "http://evil:8096"}).status_code == 400
+
+    libs = c.get(f"/api/ui/{kind}/libraries").json()
+    assert [lib["title"] for lib in libs] == ["Movies", "Shows"]  # music isn't for trivia
+    assert libs[0]["paths"][0] == {"plex": "/data/movies", "local": str(media / "movies"), "ok": True}
+    r = c.post(f"/api/ui/{kind}/libraries", json={"keys": ["lm", "lt"], "paths": libs[0]["paths"]}).json()
+    assert r["items"] == 9
+    heat_item = svc.items[f"{kind}-m1"]
+    assert heat_item.track_key == "movies/tt0113277" and heat_item.app == kind.title()
+    assert svc.items[f"{kind}-e3"].track_key == "tv/tvdb-70533/s01e03"
+    assert "Identify" in svc.items[f"{kind}-m2"].unmatched_reason()
+    assert svc.local_video(heat_item) == heat
+
+    # No subtitles next to the file: the ones the server downloaded are used (never Factrack's own zxx track).
+    cues, where = svc.dialogue(heat, f"{kind}-m1")
+    assert len(cues) == 2 and f"subtitles {kind.title()} downloaded" in where
+    store.save_track("movies/tt0113277", _bundle("tt0113277", "Heat"))
+    st = svc.publish(f"{kind}-m1")
+    assert st["status"] == "ready" and fake.refreshed == ["m1"]
+    notes = c.get(f"/api/v1/media/{kind}/m1/notes").json()
+    assert notes["key"] == "movies/tt0113277" and notes["fitted_to_file"]
+    assert c.get("/.well-known/factrack").json()["libraries"][0]["kind"] == kind
+    unmatched = c.get(f"/api/v1/media/{kind}/m2/notes")
+    assert unmatched.status_code == 404 and kind.title() in unmatched.json()["detail"]
+
+    assert c.post(f"/api/ui/{kind}/disconnect").json()["items"] == 0
+    assert store.settings.sources() == []
+
+
+def test_only_one_place_at_a_time(tmp_path):
+    """Hard rule: Factrack reads ONE place. Connecting another replaces it; notes already written are kept."""
+    media = tmp_path / "media"
+    _video(media, "Movies/Fargo (1996) tt0116282.mkv")
+    store = Store(tmp_path / "config")
+    store.update_settings(media_roots=[str(media)], community_enabled=False)
+    fake = FakeMediaServer("emby")
+    svc = Service(store, media_transport=httpx.MockTransport(fake))
+    c = TestClient(appmod.create_app(store, svc, background=False))
+    r = c.post("/api/ui/folders", json={"folders": [str(media / "Movies")]}).json()
+    assert r["videos"] == 1 and r["replaced"] == [] and store.settings.sources() == ["files"]
+    store.save_track("movies/tt0116282", _bundle("tt0116282", "Fargo"))
+
+    got = c.post("/api/ui/emby/signin", json={"url": "http://tower:8096", "username": "charles", "password": "right"}).json()
+    assert got["ok"] and got["replaced"] == ["files"]
+    assert store.settings.sources() == ["emby"] and store.settings.media_folders == []
+    assert not [it for it in svc.items.values() if it.source == "files"]  # its titles go at once
+    assert store.load_track("movies/tt0116282")  # its notes stay
+    assert [m["kind"] for m in c.get("/api/ui/media").json()["sources"]] == ["emby"]
+
+    # Back to folders: Emby is forgotten, token and all.
+    assert c.post("/api/ui/folders", json={"folders": [str(media / "Movies")]}).json()["replaced"] == ["emby"]
+    assert store.settings.sources() == ["files"] and not store.settings.emby_token
+
+
+def test_an_old_settings_file_with_several_places_reads_only_one(tmp_path):
+    media = tmp_path / "media"
+    _video(media, "Movies/Fargo (1996) tt0116282.mkv")
+    store = Store(tmp_path / "config")
+    store.update_settings(media_roots=[str(media)], media_folders=[str(media / "Movies")], jellyfin_url="http://tower:8096",
+                          jellyfin_token="tok", jellyfin_user_id="u1", jellyfin_libraries=["lm"])
+    assert store.settings.sources() == ["jellyfin"]
+
+
+def test_the_place_down_says_so(tmp_path):
+    store = Store(tmp_path / "config")
+    store.update_settings(jellyfin_url="http://tower:8096", jellyfin_token="tok", jellyfin_user_id="u1",
+                          jellyfin_libraries=["lm"])
+    svc = Service(store, media_transport=httpx.MockTransport(lambda r: httpx.Response(503)))
+    with pytest.raises(httpx.HTTPError):
+        svc.scan()
+    c = TestClient(appmod.create_app(store, svc, background=False))
+    srcs = c.get("/api/ui/media").json()["sources"]
+    assert [(s["kind"], s["experimental"], bool(s["error"])) for s in srcs] == [("jellyfin", True, True)]
+
+
+def test_jellyfin_webhook_needs_its_key_and_queues_new_titles(tmp_path):
+    store = Store(tmp_path / "config")
+    svc = Service(store)
+    c = TestClient(appmod.create_app(store, svc, background=False))
+    assert c.post("/api/v1/media/webhook?kind=jellyfin&key=wrong", json={"NotificationType": "ItemAdded"}).status_code == 403
+    ok = c.post(f"/api/v1/media/webhook?kind=emby&key={store.settings.webhook_key}",
+                json={"Event": "system.notificationtest"})
+    assert ok.json() == {"ok": True}

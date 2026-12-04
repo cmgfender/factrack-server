@@ -22,7 +22,10 @@ from . import llm as llm_mod
 from .config import Store
 from .generate import generate_notes
 from .media import NoSubtitles, find_subtitles
-from .plex import PlexItem, PlexServer, _files, map_path, plex_subtitle_streams
+from .plex import PlexItem, PlexServer, _files, map_path, media_app, plex_subtitle_streams
+from .jellyfin import KINDS as SERVER_KINDS, MediaServer
+from . import folders as folders_mod
+from . import lookup as lookup_mod
 from . import web_sources
 from .sources import fetch_wikipedia, number_sources
 from .srt import read_srt
@@ -69,9 +72,16 @@ class CommunityDown(Exception):
 
 class Service:
     def __init__(self, store: Store, plex_transport: httpx.BaseTransport | None = None,
-                 http_transport: httpx.BaseTransport | None = None, llm_factory=None):
+                 http_transport: httpx.BaseTransport | None = None, llm_factory=None,
+                 media_transport: httpx.BaseTransport | None = None):
         self.store = store
         self.plex_transport = plex_transport
+        self.media_transport = media_transport  # Jellyfin and Emby (tests swap in fakes)
+        self.lookup_transport: httpx.BaseTransport | None = http_transport  # Wikidata and OpenSubtitles
+        self.scan_errors: dict[str, str] = {}  # source -> why its last scan failed
+        self._lookup_todo: list[dict] = []
+        self._lookup_lock = threading.Lock()
+        self._lookup_thread: threading.Thread | None = None
         self.http_transport = http_transport
         self.web_transport: httpx.BaseTransport | None = None  # tests swap in a fake web
         self.web_address_ok = web_sources.public_address  # only pages on the public internet
@@ -98,33 +108,193 @@ class Service:
         return PlexServer(s.plex_url, s.plex_token, s.client_id, transport=self.plex_transport,
                           verify=s.plex_verify_tls)
 
-    def scan(self) -> int:
-        """Reload the selected libraries from Plex."""
-        px = self.plex()
-        self.libraries = px.libraries()
-        wanted = set(self.store.settings.libraries)
+    def media_server(self, kind: str) -> MediaServer:
+        """The Jellyfin or Emby server in Settings."""
+        s = self.store.settings
+        return MediaServer(kind, getattr(s, f"{kind}_url"), getattr(s, f"{kind}_token"), getattr(s, f"{kind}_user_id"),
+                           device_id=s.client_id or "factrack", transport=self.media_transport)
+
+    def _scan_server(self, source: str) -> tuple[list[dict], dict[str, PlexItem]]:
+        s = self.store.settings
+        if source == "plex":
+            srv, wanted = self.plex(), set(s.libraries)
+        else:
+            srv, wanted = self.media_server(source), set(getattr(s, f"{source}_libraries"))
+        libs = srv.libraries()
         items: dict[str, PlexItem] = {}
-        for lib in self.libraries:
+        for lib in libs:
+            lib["source"] = source
             if lib["key"] in wanted:
-                for it in px.items(lib):
+                for it in srv.items(lib):
                     it.extra["library"] = lib["title"]
                     items[it.rating_key] = it
-        self.items = items
+        return libs, items
+
+    def scan(self) -> int:
+        """Reload every title from where the media is: the chosen Plex, Jellyfin and Emby libraries, and the media
+        folders. A source that doesn't answer keeps the titles it had; only when every one fails is that an error."""
+        sources = self.store.settings.sources()
+        items: dict[str, PlexItem] = {}
+        libraries: list[dict] = []
+        errors: dict[str, str] = {}
+        first_error: Exception | None = None
+        for source in sources:
+            try:
+                if source == "files":
+                    found, todo = folders_mod.scan(self.store.settings.media_folders, self.store.settings.file_matches,
+                                                   self.store.lookups())
+                    got = {it.rating_key: it for it in found}
+                    for it in got.values():
+                        it.extra["library"] = Path(it.extra.get("root") or "Folders").name
+                    self._queue_lookups(todo)
+                    libs = [{"key": f, "title": f, "type": "mixed", "source": "files", "locations": [f]}
+                            for f in self.store.settings.media_folders]
+                else:
+                    libs, got = self._scan_server(source)
+            except (httpx.HTTPError, OSError, ValueError) as e:
+                errors[source] = str(e) or type(e).__name__
+                first_error = first_error or e
+                log.warning("Couldn't read the titles from %s: %s", media_app(source) if source != "files" else "the media folders", e)
+                got = {k: it for k, it in self.items.items() if it.source == source}
+                libs = [lib for lib in self.libraries if lib.get("source") == source]
+            libraries += libs
+            items.update(got)
+        if sources and len(errors) == len(sources) and not items and first_error is not None:
+            self.scan_errors = errors
+            raise first_error
+        self.items, self.libraries, self.scan_errors = items, libraries, errors
         for key, it in items.items():
             st = self.store.get_state(key)
             if not st and it.track_key and self.store.load_track(it.track_key):
                 self.store.set_state(key, status="ready", message="Track on disk")
-        log.info("Scanned Plex: %d titles in %d chosen libraries", len(items), len(wanted))
+        log.info("Scanned %s: %d titles", ", ".join(media_app(x) if x != "files" else "media folders" for x in sources)
+                 or "nothing (no media set up yet)", len(items))
         return len(items)
 
+    # ---- files the name couldn't settle: look them up in the background ----
+    LOOKUP_RETRY_S = 7 * 86400  # a title not found is tried again a week later (catalogues grow)
+
+    def _queue_lookups(self, todo: list[dict]) -> None:
+        done = self.store.lookups()
+        now = time.time()
+        fresh = [t for t in todo if t["path"] not in done or (not done[t["path"]].get("ids")
+                                                                and now - done[t["path"]].get("at", 0) > self.LOOKUP_RETRY_S)]
+        if not fresh:
+            return
+        with self._lookup_lock:
+            queued = {t["path"] for t in self._lookup_todo}
+            self._lookup_todo += [t for t in fresh if t["path"] not in queued]
+            if self._lookup_thread is None or not self._lookup_thread.is_alive():
+                self._lookup_thread = threading.Thread(target=self._run_lookups, daemon=True)
+                self._lookup_thread.start()
+
+    def _run_lookups(self) -> None:
+        while True:
+            with self._lookup_lock:
+                if not self._lookup_todo:
+                    return
+                t = self._lookup_todo.pop(0)
+            try:
+                found = self.look_up(t)
+            except Exception as e:  # offline, rate-limited: try again at the next scan
+                log.info("Couldn't look up %s just now: %s", t["path"], e)
+                continue
+            self.store.save_lookup(t["path"], found)
+            if found.get("ids"):
+                self._refresh_file(t["path"])
+            time.sleep(0.5)  # be gentle with Wikidata
+
+    def look_up(self, t: dict) -> dict:
+        """The file's hash at OpenSubtitles (with an API key), then its name and year at Wikidata."""
+        s = self.store.settings
+        with httpx.Client(transport=self.lookup_transport, timeout=20) as c:
+            if s.opensubtitles_api_key:
+                try:
+                    h, size = folders_mod.fk.file_hash(t["path"])
+                    hit = lookup_mod.by_hash(h, size, s.opensubtitles_api_key, client=c)
+                    if hit and hit["kind"] == t["kind"]:
+                        return {"ids": hit["ids"], "title": hit.get("title"), "year": hit.get("year"), "by": "hash",
+                                "at": time.time()}
+                except (OSError, httpx.HTTPError, ValueError) as e:
+                    log.info("OpenSubtitles didn't answer for %s: %s", t["path"], e)
+            hit = lookup_mod.best(lookup_mod.search(t["title"], t.get("year"), t["kind"], client=c), t["title"],
+                                  t.get("year"), t["kind"])
+        if hit:
+            log.info("Matched %s to %s (%s) by its name", t["path"], hit["title"], hit.get("year"))
+            return {"ids": hit["ids"], "title": hit["title"], "year": hit.get("year"), "by": "name", "at": time.time()}
+        return {"ids": {}, "at": time.time()}
+
+    def _refresh_file(self, path: str) -> None:
+        """A file's match changed (a lookup found it, or the owner picked): rebuild its title in place."""
+        key = folders_mod.item_key(folders_mod.file_id(path))
+        old = self.items.get(key)
+        root = old.extra.get("root", "") if old else next(
+            (r for r in self.store.settings.media_folders if path.startswith(r.rstrip("/") + "/")), "")
+        found = folders_mod.identify(Path(path), root, self.store.settings.file_matches, self.store.lookups())
+        new = folders_mod.to_item(Path(path), found, root)
+        new.extra["library"] = Path(root or "Folders").name
+        if old:
+            new.files = old.files
+        self.items[key] = new
+
+    def lookup_state(self, item: PlexItem) -> str | None:
+        """For a file with no title yet: "searching" while its name is being looked up, "not-found" after."""
+        if item.source != "files" or item.track_key or not item.files:
+            return None
+        with self._lookup_lock:
+            if any(t["path"] in item.files for t in self._lookup_todo):
+                return "searching"
+        done = self.store.lookups()
+        return "not-found" if any(f in done for f in item.files) else "searching" if (
+            self._lookup_thread and self._lookup_thread.is_alive()) else "not-found"
+
+    def match_file(self, key: str, track_key: str | None, title: str | None = None, year: int | None = None) -> PlexItem:
+        """The owner says which title a file is (or, with no track_key, to go back to guessing from its name)."""
+        item = self.items[key]
+        if item.source != "files":
+            raise ValueError(f"Fix this title's match in {item.app}")
+        if track_key and not folders_mod.from_key(track_key):
+            raise ValueError("That isn't a title Factrack knows how to find")
+        matches = dict(self.store.settings.file_matches)
+        for f in item.files:
+            if track_key:
+                matches[f] = {"key": track_key, "title": title or "", "year": year}
+            else:
+                matches.pop(f, None)
+        self.store.update_settings(file_matches=matches)
+        self._refresh_file(item.files[0])
+        self.store.set_state(key, status="new", message="Matched by hand. Press Get notes.", origin=None)
+        return self.items[key]
+
+    def file_hash(self, path: str) -> str:
+        """The OpenSubtitles hash of a file (SPEC Appendix D), remembered while the file doesn't change."""
+        st = Path(path).stat()
+        cache = getattr(self, "_hashes", None)
+        if cache is None:
+            cache = self._hashes = {}
+        sig = (path, st.st_size, st.st_mtime_ns)
+        if sig not in cache:
+            cache[sig] = folders_mod.fk.file_hash(path)[0]
+        return cache[sig]
+
     def local_videos(self, item: PlexItem) -> list[Path]:
-        """Every version of the title Plex has (e.g. a 4K and a 1080p file) that this container can see."""
+        """Every version of the title (e.g. a 4K and a 1080p file) that this container can see."""
         found = []
         for f in item.files:
-            p = map_path(f, self.store.settings.path_mappings)
+            p = Path(f) if item.source == "files" else map_path(f, self.store.settings.path_mappings)
             if p.exists():
                 found.append(p)
         return found
+
+    def refresh_in_app(self, item: PlexItem) -> None:
+        """Ask the media app to pick up the new subtitle files. Players reading plain folders find them anyway."""
+        try:
+            if item.source == "plex":
+                self.plex().refresh(item.rating_key)
+            elif item.source in SERVER_KINDS:
+                self.media_server(item.source).refresh(item.extra.get("id") or item.rating_key.split("-", 1)[-1])
+        except httpx.HTTPError:
+            pass
 
     def local_video(self, item: PlexItem) -> Path | None:
         vids = self.local_videos(item)
@@ -302,17 +472,39 @@ class Service:
 
     def dialogue(self, video: Path, rating_key: str | None = None, progress=None) -> tuple[list, str]:
         """The dialogue of one video file, and where it came from: a sidecar or embedded track first, then the
-        subtitles Plex itself downloaded for that file. Raises NoSubtitles when there are none."""
+        subtitles the media app itself downloaded for that file. Raises NoSubtitles when there are none."""
         try:
             subs, where = find_subtitles(video, self.store.root / "cache", progress)
             return read_srt(subs), where
         except NoSubtitles as first:
-            if not rating_key:
+            item = self.items.get(rating_key) if rating_key else None
+            if not rating_key or (item is not None and item.source == "files"):
                 raise
             try:
+                if item is not None and item.source in SERVER_KINDS:
+                    return self.server_dialogue(video, item)
                 return self.plex_dialogue(video, rating_key)
             except (NoSubtitles, httpx.HTTPError, OSError, ValueError, subprocess.CalledProcessError):
                 raise first
+
+    def server_dialogue(self, video: Path, item: PlexItem) -> tuple[list, str]:
+        """Subtitles Jellyfin or Emby keeps for the file (downloaded by its plugins), as text."""
+        srv = self.media_server(item.source)
+        meta = srv.item(item.extra.get("id") or item.rating_key.split("-", 1)[-1])
+        mappings = self.store.settings.path_mappings
+        file = next((f for f in item.files if map_path(f, mappings) == video), None)
+        cache = self.store.root / "cache"
+        cache.mkdir(parents=True, exist_ok=True)
+        for st in srv.subtitle_streams(meta, file):
+            dest = cache / f"{item.rating_key}-{re.sub(r'[^A-Za-z0-9_-]', '', st['id'])}.srt"
+            if not (dest.exists() and dest.stat().st_size > 0):
+                part = dest.with_name(dest.name + ".part")
+                part.write_bytes(srv.download(st["key"]))
+                part.replace(dest)
+            cues = read_srt(dest)
+            if cues:
+                return cues, f"the subtitles {srv.name} downloaded ({st['title'] or st['lang']})"
+        raise NoSubtitles(f"{srv.name} has no English text subtitles for this file either")
 
     def plex_dialogue(self, video: Path, rating_key: str) -> tuple[list, str]:
         px = self.plex()
@@ -564,8 +756,7 @@ class Service:
             except NoSubtitles as e:
                 missing = e
         if cues is None:
-            return st(rating_key, status="no-subs", message=str(missing) + " Plex can download them: open the title in "
-                      "Plex, choose the subtitles menu, then Search, and pick an English one.")
+            return st(rating_key, status="no-subs", message=str(missing) + " " + no_subs_help(item))
 
         track = None if force_generate else self.store.load_track(item.track_key)
         origin = "saved"
@@ -679,7 +870,7 @@ class Service:
             return st(rating_key, status="review", progress=1, live=None, origin=origin, notes=0, available=total,
                       unchecked=count_unchecked(track), community_print=self.community_print(item.track_key),
                       community_ids=self.community_ids(item.track_key), subtitles=where, finished=time.time(),
-                      message=f"{total} new notes are ready to review. Press Send to Plex to show them.")
+                      message=f"{total} new notes are ready to review. Press {send_label(item)} to show them.")
         # Notes already saved here keep the origin the title showed ("written by AI", "edited here"...) when a
         # scheduled check or a setting rewrites the subtitles.
         return self.publish(rating_key, cues=cues, origin=None if origin == "saved" else origin, where=where)
@@ -706,12 +897,12 @@ class Service:
 
     def publish(self, rating_key: str, cues=None, origin: str | None = None, where: str | None = None) -> dict:
         """Write a title's notes (its own, plus community notes unless Source is Server) next to every copy of the
-        video, and ask Plex to pick them up."""
+        video, and ask the media app to pick them up."""
         item = self.items[rating_key]
         s = self.store.settings
         track = self.bundle_for(item.track_key, cues=cues)
         if track is None:
-            return self.store.set_state(rating_key, status="missing", message="No notes to send to Plex yet.")
+            return self.store.set_state(rating_key, status="missing", message="No notes to show yet.")
         videos = self.local_videos(item)
         if not videos:
             return self.store.set_state(rating_key, status="error",
@@ -723,10 +914,7 @@ class Service:
         except FileExistsError as e:
             log.warning("%s: %s", item.label, e)
             return self.store.set_state(rating_key, status="error", message=str(e))
-        try:
-            self.plex().refresh(rating_key)
-        except httpx.HTTPError:
-            pass
+        self.refresh_in_app(item)
         origin = origin or self.store.get_state(rating_key).get("origin") or "saved"
         # Once every note shown is the community's own (ours gave way to their checked copies, or were removed), the
         # status line says so: "written by AI" over 28 checked community notes sent people looking for a problem.
@@ -803,7 +991,7 @@ class Service:
         done = 0
         for key, item in list(self.items.items()):
             if self.store.get_state(key).get("status") == "review":
-                continue  # waiting for "Send to Plex"
+                continue  # waiting for "Send to Plex" (or Jellyfin, Emby, your player)
             if not item.track_key or self.store.get_state(key).get("status") not in ("ready", "empty"):
                 continue
             bundle = self.bundle_for(item.track_key)
@@ -1052,7 +1240,7 @@ class Service:
         where_ = "" if finding else " for the empty stretches"
         if not s.auto_publish and got:
             return st(status="review", progress=1, live=None, origin="generated", finished=time.time(),
-                      message=f"{len(got)} new notes{where_} are ready to review. Press Send to Plex.")
+                      message=f"{len(got)} new notes{where_} are ready to review. Press {send_label(item)}.")
         if not got:
             return done("The sources had nothing new to say" + (" about the empty stretches" if not finding else
                         ". Turn on Research on the web too in Settings to give the AI more to read"
@@ -1062,7 +1250,9 @@ class Service:
     def item_dict(self, item: PlexItem) -> dict:
         d = asdict(item)
         d.update(label=item.label, track_key=item.track_key, state=self.store.get_state(item.rating_key),
-                 unmatched=None if item.track_key else item.unmatched_reason())
+                 unmatched=None if item.track_key else item.unmatched_reason(), app=item.app,
+                 send_label=send_label(item), matched_by=item.extra.get("by") if item.source == "files" else None,
+                 lookup=self.lookup_state(item))
         return d
 
 
@@ -1093,6 +1283,22 @@ class _Metered:
             self.chars += sum(len(u) for u in urls)
             return urls
         return counted
+
+
+def send_label(item: PlexItem) -> str:
+    """The button that writes a title's subtitle files now."""
+    return "Update subtitles" if item.source == "files" else f"Send to {item.app}"
+
+
+def no_subs_help(item: PlexItem) -> str:
+    if item.source == "plex":
+        return ("Plex can download them: open the title in Plex, choose the subtitles menu, then Search, and pick an "
+                "English one.")
+    if item.source in SERVER_KINDS:
+        return (f"{item.app} can download them with its OpenSubtitles plugin: open the title in {item.app}, choose "
+                "Edit subtitles (or Search for subtitles), and pick an English one.")
+    return ("Put an English .srt file next to the video with the same name (for example Movie.en.srt), or use a video "
+            "that has English subtitles inside it.")
 
 
 def count_unchecked(track: dict | None) -> int:

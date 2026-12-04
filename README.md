@@ -1,8 +1,10 @@
 # factrack-server
 
-Trivia pop-ups for your Plex movies and shows, like the story notes some TV channels show. Every note carries its proof: the exact
-source passage and a link to the exact page version. Notes reach any player (Plex apps, Plezy, Infuse) as subtitle
-tracks today, and player apps can ask the server for notes timed to the exact file that's playing.
+Trivia pop-ups for your movies and shows, like the story notes some TV channels show. Every note carries its proof: the exact
+source passage and a link to the exact page version. Your media can be in **Plex**, **Jellyfin** or **Emby**, or just
+in **folders of video files** (Jellyfin, Emby and plain folders are experimental). Notes reach any player (Plex,
+Jellyfin and Emby apps, Plezy, Infuse, VLC) as subtitle tracks, and player apps can ask the server for notes timed to
+the exact file that's playing.
 
 Built on the open [Factrack format](https://github.com/cmgfender/factrack).
 
@@ -18,11 +20,12 @@ docker run -d --name factrack -p 8642:8642 \
   ghcr.io/cmgfender/factrack-server:latest
 ```
 
-Open `http://YOUR-SERVER:8642`. The setup wizard walks through signing in with Plex, picking libraries (it finds your
-media folders automatically), choosing where trivia comes from (community tracks only, Claude, Gemini, any
+Open `http://YOUR-SERVER:8642`. The setup wizard starts with **where your media is**: sign in to Plex, Jellyfin
+(with a Quick Connect code) or Emby, or pick folders of video files. Then it walks through picking libraries (it finds
+your media folders automatically), choosing where trivia comes from (community tracks only, Claude, Gemini, any
 OpenAI-compatible API, or Ollama), how it shows up, and making a first track. An Unraid template is in [`unraid/`](unraid/factrack.xml).
 
-When setup finishes, the server checks everything a first run depends on (Plex, that it can see and write next to
+When setup finishes, the server checks everything a first run depends on (your media server or folders, that it can see and write next to
 your video files, subtitles, note repositories, AI settings) and says what to fix. Run it again any time from
 **Settings > Check setup**.
 
@@ -55,11 +58,27 @@ In any Plex app, pick one of those from the subtitles menu while playing. Plex c
 name, so apps name the track after its language code (some just say Unknown). The codes aren't real languages, so
 Factrack's tracks never replace your real subtitles.
 
+## Where your media is
+
+| | How Factrack finds each title | Subtitles it writes | Status |
+| --- | --- | --- | --- |
+| **Plex** | Plex's own matches (IMDb, TMDB, TVDB ids) | Next to the video; Plex is asked to refresh | Recommended |
+| **Jellyfin** | Jellyfin's provider ids. Sign in with Quick Connect or a user name and password | Next to the video; Jellyfin is asked to refresh | Experimental |
+| **Emby** | Emby's provider ids. Sign in with a user name and password | Next to the video; Emby is asked to refresh | Experimental |
+| **Folders** | Ids in the folder or file name (`{imdb-tt0113277}`), `.nfo` files, then a search of Wikidata by name and year ([SPEC Appendix D](https://github.com/cmgfender/factrack/blob/main/SPEC.md#appendix-d-finding-the-title-of-a-video-file)). Wrong or missing? **Fix match** on the title page | Next to the video, for any player | Experimental |
+
+Factrack reads one place at a time: connecting another (Settings › Where your media is) replaces the current one, and notes already written are kept. Folders must be inside `/media` in the container.
+With an OpenSubtitles API key in settings (`opensubtitles_api_key`), a file's hash is tried before its name. For
+plain folders the server also plays the files to apps on your own network (`/api/v1/media/files/{id}/stream`); it
+refuses anything from outside your network, even behind a reverse proxy.
+
 ## For app developers
 
 | Endpoint | Returns |
 | --- | --- |
-| `GET /api/v1/plex/{ratingKey}/notes` | Notes already picked and timed to that exact file. The easiest integration |
+| `GET /api/v1/media/{library}/{item}/notes` | Notes already picked and timed to that exact file. The easiest integration. `library` is `plex`, `jellyfin`, `emby` or `files` (from `GET /api/v1/media`); `item` is that library's own id (Plex's ratingKey, Jellyfin's or Emby's item id, a file id from `GET /api/v1/media/files`). `GET /api/v1/plex/{ratingKey}/notes` still works |
+| `GET /api/v1/media/files` | The titles in the media folders, each with its `id` and a `stream` address |
+| `GET /api/v1/match?name=&hash=&size=` | Which title a file is, from its path or name and/or its OpenSubtitles hash and size. `same_copy: true` means this server's notes were made on that exact file |
 | `GET /api/v1/tracks/{imdb_id}` | The ready-to-play track (the server's chosen level) |
 | `GET /api/v1/tracks/{imdb_id}/bundle` | Every note plus the ranked official master, for apps that offer their own choices |
 | `GET /api/v1/tracks/{imdb_id}/notes?from_ms=&to_ms=` | Notes in a time window |
@@ -88,7 +107,9 @@ Maximalist is a server Amount, not a spec level: it plays every note (`set=all`)
 Apps don't need this server at all to show Factrack: the [libraries](https://github.com/cmgfender/factrack#show-factrack-in-your-app)
 read the community directly by default, and take `source: "server"` or `"both"` plus this server's address to use it.
 
-Interactive docs at `/api/docs`. Plex Pass owners can add a Plex webhook to get tracks for new titles right away:
+Interactive docs at `/api/docs`. The `…/generate` endpoints above also live at `/api/v1/media/{library}/{item}/generate`.
+Jellyfin (Webhook plugin) and Emby can call `/api/v1/media/webhook?kind=jellyfin|emby&key=…` (Settings shows it)
+for new titles. Plex Pass owners can add a Plex webhook to get tracks for new titles right away:
 copy its address from **Settings** (it ends in a secret `?key=…`, so strangers can't trigger work) into Plex under
 Settings > Webhooks. Upgrading from 0.3.1 or earlier? Copy the address again, because the old one without a key is
 now refused.

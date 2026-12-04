@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import shutil
 import uuid
+from pathlib import Path
 
 import httpx
 
 from .media import embedded_text_streams, sidecar_candidates
-from .plex import map_path, plex_subtitle_streams
+from .plex import map_path, media_app, plex_subtitle_streams
 
 OK, WARN, FAIL = "ok", "warn", "fail"
 
@@ -50,25 +51,39 @@ def run(service, sample: int = 12) -> list[dict]:
                       else "Installed: subtitles inside video files can be read",
                       "Use the Docker image, which includes it" if missing else ""))
 
-    # Plex
-    if not (s.plex_url and s.plex_token):
-        out.append(_check("Plex", FAIL, "Not signed in", "Run the setup wizard"))
+    # Where the media is: Plex, Jellyfin, Emby, plain folders
+    sources = s.sources()
+    if not sources:
+        out.append(_check("Media", FAIL, "No media set up yet", "Run the setup wizard and say where your media is"))
         return out
-    try:
-        ident = service.plex().identity()
-        out.append(_check("Plex", OK, f"Connected to {ident.get('name') or s.plex_url} (Plex {ident.get('version')})"))
-    except httpx.HTTPStatusError as e:
-        code = e.response.status_code
-        out.append(_check("Plex", FAIL, f"{s.plex_url} answered {code}",
-                          "Sign in again in the setup wizard" if code in (401, 403) else "Check the Plex address in Settings"))
-        return out
-    except httpx.HTTPError as e:
-        out.append(_check("Plex", FAIL, f"Can't reach {s.plex_url} ({type(e).__name__})",
-                          "Check the address. Inside Docker, use the server's LAN IP rather than localhost."))
-        return out
+    servers = [(src, service.plex() if src == "plex" else service.media_server(src))
+               for src in sources if src != "files"]
+    for src, srv in servers:
+        name = media_app(src)
+        url = getattr(s, f"{src}_url")
+        try:
+            ident = srv.identity()
+            out.append(_check(name, OK, f"Connected to {ident.get('name') or url} ({name} {ident.get('version')})"))
+        except httpx.HTTPStatusError as e:
+            code = e.response.status_code
+            out.append(_check(name, FAIL, f"{url} answered {code}",
+                              f"Sign in to {name} again in Settings" if code in (401, 403) else f"Check the {name} address in Settings"))
+            return out
+        except httpx.HTTPError as e:
+            out.append(_check(name, FAIL, f"Can't reach {url} ({type(e).__name__})",
+                              "Check the address. Inside Docker, use the server's LAN IP rather than localhost."))
+            return out
+    if "files" in sources:
+        there = [f for f in s.media_folders if Path(f).is_dir()]
+        out.append(_check("Media folders", OK if len(there) == len(s.media_folders) else FAIL,
+                          f"Reading {', '.join(there)}" if there else "None of the media folders is there",
+                          "" if len(there) == len(s.media_folders) else
+                          "Mount the folder into the container (-v /mnt/user/media:/media) or pick it again in Settings"))
 
     # Libraries
-    if not s.libraries:
+    chosen = (len(s.libraries) if "plex" in sources else 0) + sum(
+        len(getattr(s, f"{k}_libraries")) for k in ("jellyfin", "emby") if k in sources)
+    if servers and not chosen:
         out.append(_check("Libraries", FAIL, "No libraries chosen", "Pick at least one in Settings"))
         return out
     try:
@@ -79,9 +94,9 @@ def run(service, sample: int = 12) -> list[dict]:
     items = list(service.items.values())
     no_id = sum(1 for it in items if not it.track_key)
     out.append(_check("Libraries", OK if items else WARN,
-                      f"{len(items)} title{'' if len(items) == 1 else 's'} in {len(s.libraries)} "
-                      f"librar{'y' if len(s.libraries) == 1 else 'ies'}"
-                      + (f"; {no_id} without an IMDb, TMDB or TVDB id, which will be skipped" if no_id else ""),
+                      f"{len(items)} title{'' if len(items) == 1 else 's'}"
+                      + (f" in {chosen} librar{'y' if chosen == 1 else 'ies'}" if chosen else "")
+                      + (f"; {no_id} not matched to a title yet, which will be skipped" if no_id else ""),
                       "" if items else "Check the chosen libraries have titles"))
     if not items:
         return out
@@ -96,9 +111,9 @@ def run(service, sample: int = 12) -> list[dict]:
         plex_file = it.files[0] if it.files else "(no file)"
         mapped = map_path(plex_file, s.path_mappings) if it.files else None
         out.append(_check("Video files", FAIL,
-                          f"None of {len(picked)} sampled titles can be found. Plex has \"{plex_file}\", "
+                          f"None of {len(picked)} sampled titles can be found. {it.app.capitalize()} has \"{plex_file}\", "
                           f"which here would be \"{mapped}\", and that doesn't exist.",
-                          "Give the container the same media folder Plex uses (-v /mnt/user/media:/media), then "
+                          f"Give the container the same media folder {it.app} uses (-v /mnt/user/media:/media), then "
                           "set the folder mapping in Settings"))
         return out
     out.append(_check("Video files", OK if not unseen else WARN,
@@ -129,8 +144,12 @@ def run(service, sample: int = 12) -> list[dict]:
             kind = "inside the video"
         else:
             try:
-                if plex_subtitle_streams(service.plex().item(it.rating_key)):
+                if it.source == "plex" and plex_subtitle_streams(service.plex().item(it.rating_key)):
                     kind = "downloaded by Plex"
+                elif it.source in ("jellyfin", "emby"):
+                    srv = service.media_server(it.source)
+                    if srv.subtitle_streams(srv.item(it.extra.get("id") or "")):
+                        kind = f"downloaded by {it.app}"
             except httpx.HTTPError:
                 pass
         if kind:
@@ -146,8 +165,12 @@ def run(service, sample: int = 12) -> list[dict]:
     missing_titles = where.get("_missing", [])
     out.append(_check("Dialogue subtitles", OK if len(have) == n else WARN if have else FAIL,
                       detail + (f". None for: {', '.join(missing_titles[:3])}" if missing_titles else ""),
-                      "" if not missing_titles else "In Plex, open the title, pick Subtitles > Search and choose "
-                      "an English one, or put an .srt next to the video. Picture-based (PGS) subtitles can't be read."))
+                      "" if not missing_titles else (
+                          "In Plex, open the title, pick Subtitles > Search and choose an English one, or put an .srt "
+                          "next to the video." if "plex" in s.sources() else
+                          "Put an English .srt next to the video with the same name (Movie.en.srt), or have Jellyfin "
+                          "or Emby download one with its OpenSubtitles plugin.")
+                      + " Picture-based (PGS) subtitles can't be read."))
 
     # Note repositories
     sources = service.community_sources()

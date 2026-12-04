@@ -94,14 +94,19 @@ def main(root: Path) -> None:
         shot("01-welcome")
         ok("first visit opens the setup wizard")
 
-        # 2. Sign in with Plex (PIN flow), pick a server
+        # 2. Where is your media? Plex (recommended; the others say Experimental). Sign in (PIN flow), pick a server
+        expect(page.get_by_role("heading", name="Where is your media?")).to_be_visible()
+        card = lambda k: page.locator("label.choice").filter(has=page.locator(f"input[value={k}]"))  # noqa: E731
+        assert all(card(k).get_by_text("Experimental").count() == 1 for k in ("jellyfin", "emby", "files"))
+        assert card("plex").get_by_text("Experimental").count() == 0
+        card("plex").click()
         with ctx.expect_page() as popup:
             page.get_by_role("button", name="Sign in with Plex").click()
         popup.value.wait_for_load_state()
         expect(page.get_by_text("Pick your server")).to_be_visible(timeout=15000)
         assert page.get_by_text("Living room TV").count() == 0
         shot("02-pick-server")
-        page.get_by_role("button", name="Continue").first.click()
+        page.get_by_role("button", name="Use this server").click()
         expect(page.get_by_role("heading", name="Pick libraries")).to_be_visible(timeout=15000)
         assert store.settings.plex_url == "http://192.168.1.10:32400", store.settings.plex_url
         ok("signed in with Plex, skipped the unreachable address, connected over the LAN")
