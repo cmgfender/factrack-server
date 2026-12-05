@@ -15,10 +15,17 @@ import re
 from dataclasses import dataclass
 from typing import Protocol
 
+import logging
+
 import httpx
 
+log = logging.getLogger("factrack")
+
 DEFAULT_ANTHROPIC_MODEL = "claude-opus-5-5"
-DEFAULT_GEMINI_MODEL = "gemini-2.5-pro"
+# Checked against the providers' own pages on 2026-12-05: Google retired gemini-2.5-pro on 2026-12-01 (requests now
+# go to another model at its price) and OpenAI shuts gpt-5 down on 2026-12-11. The Apple TV app uses the same IDs.
+DEFAULT_GEMINI_MODEL = "gemini-4-carbon"
+DEFAULT_OPENAI_MODEL = "gpt-6.2-sol"
 GEMINI_API = "https://generativelanguage.googleapis.com/v1beta"
 
 
@@ -26,10 +33,52 @@ GEMINI_API = "https://generativelanguage.googleapis.com/v1beta"
 AI_DEFAULTS = {
     "none": ("", ""),
     "anthropic": (DEFAULT_ANTHROPIC_MODEL, ""),
-    "openai": ("gpt-5", "https://api.openai.com/v1"),
+    "openai": (DEFAULT_OPENAI_MODEL, "https://api.openai.com/v1"),
     "ollama": ("llama3.1:70b", ""),
     "gemini": (DEFAULT_GEMINI_MODEL, ""),
 }
+
+# Models the provider has shut down, or shuts down by 2026-12-11, and what a saved setting moves to. The replacement
+# is the provider's own recommendation, except where the retired model was this server's default: that one moves to
+# the new default. Sources: ai.google.dev/gemini-api/docs/changelog and developers.openai.com/api/docs/deprecations.
+# Models with a later shutdown (gpt-4.1, gpt-4o: January 2027) still work and are left as the person chose them.
+RETIRED_MODELS = {
+    "gemini": {
+        "gemini-2.5-pro": DEFAULT_GEMINI_MODEL,  # retired 2026-12-01; was this server's default
+        "gemini-2.5-flash": "gemini-3.5-flash-lite",  # retired 2026-12-01
+        "gemini-2.5-pro-preview-03-25": DEFAULT_GEMINI_MODEL,
+        "gemini-2.5-pro-preview-05-06": DEFAULT_GEMINI_MODEL,
+        "gemini-2.5-pro-preview-06-05": DEFAULT_GEMINI_MODEL,
+        "gemini-2.5-flash-preview-05-20": "gemini-3.6-flash",
+        "gemini-2.5-flash-preview-09-25": "gemini-3.6-flash",
+        "gemini-2.5-flash-lite-preview-09-2025": "gemini-3.1-flash-lite",
+        "gemini-3-pro-preview": DEFAULT_GEMINI_MODEL,
+        "gemini-3.1-flash-lite-preview": "gemini-3.1-flash-lite",
+        "gemini-4-argon": DEFAULT_GEMINI_MODEL,  # leaves AI Studio 2026-12-15; Google routes it to gemini-4-carbon
+    },
+    "openai": {
+        "gpt-5": DEFAULT_OPENAI_MODEL, "gpt-5-2025-08-07": DEFAULT_OPENAI_MODEL,  # 2026-12-11; was the default
+        "gpt-5-mini": "gpt-6.1-terra", "gpt-5-mini-2025-08-07": "gpt-6.1-terra",
+        "gpt-5-nano": "gpt-6-luna", "gpt-5-nano-2025-08-07": "gpt-6-luna",
+        "gpt-5-pro": DEFAULT_OPENAI_MODEL, "gpt-5-pro-2025-10-06": DEFAULT_OPENAI_MODEL,
+        "gpt-5-chat-latest": "gpt-5.6-sol", "gpt-5.1-chat-latest": "gpt-5.6-sol",
+        "gpt-5.2-chat-latest": "gpt-5.6-sol", "gpt-5.3-chat-latest": "gpt-5.6-sol",
+        "gpt-5-codex": "gpt-5.6-sol", "gpt-5.1-codex": "gpt-5.6-sol", "gpt-5.1-codex-max": "gpt-5.6-sol",
+        "gpt-5.1-codex-mini": "gpt-5.6-terra", "gpt-5.2-codex": "gpt-5.6-sol",
+        "o3": DEFAULT_OPENAI_MODEL, "o3-pro": DEFAULT_OPENAI_MODEL, "o1": "gpt-5.6-sol", "o4-mini": "gpt-5.6-terra",
+        "gpt-4-turbo": "gpt-5.6-sol", "gpt-4o-2024-05-13": "gpt-5.6-sol",
+    },
+}
+
+
+def replacement_model(provider: str, model: str, base_url: str = "") -> str:
+    """The model to use instead of {model} if its provider has retired it, else ''. OpenAI IDs only count on OpenAI's
+    own address: another OpenAI-compatible service (OpenRouter, a local proxy) names and retires models its own way."""
+    if provider == "openai" and "api.openai.com" not in (base_url or "api.openai.com"):
+        return ""
+    m = (model or "").strip()
+    bare = m.removeprefix("models/") if provider == "gemini" else m
+    return RETIRED_MODELS.get(provider, {}).get(bare.lower(), "")
 
 FIND_PAGES = ("Search the web for articles about the making of {what}: interviews with the cast and crew, news "
               "stories, magazine features, reviews and official studio pages. Don't use IMDb, Wikipedia or other "
@@ -37,8 +86,11 @@ FIND_PAGES = ("Search the web for articles about the making of {what}: interview
 
 
 def ai_mismatch(s) -> str:
-    """A sentence when the saved model or key belongs to a different provider than the one chosen, else ''."""
+    """A sentence when the saved model is retired, or the model or key belongs to a different provider than the one
+    chosen, else ''."""
     model, key = (s.ai_model or "").strip().lower(), (s.ai_api_key or "").strip()
+    if new := replacement_model(s.ai_provider, s.ai_model, s.ai_base_url):
+        return f"{s.ai_model!r} has been retired by its provider. Use {new} instead."
     if s.ai_provider == "anthropic":
         if model and "claude" not in model:
             return (f"{s.ai_model!r} isn't a Claude model. Use a Claude model such as {DEFAULT_ANTHROPIC_MODEL}, or "
@@ -49,7 +101,8 @@ def ai_mismatch(s) -> str:
     if s.ai_provider == "openai" and "api.openai.com" in (s.ai_base_url or "api.openai.com"):
         if model.startswith("claude"):
             return (f"{s.ai_model!r} is a Claude model, but the provider is OpenAI. Switch the AI provider to "
-                    "Claude (Anthropic), or use an OpenAI model such as gpt-5.")
+                    "Claude (Anthropic), "
+                    f"or use an OpenAI model such as {DEFAULT_OPENAI_MODEL}.")
         if key.startswith("sk-ant-"):
             return ("The saved key looks like an Anthropic key, but the provider is OpenAI. Paste a key from "
                     "platform.openai.com, or switch the AI provider to Claude (Anthropic).")
@@ -274,6 +327,11 @@ class GeminiLLM:
 def from_env(provider: str | None = None, model: str | None = None, base_url: str | None = None) -> LLM:
     provider = (provider or os.environ.get("FACTRACK_PROVIDER") or "anthropic").lower()
     model = model or os.environ.get("FACTRACK_MODEL")
+    if model and (new := replacement_model("openai" if provider == "openai-compatible" else provider, model,
+                                           base_url or os.environ.get("FACTRACK_BASE_URL") or "")):
+        log.warning("The model %s has been retired by its provider; using %s instead. Update FACTRACK_MODEL.",
+                    model, new)
+        model = new
     if provider == "anthropic":
         return AnthropicLLM(
             model=model or DEFAULT_ANTHROPIC_MODEL,
@@ -284,6 +342,8 @@ def from_env(provider: str | None = None, model: str | None = None, base_url: st
         base = base_url or os.environ.get("FACTRACK_BASE_URL")
         if not base:
             base = "http://localhost:11434/v1" if provider == "ollama" else "https://api.openai.com/v1"
+        if not model and provider != "ollama" and "api.openai.com" in base:
+            model = DEFAULT_OPENAI_MODEL  # the same default the Settings page fills in for OpenAI
         if not model:
             raise SystemExit("Set FACTRACK_MODEL (or --model) for this provider.")
         key = os.environ.get("FACTRACK_API_KEY") or os.environ.get("OPENAI_API_KEY")

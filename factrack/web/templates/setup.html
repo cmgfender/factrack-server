@@ -111,9 +111,11 @@
 {% block scripts %}
 <script>
 let step = 0, S = {};
-const MODELS = { anthropic: ["claude-opus-5-5", "Default. Any Claude model ID works."],
-  gemini: ["gemini-2.5-pro", "Default. Any Gemini model ID works."],
-  openai: ["", "For example gpt-5 or an OpenRouter model ID."], ollama: ["llama3.1:70b", "Any model you've pulled in Ollama."] };
+const AI_DEFAULTS = {{ ai_defaults | tojson }};  // the server's own defaults, so setup and Settings always agree
+const MODELS = { anthropic: [AI_DEFAULTS.anthropic, "Default. Any Claude model ID works."],
+  gemini: [AI_DEFAULTS.gemini, "Default. Any Gemini model ID works."],
+  openai: [AI_DEFAULTS.openai, "Default for OpenAI. Any OpenAI model ID works, or an OpenRouter model ID."],
+  ollama: [AI_DEFAULTS.ollama, "Any model you've pulled in Ollama."] };
 const URLS = { openai: "https://api.openai.com/v1", ollama: "http://YOUR-UNRAID-IP:11434/v1" };
 
 function go(n) {

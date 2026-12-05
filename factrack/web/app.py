@@ -28,7 +28,7 @@ from .. import plex as plexmod
 from .. import folders as folders_mod
 from .. import jellyfin as jfmod
 from .. import lookup as lookup_mod
-from ..llm import AI_DEFAULTS, ai_mismatch, explain as explain_ai_error
+from ..llm import AI_DEFAULTS, ai_mismatch, explain as explain_ai_error, replacement_model
 from ..config import TRACK_KEY, Store
 from ..logs import version as _version
 from ..service import Service, count_unchecked
@@ -270,7 +270,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     @app.get("/setup", response_class=HTMLResponse)
     def setup(request: Request):
-        return page(request, "setup.html")
+        return page(request, "setup.html", ai_defaults={k: v[0] for k, v in AI_DEFAULTS.items()})
 
     @app.get("/settings", response_class=HTMLResponse)
     def settings_page(request: Request):
@@ -393,6 +393,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                                       if k != provider}
         if "ai_api_key" in changes and provider != "none" and changes["ai_api_key"]:
             changes["ai_api_keys"] = {**changes.get("ai_api_keys", store.settings.ai_api_keys), provider: changes["ai_api_key"]}
+        if new := replacement_model(provider, changes.get("ai_model", store.settings.ai_model),
+                                    changes.get("ai_base_url", store.settings.ai_base_url)):
+            changes["ai_model"] = new  # a retired model would only fail: save its replacement instead
         before = {k: getattr(store.settings, k) for k in RENDER_KEYS}
         store.update_settings(**changes)
         log.info("Settings changed: %s", ", ".join(
