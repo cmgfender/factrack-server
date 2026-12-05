@@ -1,0 +1,485 @@
+{
+  "bundle": {
+    "format": "factrack-bundle/0.2",
+    "title": "Example",
+    "ids": {
+      "imdb": "tt0000001"
+    },
+    "license": "CC-BY-SA-4.0",
+    "reference": {
+      "runtime_ms": 7200000
+    },
+    "official": [
+      "a",
+      "b"
+    ],
+    "notes": [
+      {
+        "id": "a",
+        "start_ms": 60000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "line",
+          "cue_start_ms": 60000
+        },
+        "lang": "en",
+        "text": "A note about this scene.",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "b",
+        "start_ms": 400000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "line",
+          "cue_start_ms": 400000
+        },
+        "lang": "en",
+        "text": "A note about this scene.",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      }
+    ],
+    "editions": [
+      {
+        "edition": "Theatrical Cut",
+        "runtime_ms": 6000000,
+        "map": [
+          [
+            0,
+            300000,
+            0
+          ],
+          [
+            1500000,
+            7200000,
+            -1200000
+          ]
+        ]
+      }
+    ]
+  },
+  "expected": {
+    "official-light.en": {
+      "format": "factrack/0.2",
+      "title": "Example",
+      "ids": {
+        "imdb": "tt0000001"
+      },
+      "reference": {
+        "runtime_ms": 7200000
+      },
+      "editions": [
+        {
+          "edition": "Theatrical Cut",
+          "runtime_ms": 6000000,
+          "map": [
+            [
+              0,
+              300000,
+              0
+            ],
+            [
+              1500000,
+              7200000,
+              -1200000
+            ]
+          ]
+        }
+      ],
+      "license": "CC-BY-SA-4.0",
+      "language": "en",
+      "selection": {
+        "set": "official",
+        "level": "light"
+      },
+      "notes": [
+        {
+          "id": "a",
+          "start_ms": 60000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 60000
+          },
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        }
+      ]
+    },
+    "official-medium.en": {
+      "format": "factrack/0.2",
+      "title": "Example",
+      "ids": {
+        "imdb": "tt0000001"
+      },
+      "reference": {
+        "runtime_ms": 7200000
+      },
+      "editions": [
+        {
+          "edition": "Theatrical Cut",
+          "runtime_ms": 6000000,
+          "map": [
+            [
+              0,
+              300000,
+              0
+            ],
+            [
+              1500000,
+              7200000,
+              -1200000
+            ]
+          ]
+        }
+      ],
+      "license": "CC-BY-SA-4.0",
+      "language": "en",
+      "selection": {
+        "set": "official",
+        "level": "medium"
+      },
+      "notes": [
+        {
+          "id": "a",
+          "start_ms": 60000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 60000
+          },
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "b",
+          "start_ms": 400000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 400000
+          },
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        }
+      ]
+    },
+    "official-heavy.en": {
+      "format": "factrack/0.2",
+      "title": "Example",
+      "ids": {
+        "imdb": "tt0000001"
+      },
+      "reference": {
+        "runtime_ms": 7200000
+      },
+      "editions": [
+        {
+          "edition": "Theatrical Cut",
+          "runtime_ms": 6000000,
+          "map": [
+            [
+              0,
+              300000,
+              0
+            ],
+            [
+              1500000,
+              7200000,
+              -1200000
+            ]
+          ]
+        }
+      ],
+      "license": "CC-BY-SA-4.0",
+      "language": "en",
+      "selection": {
+        "set": "official",
+        "level": "heavy"
+      },
+      "notes": [
+        {
+          "id": "a",
+          "start_ms": 60000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 60000
+          },
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "b",
+          "start_ms": 400000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 400000
+          },
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        }
+      ]
+    },
+    "all-light.en": {
+      "format": "factrack/0.2",
+      "title": "Example",
+      "ids": {
+        "imdb": "tt0000001"
+      },
+      "reference": {
+        "runtime_ms": 7200000
+      },
+      "editions": [
+        {
+          "edition": "Theatrical Cut",
+          "runtime_ms": 6000000,
+          "map": [
+            [
+              0,
+              300000,
+              0
+            ],
+            [
+              1500000,
+              7200000,
+              -1200000
+            ]
+          ]
+        }
+      ],
+      "license": "CC-BY-SA-4.0",
+      "language": "en",
+      "selection": {
+        "set": "all",
+        "level": "light"
+      },
+      "notes": [
+        {
+          "id": "a",
+          "start_ms": 60000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 60000
+          },
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        }
+      ]
+    },
+    "all-medium.en": {
+      "format": "factrack/0.2",
+      "title": "Example",
+      "ids": {
+        "imdb": "tt0000001"
+      },
+      "reference": {
+        "runtime_ms": 7200000
+      },
+      "editions": [
+        {
+          "edition": "Theatrical Cut",
+          "runtime_ms": 6000000,
+          "map": [
+            [
+              0,
+              300000,
+              0
+            ],
+            [
+              1500000,
+              7200000,
+              -1200000
+            ]
+          ]
+        }
+      ],
+      "license": "CC-BY-SA-4.0",
+      "language": "en",
+      "selection": {
+        "set": "all",
+        "level": "medium"
+      },
+      "notes": [
+        {
+          "id": "a",
+          "start_ms": 60000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 60000
+          },
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "b",
+          "start_ms": 400000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 400000
+          },
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        }
+      ]
+    },
+    "all-heavy.en": {
+      "format": "factrack/0.2",
+      "title": "Example",
+      "ids": {
+        "imdb": "tt0000001"
+      },
+      "reference": {
+        "runtime_ms": 7200000
+      },
+      "editions": [
+        {
+          "edition": "Theatrical Cut",
+          "runtime_ms": 6000000,
+          "map": [
+            [
+              0,
+              300000,
+              0
+            ],
+            [
+              1500000,
+              7200000,
+              -1200000
+            ]
+          ]
+        }
+      ],
+      "license": "CC-BY-SA-4.0",
+      "language": "en",
+      "selection": {
+        "set": "all",
+        "level": "heavy"
+      },
+      "notes": [
+        {
+          "id": "a",
+          "start_ms": 60000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 60000
+          },
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "b",
+          "start_ms": 400000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 400000
+          },
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        }
+      ]
+    }
+  }
+}

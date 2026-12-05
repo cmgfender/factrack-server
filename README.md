@@ -103,6 +103,11 @@ just show the master or let its users choose. Every endpoint also takes `?catego
 server's notes, only the community's, or this server's plus every community note it doesn't have yet, fitted to this
 copy. Without it, the server uses its own setting (Settings › How many notes › Where notes come from; default `both`).
 
+A film with more than one cut (a director's cut and a theatrical cut) is timed on one of them. An app with no
+subtitles for its copy can pass `?edition=Theatrical%20Cut` (the cut's name, as Plex, Jellyfin or Emby give it) and
+`?duration_ms=` (its running time) on `/api/v1/tracks/{id}`, `/notes`, `.srt` and `.vtt`: the notes move to that cut,
+and notes in scenes it doesn't have are left out. The fit endpoint doesn't need them: dialogue tells it the cut.
+
 Maximalist is a server Amount, not a spec level: it plays every note (`set=all`) at Heavy spacing, and `GET /api/v1/tracks` reports it as `default.set` `all`, `default.level` `heavy` and `default.amount` `maximalist`. An app that offers Maximalist asks for `set=all&level=heavy`, and can ask for the empty stretches to be filled with `generate?fill=true`.
 
 Apps don't need this server at all to show Factrack: the [libraries](https://github.com/cmgfender/factrack#show-factrack-in-your-app)

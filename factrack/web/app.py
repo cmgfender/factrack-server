@@ -32,6 +32,7 @@ from ..llm import AI_DEFAULTS, ai_mismatch, explain as explain_ai_error
 from ..config import TRACK_KEY, Store
 from ..logs import version as _version
 from ..service import Service, count_unchecked
+from .. import client
 from ..client import identify as client_identify
 from ..client import (CATEGORIES, CATEGORY_GROUPS, COMMUNITY_REPO, SOURCES, TS_ZERO, contribute_url, note_text,
                       expand_categories, parse_srt, sync)
@@ -1217,6 +1218,14 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         names = {"plex": s.plex_name, "jellyfin": s.jellyfin_name, "emby": s.emby_name, "files": "Media folders"}
         return [{"id": src, "kind": src, "name": names.get(src) or plexmod.media_app(src)} for src in s.sources()]
 
+    def _to_cut(track: dict, edition: str | None, duration_ms: int | None) -> dict:
+        """SPEC 6.7: an app without dialogue for its copy says which cut it plays; move the notes to that cut."""
+        if duration_ms is not None and duration_ms < 1:
+            raise HTTPException(400, "duration_ms must be a whole number of milliseconds from 1 up")
+        if not edition and not duration_ms:
+            return track
+        return client.to_cut(track, edition, duration_ms)[0]
+
     @app.get("/api/v1/tracks")
     def list_tracks(source: str | None = None):
         """Every title this server serves notes for, from `source` (default: the server's setting), counted as
@@ -1256,9 +1265,11 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     @app.get("/api/v1/tracks/{track_id:path}/notes")
     def track_notes(track_id: str, from_ms: int = 0, to_ms: int | None = None, set: str | None = None,
                     level: str | None = None, lang: str | None = None, source: str | None = None,
-                    categories: str | None = None, spoilers: bool | None = None):
+                    categories: str | None = None, spoilers: bool | None = None, edition: str | None = None,
+                    duration_ms: int | None = None):
         _, t = _find_track(track_id, source)
-        notes = [n for n in service.playable(t, *_pick(set, level, lang, categories, spoilers))["notes"]
+        notes = [n for n in _to_cut(service.playable(t, *_pick(set, level, lang, categories, spoilers)), edition,
+                                    duration_ms)["notes"]
                  # on screen at some moment from from_ms to to_ms: start <= t < start + duration (SPEC 5)
                  if n["start_ms"] + n["duration_ms"] > from_ms and (to_ms is None or n["start_ms"] <= to_ms)]
         return {"notes": notes}
@@ -1266,19 +1277,19 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     @app.get("/api/v1/tracks/{track_id:path}.srt", response_class=PlainTextResponse)
     def track_srt(track_id: str, top: bool = False, set: str | None = None, level: str | None = None,
                   lang: str | None = None, source: str | None = None, categories: str | None = None,
-                  spoilers: bool | None = None):
+                  spoilers: bool | None = None, edition: str | None = None, duration_ms: int | None = None):
         _, t = _find_track(track_id, source)
-        return to_srt(service.playable(t, *_pick(set, level, lang, categories, spoilers)), store.settings.sub_prefix,
-                      position_top=top)
+        return to_srt(_to_cut(service.playable(t, *_pick(set, level, lang, categories, spoilers)), edition,
+                              duration_ms), store.settings.sub_prefix, position_top=top)
 
     @app.get("/api/v1/tracks/{track_id:path}.vtt")
     def track_vtt(track_id: str, top: bool = False, set: str | None = None, level: str | None = None,
                   lang: str | None = None, source: str | None = None, categories: str | None = None,
-                  spoilers: bool | None = None):
+                  spoilers: bool | None = None, edition: str | None = None, duration_ms: int | None = None):
         """The track as WebVTT, for browsers, HLS and Apple players."""
         _, t = _find_track(track_id, source)
-        body = to_vtt(service.playable(t, *_pick(set, level, lang, categories, spoilers)), store.settings.sub_prefix,
-                      position_top=top)
+        body = to_vtt(_to_cut(service.playable(t, *_pick(set, level, lang, categories, spoilers)), edition,
+                              duration_ms), store.settings.sub_prefix, position_top=top)
         return Response(body, media_type="text/vtt; charset=utf-8")
 
     @app.post("/api/v1/tracks/{track_id:path}/fit")
@@ -1353,11 +1364,14 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     @app.get("/api/v1/tracks/{track_id:path}")
     def get_track(track_id: str, set: str | None = None, level: str | None = None, lang: str | None = None,
-                  source: str | None = None, categories: str | None = None, spoilers: bool | None = None):
+                  source: str | None = None, categories: str | None = None, spoilers: bool | None = None,
+                  edition: str | None = None, duration_ms: int | None = None):
         """The ready-to-play track: the server's chosen set/level/language/source/categories unless you pass
-        ?set=&level=&lang=&source=&categories= (source: server, community or both; categories: e.g. goofs,music)."""
+        ?set=&level=&lang=&source=&categories= (source: server, community or both; categories: e.g. goofs,music).
+        An app with no dialogue for its copy can pass ?edition= (e.g. Theatrical Cut) and ?duration_ms= to get the
+        notes moved to that cut (SPEC 6.7)."""
         _, t = _find_track(track_id, source)
-        return service.playable(t, *_pick(set, level, lang, categories, spoilers))
+        return _to_cut(service.playable(t, *_pick(set, level, lang, categories, spoilers)), edition, duration_ms)
 
     @app.get("/api/v1/plex/{rating_key}/notes")
     def plex_item_notes(rating_key: str, set: str | None = None, level: str | None = None, lang: str | None = None,

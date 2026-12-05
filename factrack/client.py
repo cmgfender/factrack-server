@@ -53,7 +53,7 @@ CATEGORIES = {  # names to show people
     "revealing-mistake": "Revealing mistakes", "easter-egg": "Easter eggs and hidden details",
     "reference": "References and homages", "quote": "About this line", "other": "Other",
 }
-TITLE_FIELDS = ("title", "ids", "episode", "reference", "license")
+TITLE_FIELDS = ("title", "ids", "episode", "reference", "editions", "license")
 
 # ---------------------------------------------------------------- where things live
 
@@ -201,13 +201,15 @@ def fetch_bundle(imdb: str, season: int | None = None, episode: int | None = Non
 def fetch_track(imdb: str, season: int | None = None, episode: int | None = None, set: str = DEFAULT_SET,
                 level: str = DEFAULT_LEVEL, lang: str = DEFAULT_LANG, base: str = DIST,
                 source: str = "community", server: str | None = None, extra=(), cues=None, categories=None,
-                spoilers: bool = True) -> dict | None:
+                spoilers: bool = True, edition: str | None = None, duration_ms: int | None = None) -> dict | None:
     """A ready-to-play track: one GET, nothing to compute (with `extra` repositories, built here from them all).
 
     `categories` (e.g. ["goofs"]) and `spoilers=False` pick as compile_track does; from the community that reads
     the title's bundle and picks here, because the ready-made files hold every kind of note.
     Pass `cues` (this copy's dialogue, from parse_srt) to get it already fitted to this copy, from any source: the
-    same as calling sync on the result. Call sync yourself instead when you want its stats."""
+    same as calling sync on the result. Call sync yourself instead when you want its stats.
+    Without `cues`, pass what you know of the copy, its `edition` name (e.g. "Theatrical Cut") or its running time
+    `duration_ms`, and a title timed on another cut is moved to this one (to_cut, SPEC 6.7)."""
     path = title_path(imdb, season, episode)
     categories = list(categories or [])
     expand_categories(categories)  # an unknown name is an error here, whatever the source (SPEC 3.3)
@@ -216,7 +218,11 @@ def fetch_track(imdb: str, season: int | None = None, episode: int | None = None
         pick.update(categories=categories, spoilers=spoilers)
     track = _from(source, server, f"{path}?set={set}&level={level}&lang={lang}{_pick_query(categories, spoilers)}",
                   lambda: _community(path, f"{set}-{level}.{lang}.json", base, extra, cues, pick))
-    return sync(track, cues)[0] if track is not None and cues else track
+    if track is not None and cues:
+        return sync(track, cues)[0]
+    if track is not None and (edition or duration_ms):
+        return to_cut(track, edition, duration_ms)[0]
+    return track
 
 
 AI_ORIGIN_ANSWER = "An AI, and I checked it against the proof"  # the issue form's wording
@@ -463,6 +469,7 @@ JOIN_GAP_MS = 1500  # two back-to-back cues this close may be one line split in 
 WRONG_LINE_MS = 10_000  # a match this far off from both (agreeing) neighbours found the wrong copy of a line
 WRONG_RATIO = 4  # ... or, when the neighbours drift apart, this many times further off than they are from each other
 NEAR_MIN_WORDS = 2  # a one-word near line is never tried
+ANYWHERE_MIN_WORDS = 3  # a line looked for in the whole copy needs this many words
 
 
 def _candidates(cues: list[dict]) -> list[list[tuple[int, str]]]:
@@ -472,14 +479,16 @@ def _candidates(cues: list[dict]) -> list[list[tuple[int, str]]]:
     return [singles, pairs]
 
 
-def _match(text: str, expected: int, groups) -> tuple[str, int | None]:
-    """Where this copy says `text`, within 15 minutes of `expected`: single cues first, then joined pairs.
+def _match(text: str, expected: int | None, groups) -> tuple[str, int | None]:
+    """Where this copy says `text`, within 15 minutes of `expected` (anywhere when None): single cues first,
+    then joined pairs.
 
     Returns ("one", start) for exactly one place, ("many", None) when the line is said in several places (a
     repeated line like "Zihuatanejo." can't pin a moment), or ("none", None).
     """
     for group in groups:
-        hits = {start for start, line in group if abs(start - expected) <= WINDOW_MS and similar(text, line)}
+        hits = {start for start, line in group
+                if (expected is None or abs(start - expected) <= WINDOW_MS) and similar(text, line)}
         if len(hits) == 1:
             return "one", hits.pop()
         if hits:
@@ -522,19 +531,31 @@ def sync(track: dict, cues: list[dict]) -> tuple[dict, dict]:
     found: dict[int, tuple[int, int]] = {}  # note index -> (anchor time in the reference, time in this copy)
     absent: set[int] = set()  # notes with near lines, none of which this copy has: their scene was cut
     by_near: set[int] = set()  # notes matched by one of their near lines rather than their anchor
+    last = 0  # the latest match's offset (copy time minus reference time), in note order
     for i, n in enumerate(notes):
-        kinds = []
         a_text = _dict(n.get("anchor")).get("text")
         has_anchor = isinstance(a_text, str) and a_text != ""
-        for j, (text, ref_ms) in enumerate(_anchors(n)):  # the anchor line, then the lines around it
-            kind, at = _match(text, ref_ms, groups)
-            kinds.append(kind)
-            if kind == "one":
-                found[i] = (ref_ms, at)
-                if j > 0 or not has_anchor:
-                    by_near.add(i)
+        lines = _anchors(n)  # the anchor line, then the lines around it
+        # Look where the reference has each line; if none is there, where the copy has been running so far; then
+        # anywhere in the copy, for lines of 3 words or more. A copy that has lost more than the search window (a
+        # theatrical cut of a long director's cut) still finds its lines.
+        for shift in (0, last, None) if last else (0, None):
+            kinds = []
+            for j, (text, ref_ms) in enumerate(lines):
+                if shift is None and len(_words(text)) < ANYWHERE_MIN_WORDS:
+                    kinds.append("none")
+                    continue
+                kind, at = _match(text, None if shift is None else ref_ms + shift, groups)
+                kinds.append(kind)
+                if kind == "one":
+                    found[i] = (ref_ms, at)
+                    last = at - ref_ms
+                    if j > 0 or not has_anchor:
+                        by_near.add(i)
+                    break
+            if i in found or not all(k == "none" for k in kinds):
                 break
-        if len(kinds) > 1 and all(k == "none" for k in kinds):
+        if len(lines) > 1 and i not in found and all(k == "none" for k in kinds):
             absent.add(i)
 
     # Speed: the candidate under which neighbouring matched lines jump least often (a jump is an added or
@@ -599,7 +620,101 @@ def sync(track: dict, cues: list[dict]) -> tuple[dict, dict]:
     out["notes"] = kept
     if cues:
         out["reference"] = dict(_dict(out.get("reference")), runtime_ms=cues[-1]["end_ms"])
+        out.pop("editions", None)  # its maps start from the reference's clock, which these times no longer are on
     return out, {"notes": len(kept), "anchored": len(offsets), "hidden": hidden, "speed": round(speed, 4)}
+
+
+# ---------------------------------------------------------------- other cuts, without dialogue (SPEC 6.7)
+
+CUT_SLACK_BEFORE_MS = 900_000  # a copy runs up to 15 minutes past its last line (end credits)
+CUT_SLACK_AFTER_MS = 60_000  # and never ends much before it
+_CUT_FILLER = {"cut", "edition", "version", "the", "s"}
+
+
+def cut_key(name) -> frozenset:
+    """The words that name a cut: "Director's Cut", "Directors cut" and "director" all give {"director"}."""
+    if not isinstance(name, str):
+        return frozenset()
+    out = set()
+    for w in _words(name):
+        if len(w) > 3 and w.endswith("s"):
+            w = w[:-1]
+        if w not in _CUT_FILLER:
+            out.add(w)
+    return frozenset(out)
+
+
+def _cut_map_ok(m) -> bool:
+    if not isinstance(m, list) or not m:
+        return False
+    end = 0
+    for r in m:
+        if not (isinstance(r, list) and len(r) == 3 and _int(r[0], 0) and _int(r[1], 0)
+                and _int(r[2], -2**53)):
+            return False
+        a, b, s = r
+        if a < end or b <= a or a + s < 0:
+            return False
+        end = b
+    return True
+
+
+def cuts(track: dict) -> list[dict]:
+    """The cuts a track's notes can be moved to without dialogue: the reference first (map None), then each
+    well-formed entry of `editions` (SPEC 3.1), as {"edition", "runtime_ms", "map"}."""
+    ref = _dict(_dict(track).get("reference"))
+    out = [{"edition": ref.get("edition") if isinstance(ref.get("edition"), str) else None,
+            "runtime_ms": ref.get("runtime_ms") if _int(ref.get("runtime_ms"), 1) else None, "map": None}]
+    for e in _list(_dict(track).get("editions")):
+        if (isinstance(e, dict) and isinstance(e.get("edition"), str) and e["edition"] != ""
+                and _int(e.get("runtime_ms"), 1) and _cut_map_ok(e.get("map"))):
+            out.append({"edition": e["edition"], "runtime_ms": e["runtime_ms"], "map": e["map"]})
+    return out
+
+
+def pick_cut(track: dict, edition: str | None = None, duration_ms: int | None = None) -> dict | None:
+    """Which cut a copy is (SPEC 6.7), from its edition name (e.g. Plex's "Director's Cut") or else its running
+    time, or None when neither tells it apart."""
+    found = cuts(track)
+    key = cut_key(edition)
+    if key:
+        hits = [c for c in found if cut_key(c["edition"]) and (cut_key(c["edition"]) <= key or key <= cut_key(c["edition"]))]
+        if len(hits) == 1:
+            return hits[0]
+    if _int(duration_ms, 1):
+        hits = [c for c in found if c["runtime_ms"] is not None
+                and duration_ms - CUT_SLACK_BEFORE_MS <= c["runtime_ms"] <= duration_ms + CUT_SLACK_AFTER_MS]
+        if len(hits) == 1:
+            return hits[0]
+    return None
+
+
+def to_cut(track: dict, edition: str | None = None, duration_ms: int | None = None) -> tuple[dict, dict]:
+    """Move a track to the cut being played when there's no dialogue to fit with (SPEC 6.7).
+
+    Returns (track, report): the report is SPEC 6.4's plus "edition", the cut's name (None when no other cut was
+    chosen, and the track is returned as it is). Notes in scenes that cut doesn't have are hidden."""
+    out = copy.deepcopy(track)
+    cut = pick_cut(track, edition, duration_ms)
+    if cut is None or cut["map"] is None:
+        n = sum(1 for x in _list(out.get("notes")) if usable(x))
+        return out, {"notes": n, "anchored": 0, "hidden": [], "speed": 1.0,
+                     "edition": cut["edition"] if cut else None}
+    notes = sorted((n for n in _list(out.get("notes")) if usable(n)), key=lambda n: (n["start_ms"], n["id"]))
+    kept, hidden = [], []
+    for n in notes:
+        r = next((r for r in cut["map"] if r[0] <= n["start_ms"] < r[1]), None)
+        if r is None:
+            hidden.append(n["id"])
+            continue
+        n["start_ms"] += r[2]
+        n["sync"] = {"method": "edition"}
+        kept.append(n)
+    kept.sort(key=lambda n: (n["start_ms"], n["id"]))
+    out["notes"] = kept
+    out["reference"] = {"runtime_ms": cut["runtime_ms"], "edition": cut["edition"]}
+    out.pop("editions", None)
+    return out, {"notes": len(kept), "anchored": 0, "hidden": hidden, "speed": 1.0, "edition": cut["edition"]}
 
 
 def merge_bundles(own: dict | None, community: dict | None, cues: list[dict] | None = None) -> dict | None:
@@ -665,7 +780,7 @@ def merge_all(bundles: list, cues: list[dict] | None = None) -> dict | None:
         for b in bundles[1:]:
             merged = merge_bundles(merged, b, cues)
         return merged
-    base = {k: copy.deepcopy(v) for k, v in bundles[0].items() if k not in ("notes", "official", "rejected")}
+    base = {k: copy.deepcopy(v) for k, v in bundles[0].items() if k not in ("notes", "official", "rejected", "editions")}
     base.update(notes=[], official=[], reference=dict(_dict(bundles[0].get("reference")), runtime_ms=cues[-1]["end_ms"]))
     merged = base
     for b in bundles:
@@ -924,9 +1039,11 @@ class Session:
     the fitted notes up to the end of the dialogue received (later ones wait for theirs), or with no dialogue yet
     the track as fetched (`fitted` is False). `stats` is the last fit's report (SPEC 6.4)."""
 
-    def __init__(self, track: dict | None, ts_zero: int = TS_ZERO, refetch=None):
+    def __init__(self, track: dict | None, ts_zero: int = TS_ZERO, refetch=None, edition: str | None = None,
+                 duration_ms: int | None = None):
         self.unfitted = track
         self.ts_zero = ts_zero
+        self.edition, self.duration_ms = edition, duration_ms  # the copy's cut, used until dialogue arrives
         self._refetch = refetch
         self.cues: list[dict] = []
         self._fit()
@@ -960,7 +1077,10 @@ class Session:
 
     def _fit(self) -> None:
         if self.unfitted is None or not self.cues:
-            self.track, self.fitted, self.stats = copy.deepcopy(self.unfitted), False, None
+            shown = self.unfitted
+            if shown is not None and (self.edition or self.duration_ms):
+                shown = to_cut(shown, self.edition, self.duration_ms)[0]
+            self.track, self.fitted, self.stats = copy.deepcopy(shown), False, None
             return
         track, self.stats = sync(self.unfitted, self.cues)
         end = max(c["end_ms"] for c in self.cues)
@@ -971,14 +1091,16 @@ class Session:
 def open_session(imdb: str, season: int | None = None, episode: int | None = None, ts_zero: int = TS_ZERO,
                  **options) -> Session:
     """Fetch the track for what's playing (options as for fetch_track: source, server, set, level, lang,
-    categories, spoilers, base, extra) and return a Session to feed this copy's dialogue to."""
+    categories, spoilers, base, extra, and the copy's edition or duration_ms) and return a Session to feed this
+    copy's dialogue to."""
     options.pop("cues", None)
+    edition, duration_ms = options.pop("edition", None), options.pop("duration_ms", None)
     pick = {k: options.pop(k) for k in ("set", "level", "lang", "categories", "spoilers") if k in options}
 
     def refetch(change: dict) -> dict | None:
         pick.update(change)
         return fetch_track(imdb, season, episode, **options, **pick)
-    return Session(refetch({}), ts_zero, refetch)
+    return Session(refetch({}), ts_zero, refetch, edition, duration_ms)
 
 
 def fmt_vtt(ms: int) -> str:

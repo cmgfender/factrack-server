@@ -1,0 +1,899 @@
+{
+  "track": {
+    "format": "factrack/0.2",
+    "title": "Example",
+    "ids": {
+      "imdb": "tt0000001"
+    },
+    "reference": {
+      "runtime_ms": 4200000
+    },
+    "license": "CC-BY-SA-4.0",
+    "language": "en",
+    "selection": {
+      "set": "all",
+      "level": "heavy"
+    },
+    "notes": [
+      {
+        "id": "m02",
+        "start_ms": 140000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "Pababa rababa sababa tababa.",
+          "cue_start_ms": 140000,
+          "near": [
+            {
+              "text": "Kababa lababa mababa nababa.",
+              "cue_start_ms": 80000
+            },
+            {
+              "text": "Vababa zababa bebaba debaba.",
+              "cue_start_ms": 200000
+            }
+          ]
+        },
+        "text": "A note at minute 2.",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "m06",
+        "start_ms": 380000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "Sebaba tebaba vebaba zebaba.",
+          "cue_start_ms": 380000,
+          "near": [
+            {
+              "text": "Mebaba nebaba pebaba rebaba.",
+              "cue_start_ms": 320000
+            },
+            {
+              "text": "Bibaba dibaba fibaba gibaba.",
+              "cue_start_ms": 440000
+            }
+          ]
+        },
+        "text": "A note at minute 6.",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "m10",
+        "start_ms": 620000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "Vibaba zibaba bobaba dobaba.",
+          "cue_start_ms": 620000,
+          "near": [
+            {
+              "text": "Pibaba ribaba sibaba tibaba.",
+              "cue_start_ms": 560000
+            },
+            {
+              "text": "Fobaba gobaba kobaba lobaba.",
+              "cue_start_ms": 680000
+            }
+          ]
+        },
+        "text": "A note at minute 10.",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "m14",
+        "start_ms": 860000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "Bubaba dubaba fubaba gubaba.",
+          "cue_start_ms": 860000,
+          "near": [
+            {
+              "text": "Sobaba tobaba vobaba zobaba.",
+              "cue_start_ms": 800000
+            },
+            {
+              "text": "Kubaba lubaba mubaba nubaba.",
+              "cue_start_ms": 920000
+            }
+          ]
+        },
+        "text": "A note at minute 14.",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "m18",
+        "start_ms": 1100000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "Fadaba gadaba kadaba ladaba.",
+          "cue_start_ms": 1100000,
+          "near": [
+            {
+              "text": "Vubaba zubaba badaba dadaba.",
+              "cue_start_ms": 1040000
+            },
+            {
+              "text": "Madaba nadaba padaba radaba.",
+              "cue_start_ms": 1160000
+            }
+          ]
+        },
+        "text": "A note at minute 18.",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "m22",
+        "start_ms": 1340000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "Kedaba ledaba medaba nedaba.",
+          "cue_start_ms": 1340000,
+          "near": [
+            {
+              "text": "Bedaba dedaba fedaba gedaba.",
+              "cue_start_ms": 1280000
+            },
+            {
+              "text": "Pedaba redaba sedaba tedaba.",
+              "cue_start_ms": 1400000
+            }
+          ]
+        },
+        "text": "A note at minute 22.",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "m26",
+        "start_ms": 1580000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "Midaba nidaba pidaba ridaba.",
+          "cue_start_ms": 1580000,
+          "near": [
+            {
+              "text": "Fidaba gidaba kidaba lidaba.",
+              "cue_start_ms": 1520000
+            },
+            {
+              "text": "Sidaba tidaba vidaba zidaba.",
+              "cue_start_ms": 1640000
+            }
+          ]
+        },
+        "text": "A note at minute 26.",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "m30",
+        "start_ms": 1820000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "Podaba rodaba sodaba todaba.",
+          "cue_start_ms": 1820000,
+          "near": [
+            {
+              "text": "Kodaba lodaba modaba nodaba.",
+              "cue_start_ms": 1760000
+            },
+            {
+              "text": "Vodaba zodaba budaba dudaba.",
+              "cue_start_ms": 1880000
+            }
+          ]
+        },
+        "text": "A note at minute 30.",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "m34",
+        "start_ms": 2060000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "Sudaba tudaba vudaba zudaba.",
+          "cue_start_ms": 2060000,
+          "near": [
+            {
+              "text": "Mudaba nudaba pudaba rudaba.",
+              "cue_start_ms": 2000000
+            },
+            {
+              "text": "Bafaba dafaba fafaba gafaba.",
+              "cue_start_ms": 2120000
+            }
+          ]
+        },
+        "text": "A note at minute 34.",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "m38",
+        "start_ms": 2300000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "Vafaba zafaba befaba defaba.",
+          "cue_start_ms": 2300000,
+          "near": [
+            {
+              "text": "Pafaba rafaba safaba tafaba.",
+              "cue_start_ms": 2240000
+            },
+            {
+              "text": "Fefaba gefaba kefaba lefaba.",
+              "cue_start_ms": 2360000
+            }
+          ]
+        },
+        "text": "A note at minute 38.",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "m42",
+        "start_ms": 2540000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "Bifaba difaba fifaba gifaba.",
+          "cue_start_ms": 2540000,
+          "near": [
+            {
+              "text": "Sefaba tefaba vefaba zefaba.",
+              "cue_start_ms": 2480000
+            },
+            {
+              "text": "Kifaba lifaba mifaba nifaba.",
+              "cue_start_ms": 2600000
+            }
+          ]
+        },
+        "text": "A note at minute 42.",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "m46",
+        "start_ms": 2780000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "Fofaba gofaba kofaba lofaba.",
+          "cue_start_ms": 2780000,
+          "near": [
+            {
+              "text": "Vifaba zifaba bofaba dofaba.",
+              "cue_start_ms": 2720000
+            },
+            {
+              "text": "Mofaba nofaba pofaba rofaba.",
+              "cue_start_ms": 2840000
+            }
+          ]
+        },
+        "text": "A note at minute 46.",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "m50",
+        "start_ms": 3020000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "Kufaba lufaba mufaba nufaba.",
+          "cue_start_ms": 3020000,
+          "near": [
+            {
+              "text": "Bufaba dufaba fufaba gufaba.",
+              "cue_start_ms": 2960000
+            },
+            {
+              "text": "Pufaba rufaba sufaba tufaba.",
+              "cue_start_ms": 3080000
+            }
+          ]
+        },
+        "text": "A note at minute 50.",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "m54",
+        "start_ms": 3260000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "Magaba nagaba pagaba ragaba.",
+          "cue_start_ms": 3260000,
+          "near": [
+            {
+              "text": "Fagaba gagaba kagaba lagaba.",
+              "cue_start_ms": 3200000
+            },
+            {
+              "text": "Sagaba tagaba vagaba zagaba.",
+              "cue_start_ms": 3320000
+            }
+          ]
+        },
+        "text": "A note at minute 54.",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "m58",
+        "start_ms": 3500000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "Pegaba regaba segaba tegaba.",
+          "cue_start_ms": 3500000,
+          "near": [
+            {
+              "text": "Kegaba legaba megaba negaba.",
+              "cue_start_ms": 3440000
+            },
+            {
+              "text": "Vegaba zegaba bigaba digaba.",
+              "cue_start_ms": 3560000
+            }
+          ]
+        },
+        "text": "A note at minute 58.",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "m62",
+        "start_ms": 3740000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "Sigaba tigaba vigaba zigaba.",
+          "cue_start_ms": 3740000,
+          "near": [
+            {
+              "text": "Migaba nigaba pigaba rigaba.",
+              "cue_start_ms": 3680000
+            },
+            {
+              "text": "Bogaba dogaba fogaba gogaba.",
+              "cue_start_ms": 3800000
+            }
+          ]
+        },
+        "text": "A note at minute 62.",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      },
+      {
+        "id": "m66",
+        "start_ms": 3980000,
+        "duration_ms": 8000,
+        "anchor": {
+          "text": "Vogaba zogaba bugaba dugaba.",
+          "cue_start_ms": 3980000,
+          "near": [
+            {
+              "text": "Pogaba rogaba sogaba togaba.",
+              "cue_start_ms": 3920000
+            },
+            {
+              "text": "Fugaba gugaba kugaba lugaba.",
+              "cue_start_ms": 4040000
+            }
+          ]
+        },
+        "text": "A note at minute 66.",
+        "sources": [
+          {
+            "name": "Wikipedia: Example",
+            "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+            "quote": "A passage from the source that is long enough to count."
+          }
+        ],
+        "origin": "human",
+        "reviewed": true
+      }
+    ]
+  },
+  "dialogue_srt": "1\n00:00:20,000 --> 00:00:23,000\nBababa dababa fababa gababa.\n\n2\n00:01:20,000 --> 00:01:23,000\nKababa lababa mababa nababa.\n\n3\n00:02:20,000 --> 00:02:23,000\nPababa rababa sababa tababa.\n\n4\n00:03:20,000 --> 00:03:23,000\nVababa zababa bebaba debaba.\n\n5\n00:04:20,000 --> 00:04:23,000\nFebaba gebaba kebaba lebaba.\n\n6\n00:05:20,000 --> 00:05:23,000\nMebaba nebaba pebaba rebaba.\n\n7\n00:06:20,000 --> 00:06:23,000\nSebaba tebaba vebaba zebaba.\n\n8\n00:07:20,000 --> 00:07:23,000\nBibaba dibaba fibaba gibaba.\n\n9\n00:08:20,000 --> 00:08:23,000\nKibaba libaba mibaba nibaba.\n\n10\n00:09:20,000 --> 00:09:23,000\nPibaba ribaba sibaba tibaba.\n\n11\n00:10:20,000 --> 00:10:23,000\nVibaba zibaba bobaba dobaba.\n\n12\n00:11:20,000 --> 00:11:23,000\nFobaba gobaba kobaba lobaba.\n\n13\n00:12:20,000 --> 00:12:23,000\nPafaba rafaba safaba tafaba.\n\n14\n00:13:20,000 --> 00:13:23,000\nVafaba zafaba befaba defaba.\n\n15\n00:14:20,000 --> 00:14:23,000\nFefaba gefaba kefaba lefaba.\n\n16\n00:15:20,000 --> 00:15:23,000\nMefaba nefaba pefaba refaba.\n\n17\n00:16:20,000 --> 00:16:23,000\nSefaba tefaba vefaba zefaba.\n\n18\n00:17:20,000 --> 00:17:23,000\nBifaba difaba fifaba gifaba.\n\n19\n00:18:20,000 --> 00:18:23,000\nKifaba lifaba mifaba nifaba.\n\n20\n00:19:20,000 --> 00:19:23,000\nPifaba rifaba sifaba tifaba.\n\n21\n00:20:20,000 --> 00:20:23,000\nVifaba zifaba bofaba dofaba.\n\n22\n00:21:20,000 --> 00:21:23,000\nFofaba gofaba kofaba lofaba.\n\n23\n00:22:20,000 --> 00:22:23,000\nMofaba nofaba pofaba rofaba.\n\n24\n00:23:20,000 --> 00:23:23,000\nSofaba tofaba vofaba zofaba.\n\n25\n00:24:20,000 --> 00:24:23,000\nBufaba dufaba fufaba gufaba.\n\n26\n00:25:20,000 --> 00:25:23,000\nKufaba lufaba mufaba nufaba.\n\n27\n00:26:20,000 --> 00:26:23,000\nPufaba rufaba sufaba tufaba.\n\n28\n00:27:20,000 --> 00:27:23,000\nVufaba zufaba bagaba dagaba.\n\n29\n00:28:20,000 --> 00:28:23,000\nFagaba gagaba kagaba lagaba.\n\n30\n00:29:20,000 --> 00:29:23,000\nMagaba nagaba pagaba ragaba.\n\n31\n00:30:20,000 --> 00:30:23,000\nSagaba tagaba vagaba zagaba.\n\n32\n00:31:20,000 --> 00:31:23,000\nBegaba degaba fegaba gegaba.\n\n33\n00:32:20,000 --> 00:32:23,000\nKegaba legaba megaba negaba.\n\n34\n00:33:20,000 --> 00:33:23,000\nPegaba regaba segaba tegaba.\n\n35\n00:34:20,000 --> 00:34:23,000\nVegaba zegaba bigaba digaba.\n\n36\n00:35:20,000 --> 00:35:23,000\nFigaba gigaba kigaba ligaba.\n\n37\n00:36:20,000 --> 00:36:23,000\nMigaba nigaba pigaba rigaba.\n\n38\n00:37:20,000 --> 00:37:23,000\nSigaba tigaba vigaba zigaba.\n\n39\n00:38:20,000 --> 00:38:23,000\nBogaba dogaba fogaba gogaba.\n\n40\n00:39:20,000 --> 00:39:23,000\nKogaba logaba mogaba nogaba.\n\n41\n00:40:20,000 --> 00:40:23,000\nPogaba rogaba sogaba togaba.\n\n42\n00:41:20,000 --> 00:41:23,000\nVogaba zogaba bugaba dugaba.\n\n43\n00:42:20,000 --> 00:42:23,000\nFugaba gugaba kugaba lugaba.\n\n44\n00:43:20,000 --> 00:43:23,000\nMugaba nugaba pugaba rugaba.\n\n45\n00:44:20,000 --> 00:44:23,000\nSugaba tugaba vugaba zugaba.\n",
+  "expected": {
+    "track": {
+      "format": "factrack/0.2",
+      "title": "Example",
+      "ids": {
+        "imdb": "tt0000001"
+      },
+      "reference": {
+        "runtime_ms": 2663000
+      },
+      "license": "CC-BY-SA-4.0",
+      "language": "en",
+      "selection": {
+        "set": "all",
+        "level": "heavy"
+      },
+      "notes": [
+        {
+          "id": "m02",
+          "start_ms": 140000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "Pababa rababa sababa tababa.",
+            "cue_start_ms": 140000,
+            "near": [
+              {
+                "text": "Kababa lababa mababa nababa.",
+                "cue_start_ms": 80000
+              },
+              {
+                "text": "Vababa zababa bebaba debaba.",
+                "cue_start_ms": 200000
+              }
+            ]
+          },
+          "text": "A note at minute 2.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        },
+        {
+          "id": "m06",
+          "start_ms": 380000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "Sebaba tebaba vebaba zebaba.",
+            "cue_start_ms": 380000,
+            "near": [
+              {
+                "text": "Mebaba nebaba pebaba rebaba.",
+                "cue_start_ms": 320000
+              },
+              {
+                "text": "Bibaba dibaba fibaba gibaba.",
+                "cue_start_ms": 440000
+              }
+            ]
+          },
+          "text": "A note at minute 6.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        },
+        {
+          "id": "m10",
+          "start_ms": 620000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "Vibaba zibaba bobaba dobaba.",
+            "cue_start_ms": 620000,
+            "near": [
+              {
+                "text": "Pibaba ribaba sibaba tibaba.",
+                "cue_start_ms": 560000
+              },
+              {
+                "text": "Fobaba gobaba kobaba lobaba.",
+                "cue_start_ms": 680000
+              }
+            ]
+          },
+          "text": "A note at minute 10.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        },
+        {
+          "id": "m38",
+          "start_ms": 800000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "Vafaba zafaba befaba defaba.",
+            "cue_start_ms": 2300000,
+            "near": [
+              {
+                "text": "Pafaba rafaba safaba tafaba.",
+                "cue_start_ms": 2240000
+              },
+              {
+                "text": "Fefaba gefaba kefaba lefaba.",
+                "cue_start_ms": 2360000
+              }
+            ]
+          },
+          "text": "A note at minute 38.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        },
+        {
+          "id": "m42",
+          "start_ms": 1040000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "Bifaba difaba fifaba gifaba.",
+            "cue_start_ms": 2540000,
+            "near": [
+              {
+                "text": "Sefaba tefaba vefaba zefaba.",
+                "cue_start_ms": 2480000
+              },
+              {
+                "text": "Kifaba lifaba mifaba nifaba.",
+                "cue_start_ms": 2600000
+              }
+            ]
+          },
+          "text": "A note at minute 42.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        },
+        {
+          "id": "m46",
+          "start_ms": 1280000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "Fofaba gofaba kofaba lofaba.",
+            "cue_start_ms": 2780000,
+            "near": [
+              {
+                "text": "Vifaba zifaba bofaba dofaba.",
+                "cue_start_ms": 2720000
+              },
+              {
+                "text": "Mofaba nofaba pofaba rofaba.",
+                "cue_start_ms": 2840000
+              }
+            ]
+          },
+          "text": "A note at minute 46.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        },
+        {
+          "id": "m50",
+          "start_ms": 1520000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "Kufaba lufaba mufaba nufaba.",
+            "cue_start_ms": 3020000,
+            "near": [
+              {
+                "text": "Bufaba dufaba fufaba gufaba.",
+                "cue_start_ms": 2960000
+              },
+              {
+                "text": "Pufaba rufaba sufaba tufaba.",
+                "cue_start_ms": 3080000
+              }
+            ]
+          },
+          "text": "A note at minute 50.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        },
+        {
+          "id": "m54",
+          "start_ms": 1760000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "Magaba nagaba pagaba ragaba.",
+            "cue_start_ms": 3260000,
+            "near": [
+              {
+                "text": "Fagaba gagaba kagaba lagaba.",
+                "cue_start_ms": 3200000
+              },
+              {
+                "text": "Sagaba tagaba vagaba zagaba.",
+                "cue_start_ms": 3320000
+              }
+            ]
+          },
+          "text": "A note at minute 54.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        },
+        {
+          "id": "m58",
+          "start_ms": 2000000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "Pegaba regaba segaba tegaba.",
+            "cue_start_ms": 3500000,
+            "near": [
+              {
+                "text": "Kegaba legaba megaba negaba.",
+                "cue_start_ms": 3440000
+              },
+              {
+                "text": "Vegaba zegaba bigaba digaba.",
+                "cue_start_ms": 3560000
+              }
+            ]
+          },
+          "text": "A note at minute 58.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        },
+        {
+          "id": "m62",
+          "start_ms": 2240000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "Sigaba tigaba vigaba zigaba.",
+            "cue_start_ms": 3740000,
+            "near": [
+              {
+                "text": "Migaba nigaba pigaba rigaba.",
+                "cue_start_ms": 3680000
+              },
+              {
+                "text": "Bogaba dogaba fogaba gogaba.",
+                "cue_start_ms": 3800000
+              }
+            ]
+          },
+          "text": "A note at minute 62.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        },
+        {
+          "id": "m66",
+          "start_ms": 2480000,
+          "duration_ms": 8000,
+          "anchor": {
+            "text": "Vogaba zogaba bugaba dugaba.",
+            "cue_start_ms": 3980000,
+            "near": [
+              {
+                "text": "Pogaba rogaba sogaba togaba.",
+                "cue_start_ms": 3920000
+              },
+              {
+                "text": "Fugaba gugaba kugaba lugaba.",
+                "cue_start_ms": 4040000
+              }
+            ]
+          },
+          "text": "A note at minute 66.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true,
+          "sync": {
+            "method": "anchor"
+          }
+        }
+      ]
+    },
+    "stats": {
+      "notes": 11,
+      "anchored": 11,
+      "hidden": [
+        "m14",
+        "m18",
+        "m22",
+        "m26",
+        "m30",
+        "m34"
+      ],
+      "speed": 1.0
+    }
+  }
+}
