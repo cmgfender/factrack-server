@@ -549,7 +549,7 @@ def test_openai_errors_keep_the_providers_reason(monkeypatch):
     body = {"error": {"message": "You exceeded your current quota", "type": "insufficient_quota", "code": "insufficient_quota"}}
     monkeypatch.setattr(httpx, "post", lambda *a, **k: httpx.Response(429, json=body, request=httpx.Request("POST", a[0])))
     with pytest.raises(ProviderError) as e:
-        OpenAICompatibleLLM(model="gpt-5", api_key="k").complete("s", "u")
+        OpenAICompatibleLLM(model="gpt-6.2-sol", api_key="k").complete("s", "u")
     assert e.value.status == 429 and e.value.code == "insufficient_quota"
 
 
@@ -561,7 +561,7 @@ def test_switching_ai_provider_brings_its_own_model_url_and_key(tmp_path):
     from factrack.web.app import create_app
 
     store = Store(tmp_path / "config")
-    store.update_settings(ai_provider="openai", ai_model="gpt-5", ai_base_url="https://api.openai.com/v1",
+    store.update_settings(ai_provider="openai", ai_model="gpt-6.1-terra", ai_base_url="https://api.openai.com/v1",
                           ai_api_key="sk-proj-openaikey1")
     store = Store(tmp_path / "config")  # an older settings file: its one key belongs to the provider it was saved with
     assert store.settings.ai_api_keys == {"openai": "sk-proj-openaikey1"}
@@ -574,13 +574,76 @@ def test_switching_ai_provider_brings_its_own_model_url_and_key(tmp_path):
     assert s["ai_api_keys_set"] == ["anthropic", "openai"]
 
     s = c.post("/api/ui/settings", json={"ai_provider": "openai"}).json()  # back again: everything as it was
-    assert (s["ai_model"], s["ai_base_url"]) == ("gpt-5", "https://api.openai.com/v1")
+    assert (s["ai_model"], s["ai_base_url"]) == ("gpt-6.1-terra", "https://api.openai.com/v1")
     assert store.settings.ai_api_key == "sk-proj-openaikey1"
     s = c.post("/api/ui/settings", json={"ai_provider": "anthropic"}).json()
     assert s["ai_model"] == "claude-sonnet-5-5" and store.settings.ai_api_key == "sk-ant-claudekey2"
     assert c.post("/api/ui/settings", json={"ai_provider": "mistral"}).status_code == 400
     s = c.post("/api/ui/settings", json={"ai_provider": "gemini"}).json()  # Gemini: its own model, no key yet
-    assert (s["ai_model"], s["ai_base_url"], s["ai_api_key_set"]) == ("gemini-2.5-pro", "", False)
+    assert (s["ai_model"], s["ai_base_url"], s["ai_api_key_set"]) == ("gemini-4-carbon", "", False)
+
+
+def test_retired_ai_models_move_to_their_replacement(tmp_path, monkeypatch, caplog):
+    """Google retired gemini-2.5-pro on 2026-12-01 and OpenAI shuts gpt-5 down on 2026-12-11. A saved setting, a
+    put-away provider's model, a newly typed model and FACTRACK_MODEL all move to the replacement; models on other
+    OpenAI-compatible services and models still served are left alone."""
+    import json
+    from fastapi.testclient import TestClient
+    from factrack import llm
+    from factrack.config import Store
+    from factrack.service import Service
+    from factrack.web.app import create_app
+
+    assert llm.AI_DEFAULTS["gemini"][0] == "gemini-4-carbon" and llm.AI_DEFAULTS["openai"][0] == "gpt-6.2-sol"
+    for prov, table in llm.RETIRED_MODELS.items():  # a replacement is never itself retired
+        assert not set(table.values()) & set(table), prov
+    assert llm.replacement_model("gemini", "gemini-2.5-pro") == "gemini-4-carbon"
+    assert llm.replacement_model("gemini", "models/Gemini-2.5-Pro ") == "gemini-4-carbon"
+    assert llm.replacement_model("gemini", "gemini-2.5-flash") == "gemini-3.5-flash-lite"
+    assert llm.replacement_model("gemini", "gemini-2.5-flash-lite") == ""  # still served
+    assert llm.replacement_model("openai", "gpt-5", "https://api.openai.com/v1") == "gpt-6.2-sol"
+    assert llm.replacement_model("openai", "gpt-5-mini", "") == "gpt-6.1-terra"
+    assert llm.replacement_model("openai", "gpt-4.1", "") == ""  # shuts down in 2027: still works
+    assert llm.replacement_model("openai", "gpt-5", "https://openrouter.ai/api/v1") == ""
+    assert llm.replacement_model("ollama", "gpt-5") == "" and llm.replacement_model("anthropic", "o3") == ""
+
+    (tmp_path / "settings.json").write_text(json.dumps({
+        "ai_provider": "gemini", "ai_model": "gemini-2.5-pro", "ai_api_key": "AIza-k",
+        "ai_profiles": {"openai": {"model": "gpt-5", "base_url": "https://api.openai.com/v1"},
+                        "ollama": {"model": "gpt-5", "base_url": "http://nas:11434/v1"}}}))
+    with caplog.at_level("WARNING", logger="factrack"):
+        store = Store(tmp_path)
+    assert store.settings.ai_model == "gemini-4-carbon"
+    assert store.settings.ai_profiles["openai"]["model"] == "gpt-6.2-sol"
+    assert store.settings.ai_profiles["ollama"]["model"] == "gpt-5"  # someone's own local model of that name
+    assert "gemini-2.5-pro has been retired" in caplog.text
+    saved = json.loads((tmp_path / "settings.json").read_text())  # written back, so it happens once
+    assert saved["ai_model"] == "gemini-4-carbon" and saved["ai_profiles"]["openai"]["model"] == "gpt-6.2-sol"
+    assert llm.ai_mismatch(store.settings) == ""
+
+    c = TestClient(create_app(store, Service(store), background=False))
+    s = c.post("/api/ui/settings", json={"ai_provider": "openai"}).json()
+    assert s["ai_model"] == "gpt-6.2-sol"
+    s = c.post("/api/ui/settings", json={"ai_model": "o3"}).json()  # typed in after its shutdown
+    assert s["ai_model"] == "gpt-6.2-sol"
+    s = c.post("/api/ui/settings", json={"ai_base_url": "https://openrouter.ai/api/v1", "ai_model": "gpt-5"}).json()
+    assert s["ai_model"] == "gpt-5"  # OpenRouter's own naming
+    setup = c.get("/setup").text  # setup offers the same defaults as Settings
+    assert '"gemini": "gemini-4-carbon"' in setup and '"openai": "gpt-6.2-sol"' in setup
+    assert "gemini-2.5-pro" not in setup and "gpt-5" not in setup
+
+    s = type("S", (), {"ai_provider": "openai", "ai_model": "gpt-5", "ai_api_key": "", "ai_base_url": ""})()
+    assert "retired" in llm.ai_mismatch(s) and "gpt-6.2-sol" in llm.ai_mismatch(s)
+
+    for k in ("FACTRACK_BASE_URL", "FACTRACK_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("FACTRACK_MODEL", "gemini-2.5-pro")
+    assert llm.from_env("gemini").model == "gemini-4-carbon"
+    monkeypatch.delenv("FACTRACK_MODEL")
+    assert llm.from_env("gemini").model == "gemini-4-carbon"
+    assert llm.from_env("openai").model == "gpt-6.2-sol"  # OpenAI itself: the same default as Settings
+    assert llm.from_env("openai", model="gpt-5").model == "gpt-6.2-sol"
+    assert llm.from_env("openai", model="gpt-5", base_url="https://openrouter.ai/api/v1").model == "gpt-5"
 
 
 def test_ai_test_says_when_model_or_key_belong_to_another_provider(tmp_path):
@@ -1522,7 +1585,7 @@ def test_settings_cant_send_saved_secrets_somewhere_else(tmp_path):
     import factrack.web.app as appmod
     store = Store(tmp_path)
     store.update_settings(plex_token="saved-token", plex_url="http://192.168.1.5:32400", ai_provider="openai",
-                          ai_model="gpt-5", ai_base_url="https://api.openai.com/v1", ai_api_key="sk-proj-saved",
+                          ai_model="gpt-6.2-sol", ai_base_url="https://api.openai.com/v1", ai_api_key="sk-proj-saved",
                           ai_api_keys={"openai": "sk-proj-saved", "anthropic": "sk-ant-saved"})
     c = TestClient(appmod.create_app(store, Service(store), background=False))
     for change in ({"plex_url": "https://evil.example.com"}, {"plex_token": "x"}):
@@ -1587,10 +1650,10 @@ def test_gemini_writes_notes_through_its_own_api_and_only_gets_its_key(tmp_path)
         return httpx.Response(200, json={"candidates": [{"content": {"parts": [
             {"text": "thinking", "thought": True}, {"text": '{"notes": []}'}]}, "finishReason": "STOP"}]})
 
-    g = GeminiLLM(model="gemini-2.5-pro", api_key="AIza-test", transport=httpx.MockTransport(google))
+    g = GeminiLLM(model="gemini-4-carbon", api_key="AIza-test", transport=httpx.MockTransport(google))
     assert g.complete("sys", "user") == '{"notes": []}'
     r = seen[0]
-    assert r.url.host == "generativelanguage.googleapis.com" and r.url.path.endswith("/models/gemini-2.5-pro:generateContent")
+    assert r.url.host == "generativelanguage.googleapis.com" and r.url.path.endswith("/models/gemini-4-carbon:generateContent")
     assert r.headers["x-goog-api-key"] == "AIza-test" and "key=" not in str(r.url)
     assert g.find_pages("the film") == ["https://vertexaisearch.cloud.google.com/r/1", "https://variety.com/a"]
 

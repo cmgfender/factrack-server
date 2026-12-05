@@ -155,7 +155,29 @@ class Store:
         s = Settings(**known)
         if s.ai_api_key and s.ai_provider != "none" and s.ai_provider not in s.ai_api_keys:
             s.ai_api_keys[s.ai_provider] = s.ai_api_key  # settings from before keys were kept per provider
+        if self._move_off_retired_models(s):
+            self._write_json(self.root / "settings.json", asdict(s))
         return s
+
+    @staticmethod
+    def _move_off_retired_models(s: Settings) -> bool:
+        """A saved model its provider has retired would only fail: move it, and any put-away provider's model, to
+        the replacement. True if anything changed."""
+        from .llm import replacement_model
+
+        changed = False
+        if new := replacement_model(s.ai_provider, s.ai_model, s.ai_base_url):
+            log.warning("The AI model %s has been retired by its provider; switched to %s", s.ai_model, new)
+            s.ai_model, changed = new, True
+        profiles = {}
+        for prov, prof in s.ai_profiles.items():
+            if isinstance(prof, dict) and (new := replacement_model(prov, prof.get("model") or "", prof.get("base_url") or "")):
+                log.warning("The saved %s model %s has been retired by its provider; switched to %s",
+                            prov, prof.get("model"), new)
+                prof, changed = {**prof, "model": new}, True
+            profiles[prov] = prof
+        s.ai_profiles = profiles
+        return changed
 
     def save_settings(self) -> None:
         with self._lock:

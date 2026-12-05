@@ -201,11 +201,13 @@ hour to once a week, starting at an hour you pick).
 | Provider | Settings |
 | --- | --- |
 | Claude (default) | `ANTHROPIC_API_KEY`; optional `FACTRACK_MODEL` (default `claude-opus-5-5`), `FACTRACK_EFFORT` |
-| Gemini (Google) | `FACTRACK_PROVIDER=gemini`, `GEMINI_API_KEY` (from aistudio.google.com); optional `FACTRACK_MODEL` (default `gemini-2.5-pro`) |
-| Any OpenAI-compatible API (OpenAI, OpenRouter, LM Studio, vLLM) | `FACTRACK_PROVIDER=openai`, `FACTRACK_BASE_URL`, `FACTRACK_MODEL`, `FACTRACK_API_KEY` |
+| Gemini (Google) | `FACTRACK_PROVIDER=gemini`, `GEMINI_API_KEY` (from aistudio.google.com); optional `FACTRACK_MODEL` (default `gemini-4-carbon`) |
+| Any OpenAI-compatible API (OpenAI, OpenRouter, LM Studio, vLLM) | `FACTRACK_PROVIDER=openai`, `FACTRACK_BASE_URL`, `FACTRACK_MODEL` (default `gpt-6.2-sol` on OpenAI itself), `FACTRACK_API_KEY` |
 | Ollama | `FACTRACK_PROVIDER=ollama`, `FACTRACK_MODEL=llama3.1:70b`, optional `FACTRACK_BASE_URL=http://unraid:11434/v1` |
 
 Local models invent more facts and are worse at copying evidence exactly, so expect more rejected notes.
+
+When Google or OpenAI retires a model, a saved setting that still names it moves to the replacement the next time the server starts, and the log says so (for example `gemini-2.5-pro` becomes `gemini-4-carbon`, `gpt-5` becomes `gpt-6.2-sol`). A retired `FACTRACK_MODEL` is swapped the same way, with a warning to update it.
 
 ### Research on the web too
 
