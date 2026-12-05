@@ -532,7 +532,8 @@ class Service:
             dialogue = _cue_dicts(cues if cues is not None else self.dialogue_for(track_key))
         if own is None and dialogue:
             # No notes of our own: start from an empty bundle timed on this copy and fit every repository onto it.
-            base = {k: v for k, v in bundles[0].items() if k not in ("notes", "official", "rejected")}
+            # Its editions map from the first repository's copy, which these times are no longer on.
+            base = {k: v for k, v in bundles[0].items() if k not in ("notes", "official", "rejected", "editions")}
             base.update(notes=[], official=[], reference=dict(bundles[0].get("reference") or {},
                                                               runtime_ms=dialogue[-1]["end_ms"]))
         else:

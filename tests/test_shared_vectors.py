@@ -20,12 +20,18 @@ def test_sync_vectors(vec):
 @pytest.mark.parametrize("vec", sorted((SHARED / "session").glob("*.json")), ids=lambda p: p.stem)
 def test_session_vectors(vec):
     v = json.loads(vec.read_text(encoding="utf-8"))
-    s = fk.Session(v["track"], v["ts_zero"])
+    s = fk.Session(v["track"], v["ts_zero"], edition=v.get("edition"), duration_ms=v.get("duration_ms"))
     states = [{"track": s.track, "fitted": s.fitted, "stats": s.stats}]
     for feed in v["feeds"]:
         s.add_subtitles(feed)
         states.append({"track": s.track, "fitted": s.fitted, "stats": s.stats})
     assert states == v["expected"]
+
+
+def test_cut_vectors():
+    for c in json.loads((SHARED / "cut.json").read_text(encoding="utf-8")):
+        track, stats = fk.to_cut(c["track"], c["edition"], c["duration_ms"])
+        assert {"track": track, "stats": stats} == c["expected"], c["name"]
 
 
 def test_timestamp_map_vectors():
@@ -140,3 +146,32 @@ def test_hash_vectors():
         data = bytes((i * 31 + 7) & 255 for i in range(case["size"]))
         n = min(fk.HASH_CHUNK, case["size"])
         assert fk.hash_parts(case["size"], data[:n], data[case["size"] - n:]) == case["expected"]
+
+
+def test_apps_without_dialogue_can_ask_for_their_cut(tmp_path):
+    """SPEC 10, 6.7: ?edition= and ?duration_ms= move the notes to that cut, on the track and its /notes, .srt
+    and .vtt."""
+    from fastapi.testclient import TestClient
+    from factrack.config import Store
+    from factrack.service import Service
+    import factrack.web.app as appmod
+
+    c = next(c for c in json.loads((SHARED / "cut.json").read_text(encoding="utf-8")) if c["name"] == "01-by-name")
+    t = c["track"]
+    bundle = {"format": "factrack-bundle/0.2", "title": t["title"], "ids": t["ids"], "license": t["license"],
+              "reference": t["reference"], "editions": t["editions"], "official": [n["id"] for n in t["notes"]],
+              "notes": [dict(n, lang="en") for n in t["notes"]]}
+    store = Store(tmp_path)
+    store.save_track("movies/tt0000001", bundle)
+    client = TestClient(appmod.create_app(store, Service(store), background=False))
+    base = "/api/v1/tracks/movies/tt0000001"
+    q = "?source=server&set=all&level=heavy"
+    plain = client.get(base + q).json()
+    assert plain["editions"] == t["editions"]
+    want = fk.to_cut(plain, "Theatrical Cut")[0]
+    assert client.get(base + q + "&edition=Theatrical%20Cut").json() == want
+    assert client.get(base + q + f"&duration_ms={t['editions'][0]['runtime_ms'] + 300000}").json() == want
+    notes = client.get(base + "/notes" + q + "&edition=theatrical").json()["notes"]
+    assert [n["id"] for n in notes] == [n["id"] for n in want["notes"]]
+    assert client.get(base + ".srt" + q + "&edition=theatrical").text != client.get(base + ".srt" + q).text
+    assert client.get(base + q + "&duration_ms=0").status_code == 400
