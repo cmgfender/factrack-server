@@ -828,6 +828,7 @@ def test_a_title_with_community_notes_your_notes_and_shares_over_time(tmp_path):
     community = dict(base, official=["c1", "c2", "c3"],
                      notes=[note("c1", 1, facts[0]), note("c2", 2, facts[1]), note("c3", 3, facts[2])])
     svc.fetch_community = lambda key, url=None: community
+    svc.index_paths = lambda url: frozenset({"movies/tt0000007"})  # the repository's index lists this title
 
     def fresh():
         svc._community.clear()
@@ -2455,3 +2456,49 @@ def test_a_changed_title_in_the_community_index_is_read_again_at_once(tmp_path):
     svc._community[(url, "movies/tt1")] = (0.0, *svc._community[(url, "movies/tt1")][1:])
     svc.community_bundles("movies/tt1")
     assert svc._community_version(url, "movies/tt1") == v
+
+
+def test_title_list_only_looks_at_titles_that_can_have_notes(tmp_path, monkeypatch):
+    """A big library (tens of thousands of episodes) made the list check every title, nearly all without notes:
+    1.3-1.8 s on an Unraid server. Only titles the community's index lists, or with notes of this server's own,
+    are looked at now; the server-only list looks only at this server's own."""
+    import httpx
+    from fastapi.testclient import TestClient
+
+    from factrack.config import Store
+    from factrack.service import Service
+    from factrack.web.app import create_app as _create_app
+    store = Store(tmp_path)
+    svc = Service(store)
+    url = "https://x.test/dist"
+    listed = ["movies/tt0000001", "tv/tt0000002/s01e01"]
+    svc.http_transport = httpx.MockTransport(lambda r: httpx.Response(
+        200, json={"format": "factrack-index/0.2", "titles": [{"path": p, "notes": 3} for p in listed]}))
+    monkeypatch.setattr(svc, "community_sources", lambda: [("default", url)])
+    own = "movies/tt0000009"
+    monkeypatch.setattr(store, "all_tracks", lambda: {own: tmp_path / "x.json"})
+    asked = []
+
+    def bundle_for(key, source=None, cues=None, stale_ok=False):
+        asked.append((key, source))
+        return {"title": key, "ids": {}, "notes": [{"id": "a"}], "official": []}
+
+    monkeypatch.setattr(svc, "bundle_for", bundle_for)
+    store.update_settings(setup_complete=True)
+    item = lambda k: type("Item", (), {"track_key": k, "source": "plex"})()  # noqa: E731
+    svc.items = {str(i): item(f"tv/tt0000003/s01e{i:02d}") for i in range(1, 60)}
+    svc.items.update({"a": item("movies/tt0000001"), "b": item("tv/tt0000002/s01e01"), "c": item(None)})
+    c = TestClient(_create_app(store, svc, background=False))
+
+    rows = c.get("/api/v1/tracks?source=both").json()["tracks"]
+    assert sorted(r["id"] for r in rows) == sorted(listed + [own])
+    assert {k for k, _ in asked} == set(listed) | {own}      # no episode without notes was looked at
+    asked.clear()
+    rows = c.get("/api/v1/tracks?source=server").json()["tracks"]
+    assert [r["id"] for r in rows] == [own] and asked == [(own, "server")]
+    # A repository without a readable index: every library title is asked about, as before.
+    svc.http_transport = httpx.MockTransport(lambda r: httpx.Response(404))
+    svc._index.clear()
+    asked.clear()
+    c.get("/api/v1/tracks?source=both")
+    assert len({k for k, _ in asked}) == 59 + 2 + 1

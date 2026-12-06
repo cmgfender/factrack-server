@@ -1235,7 +1235,13 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         """Every title with notes from `source`, counted as GET /api/v1/tracks/{id} serves them. A title whose notes
         haven't changed is counted from what was last built, and built again in the background once that's a few
         minutes old: building every title on request (each fitted to its dialogue) took longer than apps wait."""
-        keys = set(store.all_tracks()) | {it.track_key for it in service.items.values() if it.track_key}
+        keys = set(store.all_tracks())
+        if (source or store.settings.notes_source) != "server":
+            # Library titles the community has notes for. Not every title in the library: checking each of tens of
+            # thousands of episodes that have none was most of the list's time on a big library.
+            library = {it.track_key for it in service.items.values() if it.track_key}
+            listed = community_listed()
+            keys |= library if listed is None else library & listed
         out = []
         for key in sorted(keys):
             try:
@@ -1257,6 +1263,17 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 out.append(row)
         return out
 
+    def community_listed() -> frozenset | None:
+        """Every title the switched-on note repositories list in their indexes (each cached for minutes), or None
+        when one has no readable index: then every library title has to be asked about, as before."""
+        listed: set = set()
+        for _, url in service.community_sources():
+            paths = service.index_paths(url)
+            if paths is None:
+                return None
+            listed |= paths
+        return frozenset(listed)
+
     def warm_track_list():
         """After a start, build every title once in the background, so the first app to ask isn't kept waiting."""
         time.sleep(5)
@@ -1264,6 +1281,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             if store.settings.setup_complete:
                 ensure_scanned()
                 track_list(None)
+                track_list("server")  # what the Apple TV asks for
         except Exception:
             log.exception("Couldn't build the title list ahead")
 
