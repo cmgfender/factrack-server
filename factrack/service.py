@@ -46,6 +46,9 @@ MORE_TRIGGERS = ("more-manual", "app-more")  # Find more: new facts anywhere, fo
 MORE_NOTES = 15  # the most notes one Find more adds
 
 
+NOT_KEPT = object()  # Service.kept_bundle: nothing kept for that title that is still right
+
+
 class _Queue(queue.Queue):
     """The work queue, plus a way to put a title at the front (someone is waiting to watch it)."""
 
@@ -101,6 +104,7 @@ class Service:
         self.community_down = 0.0  # when a repository last failed to answer
         self._index: dict[str, tuple[float, frozenset | None]] = {}  # per repository: the titles its index lists
         self._index_prints: dict[str, dict[str, str]] = {}  # per repository: each title's index entry, to spot changes
+        self._index_entries: dict[str, dict[str, dict]] = {}  # per repository: each title's index entry
         self._index_quality: dict[str, dict[str, dict]] = {}  # per repository: {path: {lang: tier}} it publishes
         self._small: dict[str, tuple[float, object]] = {}  # quality.json / ratings.json, cached
         for key, st in list(store.state.items()):  # the queue doesn't survive a restart: don't show it as running
@@ -408,6 +412,8 @@ class Service:
                                 for path in {p for p in prints if prints[p] != before.get(p)} | (set(before) - set(prints)):
                                     self._community.pop((url, path), None)
                             self._index_prints[url] = prints
+                            self._index_entries[url] = {t["path"]: t for t in titles
+                                                        if isinstance(t, dict) and isinstance(t.get("path"), str)}
                             # The tiers it grades (SPEC 3.8); a repository that grades none isn't in this map
                             graded = {t["path"]: {k: v for k, v in t["quality"].items() if v in TIERS}
                                       for t in titles if isinstance(t, dict) and isinstance(t.get("path"), str)
@@ -657,9 +663,7 @@ class Service:
             path = self.store.track_path(track_key)
         except KeyError:
             return None
-        stamp = lambda p: p.stat().st_mtime_ns if p.exists() else 0  # noqa: E731
-        community = tuple((url, self._community_version(url, track_key)) for _, url in self.community_sources())
-        key = (track_key, source, stamp(path), stamp(path.with_suffix(".layer")), community)
+        key = self._bundle_key(track_key, source, path)
         hit = self._bundles.get((track_key, source))
         if hit and hit[0] == key and stale_ok:
             # The title list only reads it: no copy (copying every title's notes was most of the list's time).
@@ -673,6 +677,66 @@ class Service:
         community = tuple((url, self._community_version(url, track_key)) for _, url in self.community_sources())
         self._bundles[(track_key, source)] = ((track_key, source, key[2], key[3], community), time.time(), copy.deepcopy(out))
         return out
+
+    @staticmethod
+    def _stamp(p: Path) -> int:
+        return p.stat().st_mtime_ns if p.exists() else 0
+
+    def _bundle_key(self, track_key: str, source: str, path: Path) -> tuple:
+        community = tuple((url, self._community_version(url, track_key)) for _, url in self.community_sources())
+        return (track_key, source, self._stamp(path), self._stamp(path.with_suffix(".layer")), community)
+
+    def kept_bundle(self, track_key: str, source: str):
+        """The kept bundle for a title if what it was built from hasn't changed, however old (built again in the
+        background once its few minutes are up), else NOT_KEPT. Never builds: for answering the title list at once.
+        Read it, never change it."""
+        try:
+            path = self.store.track_path(track_key)
+        except KeyError:
+            return NOT_KEPT
+        hit = self._bundles.get((track_key, source))
+        if not hit or hit[0] != self._bundle_key(track_key, source, path):
+            return NOT_KEPT
+        if time.time() - hit[1] >= self.BUNDLE_CACHE_S:
+            self._refresh_later(track_key, source)
+        return hit[2]
+
+    def list_print(self, track_key: str, source: str) -> str | None:
+        """What a title's row in the title list depends on, in a form that survives a restart: this server's own
+        notes and hidden notes (by file time) and, unless only this server's notes count, each switched-on
+        repository's index entry for the title. None when a repository's index can't be read: then a saved row
+        can't be trusted."""
+        try:
+            path = self.store.track_path(track_key)
+        except KeyError:
+            return None
+        parts = [str(self._stamp(path)), str(self._stamp(path.with_suffix(".layer")))]
+        if source != "server":
+            for _, url in self.community_sources():
+                prints = self._index_prints.get(url)
+                if prints is None:
+                    return None
+                parts += [url, prints.get(track_key, "")]
+        return hashlib.sha256("\n".join(parts).encode()).hexdigest()
+
+    def may_have_community_notes(self, track_key: str) -> bool:
+        """Could a switched-on repository have notes for this title: one lists it, or one's index can't be read."""
+        return any(paths is None or track_key in paths
+                   for paths in (self.index_paths(url) for _, url in self.community_sources()))
+
+    def index_entry(self, track_key: str) -> dict | None:
+        """The one switched-on repository index entry for a title, when exactly one repository lists it and this
+        server has nothing of its own for it (no notes, no hidden notes): its counts are then what the title's
+        bundle holds (SPEC 3.6). None otherwise."""
+        try:
+            path = self.store.track_path(track_key)
+        except KeyError:
+            return None
+        if path.exists() or path.with_suffix(".layer").exists():
+            return None
+        found = [self._index_entries.get(url, {}).get(track_key) for _, url in self.community_sources()]
+        found = [e for e in found if e]
+        return found[0] if len(found) == 1 else None
 
     def _refresh_later(self, track_key: str, source: str) -> None:
         with self._refresh_lock:

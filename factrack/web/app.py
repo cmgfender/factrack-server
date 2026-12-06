@@ -31,7 +31,7 @@ from .. import lookup as lookup_mod
 from ..llm import AI_DEFAULTS, ai_mismatch, explain as explain_ai_error, replacement_model
 from ..config import TRACK_KEY, Store
 from ..logs import version as _version
-from ..service import Service, count_unchecked
+from ..service import NOT_KEPT, Service, count_unchecked
 from .. import client
 from ..client import identify as client_identify
 from ..client import (CATEGORIES, CATEGORY_GROUPS, COMMUNITY_REPO, SOURCES, TS_ZERO, contribute_url, note_text,
@@ -245,11 +245,16 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     scan_lock, last_scan_try = threading.Lock(), [float("-inf")]
 
-    def ensure_scanned():
+    def ensure_scanned(wait: bool = True):
         """Read the libraries on first use. With nothing found (the media server is off, or the library is empty)
         this is tried again at most every RESCAN_EVERY_S, by one request at a time: every app request used to
-        start its own scan, so a few players polling could keep a slow or stopped Plex busy and tie up the server."""
+        start its own scan, so a few players polling could keep a slow or stopped Plex busy and tie up the server.
+        wait=False: read them in the background instead, and don't wait for a reading already under way."""
         if not store.settings.setup_complete or service.items:
+            return
+        if not wait:
+            if not scan_lock.locked():
+                threading.Thread(target=ensure_scanned, daemon=True, name="scan").start()
             return
         with scan_lock:
             if service.items or time.monotonic() - last_scan_try[0] < RESCAN_EVERY_S:
@@ -1230,24 +1235,101 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         return client.to_cut(track, edition, duration_ms)[0]
 
     list_rows: dict[tuple, tuple] = {}  # (title, source) -> (the bundle it was worked out from, its row)
+    # The last list built in full, per source, kept on disk so the first list after a restart needn't wait for
+    # every title to be built again (about 16 s on a real library). A saved row is used only while its title's
+    # notes and its community index entry are what they were when it was saved, and only until this start's
+    # first full build is done.
+    saved_path = store.root / "cache" / "track-list.json"
+    lists_lock = threading.Lock()
+    warm: set[str] = set()      # sources whose list has been built in full since this start
+    building: set[str] = set()  # sources being built in full in the background now
+    saved: dict[str, dict] = {}
+    try:
+        _data = json.loads(saved_path.read_text(encoding="utf-8"))
+        if isinstance(_data, dict) and _data.get("format") == 1 and isinstance(_data.get("lists"), dict):
+            saved.update({k: v for k, v in _data["lists"].items() if k in SOURCES and isinstance(v, dict)})
+    except (OSError, ValueError):
+        pass
 
-    def track_list(source: str | None) -> list[dict]:
+    def save_list(source: str, rows: dict[str, tuple]) -> None:
+        entry = {k: {"print": p, "row": r} for k, (p, r) in rows.items() if p}
+        with lists_lock:
+            if saved.get(source) == entry:
+                return
+            saved[source] = entry
+            try:
+                saved_path.parent.mkdir(parents=True, exist_ok=True)
+                Store._write_json(saved_path, {"format": 1, "lists": saved})
+            except OSError as e:
+                log.warning("Couldn't save the title list: %s", e)
+
+    def build_list(source: str) -> None:
+        try:
+            ensure_scanned()
+            track_list(source)
+        except Exception:
+            log.exception("Couldn't build the title list")
+        finally:
+            with lists_lock:
+                building.discard(source)
+
+    def build_list_later(source: str) -> None:
+        with lists_lock:
+            if source in building:
+                return
+            building.add(source)
+        threading.Thread(target=build_list, args=(source,), daemon=True, name="build-track-list").start()
+
+    def track_list(source: str | None, quick: bool = False) -> list[dict]:
         """Every title with notes from `source`, counted as GET /api/v1/tracks/{id} serves them. A title whose notes
         haven't changed is counted from what was last built, and built again in the background once that's a few
-        minutes old: building every title on request (each fitted to its dialogue) took longer than apps wait."""
+        minutes old: building every title on request (each fitted to its dialogue) took longer than apps wait.
+
+        quick (the first lists after a start, before the first full build is done): a title isn't built on request
+        when its row can be known without: from the list saved at the last full build, when nothing it depends on
+        has changed since, or else from its community index entry (SPEC 3.6), when that alone says what it holds.
+        The full build then runs in the background."""
+        source = source or store.settings.notes_source
         keys = set(store.all_tracks())
-        if (source or store.settings.notes_source) != "server":
+        if source != "server":
             # Library titles the community has notes for. Not every title in the library: checking each of tens of
             # thousands of episodes that have none was most of the list's time on a big library.
             library = {it.track_key for it in service.items.values() if it.track_key}
+            if quick and not service.items:  # the libraries aren't read yet since the start
+                library = set(saved.get(source) or {})
             listed = community_listed()
             keys |= library if listed is None else library & listed
-        out = []
+        out, rows, partial = [], {}, False
         for key in sorted(keys):
-            try:
-                b = service.bundle_for(key, source, stale_ok=True)
-            except KeyError:  # a saved file whose name isn't a title id
-                continue
+            if quick:
+                b = service.kept_bundle(key, source)
+                if b is NOT_KEPT:
+                    row = None
+                    kept = (saved.get(source) or {}).get(key)
+                    if kept and kept.get("print") and kept["print"] == service.list_print(key, source):
+                        row = dict(kept["row"])
+                    elif source != "server" and service.may_have_community_notes(key) and \
+                            (e := service.index_entry(key)) is not None:
+                        if not (isinstance(e.get("notes"), int) and e["notes"] > 0):
+                            continue
+                        row = {"id": key, "title": e.get("title"), "ids": e.get("ids"),
+                               "languages": sorted(x for x in e.get("languages") or [] if isinstance(x, str)),
+                               "notes": e["notes"], "official": e.get("official") if isinstance(e.get("official"), int)
+                               else 0}
+                    if row is not None:  # else neither says: built now, as before
+                        partial = True
+                        q = service.index_quality(key)
+                        if q:
+                            row["quality"] = q
+                        out.append(row)
+                        continue
+            else:
+                b = NOT_KEPT
+            if b is NOT_KEPT:
+                try:
+                    b = service.bundle_for(key, source, stale_ok=True)
+                except KeyError:  # a saved file whose name isn't a title id
+                    continue
             if b and b.get("notes"):
                 # Worked out once per built bundle: reading every note's languages was most of the list's time.
                 kept = list_rows.get((key, source))
@@ -1257,10 +1339,16 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                     row = {"id": key, "title": b.get("title"), "ids": b.get("ids"), "languages": languages(b),
                            "notes": len(b.get("notes", [])), "official": len(b.get("official", []))}
                     list_rows[(key, source)] = (b, dict(row))
+                rows[key] = (service.list_print(key, source), dict(row))
                 q = service.index_quality(key)  # the default repository's tiers (SPEC 3.8), never our own notes
                 if q:
                     row["quality"] = q
                 out.append(row)
+        if partial:
+            build_list_later(source)
+        else:
+            save_list(source, rows)
+            warm.add(source)
         return out
 
     def community_listed() -> frozenset | None:
@@ -1277,13 +1365,13 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     def warm_track_list():
         """After a start, build every title once in the background, so the first app to ask isn't kept waiting."""
         time.sleep(5)
-        try:
-            if store.settings.setup_complete:
-                ensure_scanned()
-                track_list(None)
-                track_list("server")  # what the Apple TV asks for
-        except Exception:
-            log.exception("Couldn't build the title list ahead")
+        if store.settings.setup_complete:
+            for source in dict.fromkeys((store.settings.notes_source, "server")):  # "server": what the Apple TV asks
+                with lists_lock:
+                    if source in building:
+                        continue
+                    building.add(source)
+                build_list(source)
 
     @app.get("/api/v1/tracks")
     def list_tracks(source: str | None = None):
@@ -1291,8 +1379,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         GET /api/v1/tracks/{id} serves them: the community's notes, this server's, or both merged."""
         if source is not None and source not in SOURCES:
             raise HTTPException(400, f"source must be one of {', '.join(SOURCES)}")
-        ensure_scanned()
-        return {"tracks": track_list(source), "levels": list(LEVELS), "sets": list(SETS),
+        quick = (source or store.settings.notes_source) not in warm
+        # The first lists after a start don't wait for the libraries to be read when a saved list can stand in.
+        ensure_scanned(wait=not (quick and saved.get(source or store.settings.notes_source)))
+        return {"tracks": track_list(source, quick), "levels": list(LEVELS), "sets": list(SETS),
                 "sources": list(SOURCES), "category_groups": CATEGORY_GROUPS, "categories": CATEGORIES,
                 "default": {"spoilers": store.settings.notes_spoilers, "categories": store.settings.notes_categories, "source": store.settings.notes_source,
                             # Maximalist isn't a spec level: apps get the set and level it plays, plus the amount's name
