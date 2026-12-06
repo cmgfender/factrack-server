@@ -1144,8 +1144,8 @@ def test_no_community_notes_is_remembered_only_briefly(tmp_path):
     svc.community_bundles("movies/tt0000007")
     svc.community_bundles("movies/tt0000007")
     assert len(calls) == 1
-    k, (t, b) = next(iter(svc._community.items()))
-    svc._community[k] = (t - svc.MISSING_CACHE_S - 1, b)  # a few minutes later
+    k, (t, b, *rest) = next(iter(svc._community.items()))
+    svc._community[k] = (t - svc.MISSING_CACHE_S - 1, b, *rest)  # a few minutes later
     svc.community_bundles("movies/tt0000007")
     assert len(calls) == 2
     svc.forget_community("movies/tt0000007")  # pressing a button reads it afresh
@@ -2360,3 +2360,98 @@ def test_an_unreachable_community_is_not_read_as_its_notes_being_removed(tmp_pat
     svc.fetch_community = lambda key, url=None: None  # reachable again, and the notes really are gone: that counts
     assert run_scheduled(store, svc) == ["7"]
     svc.enqueue = real
+
+
+def test_title_list_answers_from_kept_bundles_and_rebuilds_in_the_background(tmp_path, monkeypatch):
+    """Build 8: GET /api/v1/tracks built every title on request (each fitted to its dialogue), took longer than
+    the Apple TV waits, and the app then kept its old community list. The list now counts from what was last built
+    and builds again in the background; a title that changed is still built on the spot."""
+    import threading as _threading
+    import time
+
+    from fastapi.testclient import TestClient
+
+    from factrack.config import Store
+    from factrack.service import Service
+    from factrack.web.app import create_app as _create_app
+    store = Store(tmp_path)
+    svc = Service(store)
+    key = "movies/tt0000007"
+    built, gate = [], _threading.Event()
+    gate.set()
+
+    def build(track_key, source=None, cues=None):
+        gate.wait(5)
+        built.append(track_key)
+        return {"title": "Film", "ids": {"imdb": "tt0000007"}, "notes": [{"id": f"n{i}"} for i in range(len(built))],
+                "official": []}
+
+    monkeypatch.setattr(svc, "_bundle_for", build)
+    monkeypatch.setattr(svc, "community_sources", lambda: [])
+    monkeypatch.setattr(store, "all_tracks", lambda: [key])
+    store.update_settings(setup_complete=True)
+    svc.items = {"7": type("Item", (), {"track_key": key})()}
+    c = TestClient(_create_app(store, svc, background=False))
+    count = lambda: c.get("/api/v1/tracks").json()["tracks"][0]["notes"]  # noqa: E731
+
+    assert count() == 1 and len(built) == 1          # nothing kept yet: built on the spot
+    assert count() == 1 and len(built) == 1          # kept and fresh: no build
+    # Past its time: answered at once from the kept bundle while a slow build runs in the background.
+    for k, (dep, _, b) in list(svc._bundles.items()):
+        svc._bundles[k] = (dep, 0.0, b)
+    gate.clear()
+    t0 = time.monotonic()
+    assert count() == 1
+    assert time.monotonic() - t0 < 2
+    gate.set()
+    for _ in range(100):
+        if not svc._refresh_busy:
+            break
+        time.sleep(0.05)
+    assert len(built) == 2 and count() == 2           # the background build is what's listed next
+    # A title whose own notes changed is built on the spot, never answered from the old bundle.
+    path = store.track_path(key)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{}")
+    assert count() == 3 and len(built) == 3
+
+
+def test_a_changed_title_in_the_community_index_is_read_again_at_once(tmp_path):
+    """New facts are paramount: when the community's index shows a title changed (or a new one), its notes are read
+    again on the next look, not when the kept copy runs out."""
+    import httpx
+
+    from factrack.config import Store
+    from factrack.service import Service
+    store = Store(tmp_path)
+    svc = Service(store)
+    url = "https://x.test/dist"
+    entries = {"movies/tt1": {"path": "movies/tt1", "notes": 10}, "movies/tt2": {"path": "movies/tt2", "notes": 5}}
+    svc.http_transport = httpx.MockTransport(lambda r: httpx.Response(
+        200, json={"format": "factrack-index/0.2", "titles": list(entries.values())}))
+    svc.community_sources = lambda: [("default", url)]
+    fetched = []
+
+    def fetch(key, u=None):
+        fetched.append(key)
+        return {"title": key, "notes": [{"id": "a"}], "official": []}
+
+    svc.fetch_community = fetch
+    svc.index_paths(url)
+    svc.community_bundles("movies/tt1")
+    svc.community_bundles("movies/tt2")
+    svc.community_bundles("movies/tt1")
+    assert fetched == ["movies/tt1", "movies/tt2"]
+    # The community adds notes to tt1 and publishes a new title; tt2 is untouched.
+    entries["movies/tt1"] = {"path": "movies/tt1", "notes": 12}
+    entries["movies/tt3"] = {"path": "movies/tt3", "notes": 7}
+    svc._index[url] = (0.0, svc._index[url][1])  # the index's few minutes are up
+    assert "movies/tt3" in svc.index_paths(url)
+    svc.community_bundles("movies/tt1")
+    svc.community_bundles("movies/tt2")
+    assert fetched == ["movies/tt1", "movies/tt2", "movies/tt1"]
+    # Reading the same notes again isn't a change: the title's bundle isn't built again for it.
+    v = svc._community_version(url, "movies/tt1")
+    svc._community[(url, "movies/tt1")] = (0.0, *svc._community[(url, "movies/tt1")][1:])
+    svc.community_bundles("movies/tt1")
+    assert svc._community_version(url, "movies/tt1") == v
