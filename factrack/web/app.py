@@ -1229,18 +1229,15 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             return track
         return client.to_cut(track, edition, duration_ms)[0]
 
-    @app.get("/api/v1/tracks")
-    def list_tracks(source: str | None = None):
-        """Every title this server serves notes for, from `source` (default: the server's setting), counted as
-        GET /api/v1/tracks/{id} serves them: the community's notes, this server's, or both merged."""
-        if source is not None and source not in SOURCES:
-            raise HTTPException(400, f"source must be one of {', '.join(SOURCES)}")
-        ensure_scanned()
+    def track_list(source: str | None) -> list[dict]:
+        """Every title with notes from `source`, counted as GET /api/v1/tracks/{id} serves them. A title whose notes
+        haven't changed is counted from what was last built, and built again in the background once that's a few
+        minutes old: building every title on request (each fitted to its dialogue) took longer than apps wait."""
         keys = set(store.all_tracks()) | {it.track_key for it in service.items.values() if it.track_key}
         out = []
         for key in sorted(keys):
             try:
-                b = service.bundle_for(key, source)
+                b = service.bundle_for(key, source, stale_ok=True)
             except KeyError:  # a saved file whose name isn't a title id
                 continue
             if b and b.get("notes"):
@@ -1249,7 +1246,26 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 q = service.index_quality(key)  # the default repository's tiers (SPEC 3.8), never our own notes
                 if q:
                     out[-1]["quality"] = q
-        return {"tracks": out, "levels": list(LEVELS), "sets": list(SETS),
+        return out
+
+    def warm_track_list():
+        """After a start, build every title once in the background, so the first app to ask isn't kept waiting."""
+        time.sleep(5)
+        try:
+            if store.settings.setup_complete:
+                ensure_scanned()
+                track_list(None)
+        except Exception:
+            log.exception("Couldn't build the title list ahead")
+
+    @app.get("/api/v1/tracks")
+    def list_tracks(source: str | None = None):
+        """Every title this server serves notes for, from `source` (default: the server's setting), counted as
+        GET /api/v1/tracks/{id} serves them: the community's notes, this server's, or both merged."""
+        if source is not None and source not in SOURCES:
+            raise HTTPException(400, f"source must be one of {', '.join(SOURCES)}")
+        ensure_scanned()
+        return {"tracks": track_list(source), "levels": list(LEVELS), "sets": list(SETS),
                 "sources": list(SOURCES), "category_groups": CATEGORY_GROUPS, "categories": CATEGORIES,
                 "default": {"spoilers": store.settings.notes_spoilers, "categories": store.settings.notes_categories, "source": store.settings.notes_source,
                             # Maximalist isn't a spec level: apps get the set and level it plays, plus the amount's name
@@ -1818,6 +1834,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     if background:
         threading.Thread(target=_scheduler, args=(store, service), daemon=True).start()
+        threading.Thread(target=warm_track_list, daemon=True, name="warm-track-list").start()
     return app
 
 

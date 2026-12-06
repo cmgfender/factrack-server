@@ -94,8 +94,13 @@ class Service:
         self._worker: threading.Thread | None = None
         self._community: dict[str, tuple[float, dict | None]] = {}
         self._bundles: dict[tuple, tuple] = {}  # (track key, source) -> (what it depends on, when, bundle)
+        # Titles whose kept bundle was handed out past its time, to be built again by one background thread.
+        self._refresh_wanted: set[tuple] = set()
+        self._refresh_lock = threading.Lock()
+        self._refresh_busy = False
         self.community_down = 0.0  # when a repository last failed to answer
         self._index: dict[str, tuple[float, frozenset | None]] = {}  # per repository: the titles its index lists
+        self._index_prints: dict[str, dict[str, str]] = {}  # per repository: each title's index entry, to spot changes
         self._index_quality: dict[str, dict[str, dict]] = {}  # per repository: {path: {lang: tier}} it publishes
         self._small: dict[str, tuple[float, object]] = {}  # quality.json / ratings.json, cached
         for key, st in list(store.state.items()):  # the queue doesn't survive a restart: don't show it as running
@@ -368,7 +373,7 @@ class Service:
             return None
         return usable_bundle(track)
 
-    INDEX_CACHE_S = 600
+    INDEX_CACHE_S = 300  # GitHub's servers keep a published file 5 minutes; asking more often finds nothing new
     MAX_INDEX_BYTES = 64 << 20
 
     def index_paths(self, url: str) -> frozenset | None:
@@ -394,6 +399,15 @@ class Service:
                         if isinstance(titles, list) and str(data.get("format", "")).startswith("factrack-index/0."):
                             paths = frozenset(t["path"] for t in titles
                                               if isinstance(t, dict) and isinstance(t.get("path"), str))
+                            # A title whose entry changed (notes added, removed, ranked or graded), or that is new:
+                            # read its notes again now instead of when its kept copy runs out.
+                            prints = {t["path"]: json.dumps(t, sort_keys=True, default=str) for t in titles
+                                      if isinstance(t, dict) and isinstance(t.get("path"), str)}
+                            before = self._index_prints.get(url)
+                            if before is not None:
+                                for path in {p for p in prints if prints[p] != before.get(p)} | (set(before) - set(prints)):
+                                    self._community.pop((url, path), None)
+                            self._index_prints[url] = prints
                             # The tiers it grades (SPEC 3.8); a repository that grades none isn't in this map
                             graded = {t["path"]: {k: v for k, v in t["quality"].items() if v in TIERS}
                                       for t in titles if isinstance(t, dict) and isinstance(t.get("path"), str)
@@ -470,7 +484,7 @@ class Service:
                 out.append({"name": name, "url": url, "quality": q})
         return out
 
-    COMMUNITY_CACHE_S = 3600
+    COMMUNITY_CACHE_S = 600  # new facts should arrive soon; a title is fitted again only when its notes changed
     MAX_BUNDLE_BYTES = 16 << 20  # the biggest real bundle is well under 1 MB
     MISSING_CACHE_S = 300
 
@@ -501,8 +515,18 @@ class Service:
             log.warning("Couldn't read community notes: %s", e)
             self.community_down = time.time()
             return hit[1] if hit else None
-        self._community[(url, track_key)] = (time.time(), bundle)
+        # The third part says what the notes are, so reading the same notes again doesn't count as a change (a change
+        # means fitting the title to its dialogue again).
+        version = hashlib.sha256(json.dumps(bundle, sort_keys=True, default=str).encode()).hexdigest() if bundle else ""
+        self._community[(url, track_key)] = (time.time(), bundle, version)
         return bundle
+
+    def _community_version(self, url: str, track_key: str):
+        """What a title's community notes are, for knowing when a bundle needs building again."""
+        hit = self._community.get((url, track_key))
+        if not hit:
+            return 0
+        return hit[2] if len(hit) > 2 else hit[0]
 
     def community_bundles(self, track_key: str) -> list[dict]:
         """Every switched-on note repository's bundle for this title, the default first. Fetched at most once an
@@ -619,9 +643,13 @@ class Service:
 
     BUNDLE_CACHE_S = 600
 
-    def bundle_for(self, track_key: str, source: str | None = None, cues=None) -> dict | None:
+    def bundle_for(self, track_key: str, source: str | None = None, cues=None, stale_ok: bool = False) -> dict | None:
         """See _bundle_for. Kept for a few minutes, until this title's notes, hidden notes, community notes or
-        note settings change: fitting a title's notes to its dialogue takes most of a second, and pages ask often."""
+        note settings change: fitting a title's notes to its dialogue takes most of a second, and pages ask often.
+
+        stale_ok (the title list, which reads every title at once): a kept bundle whose title hasn't changed is
+        handed out even when its few minutes are up, and built again in the background. Read it, never change it:
+        it is the kept copy itself. Building every title on request took longer than apps wait."""
         if cues is not None:
             return self._bundle_for(track_key, source, cues)
         source = source or self.store.settings.notes_source
@@ -630,16 +658,40 @@ class Service:
         except KeyError:
             return None
         stamp = lambda p: p.stat().st_mtime_ns if p.exists() else 0  # noqa: E731
-        community = tuple((url, (self._community.get((url, track_key)) or (0,))[0]) for _, url in self.community_sources())
+        community = tuple((url, self._community_version(url, track_key)) for _, url in self.community_sources())
         key = (track_key, source, stamp(path), stamp(path.with_suffix(".layer")), community)
         hit = self._bundles.get((track_key, source))
         if hit and hit[0] == key and time.time() - hit[1] < self.BUNDLE_CACHE_S:
             return copy.deepcopy(hit[2])
+        if hit and hit[0] == key and stale_ok:
+            self._refresh_later(track_key, source)
+            return hit[2]
         out = self._bundle_for(track_key, source)
         # The community fetch inside may have refreshed its cache: key on what it holds now.
-        community = tuple((url, (self._community.get((url, track_key)) or (0,))[0]) for _, url in self.community_sources())
+        community = tuple((url, self._community_version(url, track_key)) for _, url in self.community_sources())
         self._bundles[(track_key, source)] = ((track_key, source, key[2], key[3], community), time.time(), copy.deepcopy(out))
         return out
+
+    def _refresh_later(self, track_key: str, source: str) -> None:
+        with self._refresh_lock:
+            self._refresh_wanted.add((track_key, source))
+            if self._refresh_busy:
+                return
+            self._refresh_busy = True
+        threading.Thread(target=self._refresh_worker, daemon=True, name="bundle-refresh").start()
+
+    def _refresh_worker(self) -> None:
+        """Build again, one at a time, the bundles handed out past their time."""
+        while True:
+            with self._refresh_lock:
+                if not self._refresh_wanted:
+                    self._refresh_busy = False
+                    return
+                track_key, source = self._refresh_wanted.pop()
+            try:
+                self.bundle_for(track_key, source)  # past its time, so built afresh (the community re-read if due)
+            except Exception:  # one title's trouble mustn't stop the others
+                log.exception("Couldn't build %s again", track_key)
 
     def _bundle_for(self, track_key: str, source: str | None = None, cues=None) -> dict | None:
         """The notes to use for a title, timed on this copy where its dialogue is known.
