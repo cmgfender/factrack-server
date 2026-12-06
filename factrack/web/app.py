@@ -1229,6 +1229,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             return track
         return client.to_cut(track, edition, duration_ms)[0]
 
+    list_rows: dict[tuple, tuple] = {}  # (title, source) -> (the bundle it was worked out from, its row)
+
     def track_list(source: str | None) -> list[dict]:
         """Every title with notes from `source`, counted as GET /api/v1/tracks/{id} serves them. A title whose notes
         haven't changed is counted from what was last built, and built again in the background once that's a few
@@ -1241,11 +1243,18 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             except KeyError:  # a saved file whose name isn't a title id
                 continue
             if b and b.get("notes"):
-                out.append({"id": key, "title": b.get("title"), "ids": b.get("ids"), "languages": languages(b),
-                            "notes": len(b.get("notes", [])), "official": len(b.get("official", []))})
+                # Worked out once per built bundle: reading every note's languages was most of the list's time.
+                kept = list_rows.get((key, source))
+                if kept and kept[0] is b:
+                    row = dict(kept[1])
+                else:
+                    row = {"id": key, "title": b.get("title"), "ids": b.get("ids"), "languages": languages(b),
+                           "notes": len(b.get("notes", [])), "official": len(b.get("official", []))}
+                    list_rows[(key, source)] = (b, dict(row))
                 q = service.index_quality(key)  # the default repository's tiers (SPEC 3.8), never our own notes
                 if q:
-                    out[-1]["quality"] = q
+                    row["quality"] = q
+                out.append(row)
         return out
 
     def warm_track_list():

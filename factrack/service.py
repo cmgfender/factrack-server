@@ -661,11 +661,13 @@ class Service:
         community = tuple((url, self._community_version(url, track_key)) for _, url in self.community_sources())
         key = (track_key, source, stamp(path), stamp(path.with_suffix(".layer")), community)
         hit = self._bundles.get((track_key, source))
+        if hit and hit[0] == key and stale_ok:
+            # The title list only reads it: no copy (copying every title's notes was most of the list's time).
+            if time.time() - hit[1] >= self.BUNDLE_CACHE_S:
+                self._refresh_later(track_key, source)
+            return hit[2]
         if hit and hit[0] == key and time.time() - hit[1] < self.BUNDLE_CACHE_S:
             return copy.deepcopy(hit[2])
-        if hit and hit[0] == key and stale_ok:
-            self._refresh_later(track_key, source)
-            return hit[2]
         out = self._bundle_for(track_key, source)
         # The community fetch inside may have refreshed its cache: key on what it holds now.
         community = tuple((url, self._community_version(url, track_key)) for _, url in self.community_sources())
