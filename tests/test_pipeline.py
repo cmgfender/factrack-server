@@ -2492,6 +2492,7 @@ def test_title_list_only_looks_at_titles_that_can_have_notes(tmp_path, monkeypat
 
     rows = c.get("/api/v1/tracks?source=both").json()["tracks"]
     assert sorted(r["id"] for r in rows) == sorted(listed + [own])
+    _wait_for_list_builds()  # the first list after a start is built in full in the background
     assert {k for k, _ in asked} == set(listed) | {own}      # no episode without notes was looked at
     asked.clear()
     rows = c.get("/api/v1/tracks?source=server").json()["tracks"]
@@ -2502,3 +2503,103 @@ def test_title_list_only_looks_at_titles_that_can_have_notes(tmp_path, monkeypat
     asked.clear()
     c.get("/api/v1/tracks?source=both")
     assert len({k for k, _ in asked}) == 59 + 2 + 1
+
+
+def _wait_for_list_builds():
+    import threading as _threading
+    import time
+    for _ in range(200):
+        if not any(t.name in ("build-track-list", "bundle-refresh", "scan") for t in _threading.enumerate()):
+            return
+        time.sleep(0.05)
+    raise AssertionError("the title list's background build didn't finish")
+
+
+def test_first_title_list_after_a_restart_answers_at_once_and_stays_fresh(tmp_path, monkeypatch):
+    """After a restart the first GET /api/v1/tracks took about 16 s on Charles's Unraid: every title was built again
+    (community notes read, each fitted to its dialogue). It now answers at once from the list saved at the last full
+    build, for titles whose notes and community index entry haven't changed, or from the index entry itself, and
+    builds in full in the background. New community facts are never hidden behind the saved list."""
+    import json
+    import threading as _threading
+    import time
+
+    import httpx
+    from fastapi.testclient import TestClient
+
+    from factrack.config import Store
+    from factrack.service import Service
+    from factrack.web.app import create_app as _create_app
+
+    url = "https://x.test/dist"
+    films = {f"movies/tt000000{i}": i + 2 for i in range(1, 5)}  # title -> how many community notes
+    own = "movies/tt0000009"                                        # this server's own, not in the community
+    index = lambda: {"format": "factrack-index/0.2", "titles": [  # noqa: E731
+        {"path": k, "title": k[-1], "ids": {}, "languages": ["en"], "notes": n, "official": n}
+        for k, n in films.items()]}
+    gate, built = _threading.Event(), []
+
+    def start(tmp):
+        store = Store(tmp)
+        svc = Service(store, http_transport=httpx.MockTransport(lambda r: httpx.Response(200, json=index())))
+        monkeypatch.setattr(svc, "community_sources", lambda: [("default", url)])
+
+        def build(key, source=None, cues=None):  # as slow as a real build when the gate is shut
+            assert gate.wait(10)
+            built.append(key)
+            n = 2 if key == own else films.get(key, 0)
+            return {"title": key[-1], "ids": {}, "notes": [{"id": f"n{i}", "lang": "en", "text": "A fact."}
+                                                         for i in range(n)], "official": [f"n{i}" for i in range(n)]}
+        monkeypatch.setattr(svc, "_bundle_for", build)
+        store.update_settings(setup_complete=True, community_enabled=True, notes_source="both")
+        path = store.track_path(own)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.exists():
+            path.write_text("{}")
+        svc.items = {str(i): type("Item", (), {"track_key": k, "source": "plex"})() for i, k in enumerate(films)}
+        return store, svc, TestClient(_create_app(store, svc, background=False))
+
+    def listing(c):
+        t0 = time.monotonic()
+        rows = c.get("/api/v1/tracks").json()["tracks"]
+        return {r["id"]: r["notes"] for r in rows}, time.monotonic() - t0
+
+    # The very first start, with nothing saved: the index alone answers for community titles, the server's own
+    # title (no community notes possible) is built at once, and the rest is built in the background.
+    gate.set()
+    store, svc, c = start(tmp_path)
+    expected = dict(films, **{own: 2})
+    assert listing(c)[0] == expected
+    _wait_for_list_builds()
+    assert listing(c)[0] == expected  # built in full now, and saved
+    saved = json.loads((tmp_path / "cache" / "track-list.json").read_text())["lists"]["both"]
+    assert set(saved) == set(expected)
+
+    # A restart, with building slow again: answered at once from the saved list, nothing built on request.
+    gate.clear()
+    built.clear()
+    store, svc, c = start(tmp_path)
+    rows, took = listing(c)
+    assert rows == expected and took < 2 and built == []
+    # The community publishes two more facts for one title meanwhile: the index says so, and the list shows it now.
+    films["movies/tt0000001"] += 2
+    svc._index.clear()
+    rows, took = listing(c)
+    assert rows["movies/tt0000001"] == 5 and took < 2
+    gate.set()
+    _wait_for_list_builds()
+    assert listing(c)[0] == dict(films, **{own: 2})
+    assert "movies/tt0000001" in built
+
+    # A restart where this server's own notes changed while it was off: that title is built on the spot, never
+    # answered from the saved row; and before the libraries are read again, the saved list stands in for them.
+    gate.set()
+    built.clear()
+    store, svc, c = start(tmp_path)
+    time.sleep(0.01)
+    store.track_path(own).write_text('{"changed": true}')
+    svc.items = {}
+    svc.scan = lambda: 0
+    rows, _ = listing(c)
+    assert set(rows) == set(films) | {own} and own in built
+    _wait_for_list_builds()
