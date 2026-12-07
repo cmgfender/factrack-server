@@ -82,6 +82,7 @@ refuses anything from outside your network, even behind a reverse proxy.
 | `GET /api/v1/tracks/{imdb_id}` | The ready-to-play track (the server's chosen level) |
 | `GET /api/v1/tracks/{imdb_id}/bundle` | Every note plus the ranked official master, for apps that offer their own choices |
 | `GET /api/v1/tracks/{imdb_id}/notes?from_ms=&to_ms=` | Notes in a time window |
+| `GET /api/v1/highlights` | Each of this server's titles: its kinds of fact and top spoiler-free notes, per language (factrack SPEC 9.4) |
 | `POST /api/v1/tracks/{imdb_id}/fit` | Send your copy's subtitles (SubRip or WebVTT text) and get the track fitted to it, with stats |
 | `GET /api/v1/tracks/{imdb_id}.srt` | Subtitle rendering per the spec |
 | `GET /api/v1/tracks/{imdb_id}/quality` | Each note repository's quality tier for the title (Bronze, Silver, Gold, Platinum, SPEC 3.8) and what its next tier needs. A repository's own tiers are passed on as published; one that grades nothing is graded here. This server's own notes never get a tier. `GET /api/v1/tracks` also gives each title the community's tiers as `quality` |
