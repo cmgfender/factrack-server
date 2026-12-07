@@ -51,6 +51,61 @@ def sidecar_candidates(video: Path, ext: str = "srt") -> list[Path]:
     return [f[-1] for f in sorted(found)]
 
 
+VIEWER_EXTS = ("srt", "ass", "ssa", "vtt")
+_LANGUAGE_NAMES = {"english": "en", "spanish": "es", "french": "fr", "german": "de", "italian": "it",
+                   "portuguese": "pt", "dutch": "nl", "swedish": "sv", "danish": "da", "finnish": "fi",
+                   "norwegian": "no", "russian": "ru", "chinese": "zh", "japanese": "ja", "korean": "ko",
+                   "polish": "pl", "czech": "cs", "greek": "el", "hebrew": "he", "hungarian": "hu", "turkish": "tr",
+                   "arabic": "ar", "hindi": "hi", "thai": "th", "vietnamese": "vi", "indonesian": "id",
+                   "romanian": "ro", "ukrainian": "uk"}
+_NOT_LANGUAGE = {"sdh", "cc", "hi", "forced", "default", "full", "signs", "songs"}
+
+
+def _language(tags: list[str]) -> str | None:
+    """en, eng, en-US, pt-BR or English: the first tag that names a language. Never sdh/cc/hi/forced."""
+    for t in tags:
+        t = t.lower()
+        words = [w for w in re.split(r"[ _]", t) if w]
+        named = next((_LANGUAGE_NAMES[w] for w in words if w in _LANGUAGE_NAMES), None)
+        if named:
+            return named
+        if t not in _NOT_LANGUAGE and re.fullmatch(r"[a-z]{2,3}(-[a-z0-9]{2,4})?", t):
+            return t
+    return None
+
+
+def viewer_subtitles(video: Path) -> list[dict]:
+    """Subtitle files beside the video that a viewer can pick (every language, forced ones too), in a stable order:
+    Movie.en.srt, Movie.en.forced.srt, Movie.eng.sdh.ass, and Subs/<episode>/2_English.srt or Subs/English.srt.
+    Never Factrack's own trivia tracks (zxx, mis, or any file it wrote). Each: path, language, forced, sdh, format."""
+    found: list[dict] = []
+    for ext in VIEWER_EXTS:
+        for p in video.parent.glob(f"{glob_escape(video.stem)}*.{ext}"):
+            if len(p.name) <= len(video.stem) or p.name[len(video.stem)] != ".":
+                continue
+            tags = [t for t in p.name[len(video.stem):].split(".") if t and t.lower() != ext]
+            found.append({"path": p, "tags": tags})
+    seen = set()
+    for sub in ("subs", "subtitles", "Subs", "Subtitles"):
+        d = video.parent / sub
+        for folder in (d / video.stem, d):
+            if not folder.is_dir() or folder.resolve() in seen:
+                continue
+            seen.add(folder.resolve())
+            for ext in VIEWER_EXTS:
+                for p in folder.glob(f"*.{ext}"):
+                    found.append({"path": p, "tags": [t for t in p.stem.split(".") if t]})
+    out = []
+    for f in sorted(found, key=lambda f: str(f["path"])):
+        lower = {t.lower() for t in f["tags"]}
+        if {"zxx", "mis", "factrack"} & lower or _written_by_factrack(f["path"]):
+            continue
+        words = lower | {w for t in lower for w in re.split(r"[ _]", t)}
+        out.append({"path": f["path"], "language": _language(f["tags"]), "forced": "forced" in words,
+                    "sdh": bool({"sdh", "cc", "hi"} & words), "format": f["path"].suffix.lower().lstrip(".")})
+    return out
+
+
 def _written_by_factrack(p: Path) -> bool:
     """Our own trivia/combined tracks must never be mistaken for the film's dialogue."""
     try:

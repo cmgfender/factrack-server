@@ -462,3 +462,42 @@ def test_the_list_of_files_comes_a_page_at_a_time(tmp_path):
     # A search pages the same way, and its total counts only what matched.
     page = c.get("/api/v1/media/files", params={"q": "film 3"}).json()
     assert page["total"] == 1 and page["next_offset"] is None
+
+
+def test_subtitle_files_beside_a_video_are_offered_to_players(tmp_path):
+    media, store, svc, c = folder_app(tmp_path)
+    v = _video(media, "Movies/Alien (1979) {imdb-tt0078748}/Alien (1979).mkv")
+    d = v.parent
+    (d / "Alien (1979).en.forced.srt").write_text(SRT, encoding="utf-8")
+    (d / "Alien (1979).fr.sdh.ass").write_text("[Script Info]\n", encoding="utf-8")
+    (d / "Alien (1979).zxx.srt").write_text(SRT, encoding="utf-8")          # Factrack's own trivia track
+    (d / "Alien (1979).de.srt").write_text("1\n00:00:01,000 --> 00:00:02,000\nⓘ a note\n", encoding="utf-8")
+    (d / "Aliens (1986).en.srt").write_text(SRT, encoding="utf-8")         # another film's
+    (d / "Subs").mkdir()
+    (d / "Subs" / "2_English.srt").write_text(SRT, encoding="utf-8")
+    c.post("/api/ui/folders", json={"folders": [str(media / "Movies")]})
+    fid = c.get("/api/v1/media/files").json()["files"][0]["id"]
+    subs = c.get(f"/api/v1/media/files/{fid}/subtitles").json()["subtitles"]
+    got = [(s["name"], s["language"], s["forced"], s["sdh"], s["format"]) for s in subs]
+    assert got == [("Alien (1979).en.forced.srt", "en", True, False, "srt"),
+                   ("Alien (1979).en.srt", "en", False, False, "srt"),
+                   ("Alien (1979).fr.sdh.ass", "fr", False, True, "ass"),
+                   ("2_English.srt", "en", False, False, "srt")]
+    assert [s["id"] for s in subs] == [0, 1, 2, 3]
+    r = c.get(subs[1]["url"])
+    assert r.status_code == 200 and r.text == SRT
+    assert c.get(f"/api/v1/media/files/{fid}/subtitles/9").status_code == 404
+    assert c.get(f"/api/v1/media/files/{fid}/subtitles/-1").status_code == 404
+    assert c.get("/api/v1/media/files/0000000000000000/subtitles").status_code == 404
+    # Your files stay on your network, subtitles too.
+    far = TestClient(c.app, client=("8.8.8.8", 1))
+    assert far.get(f"/api/v1/media/files/{fid}/subtitles").status_code == 403
+    assert far.get(subs[1]["url"]).status_code == 403
+
+
+def test_a_video_without_subtitle_files_offers_none(tmp_path):
+    media, store, svc, c = folder_app(tmp_path)
+    _video(media, "Movies/Fargo (1996) tt0116282.mkv", srt=False)
+    c.post("/api/ui/folders", json={"folders": [str(media / "Movies")]})
+    fid = c.get("/api/v1/media/files").json()["files"][0]["id"]
+    assert c.get(f"/api/v1/media/files/{fid}/subtitles").json() == {"subtitles": []}

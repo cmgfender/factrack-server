@@ -28,6 +28,7 @@ from .. import plex as plexmod
 from .. import folders as folders_mod
 from .. import jellyfin as jfmod
 from .. import lookup as lookup_mod
+from .. import media as media_mod
 from ..llm import AI_DEFAULTS, ai_mismatch, explain as explain_ai_error, replacement_model
 from ..config import TRACK_KEY, Store
 from ..logs import version as _version
@@ -1744,6 +1745,37 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             raise HTTPException(404, "That file isn't there any more")
         video = videos[min(max(version, 0), len(videos) - 1)]
         return FileResponse(video, filename=video.name, content_disposition_type="inline")
+
+    def _file_subtitles(item: str, version: int) -> list[dict]:
+        key = _media_key("files", item)
+        ensure_scanned()
+        it = service.items.get(key)
+        videos = service.local_videos(it) if it else []
+        if not videos:
+            raise HTTPException(404, "That file isn't there any more")
+        return media_mod.viewer_subtitles(videos[min(max(version, 0), len(videos) - 1)])
+
+    @app.get("/api/v1/media/files/{item}/subtitles")
+    def file_subtitles(item: str, request: Request, version: int = 0):
+        """The subtitle files beside a video (Movie.en.srt, Movie.en.forced.srt, Subs/English.srt), for a player on
+        your network to offer the viewer (SPEC 10). Factrack's own trivia tracks are left out."""
+        _lan_only(request)
+        subs = _file_subtitles(item, version)
+        return {"subtitles": [{"id": i, "language": s["language"], "forced": s["forced"], "sdh": s["sdh"],
+                               "format": s["format"], "name": s["path"].name,
+                               "url": f"/api/v1/media/files/{item}/subtitles/{i}" + (f"?version={version}" if version else "")}
+                              for i, s in enumerate(subs)]}
+
+    @app.get("/api/v1/media/files/{item}/subtitles/{n}")
+    def file_subtitle(item: str, n: int, request: Request, version: int = 0):
+        """One subtitle file beside the video, as it is on disk (SPEC 10)."""
+        _lan_only(request)
+        subs = _file_subtitles(item, version)
+        if not 0 <= n < len(subs):
+            raise HTTPException(404, "No such subtitle file")
+        p = subs[n]["path"]
+        kind = {"vtt": "text/vtt"}.get(subs[n]["format"], "text/plain")
+        return FileResponse(p, filename=p.name, media_type=kind + "; charset=utf-8", content_disposition_type="inline")
 
     lookups_seen: dict[tuple, tuple[float, dict | None]] = {}
     lookups_running = threading.BoundedSemaphore(2)
