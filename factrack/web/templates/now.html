@@ -1,0 +1,144 @@
+{% extends "base.html" %}{% set nav = "now" %}
+{% block title %}Now playing · Factrack{% endblock %}
+{% block body %}
+<style>
+.np { max-width: 640px; margin: 0 auto; }
+.np-head { display: flex; gap: 12px; align-items: flex-start; margin-bottom: 14px; }
+.np-head h1 { margin: 2px 0 4px; font-size: clamp(24px, 6vw, 34px); line-height: 1.1; }
+.np-where { color: var(--muted); font-size: 14px; }
+.np-sync { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.np-sync::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #6fd3a0; }
+.np-sync.paused::before { background: #ffc163; } .np-sync.lost::before { background: #ff6a4d; }
+.np-warn { border: 1px solid #ffc163; color: var(--text); background: rgba(255,193,99,.12); border-radius: 12px; padding: 10px 12px; font-size: 14px; margin-bottom: 12px; }
+.np-card { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 14px 16px; margin-bottom: 10px; }
+.np-card small { color: var(--muted); font-variant-numeric: tabular-nums; display: block; margin-bottom: 4px; }
+.np-card p { margin: 0; font-size: 17px; line-height: 1.45; }
+.np-now { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(255,106,77,.15); }
+.np-now p { font-size: 21px; }
+.np-ai { display: inline-block; font-size: 12px; border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; margin-top: 8px; color: var(--muted); }
+.np-next { color: var(--muted); text-align: center; padding: 14px; border: 1px dashed var(--line); border-radius: 16px; margin-bottom: 10px; }
+.np-empty { text-align: center; padding: 48px 16px; color: var(--muted); }
+.np-empty h2 { color: var(--text); }
+.np-pick { display: grid; gap: 8px; margin-top: 12px; }
+.np details summary { cursor: pointer; color: var(--muted); padding: 8px 0; }
+.np-bar { height: 4px; border-radius: 4px; background: var(--panel-2); margin: 8px 0 16px; overflow: hidden; }
+.np-bar i { display: block; height: 100%; background: var(--accent); width: 0; transition: width .9s linear; }
+@media (prefers-reduced-motion: reduce) { .np-bar i { transition: none; } }
+</style>
+<div class="np" aria-live="polite">
+  <div id="np-body"><div class="np-empty"><h2>Looking for what's playing…</h2></div></div>
+  <div class="row" style="justify-content:center;margin-top:18px"><button class="btn small" id="np-awake" hidden>Keep this screen on</button></div>
+  <p class="hint" style="text-align:center">Start something in any app that plays from your library: the Plex app, Infuse, Plezy, a smart TV or Factrack for Apple TV. Facts appear here at the right moment.</p>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+{
+// SPEC 10.2, as the reference libraries do it: jump past 1.5 s, ease smaller differences over 2 s, hold on pause.
+const JUMP = 1500, EASE = 2000, STALE = 30000;
+const f = { item: null, state: "stopped", rate: 1, pos: 0, at: 0, err: 0, last: null, seen: [], skipped: [], notes: [] };
+const usable = n => n && typeof n.start_ms === "number" && typeof n.duration_ms === "number" && n.duration_ms > 0 && typeof n.text === "string";
+function clock(t) {
+  if (f.state !== "playing") return f.pos;
+  const dt = Math.min(t - f.at, STALE);
+  return Math.max(0, Math.round(f.pos + dt * f.rate - f.err * Math.max(0, 1 - dt / EASE)));
+}
+function startFeed(p) { f.seen = []; f.skipped = []; for (const n of f.notes) { if (n.start_ms > p) break; (p < n.start_ms + n.duration_ms ? f.seen : f.skipped).push(n.id); } f.last = p; }
+function move(to, jumped) {
+  if (f.last === null) return startFeed(to);
+  if (to < f.last) { const keep = id => (f.notes.find(n => n.id === id)?.start_ms ?? 0) <= to; f.seen = f.seen.filter(keep); f.skipped = f.skipped.filter(keep); }
+  else { const done = new Set([...f.seen, ...f.skipped]);
+    for (const n of f.notes) if (f.last < n.start_ms && n.start_ms <= to && !done.has(n.id)) (!jumped || to < n.start_ms + n.duration_ms ? f.seen : f.skipped).push(n.id); }
+  f.last = to;
+}
+function report(t, s) {
+  const pos = s.position_ms, rate = s.rate || 1;
+  if (s.item !== f.item) { Object.assign(f, { item: s.item, state: s.state, rate, pos, at: t, err: 0, last: null, seen: [], skipped: [], notes: [] }); startFeed(pos); return "start"; }
+  const lost = f.state === "playing" && t - f.at > STALE, before = clock(t); move(before, false);
+  const diff = pos - before, changed = s.state !== f.state;
+  Object.assign(f, { state: s.state, rate, pos, at: t });
+  if (lost || Math.abs(diff) > JUMP) { f.err = 0; move(pos, true); return "jump"; }
+  if (changed || s.state !== "playing") { f.err = 0; move(pos, false); return "state"; }
+  f.err = diff; return "ease";
+}
+
+let session = null, picked = localStorage.getItem("factrack.now.player"), notesFor = null, notesAt = 0, fitted = null, wake = null;
+const body = document.getElementById("np-body");
+function pick(sessions) {
+  const mine = sessions.filter(s => s.mine);
+  if (picked) { const s = mine.find(s => s.player && s.player.id === picked); if (s) return { session: s, ask: [] }; }
+  if (mine.length === 1) return { session: mine[0], ask: [] };
+  const playing = mine.filter(s => s.state === "playing");
+  if (playing.length === 1) return { session: playing[0], ask: [] };
+  return { session: null, ask: playing.length ? playing : mine };
+}
+async function loadNotes(s) {
+  notesFor = s.item; notesAt = Date.now();
+  try {
+    const r = await api(s.notes_url);
+    if (notesFor !== s.item) return;
+    f.notes = (r.notes || []).filter(usable).sort((a, b) => a.start_ms - b.start_ms);
+    const p = f.last; if (p !== null) startFeed(p);
+  } catch (e) { f.notes = []; }
+  draw();
+}
+async function tick() {
+  let r;
+  try { r = await api("/api/ui/now-playing"); } catch (e) { r = { sessions: [], error: e.message }; }
+  const t = performance.now();
+  if (r.unavailable) { session = null; body.innerHTML = `<div class="np-empty"><h2>Nothing to follow</h2><p>${esc(r.unavailable)}</p></div>`; return; }
+  const got = pick(r.sessions || []);
+  session = got.session;
+  if (!session) { f.item = null; draw(got.ask, r.error); return; }
+  report(t, session);
+  fitted = session.fitted;
+  if (notesFor !== session.item || Date.now() - notesAt > 300000) loadNotes(session);  // new facts reach the page within 5 minutes
+  draw();
+}
+const byId = id => f.notes.find(n => n.id === id);
+function card(n, cls = "") {
+  const ai = n.origin !== "human" && n.reviewed !== true;
+  return `<div class="np-card ${cls}"><small>${fmt(n.start_ms)}${cls ? " · now" : ""}</small><p>${esc(n.text)}</p>${ai ? '<span class="np-ai" title="Written by AI and not yet checked by a person, so it may not be accurate. Check its proof.">AI, not checked</span>' : ""}</div>`;
+}
+function draw(ask = [], error = null) {
+  const wasOpen = !!body.querySelector("details")?.open;
+  if (!session) {
+    if (ask.length) {
+      body.innerHTML = `<div class="np-empty"><h2>Which screen are you watching?</h2><div class="np-pick">${ask.map(s => `<button class="btn" data-p="${esc(s.player.id)}">${esc(s.player.name || s.player.product || "A player")} · ${esc(s.title)}</button>`).join("")}</div></div>`;
+      body.querySelectorAll("[data-p]").forEach(b => b.onclick = () => { picked = b.dataset.p; try { localStorage.setItem("factrack.now.player", picked); } catch (e) {} tick(); });
+    } else body.innerHTML = `<div class="np-empty"><h2>Nothing is playing</h2><p>${esc(error || "Press play on any screen and this page follows along.")}</p></div>`;
+    return;
+  }
+  const t = performance.now(), pos = clock(t), lost = f.state === "playing" && t - f.at > STALE;
+  if (!lost) move(pos, false);
+  const on = f.notes.filter(n => n.start_ms <= pos && pos < n.start_ms + n.duration_ms).pop();
+  const next = f.notes.find(n => n.start_ms > pos);
+  const ep = session.episode ? `${esc(session.episode.show || "")} · S${session.episode.season ?? "?"} E${session.episode.number ?? "?"} · ` : "";
+  const state = lost ? "lost" : f.state;
+  const words = { playing: "In sync", paused: "Paused", buffering: "Loading", lost: "Lost the player" }[state];
+  const dur = f.notes.length ? Math.max(...f.notes.map(n => n.start_ms + n.duration_ms)) : 0;
+  const seen = f.seen.filter(id => !on || id !== on.id).map(byId).filter(Boolean).reverse();
+  const skipped = f.skipped.map(byId).filter(Boolean);
+  body.innerHTML = `<div class="np-head"><div class="grow"><div class="np-where">Now playing on ${esc(session.player.name || "your player")}${session.player.product ? " · " + esc(session.player.product) : ""}</div>
+      <h1>${ep}${esc(session.title)}</h1><span class="np-sync ${state}">${words} · ${fmt(pos)}</span></div></div>
+    ${dur ? `<div class="np-bar" aria-hidden="true"><i style="width:${Math.min(100, pos / dur * 100).toFixed(2)}%"></i></div>` : ""}
+    ${fitted === false ? '<div class="np-warn">This copy has no subtitles to line the facts up with, so their times may be a few seconds off.</div>' : ""}
+    ${!f.notes.length ? '<div class="np-empty"><p>No facts for this title yet.</p></div>' : ""}
+    ${on ? card(on, "np-now") : ""}
+    ${next ? `<div class="np-next">Next fact in ${fmt(next.start_ms - pos)}</div>` : ""}
+    ${seen.map(n => card(n)).join("")}
+    ${skipped.length ? `<details><summary>${skipped.length === 1 ? "1 fact" : skipped.length + " facts"} from before you joined or skipped past</summary>${skipped.reverse().map(n => card(n)).join("")}</details>` : ""}`;
+  const d = body.querySelector("details"); if (d && wasOpen) d.open = true;
+}
+const awake = document.getElementById("np-awake");
+if ("wakeLock" in navigator) {
+  awake.hidden = false;
+  awake.onclick = async () => { try { wake = await navigator.wakeLock.request("screen"); awake.textContent = "Screen stays on"; awake.disabled = true;
+    wake.addEventListener("release", () => { awake.textContent = "Keep this screen on"; awake.disabled = false; }); } catch (e) {} };
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
+tick(); setInterval(() => { if (!document.hidden) tick(); }, 2000);
+setInterval(() => { if (!document.hidden && session) draw(); }, 1000);
+}
+</script>
+{% endblock %}

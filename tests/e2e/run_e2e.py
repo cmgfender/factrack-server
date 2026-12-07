@@ -237,6 +237,35 @@ def main(root: Path) -> None:
         assert mp.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), "horizontal scroll on phone"
         ok("review page fits a phone screen")
 
+        # 11b. Phone mode: a phone follows what any player is playing (SPEC 10.1), and the owner approves phones
+        first = httpx.get(BASE + "/api/v1/plex/101/notes").json()["notes"][0]
+        world.sessions[:] = [{"type": "movie", "ratingKey": "101", "title": "The Lighthouse Keeper",
+                              "viewOffset": first["start_ms"] + 1500, "Session": {"id": "s1"}, "User": {"id": "1"},
+                              "Player": {"state": "playing", "title": "Living Room", "product": "Infuse",
+                                         "machineIdentifier": "atv"}}]
+        mp.goto(BASE + "/now")
+        expect(mp.locator(".np-now p")).to_have_text(first["text"], timeout=10000)
+        expect(mp.locator(".np-sync")).to_contain_text("In sync")
+        mp.screenshot(path=str(shots / "10b-now-playing-phone.png"))
+        assert mp.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), "now playing scrolls sideways"
+        world.sessions[0]["Player"]["state"] = "paused"
+        expect(mp.locator(".np-sync")).to_contain_text("Paused", timeout=6000)
+        world.sessions[:] = []
+        expect(mp.locator(".np-empty h2")).to_have_text("Nothing is playing", timeout=6000)
+        ok("Now playing on a phone follows any player through Plex: the fact on screen, pause, and stop")
+        req = httpx.post(BASE + "/api/v1/pair", json={"name": "Charles's iPhone"}).json()
+        page.goto(BASE + "/settings")
+        approve = page.locator("#pair-waiting").get_by_role("button", name="Approve")
+        expect(approve).to_be_visible(timeout=8000)
+        expect(page.locator("#pair-waiting")).to_contain_text(req["code"])
+        page.locator("#phones").screenshot(path=str(shots / "10c-approve-phone.png"))
+        approve.click()
+        expect(page.locator("#pair-list")).to_contain_text("Charles's iPhone", timeout=6000)
+        token = httpx.get(BASE + f"/api/v1/pair/{req['request']}").json()["token"]
+        assert httpx.get(BASE + "/api/v1/now-playing").status_code == 401
+        assert httpx.get(BASE + "/api/v1/now-playing", headers={"Authorization": "Bearer " + token}).json() == {"sessions": []}
+        ok("a phone pairs with a code the owner approves in Settings, and only paired phones see what's playing")
+
         # 12. Paste notes from an AI chat
         page.goto(BASE + "/title/101")
         expect(page.locator(".note")).to_have_count(5, timeout=10000)
