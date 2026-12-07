@@ -33,6 +33,7 @@ from ..config import TRACK_KEY, Store
 from ..logs import version as _version
 from ..service import NOT_KEPT, Service, count_unchecked
 from .. import client
+from .. import highlights as highlights_mod
 from ..client import identify as client_identify
 from ..client import (CATEGORIES, CATEGORY_GROUPS, COMMUNITY_REPO, SOURCES, TS_ZERO, contribute_url, note_text,
                       expand_categories, parse_srt, sync)
@@ -1219,7 +1220,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 "generate": bool(store.settings.app_generate and store.settings.ai_provider != "none"),
                 "more": bool(store.settings.app_generate and store.settings.ai_provider != "none"),
                 "repositories": [{"name": n, "url": u} for n, u in service.community_sources()],
-                "libraries": _libraries(), "match": True, "quality": True}
+                "libraries": _libraries(), "match": True, "quality": True, "highlights": True}
 
     def _libraries() -> list[dict]:
         s = store.settings
@@ -1372,6 +1373,33 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                         continue
                     building.add(source)
                 build_list(source)
+
+    shown_highlights: dict = {}  # key -> (the bundle they were worked out from, its highlights)
+
+    @app.get("/api/v1/highlights")
+    def list_highlights():
+        """SPEC 9.4 for this server's own notes: each title's kinds of fact and first spoiler-free notes, per
+        language, from its ranked master. Repositories publish their own highlights.json, which apps read
+        directly, so the community's notes aren't repeated here."""
+        titles = {}
+        for key in sorted(store.all_tracks()):
+            b = service.kept_bundle(key, "server")
+            if b is NOT_KEPT:
+                try:
+                    b = service.bundle_for(key, "server", stale_ok=True)
+                except KeyError:
+                    continue
+            if not b:
+                continue
+            hit = shown_highlights.get(key)
+            if hit and hit[0] is b:
+                h = hit[1]
+            else:
+                h = highlights_mod.highlights(b)
+                shown_highlights[key] = (b, h)
+            if h:
+                titles[key] = h
+        return {"format": highlights_mod.FORMAT, "titles": titles}
 
     @app.get("/api/v1/tracks")
     def list_tracks(source: str | None = None):
