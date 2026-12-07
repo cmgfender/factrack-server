@@ -1,0 +1,375 @@
+"""Now playing (SPEC 10.1): what the media server is playing, for the viewer's own phones and web pages.
+
+Every player that streams from Plex, Jellyfin or Emby reports its position to that server a few times a minute, so
+the server knows what is playing whatever the app (the Plex app, Infuse, Plezy, a smart TV, Factrack for Apple TV).
+This module reads those sessions, keeps a smooth position between reports, pairs devices, and sends hooks.
+What someone is watching is private: only paired devices see it, and nothing about it is written to disk.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import logging
+import secrets
+import threading
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import httpx
+
+log = logging.getLogger("factrack.nowplaying")
+
+POLL_S = 2.0            # how often the media server's sessions are read while someone is following
+IDLE_AFTER_S = 90       # stop reading them this long after the last device asked
+JUMP_MS = 1_500         # a report this far from where the clock had it is a seek (SPEC 10.2)
+HOOK_EVERY_S = 300      # a hook hears at least this often while something plays
+UPCOMING_MS = 600_000   # a hook gets the notes this far ahead
+PAIR_TTL_S = 300        # a pairing code lasts this long
+MAX_PENDING = 5
+MAX_DEVICES = 20
+MAX_HOOKS = 3
+STATES = ("playing", "paused", "buffering")
+
+
+def _int(v) -> int | None:
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+# ---------------------------------------------------------------- reading sessions
+
+def plex_sessions(mc: dict) -> list[dict]:
+    """Plex's /status/sessions, read with the owner's token, as sessions (SPEC 10.1 members, without timing).
+    The owner's own playback is user 1 on their server; Plex Home members and friends have other ids."""
+    out = []
+    for m in (mc or {}).get("Metadata") or []:
+        if not isinstance(m, dict) or m.get("type") not in ("movie", "episode"):
+            continue
+        player, user, sess = (m.get(k) if isinstance(m.get(k), dict) else {} for k in ("Player", "User", "Session"))
+        state = player.get("state")
+        if state not in STATES:
+            continue
+        episode = ({"show": m.get("grandparentTitle"), "season": _int(m.get("parentIndex")),
+                    "number": _int(m.get("index"))} if m.get("type") == "episode" else None)
+        out.append({"id": str(sess.get("id") or m.get("sessionKey") or player.get("machineIdentifier") or ""),
+                    "mine": str(user.get("id")) == "1",
+                    "player": {"id": str(player.get("machineIdentifier") or ""),
+                               "name": player.get("title") or player.get("device") or "",
+                               "product": player.get("product") or ""},
+                    "item": str(m.get("ratingKey") or ""), "title": m.get("title") or "", "episode": episode,
+                    "state": state, "position_ms": max(0, _int(m.get("viewOffset")) or 0), "rate": 1.0})
+    return [s for s in out if s["id"] and s["item"]]
+
+
+def server_sessions(rows, user_id: str) -> list[dict]:
+    """Jellyfin's or Emby's /Sessions as sessions. Mine: signed in as the user this server reads the library as."""
+    me = (user_id or "").replace("-", "").lower()
+    out = []
+    for r in rows if isinstance(rows, list) else []:
+        it = r.get("NowPlayingItem") if isinstance(r, dict) else None
+        if not isinstance(it, dict) or it.get("Type") not in ("Movie", "Episode"):
+            continue
+        ps = r.get("PlayState") if isinstance(r.get("PlayState"), dict) else {}
+        rate = ps.get("PlaybackRate")
+        episode = ({"show": it.get("SeriesName"), "season": _int(it.get("ParentIndexNumber")),
+                    "number": _int(it.get("IndexNumber"))} if it.get("Type") == "Episode" else None)
+        out.append({"id": str(r.get("Id") or ""),
+                    "mine": bool(me) and str(r.get("UserId") or "").replace("-", "").lower() == me,
+                    "player": {"id": str(r.get("DeviceId") or ""), "name": r.get("DeviceName") or "",
+                               "product": r.get("Client") or ""},
+                    "item": str(it.get("Id") or ""), "title": it.get("Name") or "", "episode": episode,
+                    "state": "paused" if ps.get("IsPaused") else "playing",
+                    "position_ms": max(0, (_int(ps.get("PositionTicks")) or 0) // 10_000),
+                    "rate": float(rate) if isinstance(rate, (int, float)) and rate > 0 else 1.0})
+    return [s for s in out if s["id"] and s["item"]]
+
+
+# ---------------------------------------------------------------- the watcher
+
+class Watcher:
+    """Keeps what is playing, with a position that runs on between the players' reports.
+
+    fetch() returns sessions as plex_sessions gives them. A player reports only every few seconds, so a position is
+    taken to be as of the moment it changed; the answer moves it on by the time since, while playing."""
+
+    def __init__(self, fetch, library: str, key_for=None, fitted_for=None, clock=time.monotonic):
+        self.fetch, self.library, self.clock = fetch, library, clock
+        self.key_for = key_for or (lambda item: None)
+        self.fitted_for = fitted_for or (lambda item: None)
+        self._lock = threading.Lock()
+        self._seen: dict[str, dict] = {}  # session id -> session with "at" (when its position last changed)
+        self.version = 0                  # goes up whenever a session starts, stops, changes state or jumps
+        self.error: str | None = None
+        self._demand_until = 0.0
+        self._last_poll = float("-inf")
+
+    def wanted(self) -> None:
+        """A device is following: keep reading sessions for a while."""
+        self._demand_until = self.clock() + IDLE_AFTER_S
+
+    def busy(self) -> bool:
+        return self.clock() < self._demand_until
+
+    def poll(self) -> bool:
+        """Read the sessions once. True when something changed that a follower must hear at once."""
+        now = self.clock()
+        try:
+            got = self.fetch()
+            self.error = None
+        except (httpx.HTTPError, OSError, ValueError) as e:
+            if self.error is None:
+                log.warning("Couldn't read what's playing: %s", e)
+            self.error = "Couldn't reach the media server to see what's playing."
+            return False
+        changed = False
+        with self._lock:
+            fresh = {}
+            for s in got:
+                old = self._seen.get(s["id"])
+                if old is None or old["item"] != s["item"]:
+                    changed = True
+                    fresh[s["id"]] = dict(s, at=now)
+                    continue
+                if s["state"] == old["state"] and s["position_ms"] == old["position_ms"]:
+                    fresh[s["id"]] = dict(s, at=old["at"])  # no new report from the player yet
+                    continue
+                # A report can be up to one poll old when it's read, so a seek is a bigger difference than that.
+                jumped = abs(s["position_ms"] - self._position(old, now)) > JUMP_MS + POLL_S * 1000
+                changed = changed or jumped or s["state"] != old["state"]
+                fresh[s["id"]] = dict(s, at=now)  # its position is as of now
+            if set(fresh) != set(self._seen):
+                changed = True
+            self._seen = fresh
+            self._last_poll = now
+            if changed:
+                self.version += 1
+        return changed
+
+    @staticmethod
+    def _position(s: dict, now: float) -> int:
+        if s["state"] != "playing":
+            return s["position_ms"]
+        return s["position_ms"] + int((now - s["at"]) * 1000 * s["rate"])
+
+    def answer(self, mine_only: bool = True) -> dict:
+        """SPEC 10.1's now-playing answer: the paired account's own sessions, newest first."""
+        now = self.clock()
+        with self._lock:
+            rows = sorted(self._seen.values(), key=lambda s: -s["at"])
+        out = []
+        for s in rows:
+            if mine_only and not s["mine"]:
+                continue
+            out.append({"id": s["id"], "mine": s["mine"], "player": dict(s["player"]), "library": self.library,
+                        "item": s["item"], "key": self.key_for(s["item"]), "title": s["title"],
+                        "episode": s["episode"], "state": s["state"], "position_ms": self._position(s, now),
+                        "age_ms": int((now - s["at"]) * 1000), "rate": s["rate"],
+                        "fitted": self.fitted_for(s["item"]),
+                        "notes_url": f"/api/v1/media/{self.library}/{s['item']}/notes"})
+        return {"sessions": out}
+
+
+# ---------------------------------------------------------------- paired devices
+
+def _hash(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+class Devices:
+    """Phones and other devices the owner allowed to see what is playing. Tokens are kept only as hashes."""
+
+    def __init__(self, root: Path, clock=time.time):
+        self.path = Path(root) / "devices.json"
+        self.clock = clock
+        self._lock = threading.RLock()
+        self.pending: dict[str, dict] = {}
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            self.devices = [d for d in data.get("devices", []) if isinstance(d, dict) and d.get("token_sha256")]
+        except (OSError, ValueError, AttributeError):
+            self.devices = []
+
+    def _save(self) -> None:
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"devices": self.devices}, indent=2), encoding="utf-8")
+        tmp.replace(self.path)
+
+    def _sweep(self) -> None:
+        now = self.clock()
+        for r, p in list(self.pending.items()):
+            if p["expires"] < now and p["state"] == "waiting":
+                p["state"] = "expired"
+            if p["expires"] + PAIR_TTL_S < now:
+                del self.pending[r]
+
+    def start(self, name: str) -> dict:
+        name = " ".join(str(name or "").split())[:60]
+        if not name:
+            raise ValueError("Send the device's name, so the server's owner knows what they're allowing.")
+        with self._lock:
+            self._sweep()
+            if sum(p["state"] == "waiting" for p in self.pending.values()) >= MAX_PENDING:
+                raise PermissionError("Too many devices are waiting to be paired. Try again in a few minutes.")
+            request = secrets.token_urlsafe(18)
+            code = f"{secrets.randbelow(1_000_000):06d}"
+            self.pending[request] = {"name": name, "code": code, "expires": self.clock() + PAIR_TTL_S,
+                                     "state": "waiting", "token": None}
+            return {"request": request, "code": code, "expires_in": PAIR_TTL_S}
+
+    def status(self, request: str) -> dict | None:
+        with self._lock:
+            self._sweep()
+            p = self.pending.get(request)
+            if p is None:
+                return None
+            out = {"state": p["state"]}
+            if p["state"] == "approved" and p["token"]:
+                out["token"], p["token"] = p["token"], None  # given out once
+            return out
+
+    def waiting(self) -> list[dict]:
+        """For the owner's page: devices asking to pair now."""
+        with self._lock:
+            self._sweep()
+            return [{"request": r, "name": p["name"], "code": p["code"],
+                     "expires_in": max(0, int(p["expires"] - self.clock()))}
+                    for r, p in self.pending.items() if p["state"] == "waiting"]
+
+    def decide(self, request: str, approve: bool) -> bool:
+        with self._lock:
+            self._sweep()
+            p = self.pending.get(request)
+            if p is None or p["state"] != "waiting":
+                return False
+            if not approve:
+                p["state"] = "refused"
+                return True
+            if len(self.devices) >= MAX_DEVICES:
+                raise PermissionError(f"This server already has {MAX_DEVICES} paired devices. Remove one first.")
+            token = secrets.token_urlsafe(32)
+            self.devices.append({"id": secrets.token_hex(6), "name": p["name"], "token_sha256": _hash(token),
+                                 "created": int(self.clock()), "last_seen": None, "hooks": []})
+            self._save()
+            p["state"], p["token"] = "approved", token
+            return True
+
+    def check(self, authorization: str | None) -> dict | None:
+        """The paired device a request's `Authorization: Bearer {token}` belongs to, or None."""
+        if not authorization or not authorization.lower().startswith("bearer "):
+            return None
+        got = _hash(authorization[7:].strip())
+        with self._lock:
+            for d in self.devices:
+                if hmac.compare_digest(got, d["token_sha256"]):
+                    now = int(self.clock())
+                    if not d.get("last_seen") or now - d["last_seen"] > 60:
+                        d["last_seen"] = now
+                        self._save()
+                    return d
+        return None
+
+    def listing(self) -> list[dict]:
+        with self._lock:
+            return [{"id": d["id"], "name": d["name"], "created": d["created"], "last_seen": d.get("last_seen"),
+                     "hooks": len(d.get("hooks") or [])} for d in self.devices]
+
+    def remove(self, device_id: str) -> bool:
+        with self._lock:
+            before = len(self.devices)
+            self.devices = [d for d in self.devices if d["id"] != device_id]
+            if len(self.devices) != before:
+                self._save()
+                return True
+            return False
+
+    def add_hook(self, device: dict, url: str) -> dict:
+        parts = urlsplit(url or "")
+        if parts.scheme != "https" or not parts.hostname or parts.username or parts.password:
+            raise ValueError("url must be an https address")
+        with self._lock:
+            hooks = device.setdefault("hooks", [])
+            if len(hooks) >= MAX_HOOKS:
+                raise PermissionError(f"A device may have at most {MAX_HOOKS} hooks. Delete one first.")
+            hook = {"id": secrets.token_hex(6), "url": url}
+            hooks.append(hook)
+            self._save()
+            return {"id": hook["id"]}
+
+    def delete_hook(self, device: dict, hook_id: str) -> bool:
+        with self._lock:
+            hooks = device.get("hooks") or []
+            keep = [h for h in hooks if h["id"] != hook_id]
+            if len(keep) == len(hooks):
+                return False
+            device["hooks"] = keep
+            self._save()
+            return True
+
+    def hooks(self) -> list[str]:
+        with self._lock:
+            return [h["url"] for d in self.devices for h in d.get("hooks") or []]
+
+
+def upcoming(notes: list[dict], position_ms: int) -> list[dict]:
+    """The notes on screen at position_ms or starting in the next UPCOMING_MS, for a hook (SPEC 10.1)."""
+    return [n for n in notes if isinstance(n, dict) and isinstance(n.get("start_ms"), int)
+            and isinstance(n.get("duration_ms"), int)
+            and n["start_ms"] + n["duration_ms"] > position_ms and n["start_ms"] <= position_ms + UPCOMING_MS]
+
+
+class Follow:
+    """Runs the watcher while anyone follows, and sends hooks. One per server."""
+
+    def __init__(self, watcher_for, devices: Devices, notes_for, transport: httpx.BaseTransport | None = None):
+        self.watcher_for, self.devices, self.notes_for = watcher_for, devices, notes_for
+        self.client = httpx.Client(timeout=5, transport=transport, follow_redirects=False)
+        self._sent_version, self._sent_at = -1, float("-inf")
+        self._stop = threading.Event()
+
+    def tick(self) -> None:
+        w = self.watcher_for()
+        if w is None:
+            return
+        hooks = self.devices.hooks()
+        if not (w.busy() or hooks):
+            return
+        w.poll()
+        if not hooks:
+            return
+        answer = w.answer()
+        playing = any(s["state"] == "playing" for s in answer["sessions"])
+        now = time.monotonic()
+        if w.version == self._sent_version and not (playing and now - self._sent_at >= HOOK_EVERY_S):
+            return
+        body = dict(answer, upcoming={})
+        for s in answer["sessions"]:
+            if s["state"] != "playing":
+                continue
+            try:
+                body["upcoming"][s["id"]] = upcoming(self.notes_for(s["item"]) or [], s["position_ms"])
+            except Exception as e:  # no notes for this title: the hook still hears what's playing
+                log.debug("no notes for hook: %s", e)
+        for url in hooks:
+            try:
+                self.client.post(url, json=body)
+            except httpx.HTTPError as e:
+                log.warning("Couldn't reach a now-playing hook at %s: %s", urlsplit(url).hostname, e)
+        self._sent_version, self._sent_at = w.version, now
+
+    def run(self) -> None:
+        while not self._stop.wait(POLL_S):
+            try:
+                self.tick()
+            except Exception:
+                log.exception("now playing")
+
+    def start(self) -> None:
+        threading.Thread(target=self.run, daemon=True, name="now-playing").start()
+
+    def stop(self) -> None:
+        self._stop.set()

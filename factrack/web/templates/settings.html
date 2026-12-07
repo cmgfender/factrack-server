@@ -91,6 +91,34 @@
         <div id="add-choices" class="stack"></div><div id="add-connect"></div></div></details>
     <div id="hooks" class="stack"></div>
   </section>
+  <section class="card stack" id="phones"><h2>Phones and tablets</h2>
+    <p class="hint" style="margin:0">See the facts on your phone while you watch in any app that plays from your library. Open <a href="/now">Now playing</a> on any phone's browser, or pair the Factrack app: it shows a code, and you approve the same code here.</p>
+    <div id="pair-waiting" class="stack"></div>
+    <div id="pair-list" class="stack"><span class="hint">Loading…</span></div>
+    <div class="msg" id="pair-msg" hidden></div>
+  </section>
+<script>
+{
+  const waiting = document.getElementById("pair-waiting"), list = document.getElementById("pair-list"), msg = document.getElementById("pair-msg");
+  const ago = t => { if (!t) return "never"; const m = Math.round((Date.now() / 1000 - t) / 60); return m < 2 ? "just now" : m < 120 ? m + " minutes ago" : Math.round(m / 60) + " hours ago"; };
+  async function load() {
+    let r; try { r = await api("/api/ui/devices"); } catch (e) { show(msg, e.message, "bad"); return; }
+    if (!r.available) { waiting.innerHTML = ""; list.innerHTML = '<span class="hint">Your media is in plain folders, which have no players to follow. This works with Plex, Jellyfin or Emby.</span>'; return; }
+    waiting.innerHTML = r.waiting.map(w => `<div class="choice" style="cursor:default"><div class="grow"><b>${esc(w.name)} wants to see what's playing</b><span>Approve only if the code on that device is <b style="font-size:20px;letter-spacing:2px">${esc(w.code)}</b></span></div>
+      <div class="row"><button class="btn primary small" data-ok="${esc(w.request)}">Approve</button><button class="btn small" data-no="${esc(w.request)}">Refuse</button></div></div>`).join("");
+    list.innerHTML = r.devices.length ? r.devices.map(d => `<div class="row"><div class="grow"><b>${esc(d.name)}</b><div class="hint">Last used ${esc(ago(d.last_seen))}</div></div><button class="btn small" data-rm="${esc(d.id)}">Remove</button></div>`).join("")
+      : '<span class="hint">No phones paired yet.</span>';
+    waiting.querySelectorAll("[data-ok],[data-no]").forEach(b => b.onclick = async () => {
+      try { await api("/api/ui/devices/pair/" + encodeURIComponent(b.dataset.ok || b.dataset.no), { method: "POST", body: { approve: !!b.dataset.ok } });
+        show(msg, b.dataset.ok ? "Paired. That device can now see what's playing." : "Refused.", "ok"); } catch (e) { show(msg, e.message, "bad"); }
+      load(); });
+    list.querySelectorAll("[data-rm]").forEach(b => b.onclick = async () => {
+      try { await api("/api/ui/devices/" + encodeURIComponent(b.dataset.rm), { method: "DELETE" }); show(msg, "Removed. That device can no longer see what's playing.", "ok"); } catch (e) { show(msg, e.message, "bad"); }
+      load(); });
+  }
+  load(); setInterval(() => { if (!document.hidden) load(); }, 4000);
+}
+</script>
   <section class="card stack"><h2>Password</h2>
     <div class="hint">Optional. With a password, these pages and their settings need signing in (for 30 days per
       browser). Plex, Jellyfin and Emby apps, their webhooks and other apps using the public API keep working without it.</div>

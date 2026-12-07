@@ -112,6 +112,17 @@ and notes in scenes it doesn't have are left out. The fit endpoint doesn't need 
 
 Maximalist is a server Amount, not a spec level: it plays every note (`set=all`) at Heavy spacing, and `GET /api/v1/tracks` reports it as `default.set` `all`, `default.level` `heavy` and `default.amount` `maximalist`. An app that offers Maximalist asks for `set=all&level=heavy`, and can ask for the empty stretches to be filled with `generate?fill=true`.
 
+**Facts on a phone, whatever the player (now playing, factrack SPEC 10.1).** Every player that streams from your Plex,
+Jellyfin or Emby tells it what it's playing, so the server can tell your phone: open **Now playing** (`/now`) in any
+phone's browser, or pair an app. Pairing: the app calls `POST /api/v1/pair` with its name, shows the `code` it gets,
+and polls `GET /api/v1/pair/{request}`; you approve that code under **Settings › Phones and tablets**, and the app gets
+a token once. With it (`Authorization: Bearer …`), `GET /api/v1/now-playing` lists your own playback (player, item,
+`position_ms` moved on to now, `state`, and `notes_url` for that copy's notes), `GET /api/v1/now-playing/events` sends
+the same as Server-Sent Events, and `POST /api/v1/now-playing/hooks` with an `https` url has the server post it there
+with the next ten minutes of notes, for push notifications. What you watch is never readable by another web site and
+nothing about it is saved. The [libraries](https://github.com/cmgfender/factrack#show-factrack-in-your-app) have a
+`Follower` that keeps a smooth clock between reports (SPEC 10.2). Plain folders have no players to follow.
+
 Apps don't need this server at all to show Factrack: the [libraries](https://github.com/cmgfender/factrack#show-factrack-in-your-app)
 read the community directly by default, and take `source: "server"` or `"both"` plus this server's address to use it.
 

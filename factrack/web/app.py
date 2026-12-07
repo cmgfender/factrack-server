@@ -109,7 +109,10 @@ class _AppsOnlyCORS(CORSMiddleware):
     """Apps on other origins may read the public API (/api/v1), never the settings pages' API."""
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http" and not scope.get("path", "").startswith(("/api/v1", "/.well-known/")):
+        path = scope.get("path", "") if scope["type"] == "http" else ""
+        # What someone is watching is private: never readable by another site (SPEC 10.1).
+        if scope["type"] == "http" and (not path.startswith(("/api/v1", "/.well-known/"))
+                                        or path.startswith(("/api/v1/now-playing", "/api/v1/pair"))):
             return await self.app(scope, receive, send)
         return await super().__call__(scope, receive, send)
 
@@ -1221,7 +1224,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 "generate": bool(store.settings.app_generate and store.settings.ai_provider != "none"),
                 "more": bool(store.settings.app_generate and store.settings.ai_provider != "none"),
                 "repositories": [{"name": n, "url": u} for n, u in service.community_sources()],
-                "libraries": _libraries(), "match": True, "quality": True, "highlights": True}
+                "libraries": _libraries(), "match": True, "quality": True, "highlights": True,
+                "now_playing": (store.settings.sources() or [None])[0] in ("plex", "jellyfin", "emby")}
 
     def _libraries() -> list[dict]:
         s = store.settings
@@ -2009,8 +2013,200 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     def health():
         return {"ok": True}
 
+    # ---------------- now playing (SPEC 10.1): phones and web pages beside any player ----------------
+    from .. import nowplaying as np_mod
+    devices = np_mod.Devices(store.root)
+    app.state.devices = devices
+    watchers: dict[tuple, np_mod.Watcher] = {}
+    fitted_cache: dict[str, bool | None] = {}  # item key -> notes fitted to that copy's dialogue (None: finding out)
+
+    def _np_key(source: str, item: str) -> str:
+        return item if source == "plex" else jfmod.item_key(source, item)
+
+    def _fitted(source: str, item: str):
+        """Whether this copy's notes are fitted to its dialogue: found out once per title, in the background
+        (reading a file's subtitles can take a while), and None until then."""
+        key = _np_key(source, item)
+        if key in fitted_cache:
+            return fitted_cache[key]
+        fitted_cache[key] = None
+
+        def find():
+            it = service.items.get(key)
+            ok = False
+            if it is not None:
+                video = service.local_video(it)
+                if video:
+                    from ..media import NoSubtitles
+                    try:
+                        ok = bool(service.dialogue(video, it.rating_key)[0])
+                    except (NoSubtitles, OSError, ValueError):
+                        ok = False
+                    except Exception:
+                        log.warning("Couldn't check %s's subtitles for now playing", key, exc_info=True)
+            fitted_cache[key] = ok
+        threading.Thread(target=find, daemon=True, name="np-fitted").start()
+        return None
+
+    def watcher_for() -> np_mod.Watcher | None:
+        """The watcher for this server's one media place, made again when that place changes. Folders have no
+        player sessions, so none."""
+        s = store.settings
+        src = (s.sources() or [None])[0]
+        if src not in ("plex", "jellyfin", "emby"):
+            return None
+        sig = (src, getattr(s, f"{src}_url"), getattr(s, f"{src}_token"), getattr(s, f"{src}_user_id", ""))
+        w = watchers.get(sig)
+        if w is None:
+            if src == "plex":
+                server = service.plex()
+                fetch = lambda: np_mod.plex_sessions(server._get("/status/sessions"))
+            else:
+                server = service.media_server(src)
+                fetch = lambda: np_mod.server_sessions(server._get("/Sessions"), server.user_id)
+
+            def key_for(item, src=src):
+                it = service.items.get(_np_key(src, item))
+                return it.track_key if it is not None else None
+            w = np_mod.Watcher(fetch, src, key_for=key_for, fitted_for=lambda item, src=src: _fitted(src, item))
+            watchers.clear()
+            watchers[sig] = w
+        return w
+
+    def _hook_notes(item: str) -> list[dict]:
+        w = watcher_for()
+        try:
+            return media_item_notes(w.library, item)["notes"] if w else []
+        except HTTPException:
+            return []
+
+    follow = np_mod.Follow(watcher_for, devices, _hook_notes)
+    app.state.follow = follow
+
+    def _device(request: Request) -> dict:
+        d = devices.check(request.headers.get("authorization"))
+        if d is None:
+            raise HTTPException(401, "Pair this device with the server first (SPEC 10.1), then send its token.")
+        return d
+
+    def _watcher_or_404() -> np_mod.Watcher:
+        w = watcher_for()
+        if w is None:
+            raise HTTPException(404, "This server's media is plain folders, which have no players to follow. "
+                                     "Connect Plex, Jellyfin or Emby to follow what's playing.")
+        return w
+
+    def _now(w: np_mod.Watcher) -> dict:
+        w.wanted()
+        if time.monotonic() - w._last_poll >= np_mod.POLL_S:
+            w.poll()
+        out = w.answer()
+        if w.error:
+            out["error"] = w.error
+        return out
+
+    @app.post("/api/v1/pair")
+    def pair_start(body: dict = Body(...)):
+        """Start pairing a phone or other device: the server's owner approves the code on the Settings page."""
+        try:
+            return devices.start(body.get("name") if isinstance(body, dict) else "")
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        except PermissionError as e:
+            raise HTTPException(429, str(e))
+
+    @app.get("/api/v1/pair/{request_id}")
+    def pair_status(request_id: str):
+        got = devices.status(request_id)
+        if got is None:
+            raise HTTPException(404, "No such pairing request. Start again.")
+        return got
+
+    @app.get("/api/v1/now-playing")
+    def now_playing(request: Request):
+        """What the paired account is playing from this server's media, from any player (SPEC 10.1)."""
+        _device(request)
+        return _now(_watcher_or_404())
+
+    @app.get("/api/v1/now-playing/events")
+    async def now_playing_events(request: Request):
+        """The same as Server-Sent Events: at every start, stop, pause, play or seek, and at least every 10 s."""
+        import asyncio
+        from starlette.concurrency import run_in_threadpool
+        from fastapi.responses import StreamingResponse
+        _device(request)
+        w = _watcher_or_404()
+
+        async def stream():
+            sent_version, sent_at = -1, 0.0
+            while not await request.is_disconnected():
+                w.wanted()
+                if time.monotonic() - w._last_poll >= np_mod.POLL_S:
+                    await run_in_threadpool(w.poll)
+                if w.version != sent_version or time.monotonic() - sent_at >= 10:
+                    body = w.answer()
+                    if w.error:
+                        body["error"] = w.error
+                    yield f"data: {json.dumps(body, ensure_ascii=False)}\n\n"
+                    sent_version, sent_at = w.version, time.monotonic()
+                await asyncio.sleep(0.5)
+        return StreamingResponse(stream(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+    @app.post("/api/v1/now-playing/hooks")
+    def now_playing_hook(request: Request, body: dict = Body(...)):
+        """Have the server POST what's playing, and the notes coming up, to an https address (SPEC 10.1)."""
+        d = _device(request)
+        _watcher_or_404()
+        try:
+            return devices.add_hook(d, body.get("url") if isinstance(body, dict) else "")
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        except PermissionError as e:
+            raise HTTPException(429, str(e))
+
+    @app.delete("/api/v1/now-playing/hooks/{hook_id}")
+    def now_playing_unhook(request: Request, hook_id: str):
+        if not devices.delete_hook(_device(request), hook_id):
+            raise HTTPException(404, "No such hook")
+        return {"ok": True}
+
+    # The owner's pages: approve phones, and the Now Playing page (same sign-in as every other page).
+    @app.get("/api/ui/devices")
+    def ui_devices():
+        return {"waiting": devices.waiting(), "devices": devices.listing(), "available": watcher_for() is not None}
+
+    @app.post("/api/ui/devices/pair/{request_id}")
+    def ui_pair_decide(request_id: str, body: dict = Body(...)):
+        try:
+            ok = devices.decide(request_id, bool(body.get("approve")) if isinstance(body, dict) else False)
+        except PermissionError as e:
+            raise HTTPException(429, str(e))
+        if not ok:
+            raise HTTPException(404, "That request has expired. Start pairing again on the device.")
+        return {"ok": True}
+
+    @app.delete("/api/ui/devices/{device_id}")
+    def ui_device_remove(device_id: str):
+        if not devices.remove(device_id):
+            raise HTTPException(404, "No such device")
+        return {"ok": True}
+
+    @app.get("/api/ui/now-playing")
+    def ui_now_playing():
+        w = watcher_for()
+        if w is None:
+            return {"sessions": [], "unavailable": "Your media is in plain folders, which have no players to "
+                                                  "follow. Connect Plex, Jellyfin or Emby in Settings."}
+        return _now(w)
+
+    @app.get("/now", response_class=HTMLResponse)
+    def now_page(request: Request):
+        return page(request, "now.html", nav="now")
+
     if background:
         threading.Thread(target=_scheduler, args=(store, service), daemon=True).start()
+        follow.start()
         threading.Thread(target=warm_track_list, daemon=True, name="warm-track-list").start()
     return app
 

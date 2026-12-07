@@ -157,6 +157,7 @@ class World:
         self.pin_checks = 0
         self.refreshed: list[str] = []
         self.requests: list[str] = []
+        self.sessions: list[dict] = []  # what players are playing now (Plex /status/sessions)
 
     # Plex, plex.tv
     def plex(self, req: httpx.Request) -> httpx.Response:
@@ -195,6 +196,8 @@ class World:
                     _movie("102", "Harbor Lights", 1996, "tt9000002", "/movies/Harbor Lights (1996)/Harbor Lights (1996).mkv"),
                     _movie("103", "Fogbound", 2001, "tt9000003", "/movies/Fogbound (2001)/Fogbound (2001).mkv"),
                 ]}})
+            if path == "/status/sessions":
+                return httpx.Response(200, json={"MediaContainer": {"size": len(self.sessions), "Metadata": self.sessions}})
             if path.endswith("/refresh") and req.method == "PUT":
                 self.refreshed.append(path.split("/")[3])
                 return httpx.Response(200)
