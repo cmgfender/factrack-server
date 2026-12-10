@@ -1,0 +1,1678 @@
+{
+  "follow": [
+    {
+      "name": "start partway, then play on",
+      "notes": [
+        {
+          "id": "n1",
+          "start_ms": 60000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 60000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "n2",
+          "start_ms": 120000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 120000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "n3",
+          "start_ms": 300000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 300000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "n4",
+          "start_ms": 302000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 302000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "n5",
+          "start_ms": 600000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 600000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "n6",
+          "start_ms": 900000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 900000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        }
+      ],
+      "steps": [
+        {
+          "at": 1000,
+          "report": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 65000
+          },
+          "did": "start"
+        },
+        {
+          "at": 1000,
+          "expected": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 65000,
+            "current": "n1",
+            "seen": [
+              "n1"
+            ],
+            "skipped": []
+          }
+        },
+        {
+          "at": 5000,
+          "expected": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 69000,
+            "current": "n1",
+            "seen": [
+              "n1"
+            ],
+            "skipped": []
+          }
+        },
+        {
+          "at": 25000,
+          "expected": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 89000,
+            "current": null,
+            "seen": [
+              "n1"
+            ],
+            "skipped": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "small differences are eased, never jumped",
+      "notes": [
+        {
+          "id": "n1",
+          "start_ms": 60000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 60000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "n2",
+          "start_ms": 120000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 120000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "n3",
+          "start_ms": 300000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 300000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "n4",
+          "start_ms": 302000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 302000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "n5",
+          "start_ms": 600000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 600000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "n6",
+          "start_ms": 900000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 900000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "report": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 100000
+          },
+          "did": "start"
+        },
+        {
+          "at": 10000,
+          "report": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 111000
+          },
+          "did": "ease"
+        },
+        {
+          "at": 10000,
+          "expected": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 110000,
+            "current": null,
+            "seen": [],
+            "skipped": [
+              "n1"
+            ]
+          }
+        },
+        {
+          "at": 11000,
+          "expected": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 111500,
+            "current": null,
+            "seen": [],
+            "skipped": [
+              "n1"
+            ]
+          }
+        },
+        {
+          "at": 12000,
+          "expected": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 113000,
+            "current": null,
+            "seen": [],
+            "skipped": [
+              "n1"
+            ]
+          }
+        },
+        {
+          "at": 20000,
+          "expected": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 121000,
+            "current": "n2",
+            "seen": [
+              "n2"
+            ],
+            "skipped": [
+              "n1"
+            ]
+          }
+        },
+        {
+          "at": 30000,
+          "report": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 130200
+          },
+          "did": "ease"
+        },
+        {
+          "at": 30000,
+          "expected": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 131000,
+            "current": null,
+            "seen": [
+              "n2"
+            ],
+            "skipped": [
+              "n1"
+            ]
+          }
+        },
+        {
+          "at": 32000,
+          "expected": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 132200,
+            "current": null,
+            "seen": [
+              "n2"
+            ],
+            "skipped": [
+              "n1"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "pause stops the clock, play starts it",
+      "notes": [
+        {
+          "id": "n1",
+          "start_ms": 60000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 60000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "n2",
+          "start_ms": 120000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 120000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "n3",
+          "start_ms": 300000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 300000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "n4",
+          "start_ms": 302000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 302000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "n5",
+          "start_ms": 600000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 600000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "n6",
+          "start_ms": 900000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 900000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "report": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 290000
+          },
+          "did": "start"
+        },
+        {
+          "at": 5000,
+          "report": {
+            "item": "plex-1/42764",
+            "state": "paused",
+            "position_ms": 295000
+          },
+          "did": "state"
+        },
+        {
+          "at": 60000,
+          "expected": {
+            "item": "plex-1/42764",
+            "state": "paused",
+            "position_ms": 295000,
+            "current": null,
+            "seen": [],
+            "skipped": [
+              "n1",
+              "n2"
+            ]
+          }
+        },
+        {
+          "at": 61000,
+          "report": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 295000
+          },
+          "did": "state"
+        },
+        {
+          "at": 68000,
+          "expected": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 302000,
+            "current": "n4",
+            "seen": [
+              "n3",
+              "n4"
+            ],
+            "skipped": [
+              "n1",
+              "n2"
+            ]
+          }
+        },
+        {
+          "at": 73000,
+          "expected": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 307000,
+            "current": "n4",
+            "seen": [
+              "n3",
+              "n4"
+            ],
+            "skipped": [
+              "n1",
+              "n2"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "seek forward skips, seek back forgets",
+      "notes": [
+        {
+          "id": "n1",
+          "start_ms": 60000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 60000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "n2",
+          "start_ms": 120000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 120000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "n3",
+          "start_ms": 300000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 300000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "n4",
+          "start_ms": 302000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 302000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "n5",
+          "start_ms": 600000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 600000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "n6",
+          "start_ms": 900000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 900000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "report": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 50000
+          },
+          "did": "start"
+        },
+        {
+          "at": 15000,
+          "expected": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 65000,
+            "current": "n1",
+            "seen": [
+              "n1"
+            ],
+            "skipped": []
+          }
+        },
+        {
+          "at": 20000,
+          "report": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 599000
+          },
+          "did": "jump"
+        },
+        {
+          "at": 20000,
+          "expected": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 599000,
+            "current": null,
+            "seen": [
+              "n1"
+            ],
+            "skipped": [
+              "n2",
+              "n3",
+              "n4"
+            ]
+          }
+        },
+        {
+          "at": 22000,
+          "expected": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 601000,
+            "current": "n5",
+            "seen": [
+              "n1",
+              "n5"
+            ],
+            "skipped": [
+              "n2",
+              "n3",
+              "n4"
+            ]
+          }
+        },
+        {
+          "at": 30000,
+          "report": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 110000
+          },
+          "did": "jump"
+        },
+        {
+          "at": 30000,
+          "expected": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 110000,
+            "current": null,
+            "seen": [
+              "n1"
+            ],
+            "skipped": []
+          }
+        },
+        {
+          "at": 45000,
+          "expected": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 125000,
+            "current": "n2",
+            "seen": [
+              "n1",
+              "n2"
+            ],
+            "skipped": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "a lost screen stops, and comes back with a jump",
+      "notes": [
+        {
+          "id": "n1",
+          "start_ms": 60000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 60000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "n2",
+          "start_ms": 120000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 120000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "n3",
+          "start_ms": 300000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 300000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "n4",
+          "start_ms": 302000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 302000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "n5",
+          "start_ms": 600000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 600000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "n6",
+          "start_ms": 900000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 900000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "report": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 0
+          },
+          "did": "start"
+        },
+        {
+          "at": 29000,
+          "expected": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 29000,
+            "current": null,
+            "seen": [],
+            "skipped": []
+          }
+        },
+        {
+          "at": 31000,
+          "expected": {
+            "item": "plex-1/42764",
+            "state": "lost",
+            "position_ms": 30000,
+            "current": null,
+            "seen": [],
+            "skipped": []
+          }
+        },
+        {
+          "at": 90000,
+          "expected": {
+            "item": "plex-1/42764",
+            "state": "lost",
+            "position_ms": 30000,
+            "current": null,
+            "seen": [],
+            "skipped": []
+          }
+        },
+        {
+          "at": 100000,
+          "report": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 130000
+          },
+          "did": "jump"
+        },
+        {
+          "at": 100000,
+          "expected": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 130000,
+            "current": null,
+            "seen": [],
+            "skipped": [
+              "n1",
+              "n2"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "another title starts afresh, stop clears",
+      "notes": [
+        {
+          "id": "n1",
+          "start_ms": 60000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 60000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "n2",
+          "start_ms": 120000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 120000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "n3",
+          "start_ms": 300000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 300000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "n4",
+          "start_ms": 302000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 302000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "n5",
+          "start_ms": 600000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 600000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "n6",
+          "start_ms": 900000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 900000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "report": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 125000
+          },
+          "did": "start"
+        },
+        {
+          "at": 1000,
+          "expected": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 126000,
+            "current": "n2",
+            "seen": [
+              "n2"
+            ],
+            "skipped": [
+              "n1"
+            ]
+          }
+        },
+        {
+          "at": 2000,
+          "report": {
+            "item": "plex-1/99",
+            "state": "playing",
+            "position_ms": 5000
+          },
+          "did": "start"
+        },
+        {
+          "at": 2000,
+          "expected": {
+            "item": "plex-1/99",
+            "state": "playing",
+            "position_ms": 5000,
+            "current": null,
+            "seen": [],
+            "skipped": []
+          }
+        },
+        {
+          "at": 3000,
+          "report": {
+            "item": null,
+            "state": "stopped",
+            "position_ms": 0
+          },
+          "did": "stop"
+        },
+        {
+          "at": 3000,
+          "expected": {
+            "item": null,
+            "state": "stopped",
+            "position_ms": 0,
+            "current": null,
+            "seen": [],
+            "skipped": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "buffering holds, double speed runs fast",
+      "notes": [
+        {
+          "id": "n1",
+          "start_ms": 60000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 60000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "n2",
+          "start_ms": 120000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 120000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "n3",
+          "start_ms": 300000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 300000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "n4",
+          "start_ms": 302000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 302000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "n5",
+          "start_ms": 600000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 600000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        },
+        {
+          "id": "n6",
+          "start_ms": 900000,
+          "duration_ms": 10000,
+          "anchor": {
+            "text": "line",
+            "cue_start_ms": 900000
+          },
+          "lang": "en",
+          "text": "A note about this scene.",
+          "sources": [
+            {
+              "name": "Wikipedia: Example",
+              "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+              "quote": "A passage from the source that is long enough to count."
+            }
+          ],
+          "origin": "human",
+          "reviewed": true
+        }
+      ],
+      "steps": [
+        {
+          "at": 0,
+          "report": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 55000,
+            "rate": 2.0
+          },
+          "did": "start"
+        },
+        {
+          "at": 5000,
+          "expected": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 65000,
+            "current": "n1",
+            "seen": [
+              "n1"
+            ],
+            "skipped": []
+          }
+        },
+        {
+          "at": 6000,
+          "report": {
+            "item": "plex-1/42764",
+            "state": "buffering",
+            "position_ms": 67000,
+            "rate": 2.0
+          },
+          "did": "state"
+        },
+        {
+          "at": 9000,
+          "expected": {
+            "item": "plex-1/42764",
+            "state": "buffering",
+            "position_ms": 67000,
+            "current": "n1",
+            "seen": [
+              "n1"
+            ],
+            "skipped": []
+          }
+        },
+        {
+          "at": 9500,
+          "report": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 67000,
+            "rate": 2.0
+          },
+          "did": "state"
+        },
+        {
+          "at": 10500,
+          "expected": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 69000,
+            "current": "n1",
+            "seen": [
+              "n1"
+            ],
+            "skipped": []
+          }
+        }
+      ]
+    },
+    {
+      "name": "no notes is fine",
+      "notes": [],
+      "steps": [
+        {
+          "at": 0,
+          "report": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 1000
+          },
+          "did": "start"
+        },
+        {
+          "at": 1000,
+          "expected": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 2000,
+            "current": null,
+            "seen": [],
+            "skipped": []
+          }
+        }
+      ]
+    }
+  ],
+  "pick": [
+    {
+      "sessions": [],
+      "player": null,
+      "expected": {
+        "session": null,
+        "ask": []
+      }
+    },
+    {
+      "sessions": [
+        {
+          "id": "a",
+          "mine": false,
+          "state": "playing",
+          "player": {
+            "id": "den",
+            "name": "Den"
+          }
+        }
+      ],
+      "player": null,
+      "expected": {
+        "session": null,
+        "ask": []
+      }
+    },
+    {
+      "sessions": [
+        {
+          "id": "a",
+          "mine": false,
+          "state": "playing",
+          "player": {
+            "id": "den",
+            "name": "Den"
+          }
+        },
+        {
+          "id": "b",
+          "mine": true,
+          "state": "playing",
+          "player": {
+            "id": "living room",
+            "name": "Living Room"
+          }
+        }
+      ],
+      "player": null,
+      "expected": {
+        "session": {
+          "id": "b",
+          "mine": true,
+          "state": "playing",
+          "player": {
+            "id": "living room",
+            "name": "Living Room"
+          }
+        },
+        "ask": []
+      }
+    },
+    {
+      "sessions": [
+        {
+          "id": "a",
+          "mine": true,
+          "state": "playing",
+          "player": {
+            "id": "den",
+            "name": "Den"
+          }
+        },
+        {
+          "id": "b",
+          "mine": true,
+          "state": "playing",
+          "player": {
+            "id": "living room",
+            "name": "Living Room"
+          }
+        }
+      ],
+      "player": null,
+      "expected": {
+        "session": null,
+        "ask": [
+          {
+            "id": "a",
+            "mine": true,
+            "state": "playing",
+            "player": {
+              "id": "den",
+              "name": "Den"
+            }
+          },
+          {
+            "id": "b",
+            "mine": true,
+            "state": "playing",
+            "player": {
+              "id": "living room",
+              "name": "Living Room"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "sessions": [
+        {
+          "id": "a",
+          "mine": true,
+          "state": "playing",
+          "player": {
+            "id": "den",
+            "name": "Den"
+          }
+        },
+        {
+          "id": "b",
+          "mine": true,
+          "state": "playing",
+          "player": {
+            "id": "living room",
+            "name": "Living Room"
+          }
+        }
+      ],
+      "player": "living room",
+      "expected": {
+        "session": {
+          "id": "b",
+          "mine": true,
+          "state": "playing",
+          "player": {
+            "id": "living room",
+            "name": "Living Room"
+          }
+        },
+        "ask": []
+      }
+    },
+    {
+      "sessions": [
+        {
+          "id": "a",
+          "mine": true,
+          "state": "paused",
+          "player": {
+            "id": "den",
+            "name": "Den"
+          }
+        },
+        {
+          "id": "b",
+          "mine": true,
+          "state": "playing",
+          "player": {
+            "id": "living room",
+            "name": "Living Room"
+          }
+        }
+      ],
+      "player": null,
+      "expected": {
+        "session": {
+          "id": "b",
+          "mine": true,
+          "state": "playing",
+          "player": {
+            "id": "living room",
+            "name": "Living Room"
+          }
+        },
+        "ask": []
+      }
+    },
+    {
+      "sessions": [
+        {
+          "id": "a",
+          "mine": true,
+          "state": "paused",
+          "player": {
+            "id": "den",
+            "name": "Den"
+          }
+        },
+        {
+          "id": "b",
+          "mine": true,
+          "state": "paused",
+          "player": {
+            "id": "living room",
+            "name": "Living Room"
+          }
+        }
+      ],
+      "player": "kitchen",
+      "expected": {
+        "session": null,
+        "ask": [
+          {
+            "id": "a",
+            "mine": true,
+            "state": "paused",
+            "player": {
+              "id": "den",
+              "name": "Den"
+            }
+          },
+          {
+            "id": "b",
+            "mine": true,
+            "state": "paused",
+            "player": {
+              "id": "living room",
+              "name": "Living Room"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
