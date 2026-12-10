@@ -659,6 +659,8 @@ class Service:
         if cues is not None:
             return self._bundle_for(track_key, source, cues)
         source = source or self.store.settings.notes_source
+        if source != "server":
+            self._recheck_indexes()
         try:
             path = self.store.track_path(track_key)
         except KeyError:
@@ -678,6 +680,14 @@ class Service:
         self._bundles[(track_key, source)] = ((track_key, source, key[2], key[3], community), time.time(), copy.deepcopy(out))
         return out
 
+    def _recheck_indexes(self) -> None:
+        """Read each repository's index again once its few minutes are up (else it's a cached lookup): a title whose
+        entry changed has its kept notes dropped there, so a kept bundle isn't handed out for minutes after the
+        community changed it. Only for repositories whose index this server already reads."""
+        for _, url in self.community_sources():
+            if url in self._index:
+                self.index_paths(url)
+
     @staticmethod
     def _stamp(p: Path) -> int:
         return p.stat().st_mtime_ns if p.exists() else 0
@@ -694,6 +704,8 @@ class Service:
             path = self.store.track_path(track_key)
         except KeyError:
             return NOT_KEPT
+        if source != "server":
+            self._recheck_indexes()
         hit = self._bundles.get((track_key, source))
         if not hit or hit[0] != self._bundle_key(track_key, source, path):
             return NOT_KEPT
@@ -888,6 +900,13 @@ class Service:
         """Look at the community's notes for one title afresh and send them to Plex. Never asks the AI."""
         item = self.items[rating_key]
         self.forget_community(item.track_key)
+        if not self.community_answered(item.track_key):
+            # Not "its notes were removed": leave the subtitles as they are (rewriting them now would drop every
+            # community note from them), and say so.
+            st = self.store.get_state(rating_key)  # "queued" by now: go back to what the title showed before
+            was = "ready" if st.get("notes") else "empty" if st.get("sidecar") else "missing"
+            return self.store.set_state(rating_key, status=was, progress=1, message="Couldn't reach the community "
+                                        "notes just now, so nothing was changed. The next check tries again.")
         if self.store.load_track(item.track_key) is None:
             return self.process(rating_key, trigger="community")
         before = set(self.store.get_state(rating_key).get("community_ids") or [])

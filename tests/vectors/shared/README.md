@@ -23,6 +23,7 @@ every change. Never edit a vector by hand: change the rule, regenerate, and make
 | `identify.json` | Matcher | A list of `{path, nfo?, show_nfo?}` | Finding the title (Appendix D, steps 1 and 2, and the title and year to search for) gives `expected` |
 | `hash.json` | Matcher | A list of `{size}`: a file whose byte *i* is `(i × 31 + 7) mod 256` | Its hash (Appendix D) from its size and its first and last 64 KiB is `expected` |
 | `quality.json` | Grader | A list of `{name, bundle, lang, ratings}` | The quality tier and what the next one needs (SPEC 3.8): `factrack_client.quality(bundle, lang, ratings)` gives `expected` |
+| `follow.json` | Second screen | `follow`: a list of `{name, notes, steps}`, each step a report `{at, report: {item, state, position_ms, rate?}}` or a look `{at}`; `pick`: a list of `{sessions, player}` | Following playback (SPEC 10.2): each report returns `did` (`start`, `stop`, `jump`, `state`, `ease` or `same`) and each look gives `expected` `{item, state, position_ms, current, seen, skipped}`; picking a session gives `expected` `{session, ask}` |
 | `contribute.json` | Contribute links (Appendix A) | `{note, title}` | The parameters `params`, in order, and the `url` |
 
 Some vectors are deliberately messy. Files with `untrusted` in their name, and `compile/03-tolerant-reading`, contain

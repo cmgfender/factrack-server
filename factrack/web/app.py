@@ -111,8 +111,11 @@ class _AppsOnlyCORS(CORSMiddleware):
     async def __call__(self, scope, receive, send):
         path = scope.get("path", "") if scope["type"] == "http" else ""
         # What someone is watching is private: never readable by another site (SPEC 10.1).
+        # Nor is the list of every video file you own (a page on any site could otherwise read it from a
+        # browser on your network); native apps don't use CORS, so they're unaffected.
         if scope["type"] == "http" and (not path.startswith(("/api/v1", "/.well-known/"))
-                                        or path.startswith(("/api/v1/now-playing", "/api/v1/pair"))):
+                                        or path.startswith(("/api/v1/now-playing", "/api/v1/pair"))
+                                        or path.rstrip("/") == "/api/v1/media/files"):
             return await self.app(scope, receive, send)
         return await super().__call__(scope, receive, send)
 
@@ -1933,7 +1936,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                     return
             try:
                 service.scan()
-            except httpx.HTTPError:
+            except Exception as e:  # any failure: this worker must live on, or every later webhook is ignored
+                log.warning("Webhook: couldn't read the libraries (%s). The next scheduled check picks the new "
+                            "titles up.", e)
                 continue
             for key, meta in batch:
                 try:
@@ -2208,6 +2213,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         threading.Thread(target=_scheduler, args=(store, service), daemon=True).start()
         follow.start()
         threading.Thread(target=warm_track_list, daemon=True, name="warm-track-list").start()
+        threading.Thread(target=_community_watcher, args=(store, service), daemon=True, name="community-watch").start()
     return app
 
 
@@ -2286,6 +2292,48 @@ def _scheduler(store: Store, service: Service):
             run_scheduled(store, service)
         except Exception:
             log.exception("The scheduled check failed")
+
+
+COMMUNITY_WATCH_S = 900  # how often the note repositories' indexes are compared, for titles already in Plex
+
+
+def _community_watcher(store: Store, service: Service):
+    seen: dict[str, dict] = {}
+    while True:
+        time.sleep(COMMUNITY_WATCH_S)
+        try:
+            community_watch(store, service, seen)
+        except Exception:
+            log.exception("The community check failed")
+
+
+def community_watch(store: Store, service: Service, seen: dict) -> list[str]:
+    """Between scheduled checks: new, corrected or removed community notes reach the subtitles in Plex (and
+    Jellyfin, Emby, the media folders) within minutes, not at the next nightly check. Reads only each repository's
+    index (one small cached request), and checks again only the titles whose entry changed since the last look.
+    Never asks the AI: a title is only ever given the community's notes this way. `seen` is kept between calls."""
+    s = store.settings
+    if not (s.setup_complete and s.community_updates) or not service.items:
+        return []
+    changed: set[str] = set()
+    for _, url in service.community_sources():
+        service.index_paths(url)
+        prints = service._index_prints.get(url)
+        if prints is None:
+            continue  # no readable index: the scheduled check covers this repository
+        before, seen[url] = seen.get(url), dict(prints)
+        if before is not None:  # the first look only notes what's there now
+            changed |= {p for p in set(prints) | set(before) if prints.get(p) != before.get(p)}
+    if not changed:
+        return []
+    queued = []
+    for key, item in list(service.items.items()):
+        if item.track_key in changed and (store.get_state(key).get("status") or "new") in ("ready", "empty", "missing"):
+            service.enqueue(key, "community")
+            queued.append(key)
+    if queued:
+        log.info("Community notes changed for %d title%s: sending them again", len(queued), "" if len(queued) == 1 else "s")
+    return queued
 
 
 def run_scheduled(store: Store, service: Service) -> list[str]:

@@ -1,0 +1,136 @@
+"""New community facts reach every viewer soon, and nothing the server does in the background stops for good."""
+
+import json
+import time
+
+import httpx
+from fastapi.testclient import TestClient
+
+from factrack.config import Store
+from factrack.plex import PlexItem
+from factrack.service import Service
+
+
+def _note(i, text="A fact."):
+    return {"format": "factrack-note/0.2", "id": i, "start_ms": 1000, "duration_ms": 5000,
+            "anchor": {"text": "Hello there."}, "lang": "en", "text": text,
+            "sources": [{"name": "x", "url": "https://example.org", "quote": "a quote long enough"}],
+            "origin": "human", "reviewed": True}
+
+
+class Repo:
+    """A note repository: an index and bundles, which a test changes, and that can stop answering."""
+
+    def __init__(self):
+        self.down = False
+        self.bundles = {"movies/tt1": {"format": "factrack-bundle/0.2", "title": "T", "ids": {"imdb": "tt1"},
+                                       "reference": {"runtime_ms": 100_000}, "official": ["a"], "notes": [_note("a")]}}
+
+    def index(self):
+        return {"format": "factrack-index/0.2", "titles": [
+            {"path": p, "notes": len(b["notes"]), "official": len(b["official"])} for p, b in self.bundles.items()]}
+
+    def handler(self, request):
+        if self.down:
+            raise httpx.ConnectTimeout("no answer")
+        path = request.url.path
+        if path.endswith("/index.json"):
+            return httpx.Response(200, json=self.index())
+        for key, b in self.bundles.items():
+            if path.endswith(f"/{key}/bundle.json"):
+                return httpx.Response(200, json=b)
+        return httpx.Response(404)
+
+
+def _setup(tmp_path):
+    from factrack.web.app import create_app
+    store = Store(tmp_path)
+    store.update_settings(setup_complete=True, notes_source="community")
+    repo = Repo()
+    svc = Service(store, http_transport=httpx.MockTransport(repo.handler))
+    return store, svc, repo, TestClient(create_app(store, svc, background=False))
+
+
+def _age(svc, seconds):
+    """Make everything the service read from the repository look `seconds` older."""
+    svc._index = {u: (t - seconds, p) for u, (t, p) in svc._index.items()}
+    svc._community = {k: (v[0] - seconds,) + tuple(v[1:]) for k, v in svc._community.items()}
+    svc._bundles = {k: (v[0], v[1] - seconds, v[2]) for k, v in svc._bundles.items()}
+
+
+def test_a_changed_community_note_is_served_once_the_index_says_so(tmp_path):
+    store, svc, repo, c = _setup(tmp_path)
+    assert [n["text"] for n in c.get("/api/v1/tracks/movies/tt1/bundle").json()["notes"]] == ["A fact."]
+    repo.bundles["movies/tt1"]["notes"].append(_note("b", "A new fact."))
+    # The index is read again after its 5 minutes; the kept notes (kept 10) must not outlast it.
+    _age(svc, svc.INDEX_CACHE_S + 1)
+    assert [n["id"] for n in c.get("/api/v1/tracks/movies/tt1/bundle").json()["notes"]] == ["a", "b"]
+
+
+def test_community_changes_reach_the_media_app_between_scheduled_checks(tmp_path):
+    from factrack.web.app import community_watch
+    store, svc, repo, c = _setup(tmp_path)
+    svc.items = {"1": PlexItem("1", "T", 2000, "movie", ["/x/T.mkv"], imdb="tt1"),
+                 "2": PlexItem("2", "U", 2001, "movie", ["/x/U.mkv"], imdb="tt2")}
+    store.set_state("1", status="ready", notes=1)
+    store.set_state("2", status="missing")
+    queued = []
+    svc.enqueue = lambda key, trigger="manual", from_ms=None: queued.append((key, trigger))
+    seen = {}
+    assert community_watch(store, svc, seen) == []  # the first look only notes what's there
+    _age(svc, svc.INDEX_CACHE_S + 1)
+    assert community_watch(store, svc, seen) == []  # nothing changed
+    repo.bundles["movies/tt1"]["notes"].append(_note("b", "A new fact."))
+    repo.bundles["movies/tt2"] = dict(repo.bundles["movies/tt1"], ids={"imdb": "tt2"})
+    _age(svc, svc.INDEX_CACHE_S + 1)
+    community_watch(store, svc, seen)
+    # Both go through "community", which never asks the AI.
+    assert sorted(queued) == [("1", "community"), ("2", "community")]
+    store.update_settings(community_updates=False)
+    queued.clear()
+    repo.bundles["movies/tt1"]["notes"].pop()
+    _age(svc, svc.INDEX_CACHE_S + 1)
+    assert community_watch(store, svc, seen) == [] and not queued
+
+
+def test_checking_the_community_while_it_is_down_changes_nothing(tmp_path):
+    store, svc, repo, c = _setup(tmp_path)
+    svc.items = {"1": PlexItem("1", "T", 2000, "movie", ["/x/T.mkv"], imdb="tt1")}
+    store.set_state("1", status="queued", notes=7, sidecar="/x/T.zxx.srt", message="Waiting")
+    published = []
+    svc.publish = lambda *a, **k: published.append(a) or {}
+    repo.down = True
+    st = svc.check_community("1")
+    assert not published and st["status"] == "ready" and "Couldn't reach" in st["message"]
+
+
+def test_one_failed_scan_doesnt_stop_later_webhooks(tmp_path, monkeypatch):
+    import factrack.web.app as appmod
+    store = Store(tmp_path)
+    store.update_settings(setup_complete=True, auto_new_media=True)
+    svc = Service(store)
+    scans = []
+
+    def scan():
+        scans.append(1)
+        raise KeyError("Plex sent a library without a key")
+    svc.scan = scan
+    real_sleep = time.sleep
+    monkeypatch.setattr(appmod.time, "sleep", lambda s: real_sleep(0.01))
+    c = TestClient(appmod.create_app(store, svc, background=False))
+    hook = f"/api/v1/plex/webhook?key={store.settings.webhook_key}"
+    for n in (1, 2):
+        c.post(hook, data={"payload": json.dumps({"event": "library.new", "Metadata": {"ratingKey": str(n)}})})
+        for _ in range(200):
+            if len(scans) >= n:
+                break
+            real_sleep(0.01)
+    assert len(scans) == 2
+
+
+def test_the_list_of_your_video_files_is_not_readable_by_other_sites(tmp_path):
+    store, svc, repo, c = _setup(tmp_path)
+    r = c.get("/api/v1/media/files", headers={"Origin": "https://evil.example"})
+    assert "access-control-allow-origin" not in r.headers
+    r = c.get("/api/v1/tracks", headers={"Origin": "https://player.example"})
+    assert r.headers.get("access-control-allow-origin") == "*"  # the notes stay open to web players (SPEC 10)
