@@ -36,8 +36,10 @@ def test_rule():
     assert h["es"] == {"kinds": {"cast": 1}, "top": [{"id": "n5", "text": "Dato 5.", "category": "cast",
                                                        "start_ms": 360_000, "source": "Wikipedia"}]}
     assert highlights({"official": ["x"], "notes": []}) == {}
-    assert highlights({"official": ["a"], "notes": [{"id": "a", "lang": "en", "text": "A.", "category": 7}]})["en"][
-        "kinds"] == {"other": 1}  # a non-string category counts as other
+    assert highlights({"official": ["n1"], "notes": [note(1, 7)]})["en"]["kinds"] == {"other": 1}  # not a string
+    # A title nobody has ranked: all its notes, in the order the official set then plays them (SPEC 5)
+    unranked = highlights(dict(bundle(), official=[]))
+    assert sum(unranked["en"]["kinds"].values()) == 6 and [t["id"] for t in unranked["en"]["top"]] == ["n1", "n2", "n3"]
 
 
 def test_endpoint_serves_this_servers_notes(tmp_path):
