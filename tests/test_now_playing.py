@@ -456,3 +456,16 @@ def test_a_notification_stream_that_closes_at_once_is_not_reopened_in_a_loop():
     runs = iter([True, True, False])
     npm.plex_pushes(client, w, alive=lambda: next(runs, False), sleep=slept.append)
     assert slept == [npm.PUSH_RETRY_S] and len(opened) == 1
+
+
+def test_one_address_cant_fill_every_pairing_place(tmp_path):
+    """Anyone may ask to pair; one address filling every place would stop the owner's phone pairing."""
+    d = npm.Devices(tmp_path)
+    for i in range(npm.MAX_PENDING_EACH):
+        d.start(f"Spam {i}", origin="203.0.113.9")
+    try:
+        d.start("Spam again", origin="203.0.113.9")
+        raise AssertionError("no limit per address")
+    except PermissionError:
+        pass
+    assert d.start("Charles's iPhone", origin="192.168.1.30")["code"]

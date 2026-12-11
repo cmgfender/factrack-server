@@ -30,6 +30,7 @@ HOOK_EVERY_S = 300      # a hook hears at least this often while something plays
 UPCOMING_MS = 600_000   # a hook gets the notes this far ahead
 PAIR_TTL_S = 300        # a pairing code lasts this long
 MAX_PENDING = 5
+MAX_PENDING_EACH = 2   # waiting requests from one address
 MAX_DEVICES = 20
 MAX_HOOKS = 3
 STATES = ("playing", "paused", "buffering")
@@ -242,18 +243,25 @@ class Devices:
             if p["expires"] + PAIR_TTL_S < now:
                 del self.pending[r]
 
-    def start(self, name: str) -> dict:
+    def start(self, name: str, origin: str = "") -> dict:
         name = " ".join(str(name or "").split())[:60]
         if not name:
             raise ValueError("Send the device's name, so the server's owner knows what they're allowing.")
         with self._lock:
             self._sweep()
-            if sum(p["state"] == "waiting" for p in self.pending.values()) >= MAX_PENDING:
-                raise PermissionError("Too many devices are waiting to be paired. Try again in a few minutes.")
+            waiting = [p for p in self.pending.values() if p["state"] == "waiting"]
+            # One address may hold only a couple of places: anyone can ask, and filling every place would stop
+            # the owner's own phone pairing for five minutes at a time.
+            if origin and sum(p.get("origin") == origin for p in waiting) >= MAX_PENDING_EACH:
+                raise PermissionError("This device already has a pairing request waiting. Approve it on the "
+                                      "server's Settings page, or wait a few minutes.")
+            if len(waiting) >= MAX_PENDING:
+                raise PermissionError("Too many devices are waiting to be paired. Try again in a few minutes, or "
+                                      "scan the QR code on the server's Settings page.")
             request = secrets.token_urlsafe(18)
             code = f"{secrets.randbelow(1_000_000):06d}"
             self.pending[request] = {"name": name, "code": code, "expires": self.clock() + PAIR_TTL_S,
-                                     "state": "waiting", "token": None}
+                                     "state": "waiting", "token": None, "origin": origin}
             return {"request": request, "code": code, "expires_in": PAIR_TTL_S}
 
     def status(self, request: str) -> dict | None:

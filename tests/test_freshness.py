@@ -218,3 +218,32 @@ def test_a_restart_puts_titles_that_had_notes_back_and_looks_again(tmp_path):
     assert queued == [("1", "community")]
     again.scan()
     assert queued == [("1", "community")]  # once
+
+
+def test_a_long_library_reading_after_a_start_doesnt_hold_requests(tmp_path, monkeypatch):
+    """A big library can take minutes to read after a start. A request that needs it waits a little, then hears
+    "try again" (503), instead of holding a request thread and hearing "not in your libraries"."""
+    import threading
+    import factrack.web.app as appmod
+    monkeypatch.setattr(appmod, "SCAN_PATIENCE_S", 0.2)
+    store = Store(tmp_path)
+    store.update_settings(setup_complete=True)
+    svc = Service(store)
+    gate, started = threading.Event(), threading.Event()
+
+    def slow_scan():
+        started.set()
+        gate.wait(5)
+        svc.items = {"1": PlexItem("1", "T", 2000, "movie", ["/x/T.mkv"], imdb="tt1")}
+        return 1
+    svc.scan = slow_scan
+    c = TestClient(appmod.create_app(store, svc, background=False))
+    reader = threading.Thread(target=lambda: c.get("/api/v1/plex/1/generate"))
+    reader.start()
+    assert started.wait(5)
+    t0 = time.monotonic()
+    r = c.get("/api/v1/plex/1/generate")
+    assert r.status_code == 503 and r.headers["retry-after"] == "10" and time.monotonic() - t0 < 2
+    gate.set()
+    reader.join(5)
+    assert c.get("/api/v1/plex/1/generate").status_code == 200

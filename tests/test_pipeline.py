@@ -2730,3 +2730,17 @@ def test_diagnostics_and_access_logs_hold_no_webhook_key(tmp_path):
     assert "hook-key-secret-123" not in out.getvalue() and "webhook?key=[hidden]" in out.getvalue()
     z = zipfile.ZipFile(io.BytesIO(logs.diagnostics(store, Service(store), None)))
     assert all(b"hook-key-secret-123" not in z.read(n) for n in z.namelist())
+
+
+def test_a_sign_in_cookie_runs_out(tmp_path):
+    import time as _t
+    from factrack.web import auth
+    secret, h = "s" * 64, auth.hash_password("correct horse")
+    fresh = auth.session_token(h, secret)
+    assert auth.session_ok(fresh, h, secret)
+    old = auth.session_token(h, secret, int(_t.time()) - (auth.SESSION_DAYS + 1) * 86400)
+    assert not auth.session_ok(old, h, secret)
+    assert not auth.session_ok(fresh, auth.hash_password("new password!"), secret)  # a new password signs out
+    assert not auth.session_ok("1.abc", h, secret) and not auth.session_ok("", h, secret)
+    later = auth.session_token(h, secret, int(_t.time()) + 3600)  # dated in the future: refused
+    assert not auth.session_ok(later, h, secret)

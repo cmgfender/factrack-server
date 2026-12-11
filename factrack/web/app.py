@@ -53,6 +53,7 @@ MAX_FIT_CUES = 20_000  # a feature film has about 1,500 subtitle lines, a 4-hour
 # and the sign-in page need no sign-in, so without a cap a stranger could fill the server's memory with one request.
 MAX_BODY_BYTES = 16 << 20
 RESCAN_EVERY_S = 30  # with no titles found, look again this often at most (ensure_scanned)
+SCAN_PATIENCE_S = 20  # how long a request waits for a library reading already under way (ensure_scanned)
 # settings that change what's in the subtitle files: changing one rewrites them for every title
 RENDER_KEYS = ("notes_source", "notes_categories", "notes_spoilers", "notes_set", "notes_level", "notes_lang", "sub_prefix", "sub_lang", "sub_combined", "sub_combined_lang")
 log = logging.getLogger("factrack")
@@ -140,7 +141,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         s = store.settings
         if s.ui_password_hash and not auth.is_open(request.url.path):
             got = request.cookies.get(auth.COOKIE, "")
-            if not auth.same(got, auth.session_token(s.ui_password_hash, s.session_secret)):
+            if not auth.session_ok(got, s.ui_password_hash, s.session_secret):
                 if request.method == "GET" and not request.url.path.startswith("/api/"):
                     from urllib.parse import quote
                     return RedirectResponse("/login?next=" + quote(request.url.path), 303)
@@ -254,18 +255,26 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     scan_lock, last_scan_try = threading.Lock(), [float("-inf")]
 
-    def ensure_scanned(wait: bool = True):
+    def ensure_scanned(wait: bool = True, patience: float | None = SCAN_PATIENCE_S):
         """Read the libraries on first use. With nothing found (the media server is off, or the library is empty)
         this is tried again at most every RESCAN_EVERY_S, by one request at a time: every app request used to
         start its own scan, so a few players polling could keep a slow or stopped Plex busy and tie up the server.
-        wait=False: read them in the background instead, and don't wait for a reading already under way."""
+        wait=False: read them in the background instead, and don't wait for a reading already under way.
+        patience: how long a request waits for a reading already under way (a big library after a start can take
+        minutes) before it is answered 503 "try again", instead of holding one of the server's request threads
+        and answering "not in your libraries" for a title that is. None: wait for it (background work)."""
         if not store.settings.setup_complete or service.items:
             return
         if not wait:
             if not scan_lock.locked():
-                threading.Thread(target=ensure_scanned, daemon=True, name="scan").start()
+                threading.Thread(target=ensure_scanned, kwargs={"patience": None}, daemon=True, name="scan").start()
             return
-        with scan_lock:
+        if not scan_lock.acquire(timeout=-1 if patience is None else patience):
+            if service.items:
+                return
+            raise HTTPException(503, "Factrack is reading your libraries after a start. Try again in a moment.",
+                                headers={"Retry-After": "10"})
+        try:
             if service.items or time.monotonic() - last_scan_try[0] < RESCAN_EVERY_S:
                 return
             last_scan_try[0] = time.monotonic()
@@ -273,6 +282,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 service.scan()
             except (httpx.HTTPError, OSError, ValueError) as e:
                 log.warning("scan failed: %s", e)
+        finally:
+            scan_lock.release()
 
     # ---------------- pages ----------------
     @app.get("/", response_class=HTMLResponse)
@@ -1278,7 +1289,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     def build_list(source: str) -> None:
         try:
-            ensure_scanned()
+            ensure_scanned(patience=None)
             track_list(source)
         except Exception:
             log.exception("Couldn't build the title list")
@@ -1974,7 +1985,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         s = store.settings
         https = request.url.scheme == "https" or \
             request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower() == "https"
-        resp.set_cookie(auth.COOKIE, auth.session_token(s.ui_password_hash, s.session_secret), max_age=30 * 86400,
+        resp.set_cookie(auth.COOKIE, auth.session_token(s.ui_password_hash, s.session_secret), max_age=auth.SESSION_DAYS * 86400,
                         httponly=True, samesite="lax", secure=https)  # secure: never sent over plain http once on https
         return resp
 
@@ -2125,10 +2136,11 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         return out
 
     @app.post("/api/v1/pair")
-    def pair_start(body: dict = Body(...)):
+    def pair_start(request: Request, body: dict = Body(...)):
         """Start pairing a phone or other device: the server's owner approves the code on the Settings page."""
         try:
-            return devices.start(body.get("name") if isinstance(body, dict) else "")
+            return devices.start(body.get("name") if isinstance(body, dict) else "",
+                                 origin=request.client.host if request.client else "")
         except ValueError as e:
             raise HTTPException(400, str(e))
         except PermissionError as e:
