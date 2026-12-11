@@ -35,9 +35,25 @@ def check_password(password: str, stored: str) -> bool:
     return hmac.compare_digest(got, digest)
 
 
-def session_token(stored_hash: str, secret: str) -> str:
-    """Changes whenever the password does, so a new password signs everyone out."""
-    return hmac.new(secret.encode("utf-8"), b"factrack-session:" + stored_hash.encode("utf-8"), "sha256").hexdigest()
+SESSION_DAYS = 30
+
+
+def session_token(stored_hash: str, secret: str, issued: int | None = None) -> str:
+    """A sign-in cookie: when it was given, signed. Changes whenever the password does, so a new password signs
+    everyone out, and runs out after SESSION_DAYS: a copied cookie no longer works for good."""
+    import time
+    issued = int(time.time()) if issued is None else int(issued)
+    mac = hmac.new(secret.encode("utf-8"), f"factrack-session:{issued}:".encode() + stored_hash.encode("utf-8"),
+                   "sha256").hexdigest()
+    return f"{issued}.{mac}"
+
+
+def session_ok(cookie: str, stored_hash: str, secret: str) -> bool:
+    import time
+    issued, _, _ = (cookie or "").partition(".")
+    if not issued.isdigit() or not 0 <= time.time() - int(issued) <= SESSION_DAYS * 86400:
+        return False
+    return same(cookie, session_token(stored_hash, secret, int(issued)))
 
 
 def is_open(path: str) -> bool:
