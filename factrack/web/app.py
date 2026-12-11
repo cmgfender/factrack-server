@@ -2167,6 +2167,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         async def stream():
             sent_version, sent_at = -1, 0.0
             while not await request.is_disconnected():
+                if not any(d is device for d in devices.devices):
+                    break  # removed in Settings (or paired again): an open stream must not go on telling it what plays
                 w.wanted()
                 if time.monotonic() - w._last_poll >= np_mod.POLL_S:  # also at once after a push (Watcher.kick)
                     await run_in_threadpool(w.poll)
@@ -2377,9 +2379,8 @@ def _community_watcher(store: Store, service: Service):
     repositories published elsewhere."""
     seen: dict[str, dict] = {}
     heads: dict[str, str | None] = {}
-    last = time.monotonic()
+    last = float("-inf")  # the first look is at once: it is what later looks are compared with
     while True:
-        time.sleep(COMMUNITY_PEEK_S)
         try:
             moved = False
             for _, url in service.community_sources():
@@ -2391,6 +2392,7 @@ def _community_watcher(store: Store, service: Service):
                 community_watch(store, service, seen)
         except Exception:
             log.exception("The community check failed")
+        time.sleep(COMMUNITY_PEEK_S)
 
 
 def community_watch(store: Store, service: Service, seen: dict) -> list[str]:
@@ -2399,8 +2401,10 @@ def community_watch(store: Store, service: Service, seen: dict) -> list[str]:
     index (one small cached request), and checks again only the titles whose entry changed since the last look.
     Never asks the AI: a title is only ever given the community's notes this way. `seen` is kept between calls."""
     s = store.settings
-    if not (s.setup_complete and s.community_updates) or not service.items:
+    if not (s.setup_complete and s.community_updates):
         return []
+    # The first look is taken even before the library has been read: a publish that comes after it must count as a
+    # change. (Taken only at the first commit move, that publish was the first look and nothing was sent.)
     changed: set[str] = set()
     for _, url in service.community_sources():
         service.index_paths(url)
@@ -2410,7 +2414,7 @@ def community_watch(store: Store, service: Service, seen: dict) -> list[str]:
         before, seen[url] = seen.get(url), dict(prints)
         if before is not None:  # the first look only notes what's there now
             changed |= {p for p in set(prints) | set(before) if prints.get(p) != before.get(p)}
-    if not changed:
+    if not changed or not service.items:
         return []
     queued = []
     for key, item in list(service.items.items()):

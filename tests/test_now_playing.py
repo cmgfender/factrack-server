@@ -3,6 +3,7 @@
 Fakes stand in for Plex's /status/sessions and Jellyfin's /Sessions, in the shapes those servers send."""
 
 import json
+import time
 
 import httpx
 from fastapi.testclient import TestClient
@@ -353,3 +354,49 @@ def test_an_invite_runs_out(tmp_path):
     code = d.invite()["invite"]
     clock[0] += d.INVITE_TTL_S + 1
     assert d.redeem(code, "x") is None and d.devices == []
+
+
+def test_removing_a_phone_ends_its_open_event_stream(tmp_path):
+    """Removing a phone in Settings must stop its open now-playing stream too, not only its next request."""
+    import socket
+    import threading as th
+    import uvicorn
+    store, svc, c = plex_app(tmp_path, [plex_row()])
+    app = c.app
+    auth = {"Authorization": "Bearer " + pair(c)}
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
+    t = th.Thread(target=server.run, daemon=True)
+    t.start()
+    try:
+        for _ in range(100):
+            if server.started:
+                break
+            time.sleep(0.05)
+        got, ended = [], th.Event()
+
+        def read():
+            with httpx.stream("GET", f"http://127.0.0.1:{port}/api/v1/now-playing/events", headers=auth,
+                              timeout=httpx.Timeout(5, read=30)) as r:
+                assert r.status_code == 200
+                for line in r.iter_lines():
+                    if line.startswith("data:"):
+                        got.append(line)
+            ended.set()
+
+        reader = th.Thread(target=read, daemon=True)
+        reader.start()
+        for _ in range(100):
+            if got:
+                break
+            time.sleep(0.05)
+        assert got, "the stream sent nothing"
+        dev = c.get("/api/ui/devices").json()["devices"][0]
+        assert c.delete(f"/api/ui/devices/{dev['id']}").json() == {"ok": True}
+        assert ended.wait(5), "the removed phone's stream is still open"
+    finally:
+        server.should_exit = True
+        t.join(5)

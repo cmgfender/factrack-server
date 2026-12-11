@@ -134,3 +134,39 @@ def test_the_list_of_your_video_files_is_not_readable_by_other_sites(tmp_path):
     assert "access-control-allow-origin" not in r.headers
     r = c.get("/api/v1/tracks", headers={"Origin": "https://player.example"})
     assert r.headers.get("access-control-allow-origin") == "*"  # the notes stay open to web players (SPEC 10)
+
+
+def test_the_first_publish_after_a_start_reaches_the_media_app(tmp_path):
+    """The first look is taken at once, even before the library has been read: the first publish after a restart
+    used to be that first look, so it was never sent (until the nightly check)."""
+    from factrack.web import app as appmod
+    store, svc, repo, c = _setup(tmp_path)
+    queued = []
+    svc.enqueue = lambda key, trigger="manual", from_ms=None: queued.append((key, trigger))
+    seen = {}
+    svc.items = {}
+    assert appmod.community_watch(store, svc, seen) == [] and seen  # noted, though nothing is in the library yet
+    svc.items = {"1": PlexItem("1", "T", 2000, "movie", ["/x/T.mkv"], imdb="tt1")}
+    store.set_state("1", status="ready", notes=1)
+    repo.bundles["movies/tt1"]["notes"].append(_note("b", "A new fact."))
+    _age(svc, svc.INDEX_CACHE_S + 1)
+    assert appmod.community_watch(store, svc, seen) == ["1"] and queued == [("1", "community")]
+
+
+def test_the_watcher_looks_once_at_start(tmp_path, monkeypatch):
+    from factrack.web import app as appmod
+    store, svc, repo, c = _setup(tmp_path)
+    looks = []
+
+    class Stop(Exception):
+        pass
+
+    def sleep(_):
+        raise Stop
+    monkeypatch.setattr(appmod, "community_watch", lambda *a: looks.append(1) or [])
+    monkeypatch.setattr(appmod.time, "sleep", sleep)
+    try:
+        appmod._community_watcher(store, svc)
+    except Stop:
+        pass
+    assert looks == [1]
