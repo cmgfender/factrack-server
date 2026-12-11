@@ -1989,7 +1989,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                         httponly=True, samesite="lax", secure=https)  # secure: never sent over plain http once on https
         return resp
 
-    wrong_tries: list[float] = []  # when recent wrong passwords came in, from anywhere
+    # Wrong passwords per address: 10 in 10 minutes locks sign-in for that address only, so someone guessing can't
+    # lock the owner out from their own devices. Guessing from many addresses at once meets a higher limit for all.
+    wrong_tries: dict[str, list[float]] = {}
+    WRONG_EACH, WRONG_ALL, WRONG_WINDOW_S = 10, 100, 600
 
     @app.post("/api/ui/login")
     def login(request: Request, body: dict = Body(...)):
@@ -1997,13 +2000,17 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if not s.ui_password_hash:
             return {"ok": True}
         now = time.time()
-        wrong_tries[:] = [t for t in wrong_tries if now - t < 600]
-        if len(wrong_tries) >= 10:  # guessing in parallel gets nowhere: 10 wrong tries locks sign-in for a while
+        for a in list(wrong_tries):
+            wrong_tries[a] = [t for t in wrong_tries[a] if now - t < WRONG_WINDOW_S]
+            if not wrong_tries[a]:
+                del wrong_tries[a]
+        addr = request.client.host if request.client else ""
+        if len(wrong_tries.get(addr, [])) >= WRONG_EACH or sum(map(len, wrong_tries.values())) >= WRONG_ALL:
             raise HTTPException(429, "Too many wrong passwords. Wait 10 minutes, then try again.")
         if not auth.check_password(str(body.get("password") or ""), s.ui_password_hash):
-            wrong_tries.append(now)
+            wrong_tries.setdefault(addr, []).append(now)
             time.sleep(1)  # slows down guessing
-            log.warning("Wrong password on the sign-in page")
+            log.warning("Wrong password on the sign-in page from %s", addr or "an unknown address")
             raise HTTPException(401, "That password isn't right.")
         return _signed_in(JSONResponse({"ok": True}), request)
 
