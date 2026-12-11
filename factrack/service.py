@@ -109,10 +109,20 @@ class Service:
         self._small: dict[str, tuple[float, object]] = {}  # quality.json / ratings.json, cached
         # Per GitHub-published repository: (when last asked, ETag, commit) of its branch (see dist_commit).
         self._heads: dict[str, tuple[float, str | None, str | None]] = {}
-        for key, st in list(store.state.items()):  # the queue doesn't survive a restart: don't show it as running
+        # The queue doesn't survive a restart: don't show it as running. A title that had notes (or the community's
+        # notes) and was only being looked at again goes back to what it showed, with its notes, and is looked at
+        # again (community notes only, never the AI) once the library has been read. Shown as "new" with its notes
+        # still in Plex, it was left out of every community update until the next scheduled check.
+        self._resume: set[str] = set()
+        for key, st in list(store.state.items()):
             if isinstance(st, dict) and st.get("status") in ("queued", "working"):
-                store.set_state(key, status="new", message="Stopped by a restart. It runs again at the next "
-                                "scheduled check, or press Get notes.")
+                if st.get("before") in ("ready", "empty", "missing"):
+                    store.set_state(key, status=st["before"], progress=1, live=None,
+                                    message="Interrupted by a restart: looked at again shortly.")
+                    self._resume.add(key)
+                else:
+                    store.set_state(key, status="new", message="Stopped by a restart. It runs again at the next "
+                                    "scheduled check, or press Get notes.")
         self._triggers: dict[str, str] = {}  # queued key -> what asked for it (manual, bulk, new, nightly, play, app)
         self._from_ms: dict[str, int] = {}  # queued by an app: where the viewer starts watching
 
@@ -177,6 +187,10 @@ class Service:
             self.scan_errors = errors
             raise first_error
         self.items, self.libraries, self.scan_errors = items, libraries, errors
+        resume, self._resume = [k for k in self._resume if k in items], set()
+        for key in resume:  # interrupted by a restart (see __init__): the community's notes again, never the AI
+            if (self.store.get_state(key).get("status") or "new") in ("ready", "empty", "missing"):
+                self.enqueue(key, "community")
         for key, it in items.items():
             st = self.store.get_state(key)
             if not st and it.track_key and self.store.load_track(it.track_key):
@@ -1326,7 +1340,12 @@ class Service:
                 self.queue.put_front(rating_key)
             return
         self._triggers[rating_key] = trigger
-        self.store.set_state(rating_key, status="queued", message="Waiting", progress=0, live=None)
+        was = self.store.get_state(rating_key)
+        before = was.get("status") or "new"
+        if before in ("queued", "working"):
+            before = was.get("before") or "new"
+        # `before`: what the title showed until now, for a restart to go back to (see __init__)
+        self.store.set_state(rating_key, status="queued", message="Waiting", progress=0, live=None, before=before)
         if trigger in ("app", "app-fill", "app-more"):
             self.queue.put_front(rating_key)
         else:

@@ -143,7 +143,7 @@ def test_hooks_only_go_to_https(tmp_path):
         except ValueError:
             pass
     h = d.add_hook(dev, "https://push.example.com/la/abc")
-    assert d.hooks() == ["https://push.example.com/la/abc"]
+    assert d.hooks() == [("https://push.example.com/la/abc", "mine")]
     assert d.delete_hook(dev, h["id"]) and d.hooks() == [] and not d.delete_hook(dev, h["id"])
 
 
@@ -165,8 +165,8 @@ def plex_app(tmp_path, rows):
     return store, svc, TestClient(appmod.create_app(store, svc, background=False))
 
 
-def pair(c) -> str:
-    p = c.post("/api/v1/pair", json={"name": "Charles's iPhone"}).json()
+def pair(c, name="Charles's iPhone") -> str:
+    p = c.post("/api/v1/pair", json={"name": name}).json()
     waiting = c.get("/api/ui/devices").json()["waiting"]
     assert [w["code"] for w in waiting] == [p["code"]]
     assert c.post(f"/api/ui/devices/pair/{p['request']}", json={"approve": True}).json() == {"ok": True}
@@ -264,10 +264,10 @@ def test_a_slow_hook_never_holds_up_following():
         version, library = 1, "plex"
         def busy(self): return True
         def poll(self): return False
-        def answer(self): return {"sessions": [{"id": "s1", "item": "1", "state": "paused", "position_ms": 0}]}
+        def answer(self, follow=None): return {"sessions": [{"id": "s1", "item": "1", "state": "paused", "position_ms": 0}]}
 
     class D:
-        def hooks(self): return ["https://slow.example/hook"]
+        def hooks(self): return [("https://slow.example/hook", "mine")]
 
     def slow(request):
         gate.wait(5)
@@ -400,3 +400,56 @@ def test_removing_a_phone_ends_its_open_event_stream(tmp_path):
     finally:
         server.should_exit = True
         t.join(5)
+
+
+def test_a_hook_hears_whose_playback_its_own_device_follows(tmp_path):
+    """SPEC 10.1: a hook is sent what its device's event stream sends. A phone set to follow one household member
+    must not be sent the owner's playback through its hook, nor miss the member's."""
+    rows = [plex_row(), plex_row("77", 5000, user="7", session="s2", machine="den")]
+    _, _, c = plex_app(tmp_path, rows)
+    mine = {"Authorization": "Bearer " + pair(c)}
+    sams = {"Authorization": "Bearer " + pair(c, "Sam's iPhone")}
+    sam_id = next(d["id"] for d in c.get("/api/ui/devices").json()["devices"] if d["name"] == "Sam's iPhone")
+    assert c.post(f"/api/ui/devices/{sam_id}/follow", json={"follow": ["7"]}).json() == {"ok": True}
+    c.post("/api/v1/now-playing/hooks", json={"url": "https://push.example.com/owner"}, headers=mine)
+    c.post("/api/v1/now-playing/hooks", json={"url": "https://push.example.com/sam"}, headers=sams)
+    sent = {}
+
+    def push(request):
+        sent[request.url.path] = json.loads(request.content)
+        return httpx.Response(200)
+    follow = c.app.state.follow
+    follow.client = httpx.Client(transport=httpx.MockTransport(push))
+    follow.notes_for = lambda item: [{"id": "n" + item, "start_ms": 0, "duration_ms": 10_000_000, "text": "A fact."}]
+    follow.tick()
+    follow.flush()
+    assert [s["item"] for s in sent["/owner"]["sessions"]] == ["42764"]
+    assert [s["item"] for s in sent["/sam"]["sessions"]] == ["77"]
+    assert list(sent["/sam"]["upcoming"]) == ["s2"] and sent["/sam"]["upcoming"]["s2"][0]["id"] == "n77"
+    # The same as that device's own stream says
+    assert [s["item"] for s in c.get("/api/v1/now-playing", headers=sams).json()["sessions"]] == ["77"]
+
+
+def test_a_media_server_that_is_off_is_asked_once_a_poll_not_every_half_second():
+    calls, clock = [], Clock()
+
+    def down():
+        calls.append(1)
+        raise httpx.ConnectError("refused")
+    w = npm.Watcher(down, "plex", clock=clock)
+    assert not w.poll() and w.error
+    assert clock() - w._last_poll < npm.POLL_S  # the event stream's loop waits a poll before asking again
+
+
+def test_a_notification_stream_that_closes_at_once_is_not_reopened_in_a_loop():
+    w = npm.Watcher(lambda: [], "plex", clock=lambda: 100.0)
+    w.wanted()
+    slept, opened = [], []
+
+    def plex(request):
+        opened.append(1)
+        return httpx.Response(200, text="")
+    client = httpx.Client(base_url="http://plex.local", transport=httpx.MockTransport(plex))
+    runs = iter([True, True, False])
+    npm.plex_pushes(client, w, alive=lambda: next(runs, False), sleep=slept.append)
+    assert slept == [npm.PUSH_RETRY_S] and len(opened) == 1

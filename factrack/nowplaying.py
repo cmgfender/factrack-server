@@ -136,6 +136,9 @@ class Watcher:
             if self.error is None:
                 log.warning("Couldn't read what's playing: %s", e)
             self.error = "Couldn't reach the media server to see what's playing."
+            # Counted as a look: else every open event stream asked again every half second while the media
+            # server was off, each waiting out its own timeout.
+            self._last_poll = now
             return False
         changed = False
         with self._lock:
@@ -391,9 +394,11 @@ class Devices:
             self._save()
             return True
 
-    def hooks(self) -> list[str]:
+    def hooks(self) -> list[tuple[str, object]]:
+        """Every hook, with whose playback its device follows: a hook hears what its own device's event stream
+        would (SPEC 10.1), never another device's choice."""
         with self._lock:
-            return [h["url"] for d in self.devices for h in d.get("hooks") or []]
+            return [(h["url"], d.get("follow", "mine")) for d in self.devices for h in d.get("hooks") or []]
 
 
 def upcoming(notes: list[dict], position_ms: int) -> list[dict]:
@@ -430,24 +435,38 @@ class Follow:
         w.poll()
         if not hooks:
             return
-        answer = w.answer()
-        playing = any(s["state"] == "playing" for s in answer["sessions"])
+        # Each hook hears what its own device follows ("mine", "everyone" or chosen people), as that device's
+        # event stream does: a phone following one household member's profile must not be sent the owner's.
+        answers: dict[str, dict] = {}
+        for _, follow in hooks:
+            fk = json.dumps(follow, sort_keys=True)
+            if fk not in answers:
+                answers[fk] = w.answer(follow=follow)
+        playing = any(s["state"] == "playing" for a in answers.values() for s in a["sessions"])
         now = time.monotonic()
         if w.version == self._sent_version and not (playing and now - self._sent_at >= HOOK_EVERY_S):
             return
-        body = dict(answer, upcoming={})
-        for s in answer["sessions"]:
-            if s["state"] != "playing":
-                continue
-            try:
-                body["upcoming"][s["id"]] = upcoming(self.notes_for(s["item"]) or [], s["position_ms"])
-            except Exception as e:  # no notes for this title: the hook still hears what's playing
-                log.debug("no notes for hook: %s", e)
+        notes: dict[str, list] = {}
+        bodies: dict[str, dict] = {}
+        for fk, answer in answers.items():
+            body = dict(answer, upcoming={})
+            for s in answer["sessions"]:
+                if s["state"] != "playing":
+                    continue
+                if s["item"] not in notes:
+                    try:
+                        notes[s["item"]] = self.notes_for(s["item"]) or []
+                    except Exception as e:  # no notes for this title: the hook still hears what's playing
+                        log.debug("no notes for hook: %s", e)
+                        notes[s["item"]] = []
+                body["upcoming"][s["id"]] = upcoming(notes[s["item"]], s["position_ms"])
+            bodies[fk] = body
         # Sent alongside, never in this loop: a slow or dead hook (5 s each) must not hold up following for anyone.
-        for url in hooks:
+        for url, follow in hooks:
             if url in self._sending:
                 continue  # the last one to this hook hasn't finished: skip rather than pile up
             self._sending.add(url)
+            body = bodies[json.dumps(follow, sort_keys=True)]
             self._futures = [f for f in self._futures if not f.done()] + [self._pool.submit(self._post, url, body)]
         self._sent_version, self._sent_at = w.version, now
 
@@ -497,6 +516,7 @@ def plex_pushes(client: httpx.Client, watcher: "Watcher", alive, sleep=time.slee
         if not watcher.busy():
             sleep(2)
             continue
+        opened = time.monotonic()
         try:
             with client.stream("GET", "/:/eventsource/notifications", params={"filters": "playing"},
                                timeout=httpx.Timeout(10, read=90)) as r:
@@ -509,6 +529,8 @@ def plex_pushes(client: httpx.Client, watcher: "Watcher", alive, sleep=time.slee
                         break
                     if line.startswith("data:"):  # asked for "playing" notifications only (start, pause, seek, stop)
                         watcher.kick()
+            if time.monotonic() - opened < PUSH_RETRY_S and alive() and watcher.busy():
+                sleep(PUSH_RETRY_S)  # Plex (or a proxy before it) closed the stream at once: don't reconnect in a loop
         except (httpx.HTTPError, OSError) as e:
             log.debug("Plex notifications stopped: %s", e)
             sleep(PUSH_RETRY_S)

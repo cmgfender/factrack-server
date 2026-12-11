@@ -2658,3 +2658,17 @@ def test_reading_a_repository_not_on_github_is_unchanged(tmp_path):
     store, svc, c, video = _import_setup(tmp_path)
     assert svc.dist_commit("https://example.com/notes") is None
     assert svc.read_url("https://example.com/notes/index.json") == "https://example.com/notes/index.json"
+
+
+def test_the_media_roots_fence_cant_be_moved_from_a_page(tmp_path):
+    """Where media is mounted is the fence for every folder the server lists or reads: set with the container."""
+    from fastapi.testclient import TestClient
+    from factrack.config import Store
+    from factrack.service import Service
+    from factrack.web.app import create_app
+    store = Store(tmp_path / "config")
+    store.update_settings(setup_complete=True, media_roots=["/media"])
+    c = TestClient(create_app(store, Service(store), background=False))
+    c.post("/api/ui/settings", json={"media_roots": ["/"]})
+    assert store.settings.media_roots == ["/media"]
+    assert c.get("/api/ui/folders/browse", params={"path": "/etc"}).status_code == 400

@@ -317,6 +317,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if "media_folders" in changes:
             raise HTTPException(400, "Pick media folders from Settings › Where your media is")
         changes.pop("file_matches", None)  # set by Fix match on a title page
+        # Where media is mounted into the container is the fence for every folder this server lists or reads
+        # (_inside_roots): set with the container, never from a page (["/"] would open the whole disk to browsing).
+        changes.pop("media_roots", None)
         if changes.get("plex_url") or changes.get("plex_token"):
             # Only Connect (/api/ui/plex/connect) chooses the Plex server: it sends the saved token only to your own Plex.
             # Changing the address here would send that token to any address someone typed.
@@ -2387,12 +2390,15 @@ def _community_watcher(store: Store, service: Service):
                 sha = service.dist_commit(url.rstrip("/"))
                 moved = moved or (sha is not None and heads.get(url) not in (None, sha))
                 heads[url] = sha or heads.get(url)
-            if moved or time.monotonic() - last >= COMMUNITY_WATCH_S:
+            if moved or seen.get(_RETRY) or time.monotonic() - last >= COMMUNITY_WATCH_S:
                 last = time.monotonic()
                 community_watch(store, service, seen)
         except Exception:
             log.exception("The community check failed")
         time.sleep(COMMUNITY_PEEK_S)
+
+
+_RETRY = "\0retry"  # in community_watch's `seen`: changed titles to act on at the next look
 
 
 def community_watch(store: Store, service: Service, seen: dict) -> list[str]:
@@ -2414,13 +2420,27 @@ def community_watch(store: Store, service: Service, seen: dict) -> list[str]:
         before, seen[url] = seen.get(url), dict(prints)
         if before is not None:  # the first look only notes what's there now
             changed |= {p for p in set(prints) | set(before) if prints.get(p) != before.get(p)}
-    if not changed or not service.items:
+    # Changes not acted on at an earlier look: the library wasn't read yet (just after a start, or the media server
+    # was off), or the title was being worked on then, perhaps from the notes as they were before. Marking those
+    # seen dropped them until the nightly check.
+    retry = seen.setdefault(_RETRY, {})
+    changed |= set(retry)
+    if not changed:
         return []
+    if not service.items:
+        retry.update(dict.fromkeys(changed, True))
+        return []
+    retry.clear()
     queued = []
     for key, item in list(service.items.items()):
-        if item.track_key in changed and (store.get_state(key).get("status") or "new") in ("ready", "empty", "missing"):
+        if item.track_key not in changed:
+            continue
+        status = store.get_state(key).get("status") or "new"
+        if status in ("ready", "empty", "missing"):
             service.enqueue(key, "community")
             queued.append(key)
+        elif status == "working":
+            retry[item.track_key] = True  # looked at again once this run is over
     if queued:
         log.info("Community notes changed for %d title%s: sending them again", len(queued), "" if len(queued) == 1 else "s")
     return queued
