@@ -1117,6 +1117,10 @@ def test_sign_in_locks_after_many_wrong_passwords(tmp_path):
         assert codes[:10] == [401] * 10 and codes[10] == 429
         r = c.post("/api/ui/login", json={"password": "correct horse"})
         assert r.status_code == 429 and "Wait 10 minutes" in r.json()["detail"]
+        # Locked for that address only: the owner on their own phone still signs in
+        from fastapi.testclient import TestClient
+        phone = TestClient(c.app, client=("192.168.1.31", 50000))
+        assert phone.post("/api/ui/login", json={"password": "correct horse"}).status_code == 200
     finally:
         _t.sleep = real
 
