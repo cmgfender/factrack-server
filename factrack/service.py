@@ -414,6 +414,10 @@ class Service:
             sha = None
         if hit and sha and hit[2] and sha != hit[2]:
             self._index.pop(url, None)  # published something new: compare its index now, not in 5 minutes
+            # Its quality.json and ratings.json too: else /quality shows the old tier for 10 minutes while the index
+            # (and the apps reading it) already show the new one.
+            for k in [k for k in self._small if k.startswith(url.rstrip("/") + "/")]:
+                self._small.pop(k, None)
         self._heads[url] = (time.time(), etag, sha)
         return sha
 
