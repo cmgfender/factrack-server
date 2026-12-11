@@ -375,6 +375,10 @@ class Devices:
         parts = urlsplit(url or "")
         if parts.scheme != "https" or not parts.hostname or parts.username or parts.password:
             raise ValueError("url must be an https address")
+        if _inside_address(parts.hostname):
+            # A hook is for a push service on the internet (a phone's Lock Screen relay). Pointed at this server's own
+            # network, a paired device could make the server POST to the router or another box's admin page.
+            raise ValueError("url must be an address on the internet, not on this server's own network")
         with self._lock:
             hooks = device.setdefault("hooks", [])
             if len(hooks) >= MAX_HOOKS:
@@ -399,6 +403,19 @@ class Devices:
         would (SPEC 10.1), never another device's choice."""
         with self._lock:
             return [(h["url"], d.get("follow", "mine")) for d in self.devices for h in d.get("hooks") or []]
+
+
+def _inside_address(host: str) -> bool:
+    """localhost, a bare machine name, a home-network name, or a private, loopback or link-local IP address."""
+    import ipaddress
+    host = host.strip("[]").rstrip(".").lower()
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return host == "localhost" or "." not in host or host.endswith(
+            (".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".localhost"))
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    return not ip.is_global
 
 
 def upcoming(notes: list[dict], position_ms: int) -> list[dict]:

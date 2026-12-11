@@ -2672,3 +2672,61 @@ def test_the_media_roots_fence_cant_be_moved_from_a_page(tmp_path):
     c.post("/api/ui/settings", json={"media_roots": ["/"]})
     assert store.settings.media_roots == ["/media"]
     assert c.get("/api/ui/folders/browse", params={"path": "/etc"}).status_code == 400
+
+
+def test_many_status_changes_reach_the_disk_together(tmp_path, monkeypatch):
+    """state.json (every title's status, megabytes on a big library) isn't written whole for each change."""
+    import time as _t
+    from factrack.config import Store
+    store = Store(tmp_path)
+    store.STATE_WRITE_S = 0.2
+    writes = []
+    real = Store._write_text
+    monkeypatch.setattr(Store, "_write_text", staticmethod(lambda p, t, private=False: (writes.append(p.name if p.parent == tmp_path else "other"), real(p, t, private))))
+    for i in range(50):
+        store.set_state(str(i), status="queued", progress=0)
+    assert writes.count("state.json") == 0  # not yet
+    for _ in range(100):
+        if "state.json" in writes:
+            break
+        _t.sleep(0.02)
+    _t.sleep(0.1)
+    assert writes.count("state.json") == 1
+    assert len(Store(tmp_path).state) == 50
+    store.set_state("1", status="ready")
+    store.flush_state()  # at exit
+    assert Store(tmp_path).get_state("1")["status"] == "ready"
+
+
+def test_settings_holding_tokens_are_readable_by_the_server_only(tmp_path):
+    import os
+    import stat
+    from factrack.config import Store
+    store = Store(tmp_path)
+    store.update_settings(plex_token="secret-plex-token")
+    assert stat.S_IMODE(os.stat(tmp_path / "settings.json").st_mode) == 0o600
+    os.chmod(tmp_path / "settings.json", 0o644)  # saved by an older version
+    Store(tmp_path)
+    assert stat.S_IMODE(os.stat(tmp_path / "settings.json").st_mode) == 0o600
+
+
+def test_diagnostics_and_access_logs_hold_no_webhook_key(tmp_path):
+    import io
+    import logging
+    import logging.config
+    import zipfile
+    from uvicorn.config import LOGGING_CONFIG
+    from factrack import logs
+    from factrack.config import Store
+    from factrack.service import Service
+    store = Store(tmp_path)
+    store.update_settings(webhook_key="hook-key-secret-123")
+    logs.setup(store)
+    logging.config.dictConfig(LOGGING_CONFIG)  # as uvicorn does when it starts, after the app is made
+    access = logging.getLogger("uvicorn.access")
+    out = io.StringIO()
+    access.handlers[0].stream = out
+    access.info('%s - "%s %s HTTP/%s" %d', "10.0.0.2:5", "POST", "/api/v1/plex/webhook?key=hook-key-secret-123", "1.1", 200)
+    assert "hook-key-secret-123" not in out.getvalue() and "webhook?key=[hidden]" in out.getvalue()
+    z = zipfile.ZipFile(io.BytesIO(logs.diagnostics(store, Service(store), None)))
+    assert all(b"hook-key-secret-123" not in z.read(n) for n in z.namelist())

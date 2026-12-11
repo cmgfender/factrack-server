@@ -45,6 +45,17 @@ class _Redact(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         values = [s for s in self.secrets() if s and len(s) >= 6]
+        if values and isinstance(record.args, tuple) and record.name == "uvicorn.access":
+            # uvicorn's access lines are formatted from their args (client, method, path with query, ...): mask
+            # inside them and keep their shape. The webhook address carries its key in the query.
+            def clean(a):
+                if not isinstance(a, str):
+                    return a
+                for s in values:
+                    a = a.replace(s, "[hidden]")
+                return a
+            record.args = tuple(clean(a) for a in record.args)
+            return True
         if values:
             msg = record.getMessage()
             for s in values:
@@ -69,6 +80,11 @@ def setup(store, level: int = logging.INFO) -> Path:
     d.mkdir(parents=True, exist_ok=True)
     path = d / "factrack.log"
     redact = _Redact(lambda: store.settings.secrets())
+    # uvicorn sets up its own access log handlers when it starts; a filter on the logger itself stays.
+    access = logging.getLogger("uvicorn.access")
+    for f in [f for f in access.filters if isinstance(f, _Redact)]:
+        access.removeFilter(f)
+    access.addFilter(redact)
     for name in ("factrack", "uvicorn", "uvicorn.error"):
         lg = logging.getLogger(name)
         lg.setLevel(level)
@@ -114,7 +130,10 @@ def diagnostics(store, service, checks: list[dict] | None) -> bytes:
         about = {"factrack_server": version(), "python": platform.python_version(),
                  "platform": platform.platform(), "ffmpeg": _ffmpeg(), "settings_folder": str(store.root)}
         z.writestr("about.json", json.dumps(about, indent=2))
-        z.writestr("settings.json", json.dumps(store.settings.public(), indent=2, ensure_ascii=False))
+        public = store.settings.public()
+        if "webhook_path" in public:  # the key in the webhook address is a secret too: anyone with it starts scans
+            public["webhook_path"] = public["webhook_path"].split("?", 1)[0] + "?key=[hidden]"
+        z.writestr("settings.json", json.dumps(public, indent=2, ensure_ascii=False))
         if checks is not None:
             z.writestr("check-setup.json", json.dumps(checks, indent=2, ensure_ascii=False))
         titles = []

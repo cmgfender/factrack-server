@@ -128,6 +128,7 @@ class Store:
         self._lock = threading.RLock()
         self.settings = self._load_settings()
         self.state: dict[str, dict] = self._read_json(self.root / "state.json", {})
+        self._state_dirty, self._state_wake, self._state_io = False, threading.Event(), threading.Lock()
 
     # settings
     def _load_settings(self) -> Settings:
@@ -156,7 +157,12 @@ class Store:
         if s.ai_api_key and s.ai_provider != "none" and s.ai_provider not in s.ai_api_keys:
             s.ai_api_keys[s.ai_provider] = s.ai_api_key  # settings from before keys were kept per provider
         if self._move_off_retired_models(s):
-            self._write_json(self.root / "settings.json", asdict(s))
+            self._write_json(self.root / "settings.json", asdict(s), private=True)
+        elif (self.root / "settings.json").exists():
+            try:  # saved by an older version, readable by anyone who can read the share
+                os.chmod(self.root / "settings.json", 0o600)
+            except OSError:
+                pass
         return s
 
     @staticmethod
@@ -181,7 +187,7 @@ class Store:
 
     def save_settings(self) -> None:
         with self._lock:
-            self._write_json(self.root / "settings.json", asdict(self.settings))
+            self._write_json(self.root / "settings.json", asdict(self.settings), private=True)
 
     def update_settings(self, **changes) -> Settings:
         with self._lock:
@@ -215,6 +221,12 @@ class Store:
                 "daily_limit": self.settings.ai_daily_limit, "monthly_limit": self.settings.ai_monthly_limit}
 
     # per-item status (keyed by Plex ratingKey)
+    # state.json holds every title's status: megabytes on a big TV library. Written whole on every change (each
+    # progress step, each title queued), it was most of the server's disk writes and held the lock others wait on
+    # (65 ms a change at 20,000 episodes, more on a parity array). Changes now reach the disk together, at most
+    # STATE_WRITE_S after they're made, and at exit.
+    STATE_WRITE_S = 1.0
+
     def set_states(self, updates: dict[str, dict]) -> None:
         """Several titles' fields at once, written in one go."""
         if not updates:
@@ -222,14 +234,51 @@ class Store:
         with self._lock:
             for key, fields in updates.items():
                 self.state.setdefault(key, {}).update(fields)
-            self._write_json(self.root / "state.json", self.state)
+            self._state_changed()
 
     def set_state(self, rating_key: str, **fields) -> dict:
         with self._lock:
             st = self.state.setdefault(rating_key, {})
             st.update(fields)
-            self._write_json(self.root / "state.json", self.state)
+            self._state_changed()
             return st
+
+    def _state_changed(self) -> None:
+        self._state_dirty = True
+        if self.STATE_WRITE_S <= 0:
+            self.flush_state()
+            return
+        if not getattr(self, "_state_writer", None):
+            import atexit
+            self._state_writer = threading.Thread(target=self._write_state_later, daemon=True, name="state-writer")
+            self._state_writer.start()
+            atexit.register(self.flush_state)
+        self._state_wake.set()
+
+    def _write_state_later(self) -> None:
+        import time as _t
+        while True:
+            self._state_wake.wait()
+            self._state_wake.clear()
+            _t.sleep(self.STATE_WRITE_S)
+            try:
+                self.flush_state()
+            except OSError as e:  # a full or read-only disk: say so, keep the changes, try again at the next one
+                log.error("Couldn't save the titles' status: %s", e)
+
+    def flush_state(self) -> None:
+        """Write the titles' status now if anything changed. Turned into text under the lock, written outside it."""
+        with self._state_io:
+            with self._lock:
+                if not self._state_dirty:
+                    return
+                self._state_dirty = False
+                text = json.dumps(self.state, ensure_ascii=False, separators=(",", ":"), default=str) + "\n"
+            try:
+                self._write_text(self.root / "state.json", text)
+            except OSError:
+                self._state_dirty = True
+                raise
 
     def get_state(self, rating_key: str) -> dict:
         return self.state.get(rating_key, {})
@@ -348,11 +397,20 @@ class Store:
             pass
 
     @staticmethod
-    def _write_json(path: Path, data) -> None:
+    def _write_json(path: Path, data, private: bool = False) -> None:
+        """Write the whole file or nothing (see _write_text).
+        private: readable by this server's own user only (settings.json holds the Plex token and AI keys)."""
+        Store._write_text(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n", private)
+
+    @staticmethod
+    def _write_text(path: Path, text: str, private: bool = False) -> None:
         """Write the whole file or nothing: a power cut mid-save leaves the old file, never half a file."""
         tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")  # no two writers share one
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600 if private else 0o644)
+        if private:
+            os.fchmod(fd, 0o600)  # also when an old temp file was left with wider rights
+        with open(fd, "w", encoding="utf-8") as f:
+            f.write(text)
             f.flush()
             os.fsync(f.fileno())
         tmp.replace(path)

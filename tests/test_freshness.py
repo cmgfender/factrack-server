@@ -205,6 +205,7 @@ def test_a_restart_puts_titles_that_had_notes_back_and_looks_again(tmp_path):
     svc.enqueue("2", "nightly")
     assert store.get_state("1")["status"] == "queued"
     store.set_state("1", status="working")
+    store.flush_state()  # as at exit
     again = Service(Store(tmp_path))
     st1, st2 = again.store.get_state("1"), again.store.get_state("2")
     assert st1["status"] == "ready" and st1["notes"] == 12 and st2["status"] == "new"

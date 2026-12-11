@@ -136,7 +136,10 @@ def test_hooks_only_go_to_https(tmp_path):
     d = npm.Devices(tmp_path)
     d.decide(d.start("Phone")["request"], True)
     dev = d.devices[0]
-    for bad in ("http://example.com/x", "ftp://example.com", "https://user:pw@example.com/", "", "https:///x"):
+    for bad in ("http://example.com/x", "ftp://example.com", "https://user:pw@example.com/", "", "https:///x",
+                # the server's own network: a router, the cloud metadata address, another box's admin page
+                "https://192.168.1.1/x", "https://localhost/x", "https://[::1]/x", "https://169.254.169.254/x",
+                "https://router/x", "https://nas.local/x", "https://10.0.0.5:8443/x"):
         try:
             d.add_hook(dev, bad)
             raise AssertionError(bad)

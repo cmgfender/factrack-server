@@ -2019,7 +2019,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         return _signed_in(resp, request) if new else resp
 
     @app.get("/healthz")
-    def health():
+    async def health():  # answered on the event loop: busy request threads must not make Docker call it unhealthy
         return {"ok": True}
 
     # ---------------- now playing (SPEC 10.1): phones and web pages beside any player ----------------
@@ -2042,7 +2042,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             return hit[0]
         fitted_cache[key] = (None if hit is None else hit[0], time.monotonic())
         if len(fitted_cache) > 2000:  # a long-running server follows many titles: keep the newest
-            for k in sorted(fitted_cache, key=lambda k: fitted_cache[k][1])[:1000]:
+            for k, _ in sorted(list(fitted_cache.items()), key=lambda kv: kv[1][1])[:1000]:  # a snapshot: finders add
                 fitted_cache.pop(k, None)
 
         def find():

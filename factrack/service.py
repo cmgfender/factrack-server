@@ -430,7 +430,7 @@ class Service:
             self._index.pop(url, None)  # published something new: compare its index now, not in 5 minutes
             # Its quality.json and ratings.json too: else /quality shows the old tier for 10 minutes while the index
             # (and the apps reading it) already show the new one.
-            for k in [k for k in self._small if k.startswith(url.rstrip("/") + "/")]:
+            for k in [k for k in list(self._small) if k.startswith(url.rstrip("/") + "/")]:  # list(): a snapshot, others add
                 self._small.pop(k, None)
         self._heads[url] = (time.time(), etag, sha)
         return sha
@@ -565,7 +565,9 @@ class Service:
 
     def forget_community(self, track_key: str) -> None:
         """Read a title's community notes afresh next time (pressing Get notes or Send to Plex does this)."""
-        for k in [k for k in self._community if k[1] == track_key]:
+        # list(): a snapshot. Request threads add bundles all the time, and a dict that grows while it is walked raises
+        # (Get notes then failed with "Something went wrong").
+        for k in [k for k in list(self._community) if k[1] == track_key]:
             self._community.pop(k, None)
         self._index.clear()  # a title published a minute ago is in the newest index only
 
