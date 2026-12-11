@@ -15,6 +15,7 @@ import logging
 import secrets
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -58,6 +59,7 @@ def plex_sessions(mc: dict) -> list[dict]:
                     "number": _int(m.get("index"))} if m.get("type") == "episode" else None)
         out.append({"id": str(sess.get("id") or m.get("sessionKey") or player.get("machineIdentifier") or ""),
                     "mine": str(user.get("id")) == "1",
+                    "user": {"id": str(user.get("id") or ""), "name": user.get("title") or ""},
                     "player": {"id": str(player.get("machineIdentifier") or ""),
                                "name": player.get("title") or player.get("device") or "",
                                "product": player.get("product") or ""},
@@ -80,6 +82,7 @@ def server_sessions(rows, user_id: str) -> list[dict]:
                     "number": _int(it.get("IndexNumber"))} if it.get("Type") == "Episode" else None)
         out.append({"id": str(r.get("Id") or ""),
                     "mine": bool(me) and str(r.get("UserId") or "").replace("-", "").lower() == me,
+                    "user": {"id": str(r.get("UserId") or "").replace("-", "").lower(), "name": r.get("UserName") or ""},
                     "player": {"id": str(r.get("DeviceId") or ""), "name": r.get("DeviceName") or "",
                                "product": r.get("Client") or ""},
                     "item": str(it.get("Id") or ""), "title": it.get("Name") or "", "episode": episode,
@@ -107,6 +110,14 @@ class Watcher:
         self.error: str | None = None
         self._demand_until = 0.0
         self._last_poll = float("-inf")
+        self._people: dict[str, str] = {}
+        self.kicked = threading.Event()
+
+    def kick(self) -> None:
+        """The media server said something changed (a play, pause, stop or seek): read the sessions now instead
+        of at the next poll."""
+        self._last_poll = float("-inf")
+        self.kicked.set()
 
     def wanted(self) -> None:
         """A device is following: keep reading sessions for a while."""
@@ -130,6 +141,9 @@ class Watcher:
         with self._lock:
             fresh = {}
             for s in got:
+                u = s.get("user") or {}
+                if u.get("id") and (u["id"] in self._people or len(self._people) < 200):
+                    self._people[u["id"]] = u.get("name") or self._people.get(u["id"], "")
                 old = self._seen.get(s["id"])
                 if old is None or old["item"] != s["item"]:
                     changed = True
@@ -156,16 +170,33 @@ class Watcher:
             return s["position_ms"]
         return s["position_ms"] + int((now - s["at"]) * 1000 * s["rate"])
 
-    def answer(self, mine_only: bool = True) -> dict:
-        """SPEC 10.1's now-playing answer: the paired account's own sessions, newest first."""
+    def people(self) -> dict[str, str]:
+        """Everyone seen playing since the server started: user id -> name (kept in memory only)."""
+        with self._lock:
+            return dict(self._people)
+
+    @staticmethod
+    def follows(s: dict, follow) -> bool:
+        """Whether a device that follows `follow` counts this session as its own: "mine" (the account the server
+        reads the library as, the default), "everyone" (a household sharing one phone), or a list of user ids
+        (a Plex Home member or a Jellyfin user following their own profile)."""
+        if follow == "everyone":
+            return True
+        if isinstance(follow, list) and follow:
+            return (s.get("user") or {}).get("id") in follow
+        return bool(s["mine"])
+
+    def answer(self, mine_only: bool = True, follow=None) -> dict:
+        """SPEC 10.1's now-playing answer: the paired device's own sessions (see follows), newest first."""
         now = self.clock()
         with self._lock:
             rows = sorted(self._seen.values(), key=lambda s: -s["at"])
         out = []
         for s in rows:
-            if mine_only and not s["mine"]:
+            mine = self.follows(s, follow)
+            if mine_only and not mine:
                 continue
-            out.append({"id": s["id"], "mine": s["mine"], "player": dict(s["player"]), "library": self.library,
+            out.append({"id": s["id"], "mine": mine, "player": dict(s["player"]), "library": self.library,
                         "item": s["item"], "key": self.key_for(s["item"]), "title": s["title"],
                         "episode": s["episode"], "state": s["state"], "position_ms": self._position(s, now),
                         "age_ms": int((now - s["at"]) * 1000), "rate": s["rate"],
@@ -188,6 +219,7 @@ class Devices:
         self.clock = clock
         self._lock = threading.RLock()
         self.pending: dict[str, dict] = {}
+        self.invites: dict[str, float] = {}  # sha256 of a QR invite -> when it runs out
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
             self.devices = [d for d in data.get("devices", []) if isinstance(d, dict) and d.get("token_sha256")]
@@ -258,6 +290,41 @@ class Devices:
             p["state"], p["token"] = "approved", token
             return True
 
+    INVITE_TTL_S = 600
+
+    def invite(self) -> dict:
+        """A one-time code the owner shows as a QR code on the Settings page: the phone that scans it is paired at
+        once, with no code to compare. Already approved by being on the owner's page, so it is kept short-lived and
+        single-use, and only its hash is held."""
+        with self._lock:
+            now = self.clock()
+            self.invites = {h: t for h, t in getattr(self, "invites", {}).items() if t > now}
+            if len(self.invites) >= MAX_PENDING:
+                self.invites.pop(min(self.invites, key=self.invites.get))
+            code = secrets.token_urlsafe(18)
+            self.invites[_hash(code)] = now + self.INVITE_TTL_S
+            return {"invite": code, "expires_in": self.INVITE_TTL_S}
+
+    def redeem(self, code: str, name: str) -> str | None:
+        """Pair the device that scanned an invite: its token, or None when the code is wrong, used or expired."""
+        name = " ".join(str(name or "").split())[:60] or "Phone"
+        with self._lock:
+            invites = getattr(self, "invites", {})
+            h = _hash(str(code or ""))
+            expires = next((t for k, t in invites.items() if hmac.compare_digest(k, h)), None)
+            if expires is None:
+                return None
+            invites.pop(h, None)
+            if expires < self.clock():
+                return None
+            if len(self.devices) >= MAX_DEVICES:
+                raise PermissionError(f"This server already has {MAX_DEVICES} paired devices. Remove one first.")
+            token = secrets.token_urlsafe(32)
+            self.devices.append({"id": secrets.token_hex(6), "name": name, "token_sha256": _hash(token),
+                                 "created": int(self.clock()), "last_seen": None, "hooks": []})
+            self._save()
+            return token
+
     def check(self, authorization: str | None) -> dict | None:
         """The paired device a request's `Authorization: Bearer {token}` belongs to, or None."""
         if not authorization or not authorization.lower().startswith("bearer "):
@@ -276,7 +343,21 @@ class Devices:
     def listing(self) -> list[dict]:
         with self._lock:
             return [{"id": d["id"], "name": d["name"], "created": d["created"], "last_seen": d.get("last_seen"),
-                     "hooks": len(d.get("hooks") or [])} for d in self.devices]
+                     "hooks": len(d.get("hooks") or []), "follow": d.get("follow", "mine")} for d in self.devices]
+
+    def set_follow(self, device_id: str, follow) -> bool:
+        """Whose playback a device follows: "mine", "everyone" or a list of user ids (at most 20)."""
+        if follow not in ("mine", "everyone"):
+            if not (isinstance(follow, list) and 0 < len(follow) <= 20
+                    and all(isinstance(u, str) and 0 < len(u) <= 64 for u in follow)):
+                raise ValueError('follow must be "mine", "everyone" or a list of user ids')
+        with self._lock:
+            for d in self.devices:
+                if d["id"] == device_id:
+                    d["follow"] = follow
+                    self._save()
+                    return True
+        return False
 
     def remove(self, device_id: str) -> bool:
         with self._lock:
@@ -330,6 +411,14 @@ class Follow:
         self.client = httpx.Client(timeout=5, transport=transport, follow_redirects=False)
         self._sent_version, self._sent_at = -1, float("-inf")
         self._stop = threading.Event()
+        self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="now-playing-hook")
+        self._sending: set[str] = set()
+        self._futures: list = []
+
+    def flush(self, timeout: float = 10) -> None:
+        """Wait for the hooks being sent (tests, shutdown)."""
+        for f in list(self._futures):
+            f.result(timeout=timeout)
 
     def tick(self) -> None:
         w = self.watcher_for()
@@ -354,15 +443,34 @@ class Follow:
                 body["upcoming"][s["id"]] = upcoming(self.notes_for(s["item"]) or [], s["position_ms"])
             except Exception as e:  # no notes for this title: the hook still hears what's playing
                 log.debug("no notes for hook: %s", e)
+        # Sent alongside, never in this loop: a slow or dead hook (5 s each) must not hold up following for anyone.
         for url in hooks:
-            try:
-                self.client.post(url, json=body)
-            except httpx.HTTPError as e:
-                log.warning("Couldn't reach a now-playing hook at %s: %s", urlsplit(url).hostname, e)
+            if url in self._sending:
+                continue  # the last one to this hook hasn't finished: skip rather than pile up
+            self._sending.add(url)
+            self._futures = [f for f in self._futures if not f.done()] + [self._pool.submit(self._post, url, body)]
         self._sent_version, self._sent_at = w.version, now
 
+    def _post(self, url: str, body: dict) -> None:
+        try:
+            self.client.post(url, json=body)
+        except httpx.HTTPError as e:
+            log.warning("Couldn't reach a now-playing hook at %s: %s", urlsplit(url).hostname, e)
+        finally:
+            self._sending.discard(url)
+
     def run(self) -> None:
-        while not self._stop.wait(POLL_S):
+        while not self._stop.is_set():
+            w = None
+            try:
+                w = self.watcher_for()
+            except Exception:
+                log.exception("now playing")
+            if w is not None:
+                w.kicked.wait(POLL_S)  # a push from the media server wakes it at once
+                w.kicked.clear()
+            elif self._stop.wait(POLL_S):
+                return
             try:
                 self.tick()
             except Exception:
@@ -373,3 +481,34 @@ class Follow:
 
     def stop(self) -> None:
         self._stop.set()
+
+
+# ---------------------------------------------------------------- pushes from Plex
+
+PUSH_RETRY_S = 10
+PUSH_MISSING_S = 600
+
+
+def plex_pushes(client: httpx.Client, watcher: "Watcher", alive, sleep=time.sleep) -> None:
+    """While anyone follows, listen to Plex's own notifications (the event stream Plex's apps use) and read the
+    sessions as soon as a player starts, pauses, stops or seeks, instead of up to a poll later. Polling carries on
+    regardless, so a Plex that doesn't send them loses nothing. Runs until `alive()` is false."""
+    while alive():
+        if not watcher.busy():
+            sleep(2)
+            continue
+        try:
+            with client.stream("GET", "/:/eventsource/notifications", params={"filters": "playing"},
+                               timeout=httpx.Timeout(10, read=90)) as r:
+                if r.status_code != 200:
+                    log.info("Plex sent no play notifications (%s): reading every %s s instead", r.status_code, POLL_S)
+                    sleep(PUSH_MISSING_S)
+                    continue
+                for line in r.iter_lines():
+                    if not alive() or not watcher.busy():
+                        break
+                    if line.startswith("data:"):  # asked for "playing" notifications only (start, pause, seek, stop)
+                        watcher.kick()
+        except (httpx.HTTPError, OSError) as e:
+            log.debug("Plex notifications stopped: %s", e)
+            sleep(PUSH_RETRY_S)

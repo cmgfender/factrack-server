@@ -2301,6 +2301,8 @@ def test_a_big_library_asks_the_community_once_not_once_per_title(tmp_path):
     index = {"format": "factrack-index/0.2", "titles": [{"path": "movies/tt0000007"}, {"nonsense": 1}, "x"]}
 
     def web(r):
+        if r.url.host == "api.github.com":
+            return httpx.Response(404)  # which commit the branch is on: not part of this count (see dist_commit)
         asked.append(r.url.path)
         if r.url.path.endswith("/index.json"):
             return httpx.Response(200, json=index)
@@ -2603,3 +2605,54 @@ def test_first_title_list_after_a_restart_answers_at_once_and_stays_fresh(tmp_pa
     rows, _ = listing(c)
     assert set(rows) == set(films) | {own} and own in built
     _wait_for_list_builds()
+
+
+def test_new_community_notes_are_read_at_the_newest_commit(tmp_path, monkeypatch):
+    """raw.githubusercontent.com keeps a branch's files up to 5 minutes. The server asks GitHub which commit the
+    branch is on (ETag: free when unchanged), reads files by that commit, and compares the index again as soon as
+    the commit moves, so new notes arrive within a minute or two."""
+    import httpx
+    import time as _time
+    store, svc, c, video = _import_setup(tmp_path)
+    store.update_settings(community_enabled=True)
+    base = store.settings.community_url.rstrip("/")
+    assert base.startswith("https://raw.githubusercontent.com/")
+    head = {"sha": "a" * 40}
+    index = {"format": "factrack-index/0.2", "titles": [{"path": "movies/tt0000007", "notes": 1}]}
+    asked, api = [], []
+
+    def web(r):
+        if r.url.host == "api.github.com":
+            api.append(r.headers.get("if-none-match"))
+            if r.headers.get("if-none-match") == '"' + head["sha"] + '"':
+                return httpx.Response(304)
+            return httpx.Response(200, text=head["sha"], headers={"etag": '"' + head["sha"] + '"'})
+        asked.append(str(r.url))
+        if r.url.path.endswith("/index.json"):
+            return httpx.Response(200, json=index)
+        return httpx.Response(404)
+    svc.http_transport = httpx.MockTransport(web)
+    clock = [1000.0]
+    monkeypatch.setattr(_time, "time", lambda: clock[0])
+    assert svc.index_paths(base) == frozenset({"movies/tt0000007"})
+    assert asked == [base.rsplit("/", 1)[0] + "/" + "a" * 40 + "/index.json"]  # by commit, never the branch's copy
+    # Within the check interval: nothing asked at all.
+    clock[0] += 30
+    svc.index_paths(base)
+    assert len(api) == 1 and len(asked) == 1
+    # Unchanged commit after the interval: a free 304, and the index kept.
+    clock[0] += svc.HEAD_CHECK_S
+    svc.index_paths(base)
+    assert api[-1] == '"' + "a" * 40 + '"' and len(asked) == 1
+    # Published: the next look (well inside the 5-minute index cache) reads the new index at the new commit.
+    head["sha"] = "b" * 40
+    index["titles"].append({"path": "movies/tt0000008", "notes": 3})
+    clock[0] += svc.HEAD_CHECK_S
+    assert "movies/tt0000008" in svc.index_paths(base)
+    assert asked[-1].endswith("/" + "b" * 40 + "/index.json")
+
+
+def test_reading_a_repository_not_on_github_is_unchanged(tmp_path):
+    store, svc, c, video = _import_setup(tmp_path)
+    assert svc.dist_commit("https://example.com/notes") is None
+    assert svc.read_url("https://example.com/notes/index.json") == "https://example.com/notes/index.json"

@@ -6,6 +6,7 @@ import hmac
 import html
 import ipaddress
 import json
+from urllib.parse import urlencode
 import logging
 import os
 import re
@@ -2023,7 +2024,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     devices = np_mod.Devices(store.root)
     app.state.devices = devices
     watchers: dict[tuple, np_mod.Watcher] = {}
-    fitted_cache: dict[str, bool | None] = {}  # item key -> notes fitted to that copy's dialogue (None: finding out)
+    fitted_cache: dict[str, tuple[bool | None, float]] = {}  # item key -> (fitted to that copy's dialogue, when)
+    FITTED_RECHECK_S = 600  # "not fitted" is looked at again after this: subtitles may have been added since
 
     def _np_key(source: str, item: str) -> str:
         return item if source == "plex" else jfmod.item_key(source, item)
@@ -2032,9 +2034,13 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         """Whether this copy's notes are fitted to its dialogue: found out once per title, in the background
         (reading a file's subtitles can take a while), and None until then."""
         key = _np_key(source, item)
-        if key in fitted_cache:
-            return fitted_cache[key]
-        fitted_cache[key] = None
+        hit = fitted_cache.get(key)
+        if hit is not None and (hit[0] is not False or time.monotonic() - hit[1] < FITTED_RECHECK_S):
+            return hit[0]
+        fitted_cache[key] = (None if hit is None else hit[0], time.monotonic())
+        if len(fitted_cache) > 2000:  # a long-running server follows many titles: keep the newest
+            for k in sorted(fitted_cache, key=lambda k: fitted_cache[k][1])[:1000]:
+                fitted_cache.pop(k, None)
 
         def find():
             it = service.items.get(key)
@@ -2049,9 +2055,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                         ok = False
                     except Exception:
                         log.warning("Couldn't check %s's subtitles for now playing", key, exc_info=True)
-            fitted_cache[key] = ok
+            fitted_cache[key] = (ok, time.monotonic())
         threading.Thread(target=find, daemon=True, name="np-fitted").start()
-        return None
+        return fitted_cache[key][0]
 
     def watcher_for() -> np_mod.Watcher | None:
         """The watcher for this server's one media place, made again when that place changes. Folders have no
@@ -2066,9 +2072,11 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             if src == "plex":
                 server = service.plex()
                 fetch = lambda: np_mod.plex_sessions(server._get("/status/sessions"))
+                listen = server
             else:
                 server = service.media_server(src)
                 fetch = lambda: np_mod.server_sessions(server._get("/Sessions"), server.user_id)
+                listen = None
 
             def key_for(item, src=src):
                 it = service.items.get(_np_key(src, item))
@@ -2076,6 +2084,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             w = np_mod.Watcher(fetch, src, key_for=key_for, fitted_for=lambda item, src=src: _fitted(src, item))
             watchers.clear()
             watchers[sig] = w
+            if listen is not None and background:
+                threading.Thread(target=np_mod.plex_pushes, daemon=True, name="plex-pushes",
+                                 args=(listen.client, w, lambda w=w, sig=sig: watchers.get(sig) is w)).start()
         return w
 
     def _hook_notes(item: str) -> list[dict]:
@@ -2101,11 +2112,11 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                                      "Connect Plex, Jellyfin or Emby to follow what's playing.")
         return w
 
-    def _now(w: np_mod.Watcher) -> dict:
+    def _now(w: np_mod.Watcher, device: dict | None = None) -> dict:
         w.wanted()
         if time.monotonic() - w._last_poll >= np_mod.POLL_S:
             w.poll()
-        out = w.answer()
+        out = w.answer(follow=(device or {}).get("follow"))
         if w.error:
             out["error"] = w.error
         return out
@@ -2120,6 +2131,18 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         except PermissionError as e:
             raise HTTPException(429, str(e))
 
+    @app.post("/api/v1/pair/invite")
+    def pair_invite(body: dict = Body(...)):
+        """Pair with the one-time code from the QR on the owner's Settings page: the token at once (SPEC 10.1)."""
+        body = body if isinstance(body, dict) else {}
+        try:
+            token = devices.redeem(body.get("invite"), body.get("name"))
+        except PermissionError as e:
+            raise HTTPException(429, str(e))
+        if token is None:
+            raise HTTPException(404, "That code has been used or has run out. Show a new one in the server's Settings.")
+        return {"state": "approved", "token": token}
+
     @app.get("/api/v1/pair/{request_id}")
     def pair_status(request_id: str):
         got = devices.status(request_id)
@@ -2130,8 +2153,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     @app.get("/api/v1/now-playing")
     def now_playing(request: Request):
         """What the paired account is playing from this server's media, from any player (SPEC 10.1)."""
-        _device(request)
-        return _now(_watcher_or_404())
+        return _now(_watcher_or_404(), _device(request))
 
     @app.get("/api/v1/now-playing/events")
     async def now_playing_events(request: Request):
@@ -2139,17 +2161,17 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         import asyncio
         from starlette.concurrency import run_in_threadpool
         from fastapi.responses import StreamingResponse
-        _device(request)
+        device = _device(request)
         w = _watcher_or_404()
 
         async def stream():
             sent_version, sent_at = -1, 0.0
             while not await request.is_disconnected():
                 w.wanted()
-                if time.monotonic() - w._last_poll >= np_mod.POLL_S:
+                if time.monotonic() - w._last_poll >= np_mod.POLL_S:  # also at once after a push (Watcher.kick)
                     await run_in_threadpool(w.poll)
                 if w.version != sent_version or time.monotonic() - sent_at >= 10:
-                    body = w.answer()
+                    body = w.answer(follow=device.get("follow"))
                     if w.error:
                         body["error"] = w.error
                     yield f"data: {json.dumps(body, ensure_ascii=False)}\n\n"
@@ -2177,9 +2199,60 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         return {"ok": True}
 
     # The owner's pages: approve phones, and the Now Playing page (same sign-in as every other page).
+    people_cache: dict = {"at": float("-inf"), "people": {}}
+
+    def _people(w: np_mod.Watcher) -> list[dict]:
+        """Who plays from this media server, for "whose playback" on each paired device: the media server's own
+        accounts (Plex Home and friends' accounts, or Jellyfin and Emby users), plus anyone seen playing."""
+        if time.monotonic() - people_cache["at"] > 600:
+            got: dict[str, str] = {}
+            try:
+                if w.library == "plex":
+                    for a in (service.plex()._get("/accounts") or {}).get("Account") or []:
+                        if isinstance(a, dict) and str(a.get("id") or "0") != "0":
+                            got[str(a["id"])] = a.get("name") or ""
+                else:
+                    for u in service.media_server(w.library)._get("/Users") or []:
+                        if isinstance(u, dict) and u.get("Id"):
+                            got[str(u["Id"]).replace("-", "").lower()] = u.get("Name") or ""
+            except Exception as e:  # an older server or no rights: the people seen playing still show
+                log.debug("Couldn't list the media server's accounts: %s", e)
+            people_cache.update(at=time.monotonic(), people=got)
+        people = {**w.people(), **people_cache["people"]}
+        return sorted(({"id": k, "name": v or k} for k, v in people.items()), key=lambda p: p["name"].lower())
+
     @app.get("/api/ui/devices")
     def ui_devices():
-        return {"waiting": devices.waiting(), "devices": devices.listing(), "available": watcher_for() is not None}
+        w = watcher_for()
+        return {"waiting": devices.waiting(), "devices": devices.listing(), "available": w is not None,
+                "people": _people(w) if w is not None else []}
+
+    @app.post("/api/ui/devices/invite")
+    def ui_device_invite(request: Request):
+        """A QR code that pairs the phone that scans it (one use, 10 minutes). It holds this page's own address,
+        which the phone must be able to reach too: a page opened as localhost says so instead."""
+        import segno
+        base = str(request.base_url).rstrip("/")
+        host = request.url.hostname or ""
+        inv = devices.invite()
+        link = "factrack://pair?" + urlencode({"server": base, "invite": inv["invite"]})
+        svg = segno.make(link, error="m").svg_inline(scale=5, border=2, dark="#120d0b", light="#ffffff")
+        local_only = host in ("localhost", "127.0.0.1", "::1") or host.startswith("127.")
+        return {"link": link, "svg": svg, "expires_in": inv["expires_in"], "server": base,
+                "warning": ("This page is open as localhost, which a phone can't reach. Open Settings at this "
+                            "computer's network address (like http://192.168.1.10:8642) and show the code again.")
+                if local_only else None}
+
+    @app.post("/api/ui/devices/{device_id}/follow")
+    def ui_device_follow(device_id: str, body: dict = Body(...)):
+        """Whose playback a paired device follows: "mine", "everyone" or a list of user ids."""
+        try:
+            ok = devices.set_follow(device_id, body.get("follow") if isinstance(body, dict) else None)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        if not ok:
+            raise HTTPException(404, "No such device")
+        return {"ok": True}
 
     @app.post("/api/ui/devices/pair/{request_id}")
     def ui_pair_decide(request_id: str, body: dict = Body(...)):
@@ -2295,14 +2368,27 @@ def _scheduler(store: Store, service: Service):
 
 
 COMMUNITY_WATCH_S = 900  # how often the note repositories' indexes are compared, for titles already in Plex
+COMMUNITY_PEEK_S = 60    # how often GitHub is asked whether a repository published something new (see dist_commit)
 
 
 def _community_watcher(store: Store, service: Service):
+    """Compares the indexes as soon as a GitHub-published repository moves to a new commit (asked about every
+    minute or two, a request that costs nothing when nothing changed), and every 15 minutes whatever happens, for
+    repositories published elsewhere."""
     seen: dict[str, dict] = {}
+    heads: dict[str, str | None] = {}
+    last = time.monotonic()
     while True:
-        time.sleep(COMMUNITY_WATCH_S)
+        time.sleep(COMMUNITY_PEEK_S)
         try:
-            community_watch(store, service, seen)
+            moved = False
+            for _, url in service.community_sources():
+                sha = service.dist_commit(url.rstrip("/"))
+                moved = moved or (sha is not None and heads.get(url) not in (None, sha))
+                heads[url] = sha or heads.get(url)
+            if moved or time.monotonic() - last >= COMMUNITY_WATCH_S:
+                last = time.monotonic()
+                community_watch(store, service, seen)
         except Exception:
             log.exception("The community check failed")
 

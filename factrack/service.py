@@ -107,6 +107,8 @@ class Service:
         self._index_entries: dict[str, dict[str, dict]] = {}  # per repository: each title's index entry
         self._index_quality: dict[str, dict[str, dict]] = {}  # per repository: {path: {lang: tier}} it publishes
         self._small: dict[str, tuple[float, object]] = {}  # quality.json / ratings.json, cached
+        # Per GitHub-published repository: (when last asked, ETag, commit) of its branch (see dist_commit).
+        self._heads: dict[str, tuple[float, str | None, str | None]] = {}
         for key, st in list(store.state.items()):  # the queue doesn't survive a restart: don't show it as running
             if isinstance(st, dict) and st.get("status") in ("queued", "working"):
                 store.set_state(key, status="new", message="Stopped by a restart. It runs again at the next "
@@ -359,7 +361,7 @@ class Service:
         try:
             with httpx.Client(transport=self.http_transport, timeout=20, follow_redirects=True) as c:
                 full = f"{url.rstrip('/')}/{track_key}/bundle.json"
-                with c.stream("GET", full, headers=self.repo_headers(full)) as r:
+                with c.stream("GET", self.read_url(full), headers=self.repo_headers(full)) as r:
                     if r.status_code == 404:
                         return None  # the repository has no notes for this title
                     if r.status_code != 200:
@@ -377,6 +379,54 @@ class Service:
             return None
         return usable_bundle(track)
 
+    # ---- Freshness: read a GitHub-published repository at its newest commit ----
+    # raw.githubusercontent.com keeps a branch's files up to 5 minutes. A commit's files never change, so reading
+    # them by commit is never stale: asking GitHub which commit the branch is on (a tiny request that costs nothing
+    # when unchanged) is how new notes arrive within a minute or two of being published.
+    HEAD_CHECK_S = 90  # 40 asks an hour: inside GitHub's 60 an hour for a server without a token
+    _RAW = re.compile(r"^https://raw\.githubusercontent\.com/([^/]+)/([^/]+)/([^/]+)/?$")
+
+    def dist_commit(self, url: str) -> str | None:
+        """The commit a GitHub-published repository's branch is on now (asked at most every HEAD_CHECK_S), or None
+        for any other address or when GitHub can't say."""
+        m = self._RAW.match(url)
+        if not m:
+            return None
+        owner, repo, branch = m.groups()
+        if re.fullmatch(r"[0-9a-f]{40}", branch):
+            return branch
+        hit = self._heads.get(url)
+        if hit and time.time() - hit[0] < self.HEAD_CHECK_S:
+            return hit[2]
+        api = f"https://api.github.com/repos/{owner}/{repo}/commits/{branch}"
+        headers = {"Accept": "application/vnd.github.sha", **self.repo_headers(api)}
+        if hit and hit[1]:
+            headers["If-None-Match"] = hit[1]
+        sha, etag = (hit[2], hit[1]) if hit else (None, None)
+        try:
+            with httpx.Client(transport=self.http_transport, timeout=10, follow_redirects=True) as c:
+                r = c.get(api, headers=headers)
+            if r.status_code == 200 and re.fullmatch(r"[0-9a-f]{40}", r.text.strip()):
+                sha, etag = r.text.strip(), r.headers.get("etag")
+            elif r.status_code != 304:
+                sha = None  # rate limited or gone: read the branch as before until GitHub answers again
+        except httpx.HTTPError:
+            sha = None
+        if hit and sha and hit[2] and sha != hit[2]:
+            self._index.pop(url, None)  # published something new: compare its index now, not in 5 minutes
+        self._heads[url] = (time.time(), etag, sha)
+        return sha
+
+    def read_url(self, full: str) -> str:
+        """Where to read one of a repository's files from: by its newest commit when the repository is published on
+        GitHub (never a stale copy), else the address as it is."""
+        for _, url in self.community_sources():
+            base = url.rstrip("/") + "/"
+            if full.startswith(base) and (sha := self.dist_commit(url.rstrip("/"))):
+                m = self._RAW.match(url.rstrip("/"))
+                return f"https://raw.githubusercontent.com/{m.group(1)}/{m.group(2)}/{sha}/" + full[len(base):]
+        return full
+
     INDEX_CACHE_S = 300  # GitHub's servers keep a published file 5 minutes; asking more often finds nothing new
     MAX_INDEX_BYTES = 64 << 20
 
@@ -384,6 +434,7 @@ class Service:
         """The titles a repository's index.json lists, or None when it can't be read (then every title is asked
         for on its own, as before). A library of thousands of titles would otherwise ask the repository about
         each one, nearly all of them answered "no notes": with the index, that is one request every ten minutes."""
+        self.dist_commit(url.rstrip("/"))  # a new commit drops the kept index, so it's read again now
         hit = self._index.get(url)
         if hit and time.time() - hit[0] < (self.INDEX_CACHE_S if hit[1] is not None else self.MISSING_CACHE_S):
             return hit[1]
@@ -391,7 +442,7 @@ class Service:
         try:
             with httpx.Client(transport=self.http_transport, timeout=20, follow_redirects=True) as c:
                 full = f"{url.rstrip('/')}/index.json"
-                with c.stream("GET", full, headers=self.repo_headers(full)) as r:
+                with c.stream("GET", self.read_url(full), headers=self.repo_headers(full)) as r:
                     if r.status_code == 200:
                         body = bytearray()
                         for chunk in r.iter_bytes():
@@ -440,7 +491,7 @@ class Service:
         got = None
         try:
             with httpx.Client(transport=self.http_transport, timeout=20, follow_redirects=True) as c:
-                with c.stream("GET", full, headers=self.repo_headers(full)) as r:
+                with c.stream("GET", self.read_url(full), headers=self.repo_headers(full)) as r:
                     if r.status_code == 200:
                         body = bytearray()
                         for chunk in r.iter_bytes():
