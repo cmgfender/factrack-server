@@ -31,7 +31,7 @@ def test_plex_sessions_read_movies_and_episodes_and_whose_they_are():
     assert [r["id"] for r in rows] == ["s1", "s2"]
     assert rows[0] == {"id": "s1", "mine": True, "player": {"id": "atv-1", "name": "Living Room", "product": "Infuse"},
                        "item": "42764", "title": "Home Alone", "episode": None, "state": "playing",
-                       "position_ms": 3_252_000, "rate": 1.0}
+                       "position_ms": 3_252_000, "rate": 1.0, "user": {"id": "1", "name": "charles"}}
     assert rows[1]["mine"] is False and rows[1]["episode"] == {"show": "Twin Peaks", "season": 1, "number": 3}
     assert npm.plex_sessions({}) == [] and npm.plex_sessions({"Metadata": [None, "x"]}) == []
 
@@ -224,16 +224,20 @@ def test_hooks_hear_what_is_playing_and_the_notes_coming_up(tmp_path):
     follow.notes_for = lambda item: [{"id": "n1", "start_ms": 101_000, "duration_ms": 8000, "text": "A fact."},
                                      {"id": "n2", "start_ms": 5_000_000, "duration_ms": 8000, "text": "Much later."}]
     follow.tick()
+    follow.flush()
     assert len(sent) == 1 and sent[0]["sessions"][0]["item"] == "42764"
     assert [n["id"] for n in sent[0]["upcoming"]["s1"]] == ["n1"]
     follow.tick()
+    follow.flush()
     assert len(sent) == 1  # nothing changed: not sent again until the next change or 5 minutes
     rows[0] = plex_row(offset=100_000, state="paused")
     follow.tick()
+    follow.flush()
     assert len(sent) == 2 and sent[1]["sessions"][0]["state"] == "paused" and sent[1]["upcoming"] == {}
     assert c.delete(f"/api/v1/now-playing/hooks/{h['id']}", headers=auth).json() == {"ok": True}
     rows[0] = plex_row(offset=900_000)
     follow.tick()
+    follow.flush()
     assert len(sent) == 2
 
 
@@ -247,3 +251,105 @@ def test_plain_folders_have_no_players_to_follow(tmp_path):
     assert c.get("/.well-known/factrack").json()["now_playing"] is False
     assert "plain folders" in c.get("/api/ui/now-playing").json()["unavailable"]
     assert c.get("/api/ui/devices").json()["available"] is False
+
+
+def test_a_slow_hook_never_holds_up_following():
+    """Hooks are sent alongside: a hook that hangs doesn't stop the watcher reading what's playing."""
+    import threading
+    import time as _time
+    gate = threading.Event()
+
+    class W:
+        version, library = 1, "plex"
+        def busy(self): return True
+        def poll(self): return False
+        def answer(self): return {"sessions": [{"id": "s1", "item": "1", "state": "paused", "position_ms": 0}]}
+
+    class D:
+        def hooks(self): return ["https://slow.example/hook"]
+
+    def slow(request):
+        gate.wait(5)
+        return httpx.Response(200)
+    f = npm.Follow(lambda: W(), D(), lambda item: [], transport=httpx.MockTransport(slow))
+    t0 = _time.monotonic()
+    f.tick()
+    W.version = 2
+    f.tick()  # the first is still being sent: skipped, not queued behind it
+    assert _time.monotonic() - t0 < 1
+    gate.set()
+    f.flush()
+
+
+def test_a_household_member_follows_their_own_profile(tmp_path):
+    """Plex counts only the server owner's playback (user 1) as "mine". A phone can follow one person's profile
+    (a Plex Home member, a friend) or everyone's, chosen per device on the Settings page."""
+    rows = [plex_row(), plex_row("77", 5000, user="7", session="s2", machine="den")]
+    rows[1]["User"]["title"] = "sam"
+    _, _, c = plex_app(tmp_path, rows)
+    auth = {"Authorization": "Bearer " + pair(c)}
+    assert [s["item"] for s in c.get("/api/v1/now-playing", headers=auth).json()["sessions"]] == ["42764"]
+    listing = c.get("/api/ui/devices").json()
+    dev = listing["devices"][0]
+    assert dev["follow"] == "mine"
+    assert {"id": "7", "name": "sam"} in listing["people"]  # seen playing, so offered
+    assert c.post(f"/api/ui/devices/{dev['id']}/follow", json={"follow": ["7"]}).json() == {"ok": True}
+    s = c.get("/api/v1/now-playing", headers=auth).json()["sessions"]
+    assert [x["item"] for x in s] == ["77"] and s[0]["mine"] is True
+    assert c.post(f"/api/ui/devices/{dev['id']}/follow", json={"follow": "everyone"}).json() == {"ok": True}
+    assert len(c.get("/api/v1/now-playing", headers=auth).json()["sessions"]) == 2
+    assert c.post(f"/api/ui/devices/{dev['id']}/follow", json={"follow": "nobody"}).status_code == 400
+    assert c.post("/api/ui/devices/nope/follow", json={"follow": "mine"}).status_code == 404
+    assert c.get("/api/ui/devices").json()["devices"][0]["follow"] == "everyone"  # kept with the device
+
+
+def test_a_push_from_plex_reads_the_sessions_at_once():
+    """Plex's own notifications (a play, pause, stop or seek) make the next read happen now, not a poll later."""
+    w = npm.Watcher(lambda: [], "plex", clock=lambda: 100.0)
+    w.wanted()
+    w._last_poll = 99.5
+    stream = ('event: playing\ndata: {"NotificationContainer":{"type":"playing","size":1,'
+              '"PlaySessionStateNotification":[{"sessionKey":"1","state":"paused","viewOffset":5000}]}}\n\n')
+    client = httpx.Client(base_url="http://plex.local", transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, text=stream) if r.url.path == "/:/eventsource/notifications" else httpx.Response(404)))
+    runs = iter([True] * 3)  # the loop, then each line of the stream
+    npm.plex_pushes(client, w, alive=lambda: next(runs, False), sleep=lambda s: None)
+    assert w.kicked.is_set() and w._last_poll == float("-inf")
+
+
+def test_a_plex_without_notifications_is_left_to_polling():
+    w = npm.Watcher(lambda: [], "plex", clock=lambda: 100.0)
+    w.wanted()
+    slept = []
+    client = httpx.Client(base_url="http://plex.local", transport=httpx.MockTransport(lambda r: httpx.Response(404)))
+    runs = iter([True, False])
+    npm.plex_pushes(client, w, alive=lambda: next(runs, False), sleep=slept.append)
+    assert slept == [npm.PUSH_MISSING_S] and not w.kicked.is_set()
+
+
+def test_scanning_the_settings_qr_pairs_a_phone_once(tmp_path):
+    """The owner's Settings page shows a QR code; the phone that scans it is paired at once, no code to compare.
+    One use, ten minutes, and a page opened as localhost warns instead (a phone can't reach that)."""
+    _, _, c = plex_app(tmp_path, [plex_row()])
+    r = c.post("/api/ui/devices/invite", json={}, headers={"Host": "192.168.1.10:8642"}).json()
+    assert r["warning"] is None and r["svg"].startswith("<svg") and r["link"].startswith("factrack://pair?")
+    from urllib.parse import parse_qs, urlsplit
+    q = parse_qs(urlsplit(r["link"]).query)
+    assert q["server"] == ["http://192.168.1.10:8642"]
+    got = c.post("/api/v1/pair/invite", json={"invite": q["invite"][0], "name": "Sam's iPhone"})
+    assert got.status_code == 200 and got.json()["state"] == "approved"
+    auth = {"Authorization": "Bearer " + got.json()["token"]}
+    assert c.get("/api/v1/now-playing", headers=auth).status_code == 200
+    assert c.get("/api/ui/devices").json()["devices"][0]["name"] == "Sam's iPhone"
+    # Used once: a second phone with the same picture gets nothing.
+    assert c.post("/api/v1/pair/invite", json={"invite": q["invite"][0], "name": "x"}).status_code == 404
+    assert c.post("/api/v1/pair/invite", json={"invite": "guess", "name": "x"}).status_code == 404
+    assert c.post("/api/ui/devices/invite", json={}, headers={"Host": "localhost:8642"}).json()["warning"]
+
+
+def test_an_invite_runs_out(tmp_path):
+    d = npm.Devices(tmp_path, clock=lambda: clock[0])
+    clock = [1000.0]
+    code = d.invite()["invite"]
+    clock[0] += d.INVITE_TTL_S + 1
+    assert d.redeem(code, "x") is None and d.devices == []

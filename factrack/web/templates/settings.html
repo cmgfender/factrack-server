@@ -92,7 +92,9 @@
     <div id="hooks" class="stack"></div>
   </section>
   <section class="card stack" id="phones"><h2>Phones and tablets</h2>
-    <p class="hint" style="margin:0">See the facts on your phone while you watch in any app that plays from your library. Open <a href="/now">Now playing</a> on any phone's browser, or pair the Factrack app: it shows a code, and you approve the same code here.</p>
+    <p class="hint" style="margin:0">See the facts on your phone while you watch in any app that plays from your library. Open <a href="/now">Now playing</a> on any phone's browser, or pair the Factrack app: scan a code with the iPhone's camera, or type this server's address in the app and approve its code here.</p>
+    <div class="row"><button class="btn primary small" id="pair-qr-show">Show a code to scan</button></div>
+    <div id="pair-qr" class="stack" hidden></div>
     <div id="pair-waiting" class="stack"></div>
     <div id="pair-list" class="stack"><span class="hint">Loading…</span></div>
     <div class="msg" id="pair-msg" hidden></div>
@@ -106,8 +108,21 @@
     if (!r.available) { waiting.innerHTML = ""; list.innerHTML = '<span class="hint">Your media is in plain folders, which have no players to follow. This works with Plex, Jellyfin or Emby.</span>'; return; }
     waiting.innerHTML = r.waiting.map(w => `<div class="choice" style="cursor:default"><div class="grow"><b>${esc(w.name)} wants to see what's playing</b><span>Approve only if the code on that device is <b style="font-size:20px;letter-spacing:2px">${esc(w.code)}</b></span></div>
       <div class="row"><button class="btn primary small" data-ok="${esc(w.request)}">Approve</button><button class="btn small" data-no="${esc(w.request)}">Refuse</button></div></div>`).join("");
-    list.innerHTML = r.devices.length ? r.devices.map(d => `<div class="row"><div class="grow"><b>${esc(d.name)}</b><div class="hint">Last used ${esc(ago(d.last_seen))}</div></div><button class="btn small" data-rm="${esc(d.id)}">Remove</button></div>`).join("")
+    // Whose playback each device follows: the account this server reads (default), everyone, or one person
+    // (a Plex Home member or a Jellyfin user following their own profile on their own phone).
+    const people = r.people || [];
+    const whose = d => {
+      const cur = Array.isArray(d.follow) ? "u:" + d.follow[0] : (d.follow || "mine");
+      const opt = (v, label) => `<option value="${esc(v)}"${v === cur ? " selected" : ""}>${esc(label)}</option>`;
+      return `<label class="hint" style="display:block;margin-top:4px">Follows <select data-follow="${esc(d.id)}">${opt("mine", "your own playback")}${opt("everyone", "everyone in your home")}${people.map(p => opt("u:" + p.id, p.name + "'s playback")).join("")}</select></label>`;
+    };
+    list.innerHTML = r.devices.length ? r.devices.map(d => `<div class="row"><div class="grow"><b>${esc(d.name)}</b><div class="hint">Last used ${esc(ago(d.last_seen))}</div>${whose(d)}</div><button class="btn small" data-rm="${esc(d.id)}">Remove</button></div>`).join("")
       : '<span class="hint">No phones paired yet.</span>';
+    list.querySelectorAll("[data-follow]").forEach(sel => sel.onchange = async () => {
+      const v = sel.value, follow = v.startsWith("u:") ? [v.slice(2)] : v;
+      try { await api("/api/ui/devices/" + encodeURIComponent(sel.dataset.follow) + "/follow", { method: "POST", body: { follow } });
+        show(msg, "Saved. That device now follows " + sel.options[sel.selectedIndex].text + ".", "ok"); } catch (e) { show(msg, e.message, "bad"); }
+    });
     waiting.querySelectorAll("[data-ok],[data-no]").forEach(b => b.onclick = async () => {
       try { await api("/api/ui/devices/pair/" + encodeURIComponent(b.dataset.ok || b.dataset.no), { method: "POST", body: { approve: !!b.dataset.ok } });
         show(msg, b.dataset.ok ? "Paired. That device can now see what's playing." : "Refused.", "ok"); } catch (e) { show(msg, e.message, "bad"); }
@@ -116,7 +131,17 @@
       try { await api("/api/ui/devices/" + encodeURIComponent(b.dataset.rm), { method: "DELETE" }); show(msg, "Removed. That device can no longer see what's playing.", "ok"); } catch (e) { show(msg, e.message, "bad"); }
       load(); });
   }
-  load(); setInterval(() => { if (!document.hidden) load(); }, 4000);
+  // Pair by scanning: a one-time code (10 minutes) that pairs whichever iPhone scans it with its camera.
+  const qr = document.getElementById("pair-qr");
+  document.getElementById("pair-qr-show").onclick = async () => {
+    let r; try { r = await api("/api/ui/devices/invite", { method: "POST", body: {} }); } catch (e) { show(msg, e.message, "bad"); return; }
+    qr.hidden = false;
+    qr.innerHTML = r.warning ? `<div class="msg bad">${esc(r.warning)}</div>`
+      : `<div class="row" style="align-items:center;gap:16px"><div style="background:#fff;padding:8px;border-radius:12px;line-height:0">${r.svg}</div>
+         <div class="grow"><b>Point your iPhone's camera at this code</b><div class="hint">It opens Factrack and pairs it with this server (${esc(r.server)}). Works once, for 10 minutes. Only show it to phones you trust.</div></div></div>`;
+    setTimeout(() => { qr.hidden = true; qr.innerHTML = ""; }, r.expires_in * 1000);
+  };
+  load(); setInterval(() => { if (!document.hidden && !document.activeElement?.dataset?.follow) load(); }, 4000);
 }
 </script>
   <section class="card stack"><h2>Password</h2>
