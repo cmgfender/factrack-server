@@ -170,3 +170,51 @@ def test_the_watcher_looks_once_at_start(tmp_path, monkeypatch):
     except Stop:
         pass
     assert looks == [1]
+
+
+def test_community_changes_wait_for_the_library_and_for_a_title_being_worked_on(tmp_path):
+    """A change seen before the library has been read (just after a start), or while its title is being worked on
+    (perhaps from the notes as they were), is acted on at a later look, not dropped until the nightly check."""
+    from factrack.web.app import community_watch
+    store, svc, repo, c = _setup(tmp_path)
+    queued = []
+    svc.enqueue = lambda key, trigger="manual", from_ms=None: queued.append((key, trigger))
+    seen = {}
+    assert community_watch(store, svc, seen) == []  # the first look, the library not read yet
+    repo.bundles["movies/tt1"]["notes"].append(_note("b", "A new fact."))
+    _age(svc, svc.INDEX_CACHE_S + 1)
+    assert community_watch(store, svc, seen) == []  # still no library: kept for later
+    svc.items = {"1": PlexItem("1", "T", 2000, "movie", ["/x/T.mkv"], imdb="tt1")}
+    store.set_state("1", status="working")
+    assert community_watch(store, svc, seen) == [] and not queued  # being worked on: kept for later
+    store.set_state("1", status="ready", notes=1)
+    assert community_watch(store, svc, seen) == ["1"] and queued == [("1", "community")]
+    assert community_watch(store, svc, seen) == []  # and only once
+
+
+def test_a_restart_puts_titles_that_had_notes_back_and_looks_again(tmp_path):
+    """The queue doesn't survive a restart. A title queued only to be looked at again keeps its notes and status
+    (not "new"), and is looked at again with the community's notes, never the AI, once the library is read."""
+    store = Store(tmp_path)
+    store.update_settings(setup_complete=True)
+    svc = Service(store)
+    svc._ensure_worker = lambda: None
+    store.set_state("1", status="ready", notes=12)
+    store.set_state("2", status="new")
+    svc.enqueue("1", "community")
+    svc.enqueue("2", "nightly")
+    assert store.get_state("1")["status"] == "queued"
+    store.set_state("1", status="working")
+    store.flush_state()  # as at exit
+    again = Service(Store(tmp_path))
+    st1, st2 = again.store.get_state("1"), again.store.get_state("2")
+    assert st1["status"] == "ready" and st1["notes"] == 12 and st2["status"] == "new"
+    queued = []
+    again.enqueue = lambda key, trigger="manual", from_ms=None: queued.append((key, trigger))
+    item = PlexItem("1", "T", 2000, "movie", ["/x/T.mkv"], imdb="tt1")
+    again.store.update_settings(plex_url="http://plex", plex_token="t")
+    again._scan_server = lambda source: ([], {"1": item})
+    again.scan()
+    assert queued == [("1", "community")]
+    again.scan()
+    assert queued == [("1", "community")]  # once
