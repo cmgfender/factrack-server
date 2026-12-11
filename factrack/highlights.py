@@ -2,6 +2,8 @@
 its first spoiler-free ones, so an app can let people find titles by their facts without reading every bundle.
 The same rule as the community repository's tools/build.py."""
 
+from .client import ranked
+
 FORMAT = "factrack-highlights/0.2"
 TOP = 3
 
@@ -26,9 +28,9 @@ def _langs(notes: list[dict]) -> list[str]:
 
 
 def highlights(bundle: dict) -> dict:
-    """language -> {"kinds", "top"} from the bundle's ranked master; empty when it has no usable notes."""
-    by_id = {n["id"]: n for n in bundle.get("notes") or [] if isinstance(n, dict) and isinstance(n.get("id"), str)}
-    master = [by_id[i] for i in bundle.get("official") or [] if isinstance(i, str) and i in by_id]
+    """language -> {"kinds", "top"} from the bundle's ranked master, or, for a title nobody has ranked, from all its
+    notes in the order the official set then plays them (SPEC 5); empty when it has no usable notes."""
+    master = ranked(bundle, "official") or ranked(bundle, "all")
     out = {}
     for lang in _langs(master):
         usable = [n for n in master if text_in(n, lang)]
