@@ -1320,7 +1320,7 @@ COVER_SHARE = 0.8  # ... "most" is 80% of them
 LONGEST_GAP = {"gold": 900_000, "platinum": 480_000}  # and no stretch longer than this without one
 QUIET_HALF = 0.5  # a stretch at least half silent (a timing check found no dialogue there) doesn't count
 FACTS_EVERY_MS, FACTS_LEAST = 150_000, 5  # Platinum: one checked fact per 2.5 minutes of dialogue, at least 5
-DOWN_VOTES_LEAST = 3  # a note is voted down when at least this many voted it down, and more down than up
+DOWN_VOTES_LEAST = 3  # a master note is voted down when at least this many counted votes are down, and more down than up
 PEOPLE_LEAST, PEOPLE_LIKED = 10, 0.8  # Platinum: at least 10 people rated the title, 80% of them liked it
 WEAK_HOSTS = ("kiddle.co", "fandom.com", "fandomwire.com", "tvtropes.org", "wikiwand.com", "everybodywiki.com",
               "dbpedia.org", "alchetron.com")  # copies of other sites: proof must link the source itself
@@ -1686,10 +1686,11 @@ def quality(bundle: dict, lang: str = DEFAULT_LANG, ratings: dict | None = None)
     sign = _dict(_dict(bundle.get("checks")).get("signoff")).get(lang)
     if not isinstance(sign, dict) or sign.get("notes") != master_fingerprint(bundle, lang):
         nxt.append({"need": "signoff"})
-    votes = _dict(ratings.get("notes"))
-    ids = {n["id"] for n in notes}
-    down = sorted(i for i, v in votes.items() if i in ids and isinstance(v, dict)
-                  and _count(v.get("down")) >= DOWN_VOTES_LEAST and _count(v.get("down")) > _count(v.get("up")))
+    # The same votes that rank the master (3.9: `counted` when the file has it), and only on the master's notes: a
+    # note the votes already took out of the master has had its say, and never needs deleting by hand.
+    votes = note_votes(ratings)
+    down = sorted(n["id"] for n in master if votes.get(n["id"], (0, 0))[1] >= DOWN_VOTES_LEAST
+                  and votes[n["id"]][1] > votes[n["id"]][0])
     if down:
         nxt.append({"need": "voted-down", "notes": down})
     people = _dict(ratings.get("people"))
