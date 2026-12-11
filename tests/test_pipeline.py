@@ -2648,8 +2648,10 @@ def test_new_community_notes_are_read_at_the_newest_commit(tmp_path, monkeypatch
     head["sha"] = "b" * 40
     index["titles"].append({"path": "movies/tt0000008", "notes": 3})
     clock[0] += svc.HEAD_CHECK_S
+    svc._small[f"{base}/movies/tt0000007/quality.json"] = (clock[0], {"en": {"tier": "bronze"}})
     assert "movies/tt0000008" in svc.index_paths(base)
     assert asked[-1].endswith("/" + "b" * 40 + "/index.json")
+    assert not svc._small  # its tiers and votes are read again at the new commit too, as the index is
 
 
 def test_reading_a_repository_not_on_github_is_unchanged(tmp_path):
