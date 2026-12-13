@@ -1208,9 +1208,9 @@ class Service:
             return self.store.set_state(rating_key, status="error",
                                         message="Can't see the video file. Check folder mappings in Settings.")
         try:
-            srt, sync = self.write_sidecar(videos[0], track, cues if videos[0] == cue_video else None, rating_key=rating_key)
+            srt, sync = self.write_sidecar(videos[0], track, cues if videos[0] == cue_video else None, rating_key=rating_key, previous=vars(s))
             for other in videos[1:]:  # other versions of the same title (4K, 1080p...) each get their own fit
-                self.write_sidecar(other, track, cues if other == cue_video else None, rating_key=rating_key)
+                self.write_sidecar(other, track, cues if other == cue_video else None, rating_key=rating_key, previous=vars(s))
         except FileExistsError as e:
             log.warning("%s: %s", item.label, e)
             return self.store.set_state(rating_key, status="error", message=str(e))
@@ -1270,7 +1270,26 @@ class Service:
             raise FileExistsError(f"{path.name} already exists and isn't a Factrack file we can verify, so it was left alone. "
                                   "Pick another subtitle language code in Settings > Display.")
 
-    def write_sidecar(self, video: Path, bundle: dict, cues=None, rating_key: str | None = None) -> tuple[Path, dict]:
+    def _adopt_legacy(self, path: Path, expected: str) -> None:
+        # Never infer ownership from a prefix. Preserve a byte-for-byte copy
+        # before adopting an exact historical render, and never reset an
+        # existing receipt (the viewer may have edited the file).
+        receipt = self._receipt(path)
+        if receipt.exists() or path.is_symlink() or not path.is_file():
+            return
+        data = expected.encode("utf-8")
+        if not data.strip() or path.read_bytes() != data:
+            return
+        receipt.parent.mkdir(exist_ok=True)
+        backup = receipt.with_suffix(".legacy")
+        if not backup.exists():
+            with backup.open("xb") as stream:
+                stream.write(data)
+        if backup.read_bytes() == data:
+            write_replacing(receipt, hashlib.sha256(data).hexdigest())
+
+    def write_sidecar(self, video: Path, bundle: dict, cues=None, rating_key: str | None = None,
+                      previous: dict | None = None) -> tuple[Path, dict]:
         """Pick the notes for the chosen level, fit them to this copy using its dialogue, then write the
         trivia .srt (and the dialogue + trivia .srt) next to the video."""
         s = self.store.settings
@@ -1289,6 +1308,17 @@ class Service:
             dialogue = [(c.start_ms, c.end_ms, "\n".join(c.lines) or c.text) for c in cues]
             outputs[combined] = to_combined_srt(fitted, dialogue, s.sub_prefix)
         with self._sidecar_lock:
+            if previous and any(p.is_file() and not self._receipt(p).exists() for p in (dest, combined)):
+                old = self.playable(bundle, which=previous["notes_set"], level=previous["notes_level"],
+                                    lang=previous["notes_lang"], categories=previous["notes_categories"],
+                                    spoilers=previous["notes_spoilers"])
+                old = sync_track(old, cues)[0] if cues else old
+                if old["notes"] and previous["sub_lang"] == s.sub_lang:
+                    self._adopt_legacy(dest, to_srt(old, previous["sub_prefix"]))
+                if (old["notes"] and combined != dest and cues and previous["sub_combined"]
+                        and previous["sub_combined_lang"] == s.sub_combined_lang):
+                    old_dialogue = [(c.start_ms, c.end_ms, "\n".join(c.lines) or c.text) for c in cues]
+                    self._adopt_legacy(combined, to_combined_srt(old, old_dialogue, previous["sub_prefix"]))
             for path in outputs:
                 self._refuse_to_replace(path)
             self._receipt(dest).parent.mkdir(exist_ok=True)
@@ -1306,9 +1336,11 @@ class Service:
                 self._receipt(combined).unlink(missing_ok=True)
         return dest, stats
 
-    def rerender_all(self) -> int:
+    def rerender_all(self, previous: dict | None = None) -> int:
         """Rewrite every title's subtitle files after a display setting changed. No AI, no network."""
         done = 0
+        if previous is None:
+            previous = vars(self.store.settings).copy()
         for key, item in list(self.items.items()):
             if self.store.get_state(key).get("status") == "review":
                 continue  # waiting for "Send to Plex" (or Jellyfin, Emby, your player)
@@ -1319,8 +1351,10 @@ class Service:
             if not videos:
                 continue
             try:
-                stats = [self.write_sidecar(v, bundle, rating_key=key)[1] for v in videos][0]
-            except Exception:  # one bad title shouldn't stop the rest
+                stats = [self.write_sidecar(v, bundle, rating_key=key, previous=previous)[1] for v in videos][0]
+            except Exception as exc:  # one bad title shouldn't stop the rest
+                message = str(exc) if isinstance(exc, FileExistsError) else "Check subtitle files and storage permissions."
+                self.store.set_state(key, status="error", message="Subtitle update failed. Existing subtitles may be outdated. " + message)
                 log.error("re-rendering %s failed: %s", key, traceback.format_exc())
                 continue
             s = self.store.settings

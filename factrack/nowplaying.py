@@ -443,7 +443,8 @@ class Follow:
         self._sent: dict[tuple[str, str], tuple[Watcher, int, float]] = {}
         self._stop = threading.Event()
         self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="now-playing-hook")
-        self._sending: set[str] = set()
+        self._sending: dict[str, tuple] = {}
+        self._retry: dict[tuple[str, str], tuple] = {}
         self._futures: list = []
 
     def flush(self, timeout: float = 10) -> None:
@@ -457,6 +458,22 @@ class Follow:
             return
         hooks = self.devices.hooks()
         active = {(url, json.dumps(follow, sort_keys=True)) for url, follow in hooks}
+        # Only the polling thread updates delivery state. A completed future
+        # acknowledges exactly the watcher, version and audience it sent.
+        for url, (future, key, watcher, version, attempted, failures) in list(self._sending.items()):
+            if not future.done():
+                continue
+            del self._sending[url]
+            if key not in active:
+                continue
+            ok, finished = future.result()
+            if ok:
+                self._sent[key] = (watcher, version, attempted)
+                self._retry.pop(key, None)
+            else:
+                delay = min(60, 2 ** min(failures + 1, 6))
+                self._retry[key] = (watcher, version, finished + delay, failures + 1)
+        self._retry = {k: v for k, v in self._retry.items() if k in active}
         self._sent = {key: value for key, value in self._sent.items() if key in active}
         if not (w.busy() or hooks):
             return
@@ -475,6 +492,12 @@ class Follow:
             fk = json.dumps(follow, sort_keys=True)
             if fk not in answers:
                 answers[fk] = w.answer(follow=follow)
+            retry = self._retry.get((url, fk))
+            if retry and retry[0] is w and retry[1] == version:
+                if now < retry[2]:
+                    continue
+                due[url, fk] = answers[fk]
+                continue
             previous = self._sent.get((url, fk))
             if previous and previous[0] is w and previous[1] == version:
                 if now - previous[2] < HOOK_EVERY_S or not any(
@@ -504,18 +527,20 @@ class Follow:
         for url, fk in due:
             if url in self._sending:
                 continue
-            self._sending.add(url)
+            retry = self._retry.get((url, fk))
+            failures = retry[3] if retry and retry[0] is w and retry[1] == version else 0
             future = self._pool.submit(self._post, url, bodies[fk])
             self._futures = [f for f in self._futures if not f.done()] + [future]
-            self._sent[url, fk] = (w, version, now)
+            self._sending[url] = (future, (url, fk), w, version, now, failures)
 
-    def _post(self, url: str, body: dict) -> None:
+    def _post(self, url: str, body: dict) -> tuple[bool, float]:
         try:
-            self.client.post(url, json=body)
-        except httpx.HTTPError as e:
-            log.warning("Couldn't reach a now-playing hook at %s: %s", urlsplit(url).hostname, e)
-        finally:
-            self._sending.discard(url)
+            response = self.client.post(url, json=body)
+            response.raise_for_status()
+            return True, time.monotonic()
+        except httpx.HTTPError as exc:
+            log.warning("Now-playing hook failed at %s (%s)", urlsplit(url).hostname, type(exc).__name__)
+            return False, time.monotonic()
 
     def run(self) -> None:
         while not self._stop.is_set():

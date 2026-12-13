@@ -430,7 +430,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             f"{k}=(hidden)" if k in ("plex_token", "ai_api_key", "github_token", "ai_api_keys") else f"{k}={changes[k]!r}"
             for k in changes))
         if any(getattr(store.settings, k) != v for k, v in before.items()):
-            threading.Thread(target=service.rerender_all, daemon=True).start()
+            threading.Thread(target=service.rerender_all, args=(before,), daemon=True).start()
         return store.settings.public()
 
     # ---------------- UI API: Plex ----------------

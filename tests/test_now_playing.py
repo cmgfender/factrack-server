@@ -514,3 +514,42 @@ def test_busy_hook_gets_latest_stop_and_new_hook_gets_current_state():
     follow.tick()
     follow.flush()
     assert received == [("/one", 1), ("/one", 0), ("/two", 0)]
+
+
+def test_failed_stop_retries_after_backoff_and_new_play_supersedes_failure(monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(npm.time, "monotonic", clock)
+    rows = [plex_row()]
+    watcher = npm.Watcher(lambda: npm.plex_sessions({"Metadata": rows}), "plex", clock=clock)
+    deliveries = []
+
+    class Devices:
+        def hooks(self):
+            return [("https://push.example/a", "mine")]
+
+    def post(request):
+        deliveries.append(len(json.loads(request.content)["sessions"]))
+        return httpx.Response(503 if len(deliveries) in (2, 4) else 204)
+
+    follow = npm.Follow(lambda: watcher, Devices(), lambda item: [], transport=httpx.MockTransport(post))
+
+    def tick():
+        follow.tick()
+        follow.flush()
+
+    tick()
+    rows.clear()
+    tick()
+    tick()
+    assert deliveries == [1, 0]
+    clock.t += 3
+    tick()
+    tick()
+    assert deliveries == [1, 0, 0]
+    rows.append(plex_row())
+    tick()
+    rows.clear()
+    tick()
+    clock.t += 65
+    tick()
+    assert deliveries == [1, 0, 0, 1, 0]

@@ -33,6 +33,23 @@ class Sidecars(unittest.TestCase):
                        "start_ms": 8000, "duration_ms": 5000, "origin": "human", "reviewed": True}]
         })
 
+    def test_exact_legacy_upgrade_and_protected_dialogue(self):
+        self.store.set_state("r", status="ready")
+        old = vars(self.store.settings).copy()
+        path, _ = self.service.write_sidecar(self.video, self.store.load_track(self.item.track_key), [])
+        original = path.read_bytes()
+        receipt = self.service._receipt(path)
+        receipt.unlink()
+        self.store.update_settings(sub_prefix="NEW ")
+        self.assertEqual(self.service.rerender_all(old), 1)
+        self.assertIn("NEW A production fact", path.read_text())
+        self.assertEqual(receipt.with_suffix(".legacy").read_bytes(), original)
+        receipt.unlink()
+        path.write_text("Personal dialogue")
+        self.assertEqual(self.service.rerender_all(old), 0)
+        self.assertEqual(path.read_text(), "Personal dialogue")
+        self.assertEqual(self.store.get_state("r")["status"], "error")
+
     def test_F1_preserve_original_dialogue(self):
         self.store.update_settings(sub_lang="en", sub_prefix="- ", sub_combined=False)
         existing = self.root / "first.en.srt"
