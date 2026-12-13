@@ -149,7 +149,8 @@ class Watcher:
                 if u.get("id") and (u["id"] in self._people or len(self._people) < 200):
                     self._people[u["id"]] = u.get("name") or self._people.get(u["id"], "")
                 old = self._seen.get(s["id"])
-                if old is None or old["item"] != s["item"]:
+                if (old is None or old["item"] != s["item"] or old["rate"] != s["rate"]
+                        or old["mine"] != s["mine"] or old.get("user") != s.get("user")):
                     changed = True
                     fresh[s["id"]] = dict(s, at=now)
                     continue
@@ -439,7 +440,7 @@ class Follow:
     def __init__(self, watcher_for, devices: Devices, notes_for, transport: httpx.BaseTransport | None = None):
         self.watcher_for, self.devices, self.notes_for = watcher_for, devices, notes_for
         self.client = httpx.Client(timeout=5, transport=transport, follow_redirects=False)
-        self._sent_version, self._sent_at = -1, float("-inf")
+        self._sent: dict[tuple[str, str], tuple[Watcher, int, float]] = {}
         self._stop = threading.Event()
         self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="now-playing-hook")
         self._sending: set[str] = set()
@@ -455,6 +456,8 @@ class Follow:
         if w is None:
             return
         hooks = self.devices.hooks()
+        active = {(url, json.dumps(follow, sort_keys=True)) for url, follow in hooks}
+        self._sent = {key: value for key, value in self._sent.items() if key in active}
         if not (w.busy() or hooks):
             return
         w.poll()
@@ -462,18 +465,29 @@ class Follow:
             return
         # Each hook hears what its own device follows ("mine", "everyone" or chosen people), as that device's
         # event stream does: a phone following one household member's profile must not be sent the owner's.
+        version = w.version
+        now = time.monotonic()
         answers: dict[str, dict] = {}
-        for _, follow in hooks:
+        due: dict[tuple[str, str], dict] = {}
+        for url, follow in hooks:
+            if url in self._sending:
+                continue  # The next tick must still send the latest state, including a stop.
             fk = json.dumps(follow, sort_keys=True)
             if fk not in answers:
                 answers[fk] = w.answer(follow=follow)
-        playing = any(s["state"] == "playing" for a in answers.values() for s in a["sessions"])
-        now = time.monotonic()
-        if w.version == self._sent_version and not (playing and now - self._sent_at >= HOOK_EVERY_S):
+            previous = self._sent.get((url, fk))
+            if previous and previous[0] is w and previous[1] == version:
+                if now - previous[2] < HOOK_EVERY_S or not any(
+                        s["state"] == "playing" for s in answers[fk]["sessions"]):
+                    continue
+            due[url, fk] = answers[fk]
+        if not due:
             return
         notes: dict[str, list] = {}
         bodies: dict[str, dict] = {}
-        for fk, answer in answers.items():
+        for (_, fk), answer in due.items():
+            if fk in bodies:
+                continue
             body = dict(answer, upcoming={})
             for s in answer["sessions"]:
                 if s["state"] != "playing":
@@ -487,13 +501,13 @@ class Follow:
                 body["upcoming"][s["id"]] = upcoming(notes[s["item"]], s["position_ms"])
             bodies[fk] = body
         # Sent alongside, never in this loop: a slow or dead hook (5 s each) must not hold up following for anyone.
-        for url, follow in hooks:
+        for url, fk in due:
             if url in self._sending:
-                continue  # the last one to this hook hasn't finished: skip rather than pile up
+                continue
             self._sending.add(url)
-            body = bodies[json.dumps(follow, sort_keys=True)]
-            self._futures = [f for f in self._futures if not f.done()] + [self._pool.submit(self._post, url, body)]
-        self._sent_version, self._sent_at = w.version, now
+            future = self._pool.submit(self._post, url, bodies[fk])
+            self._futures = [f for f in self._futures if not f.done()] + [future]
+            self._sent[url, fk] = (w, version, now)
 
     def _post(self, url: str, body: dict) -> None:
         try:
