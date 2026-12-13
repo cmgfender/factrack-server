@@ -30,8 +30,8 @@ from . import web_sources
 from .sources import fetch_wikipedia, number_sources
 from .srt import read_srt
 from .sync import sync_track
-from .render import to_combined_srt
-from .track import build_track, playable, track_to_srt, write_replacing
+from .render import to_combined_srt, to_srt
+from .track import build_track, playable, write_replacing
 from .client import SOURCES, TIERS, languages, merge_bundles, quality, unchecked
 from .client import _number as fk_number, usable as fk_usable
 from . import fill as fill_mod
@@ -79,6 +79,7 @@ class Service:
                  http_transport: httpx.BaseTransport | None = None, llm_factory=None,
                  media_transport: httpx.BaseTransport | None = None):
         self.store = store
+        self._sidecar_lock = threading.Lock()
         self.plex_transport = plex_transport
         self.media_transport = media_transport  # Jellyfin and Emby (tests swap in fakes)
         self.lookup_transport: httpx.BaseTransport | None = http_transport  # Wikidata and OpenSubtitles
@@ -1058,7 +1059,7 @@ class Service:
             st(rating_key, message="Checking community tracks")
             asked = time.time()
             if self.community_bundle(item.track_key, cues) is not None:
-                return self.publish(rating_key, cues=cues, origin="community", where=where)
+                return self.publish(rating_key, cues=cues, origin="community", where=where, cue_video=video)
             if self.community_down >= asked:
                 return st(rating_key, status="missing", message="Couldn't reach the community notes just now, so "
                           "the AI wasn't asked. The next scheduled check tries again.")
@@ -1162,7 +1163,7 @@ class Service:
                       message=f"{total} new notes are ready to review. Press {send_label(item)} to show them.")
         # Notes already saved here keep the origin the title showed ("written by AI", "edited here"...) when a
         # scheduled check or a setting rewrites the subtitles.
-        return self.publish(rating_key, cues=cues, origin=None if origin == "saved" else origin, where=where)
+        return self.publish(rating_key, cues=cues, origin=None if origin == "saved" else origin, where=where, cue_video=video)
 
     def _keep_yours(self, track_key: str, fresh: dict) -> dict:
         """Regenerate: the new AI notes, plus every note of the old layer the AI didn't write last time (written
@@ -1184,7 +1185,8 @@ class Service:
             [i for i in fresh.get("official") or [] if i not in kept]
         return fresh
 
-    def publish(self, rating_key: str, cues=None, origin: str | None = None, where: str | None = None) -> dict:
+    def publish(self, rating_key: str, cues=None, origin: str | None = None, where: str | None = None,
+                cue_video: Path | None = None) -> dict:
         """Write a title's notes (its own, plus community notes unless Source is Server) next to every copy of the
         video, and ask the media app to pick them up."""
         item = self.items[rating_key]
@@ -1197,9 +1199,9 @@ class Service:
             return self.store.set_state(rating_key, status="error",
                                         message="Can't see the video file. Check folder mappings in Settings.")
         try:
-            srt, sync = self.write_sidecar(videos[0], track, cues, rating_key=rating_key)
+            srt, sync = self.write_sidecar(videos[0], track, cues if videos[0] == cue_video else None, rating_key=rating_key)
             for other in videos[1:]:  # other versions of the same title (4K, 1080p...) each get their own fit
-                self.write_sidecar(other, track, rating_key=rating_key)
+                self.write_sidecar(other, track, cues if other == cue_video else None, rating_key=rating_key)
         except FileExistsError as e:
             log.warning("%s: %s", item.label, e)
             return self.store.set_state(rating_key, status="error", message=str(e))
@@ -1236,20 +1238,28 @@ class Service:
                         s.notes_categories if categories is None else categories,
                         s.notes_spoilers if spoilers is None else spoilers)
 
-    def _refuse_to_replace(self, path: Path) -> None:
-        """Never overwrite a subtitle file Factrack didn't write (say the language code was set to en and the film
-        has a real .en.srt next to it): that would destroy the viewer's subtitles, often the very dialogue we fit to."""
-        if not path.exists():
-            return
+    def _receipt(self, path: Path) -> Path:
+        key = hashlib.sha256(str(path.absolute()).encode("utf-8", "surrogateescape")).hexdigest()
+        return self.store.root / "sidecars" / key
+
+    def _owned(self, path: Path) -> bool:
+        # A prefix, even the default icon, can appear in ordinary dialogue.
         try:
-            head = path.read_text(encoding="utf-8", errors="ignore")
+            if path.is_symlink() or not path.is_file():
+                return False
+            expected = self._receipt(path).read_bytes()
+            return expected == hashlib.sha256(path.read_bytes()).hexdigest().encode()
         except OSError:
+            return False
+
+    def _refuse_to_replace(self, path: Path) -> None:
+        try:
+            path.lstat()
+        except FileNotFoundError:
             return
-        prefix = (self.store.settings.sub_prefix or "").strip()
-        if "\u24d8" in head or (prefix and prefix in head) or not head.strip():
-            return
-        raise FileExistsError(f"{path.name} already exists and isn't a Factrack file, so it was left alone. "
-                              "Pick a subtitle language code that isn't a real language (zxx, mis or und) in Settings > Display.")
+        if not self._owned(path):
+            raise FileExistsError(f"{path.name} already exists and isn't a Factrack file we can verify, so it was left alone. "
+                                  "Pick another subtitle language code in Settings > Display.")
 
     def write_sidecar(self, video: Path, bundle: dict, cues=None, rating_key: str | None = None) -> tuple[Path, dict]:
         """Pick the notes for the chosen level, fit them to this copy using its dialogue, then write the
@@ -1264,15 +1274,27 @@ class Service:
         fitted, stats = sync_track(track, cues) if cues else (
             track, {"notes": len(track["notes"]), "anchored": 0, "hidden": [], "speed": 1})
         dest = video.with_name(f"{video.stem}.{s.sub_lang}.srt")
-        self._refuse_to_replace(dest)
-        track_to_srt(fitted, dest, prefix=s.sub_prefix)
+        outputs = {dest: to_srt(fitted, s.sub_prefix)}
         combined = video.with_name(f"{video.stem}.{s.sub_combined_lang}.srt")
-        if s.sub_combined and cues and s.sub_combined_lang != s.sub_lang:
-            self._refuse_to_replace(combined)
+        if s.sub_combined and cues and combined != dest:
             dialogue = [(c.start_ms, c.end_ms, "\n".join(c.lines) or c.text) for c in cues]
-            write_replacing(combined, to_combined_srt(fitted, dialogue, s.sub_prefix))
-        elif combined.exists() and combined != dest and combined.read_text(encoding="utf-8", errors="ignore").count("\u24d8"):
-            combined.unlink()  # setting turned off: remove the combined file we wrote earlier
+            outputs[combined] = to_combined_srt(fitted, dialogue, s.sub_prefix)
+        with self._sidecar_lock:
+            for path in outputs:
+                self._refuse_to_replace(path)
+            self._receipt(dest).parent.mkdir(exist_ok=True)
+            for path, content in outputs.items():
+                if path.is_file():
+                    self._refuse_to_replace(path)
+                    write_replacing(path, content)
+                else:
+                    # Exclusive creation protects dialogue that appeared after preflight.
+                    with path.open("x", encoding="utf-8", newline="\n") as stream:
+                        stream.write(content)
+                write_replacing(self._receipt(path), hashlib.sha256(content.encode()).hexdigest())
+            if combined not in outputs and self._owned(combined):
+                combined.unlink()
+                self._receipt(combined).unlink(missing_ok=True)
         return dest, stats
 
     def rerender_all(self) -> int:
@@ -1451,7 +1473,7 @@ class Service:
 
         def done(note: str = "", origin: str = "saved") -> dict:
             """Show the title as it now is (the queue set it to waiting), plus why nothing more was written."""
-            r = self.publish(rating_key, cues=cues, origin=origin, where=where)
+            r = self.publish(rating_key, cues=cues, origin=origin, where=where, cue_video=v)
             return st(message=f"{r.get('message', '')}. {note}".strip(". ") + ".") if note else r
 
         if not spans and not finding:

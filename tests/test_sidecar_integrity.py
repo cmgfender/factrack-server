@@ -1,0 +1,121 @@
+"""Run with Python from the factrack-server root using the server's dependencies."""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from factrack.media import sidecar_candidates, viewer_subtitles
+from factrack.config import Store
+from factrack.plex import PlexItem
+from factrack.service import Service
+from factrack.nowplaying import Watcher
+from factrack.client import Follower
+
+
+class Sidecars(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.store = Store(self.root / "config")
+        self.addCleanup(self.store.flush_state)
+        self.store.update_settings(community_enabled=False, sub_combined=True)
+        self.service = Service(self.store)
+        self.video = self.root / "first.mkv"
+        self.video.touch()
+        self.item = PlexItem("r", "Sample", 2026, "movie", [str(self.video)],
+                             imdb="tt1234567", source="files")
+        self.service.items["r"] = self.item
+        self.store.save_track(self.item.track_key, {
+            "format": "factrack-bundle/0.2", "title": "Sample", "ids": {"imdb": "tt1234567"},
+            "generated": True, "reference": {"runtime_ms": 7200000}, "official": ["first"],
+            "notes": [{"id": "first", "text": "A production fact", "lang": "en",
+                       "anchor": {"text": "Clouds are very high today", "cue_start_ms": 8000},
+                       "start_ms": 8000, "duration_ms": 5000, "origin": "human", "reviewed": True}]
+        })
+
+    def test_F1_preserve_original_dialogue(self):
+        self.store.update_settings(sub_lang="en", sub_prefix="- ", sub_combined=False)
+        existing = self.root / "first.en.srt"
+        original = b"1\n00:00:01,000 --> 00:00:03,000\n- Hello.\n- Hi.\n"
+        existing.write_bytes(original)
+        self.service.process("r")
+        self.assertEqual(existing.read_bytes(), original)
+
+    def test_F3_do_not_copy_dialogue_between_editions(self):
+        second = self.root / "second.mkv"
+        second.touch()
+        self.item.files.append(str(second))
+        (self.root / "second.en.srt").write_text(
+            "1\n00:00:22,000 --> 00:00:25,000\nClouds are very high today\n", encoding="utf-8")
+        self.service.process("r")
+        self.assertIn("Clouds are very high today", (self.root / "second.mis.srt").read_text())
+        first_output = self.root / "first.mis.srt"
+        if first_output.exists():
+            self.assertNotIn("Clouds are very high today", first_output.read_text())
+
+
+    def test_receipts_survive_restart_and_protect_edits(self):
+        track = self.store.load_track(self.item.track_key)
+        self.store.update_settings(sub_prefix="!", sub_combined=False)
+        out, _ = self.service.write_sidecar(self.video, track, [])
+        other = Service(Store(self.store.root))
+        other.write_sidecar(self.video, track, [])
+        for text in ("", "ⓘ dialogue", "! not generated"):
+            out.write_text(text)
+            with self.assertRaises(FileExistsError):
+                other.write_sidecar(self.video, track, [])
+            self.assertEqual(out.read_text(), text)
+
+    def test_combined_preflight_and_cleanup(self):
+        (self.root / "first.en.srt").write_text(
+            "1\n00:00:22,000 --> 00:00:25,000\nClouds are very high today\n")
+        track = self.store.load_track(self.item.track_key)
+        combined = self.root / "first.mis.srt"
+        combined.write_text("ⓘ personal")
+        with self.assertRaises(FileExistsError):
+            self.service.write_sidecar(self.video, track)
+        self.assertFalse((self.root / "first.zxx.srt").exists())
+        self.store.update_settings(sub_combined=False)
+        self.service.write_sidecar(self.video, track)
+        self.assertEqual(combined.read_text(), "ⓘ personal")
+        combined.unlink()
+        self.store.update_settings(sub_combined=True)
+        self.service.write_sidecar(self.video, track)
+        self.assertTrue(combined.exists())
+        self.store.update_settings(sub_combined=False)
+        self.service.write_sidecar(self.video, track)
+        self.assertFalse(combined.exists())
+
+    def test_dotted_editions(self):
+        extended = self.root / "first.Extended.mkv"
+        extended.touch()
+        sub = self.root / "first.Extended.en.sdh.srt"
+        sub.touch()
+        (self.root / "Subs").mkdir()
+        (self.root / "Subs" / "English.srt").touch()
+        for video, expected in [(self.video, []), (extended, [sub])]:
+            self.assertEqual(sidecar_candidates(video), expected)
+            self.assertEqual([f["path"] for f in viewer_subtitles(video)], expected)
+
+
+class TimingContract(unittest.TestCase):
+    def test_F2_server_position_is_already_current(self):
+        # This is a passing server contract test. Simulate the two possible client timestamps.
+        now = 0
+        watch = Watcher(lambda: [dict(id="sid", mine=True, player={"id": "tv"}, item="x",
+                                    title="Test", episode=None, state="playing",
+                                    position_ms=100000, rate=1.0)], "plex", clock=lambda: now)
+        watch.poll()
+        now = 5
+        s = watch.answer()["sessions"][0]
+        self.assertEqual((s["position_ms"], s["age_ms"]), (105000, 5000))
+        f = Follower([])
+        f.report(5000, "x", "playing", s["position_ms"])
+        self.assertEqual(f.at(5000)["position_ms"], 105000)
+
+    def test_half_speed_late_report(self):
+        f = Follower([])
+        f.report(0, "x", "playing", 100000, 0.5)
+        self.assertEqual(f.report(10000, "x", "playing", 103600, 0.5), "ease")
+        self.assertEqual([f.at(t)["position_ms"] for t in range(10000, 14000, 1000)],
+                         [105000, 105000, 105000, 105100])

@@ -1763,7 +1763,7 @@ class Follower:
         dt = at_ms - self._at
         if dt > STALE_MS:
             dt = STALE_MS
-        ease = self._err * max(0.0, 1 - dt / EASE_MS) if dt >= 0 else self._err
+        ease = self._err * max(0.0, 1 - dt / max(EASE_MS, -self._err / self.rate if self.rate > 0 else 0)) if dt >= 0 else self._err
         return max(0, _half_up(self._pos + dt * self.rate - ease))
 
     def _status(self, at_ms: int) -> str:

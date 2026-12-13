@@ -25,11 +25,33 @@ class NoSubtitles(Exception):
     pass
 
 
+def _belongs_to(video: Path):
+    """Prefer the longest matching video name. Unnamed shared Subs files need a single owner."""
+    stems = None
+
+    def matches(path: Path) -> bool:
+        nonlocal stems
+        if path.parent.parent != video.parent and path.parent != video.parent:
+            return True  # Subs/<title>/...
+        if stems is None:
+            stems = {video.stem}
+            stems.update(p.stem for p in video.parent.iterdir() if p.suffix.lower() in VIDEO_EXTS and p.is_file())
+        candidate = path.stem
+        while candidate:
+            if candidate in stems:
+                return candidate == video.stem
+            candidate = candidate.rpartition(".")[0]
+        return len(stems) == 1
+
+    return matches
+
+
 def sidecar_candidates(video: Path, ext: str = "srt") -> list[Path]:
     """Sidecar subtitle files for this video, best first (English, then untagged; never forced or trivia)."""
+    matches = _belongs_to(video)
     found = []
     for p in video.parent.glob(f"{glob_escape(video.stem)}*.{ext}"):
-        if p.name[len(video.stem)] != ".":  # "Aliens.en.srt" is not a subtitle for "Alien.mkv"
+        if not matches(p) or p.name[len(video.stem)] != ".":  # "Aliens.en.srt" is not a subtitle for "Alien.mkv"
             continue
         tags = [t.lower() for t in p.name[len(video.stem):].split(".") if t and t.lower() != ext]
         if SKIP_TAGS & set(tags) or _written_by_factrack(p):
@@ -46,7 +68,7 @@ def sidecar_candidates(video: Path, ext: str = "srt") -> list[Path]:
             seen.add(folder.resolve())
             for p in folder.glob(f"*.{ext}"):
                 tags = {t.lower() for t in p.stem.split(".")}
-                if any(_is_english(t) for t in tags) and not SKIP_TAGS & tags and not _written_by_factrack(p):
+                if matches(p) and any(_is_english(t) for t in tags) and not SKIP_TAGS & tags and not _written_by_factrack(p):
                     found.append((3 if folder == d else 2.5, bool({"sdh", "cc", "hi"} & tags), p.name, p))
     return [f[-1] for f in sorted(found)]
 
@@ -78,6 +100,7 @@ def viewer_subtitles(video: Path) -> list[dict]:
     """Subtitle files beside the video that a viewer can pick (every language, forced ones too), in a stable order:
     Movie.en.srt, Movie.en.forced.srt, Movie.eng.sdh.ass, and Subs/<episode>/2_English.srt or Subs/English.srt.
     Never Factrack's own trivia tracks (zxx, mis, or any file it wrote). Each: path, language, forced, sdh, format."""
+    matches = _belongs_to(video)
     found: list[dict] = []
     for ext in VIEWER_EXTS:
         for p in video.parent.glob(f"{glob_escape(video.stem)}*.{ext}"):
@@ -98,7 +121,7 @@ def viewer_subtitles(video: Path) -> list[dict]:
     out = []
     for f in sorted(found, key=lambda f: str(f["path"])):
         lower = {t.lower() for t in f["tags"]}
-        if {"zxx", "mis", "factrack"} & lower or _written_by_factrack(f["path"]):
+        if not matches(f["path"]) or {"zxx", "mis", "factrack"} & lower or _written_by_factrack(f["path"]):
             continue
         words = lower | {w for t in lower for w in re.split(r"[ _]", t)}
         out.append({"path": f["path"], "language": _language(f["tags"]), "forced": "forced" in words,

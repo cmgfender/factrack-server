@@ -140,6 +140,12 @@ def write_replacing(path: str | Path, text: str) -> None:
     another user (say root, from before the container ran as 99:100), as long as the folder is writable."""
     import os
     path = Path(path)
-    tmp = path.with_name(f".{path.name}.factrack-tmp")
-    tmp.write_text(text, encoding="utf-8", newline="\n")
-    os.replace(tmp, path)
+    import secrets
+    tmp = path.with_name(f".factrack-{secrets.token_hex(12)}.tmp")
+    stream = tmp.open("x", encoding="utf-8", newline="\n")
+    try:
+        with stream:
+            stream.write(text)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
