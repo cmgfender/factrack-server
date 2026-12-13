@@ -10,6 +10,7 @@ import queue
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import traceback
@@ -659,7 +660,7 @@ class Service:
                 if item is not None and item.source in SERVER_KINDS:
                     return self.server_dialogue(video, item)
                 return self.plex_dialogue(video, rating_key)
-            except (NoSubtitles, httpx.HTTPError, OSError, ValueError, subprocess.CalledProcessError):
+            except (NoSubtitles, httpx.HTTPError, OSError, ValueError, subprocess.SubprocessError):
                 raise first
 
     def server_dialogue(self, video: Path, item: PlexItem) -> tuple[list, str]:
@@ -668,15 +669,10 @@ class Service:
         meta = srv.item(item.extra.get("id") or item.rating_key.split("-", 1)[-1])
         mappings = self.store.settings.path_mappings
         file = next((f for f in item.files if map_path(f, mappings) == video), None)
-        cache = self.store.root / "cache"
-        cache.mkdir(parents=True, exist_ok=True)
+        if file is None:
+            raise NoSubtitles("No matching video path for this edition")
         for st in srv.subtitle_streams(meta, file):
-            dest = cache / f"{item.rating_key}-{re.sub(r'[^A-Za-z0-9_-]', '', st['id'])}.srt"
-            if not (dest.exists() and dest.stat().st_size > 0):
-                part = dest.with_name(dest.name + ".part")
-                part.write_bytes(srv.download(st["key"]))
-                part.replace(dest)
-            cues = read_srt(dest)
+            cues = self._download_dialogue(srv, item.rating_key, file, st)
             if cues:
                 return cues, f"the subtitles {srv.name} downloaded ({st['title'] or st['lang']})"
         raise NoSubtitles(f"{srv.name} has no English text subtitles for this file either")
@@ -686,26 +682,39 @@ class Service:
         meta = px.item(rating_key)
         mappings = self.store.settings.path_mappings
         plex_file = next((f for f in _files(meta) if map_path(f, mappings) == video), None)
-        cache = self.store.root / "cache"
-        cache.mkdir(parents=True, exist_ok=True)
+        if plex_file is None:
+            raise NoSubtitles("No matching Plex file for this edition")
         for s in plex_subtitle_streams(meta, plex_file):
-            dest = cache / f"plex-{rating_key}-{s['id']}.srt"
-            if not (dest.exists() and dest.stat().st_size > 0):
-                data = px.download(s["key"])
-                part = dest.with_name(dest.name + ".part")  # renamed only when complete
-                if s["ext"] == "srt":
-                    part.write_bytes(data)
-                else:
-                    if not shutil.which("ffmpeg"):
-                        continue
-                    raw = cache / f"plex-{rating_key}-{s['id']}.{s['ext']}"
-                    raw.write_bytes(data)
-                    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(raw), "-f", "srt", str(part)], check=True)
-                part.replace(dest)
-            cues = read_srt(dest)
+            cues = self._download_dialogue(px, rating_key, plex_file, s)
             if cues:
                 return cues, f"the subtitles Plex downloaded ({s['title'] or s['lang']})"
         raise NoSubtitles("Plex has no English text subtitles for this file either")
+
+    def _download_dialogue(self, client, item: str, file: str, stream: dict) -> list:
+        """Only cache a complete, readable subtitle for the exact server, copy and stream."""
+        cache = self.store.root / "cache"
+        cache.mkdir(parents=True, exist_ok=True)
+        key = (str(client.url), item, file, stream["id"], stream["key"], stream["ext"])
+        dest = cache / (hashlib.sha256(json.dumps(key).encode()).hexdigest() + ".srt")
+        if dest.is_file():
+            cues = read_srt(dest)
+            if cues:
+                return cues
+        with tempfile.TemporaryDirectory(dir=cache) as folder:
+            part = Path(folder) / "dialogue.srt"
+            if stream["ext"] == "srt":
+                part.write_bytes(client.download(stream["key"]))
+            else:
+                if not shutil.which("ffmpeg"):
+                    return []
+                raw = Path(folder) / ("raw." + stream["ext"])
+                raw.write_bytes(client.download(stream["key"]))
+                subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(raw), "-f", "srt", str(part)],
+                               check=True, timeout=300)
+            cues = read_srt(part)
+            if cues:
+                part.replace(dest)
+            return cues
 
     def dialogue_for(self, track_key: str) -> list:
         """The dialogue of this server's copy of a title (what its saved notes were timed on)."""
