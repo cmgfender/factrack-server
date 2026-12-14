@@ -469,3 +469,87 @@ def test_one_address_cant_fill_every_pairing_place(tmp_path):
     except PermissionError:
         pass
     assert d.start("Charles's iPhone", origin="192.168.1.30")["code"]
+
+
+def test_rate_change_reanchors_the_clock_and_notifies_followers():
+    clock = Clock()
+    row = npm.plex_sessions({"Metadata": [plex_row(offset=100_000)]})[0]
+    watcher = npm.Watcher(lambda: [row], "plex", clock=clock)
+    assert watcher.poll()
+    clock.t += 5
+    row["rate"] = 2.0
+    assert watcher.poll()
+    clock.t += 1
+    assert watcher.answer()["sessions"][0]["position_ms"] == 102_000
+
+
+def test_busy_hook_gets_latest_stop_and_new_hook_gets_current_state():
+    import threading
+    rows = [plex_row()]
+    watcher = npm.Watcher(lambda: npm.plex_sessions({"Metadata": rows}), "plex")
+    gate = threading.Event()
+    received = []
+
+    class Devices:
+        def hooks(self):
+            return list(hooks)
+
+    def send(request):
+        received.append((request.url.path, len(json.loads(request.content)["sessions"])))
+        gate.wait(5)
+        return httpx.Response(200)
+
+    hooks = [("https://push.example/one", "mine")]
+    follow = npm.Follow(lambda: watcher, Devices(), lambda item: [], transport=httpx.MockTransport(send))
+    try:
+        follow.tick()
+        rows.clear()
+        follow.tick()
+    finally:
+        gate.set()
+        follow.flush()
+    follow.tick()
+    follow.flush()
+    hooks.append(("https://push.example/two", "mine"))
+    follow.tick()
+    follow.flush()
+    assert received == [("/one", 1), ("/one", 0), ("/two", 0)]
+
+
+def test_failed_stop_retries_after_backoff_and_new_play_supersedes_failure(monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(npm.time, "monotonic", clock)
+    rows = [plex_row()]
+    watcher = npm.Watcher(lambda: npm.plex_sessions({"Metadata": rows}), "plex", clock=clock)
+    deliveries = []
+
+    class Devices:
+        def hooks(self):
+            return [("https://push.example/a", "mine")]
+
+    def post(request):
+        deliveries.append(len(json.loads(request.content)["sessions"]))
+        return httpx.Response(503 if len(deliveries) in (2, 4) else 204)
+
+    follow = npm.Follow(lambda: watcher, Devices(), lambda item: [], transport=httpx.MockTransport(post))
+
+    def tick():
+        follow.tick()
+        follow.flush()
+
+    tick()
+    rows.clear()
+    tick()
+    tick()
+    assert deliveries == [1, 0]
+    clock.t += 3
+    tick()
+    tick()
+    assert deliveries == [1, 0, 0]
+    rows.append(plex_row())
+    tick()
+    rows.clear()
+    tick()
+    clock.t += 65
+    tick()
+    assert deliveries == [1, 0, 0, 1, 0]

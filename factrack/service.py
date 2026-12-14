@@ -10,6 +10,7 @@ import queue
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import traceback
@@ -30,8 +31,8 @@ from . import web_sources
 from .sources import fetch_wikipedia, number_sources
 from .srt import read_srt
 from .sync import sync_track
-from .render import to_combined_srt
-from .track import build_track, playable, track_to_srt, write_replacing
+from .render import to_combined_srt, to_srt
+from .track import build_track, playable, write_replacing
 from .client import SOURCES, TIERS, languages, merge_bundles, quality, unchecked
 from .client import _number as fk_number, usable as fk_usable
 from . import fill as fill_mod
@@ -79,6 +80,7 @@ class Service:
                  http_transport: httpx.BaseTransport | None = None, llm_factory=None,
                  media_transport: httpx.BaseTransport | None = None):
         self.store = store
+        self._sidecar_lock = threading.Lock()
         self.plex_transport = plex_transport
         self.media_transport = media_transport  # Jellyfin and Emby (tests swap in fakes)
         self.lookup_transport: httpx.BaseTransport | None = http_transport  # Wikidata and OpenSubtitles
@@ -658,7 +660,7 @@ class Service:
                 if item is not None and item.source in SERVER_KINDS:
                     return self.server_dialogue(video, item)
                 return self.plex_dialogue(video, rating_key)
-            except (NoSubtitles, httpx.HTTPError, OSError, ValueError, subprocess.CalledProcessError):
+            except (NoSubtitles, httpx.HTTPError, OSError, ValueError, subprocess.SubprocessError):
                 raise first
 
     def server_dialogue(self, video: Path, item: PlexItem) -> tuple[list, str]:
@@ -667,15 +669,10 @@ class Service:
         meta = srv.item(item.extra.get("id") or item.rating_key.split("-", 1)[-1])
         mappings = self.store.settings.path_mappings
         file = next((f for f in item.files if map_path(f, mappings) == video), None)
-        cache = self.store.root / "cache"
-        cache.mkdir(parents=True, exist_ok=True)
+        if file is None:
+            raise NoSubtitles("No matching video path for this edition")
         for st in srv.subtitle_streams(meta, file):
-            dest = cache / f"{item.rating_key}-{re.sub(r'[^A-Za-z0-9_-]', '', st['id'])}.srt"
-            if not (dest.exists() and dest.stat().st_size > 0):
-                part = dest.with_name(dest.name + ".part")
-                part.write_bytes(srv.download(st["key"]))
-                part.replace(dest)
-            cues = read_srt(dest)
+            cues = self._download_dialogue(srv, item.rating_key, file, st)
             if cues:
                 return cues, f"the subtitles {srv.name} downloaded ({st['title'] or st['lang']})"
         raise NoSubtitles(f"{srv.name} has no English text subtitles for this file either")
@@ -685,26 +682,39 @@ class Service:
         meta = px.item(rating_key)
         mappings = self.store.settings.path_mappings
         plex_file = next((f for f in _files(meta) if map_path(f, mappings) == video), None)
-        cache = self.store.root / "cache"
-        cache.mkdir(parents=True, exist_ok=True)
+        if plex_file is None:
+            raise NoSubtitles("No matching Plex file for this edition")
         for s in plex_subtitle_streams(meta, plex_file):
-            dest = cache / f"plex-{rating_key}-{s['id']}.srt"
-            if not (dest.exists() and dest.stat().st_size > 0):
-                data = px.download(s["key"])
-                part = dest.with_name(dest.name + ".part")  # renamed only when complete
-                if s["ext"] == "srt":
-                    part.write_bytes(data)
-                else:
-                    if not shutil.which("ffmpeg"):
-                        continue
-                    raw = cache / f"plex-{rating_key}-{s['id']}.{s['ext']}"
-                    raw.write_bytes(data)
-                    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(raw), "-f", "srt", str(part)], check=True)
-                part.replace(dest)
-            cues = read_srt(dest)
+            cues = self._download_dialogue(px, rating_key, plex_file, s)
             if cues:
                 return cues, f"the subtitles Plex downloaded ({s['title'] or s['lang']})"
         raise NoSubtitles("Plex has no English text subtitles for this file either")
+
+    def _download_dialogue(self, client, item: str, file: str, stream: dict) -> list:
+        """Only cache a complete, readable subtitle for the exact server, copy and stream."""
+        cache = self.store.root / "cache"
+        cache.mkdir(parents=True, exist_ok=True)
+        key = (str(client.url), item, file, stream["id"], stream["key"], stream["ext"])
+        dest = cache / (hashlib.sha256(json.dumps(key).encode()).hexdigest() + ".srt")
+        if dest.is_file():
+            cues = read_srt(dest)
+            if cues:
+                return cues
+        with tempfile.TemporaryDirectory(dir=cache) as folder:
+            part = Path(folder) / "dialogue.srt"
+            if stream["ext"] == "srt":
+                part.write_bytes(client.download(stream["key"]))
+            else:
+                if not shutil.which("ffmpeg"):
+                    return []
+                raw = Path(folder) / ("raw." + stream["ext"])
+                raw.write_bytes(client.download(stream["key"]))
+                subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(raw), "-f", "srt", str(part)],
+                               check=True, timeout=300)
+            cues = read_srt(part)
+            if cues:
+                part.replace(dest)
+            return cues
 
     def dialogue_for(self, track_key: str) -> list:
         """The dialogue of this server's copy of a title (what its saved notes were timed on)."""
@@ -1058,7 +1068,7 @@ class Service:
             st(rating_key, message="Checking community tracks")
             asked = time.time()
             if self.community_bundle(item.track_key, cues) is not None:
-                return self.publish(rating_key, cues=cues, origin="community", where=where)
+                return self.publish(rating_key, cues=cues, origin="community", where=where, cue_video=video)
             if self.community_down >= asked:
                 return st(rating_key, status="missing", message="Couldn't reach the community notes just now, so "
                           "the AI wasn't asked. The next scheduled check tries again.")
@@ -1162,7 +1172,7 @@ class Service:
                       message=f"{total} new notes are ready to review. Press {send_label(item)} to show them.")
         # Notes already saved here keep the origin the title showed ("written by AI", "edited here"...) when a
         # scheduled check or a setting rewrites the subtitles.
-        return self.publish(rating_key, cues=cues, origin=None if origin == "saved" else origin, where=where)
+        return self.publish(rating_key, cues=cues, origin=None if origin == "saved" else origin, where=where, cue_video=video)
 
     def _keep_yours(self, track_key: str, fresh: dict) -> dict:
         """Regenerate: the new AI notes, plus every note of the old layer the AI didn't write last time (written
@@ -1184,7 +1194,8 @@ class Service:
             [i for i in fresh.get("official") or [] if i not in kept]
         return fresh
 
-    def publish(self, rating_key: str, cues=None, origin: str | None = None, where: str | None = None) -> dict:
+    def publish(self, rating_key: str, cues=None, origin: str | None = None, where: str | None = None,
+                cue_video: Path | None = None) -> dict:
         """Write a title's notes (its own, plus community notes unless Source is Server) next to every copy of the
         video, and ask the media app to pick them up."""
         item = self.items[rating_key]
@@ -1197,9 +1208,9 @@ class Service:
             return self.store.set_state(rating_key, status="error",
                                         message="Can't see the video file. Check folder mappings in Settings.")
         try:
-            srt, sync = self.write_sidecar(videos[0], track, cues, rating_key=rating_key)
+            srt, sync = self.write_sidecar(videos[0], track, cues if videos[0] == cue_video else None, rating_key=rating_key, previous=vars(s))
             for other in videos[1:]:  # other versions of the same title (4K, 1080p...) each get their own fit
-                self.write_sidecar(other, track, rating_key=rating_key)
+                self.write_sidecar(other, track, cues if other == cue_video else None, rating_key=rating_key, previous=vars(s))
         except FileExistsError as e:
             log.warning("%s: %s", item.label, e)
             return self.store.set_state(rating_key, status="error", message=str(e))
@@ -1236,22 +1247,49 @@ class Service:
                         s.notes_categories if categories is None else categories,
                         s.notes_spoilers if spoilers is None else spoilers)
 
-    def _refuse_to_replace(self, path: Path) -> None:
-        """Never overwrite a subtitle file Factrack didn't write (say the language code was set to en and the film
-        has a real .en.srt next to it): that would destroy the viewer's subtitles, often the very dialogue we fit to."""
-        if not path.exists():
-            return
-        try:
-            head = path.read_text(encoding="utf-8", errors="ignore")
-        except OSError:
-            return
-        prefix = (self.store.settings.sub_prefix or "").strip()
-        if "\u24d8" in head or (prefix and prefix in head) or not head.strip():
-            return
-        raise FileExistsError(f"{path.name} already exists and isn't a Factrack file, so it was left alone. "
-                              "Pick a subtitle language code that isn't a real language (zxx, mis or und) in Settings > Display.")
+    def _receipt(self, path: Path) -> Path:
+        key = hashlib.sha256(str(path.absolute()).encode("utf-8", "surrogateescape")).hexdigest()
+        return self.store.root / "sidecars" / key
 
-    def write_sidecar(self, video: Path, bundle: dict, cues=None, rating_key: str | None = None) -> tuple[Path, dict]:
+    def _owned(self, path: Path) -> bool:
+        # A prefix, even the default icon, can appear in ordinary dialogue.
+        try:
+            if path.is_symlink() or not path.is_file():
+                return False
+            expected = self._receipt(path).read_bytes()
+            return expected == hashlib.sha256(path.read_bytes()).hexdigest().encode()
+        except OSError:
+            return False
+
+    def _refuse_to_replace(self, path: Path) -> None:
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return
+        if not self._owned(path):
+            raise FileExistsError(f"{path.name} already exists and isn't a Factrack file we can verify, so it was left alone. "
+                                  "Pick another subtitle language code in Settings > Display.")
+
+    def _adopt_legacy(self, path: Path, expected: str) -> None:
+        # Never infer ownership from a prefix. Preserve a byte-for-byte copy
+        # before adopting an exact historical render, and never reset an
+        # existing receipt (the viewer may have edited the file).
+        receipt = self._receipt(path)
+        if receipt.exists() or path.is_symlink() or not path.is_file():
+            return
+        data = expected.encode("utf-8")
+        if not data.strip() or path.read_bytes() != data:
+            return
+        receipt.parent.mkdir(exist_ok=True)
+        backup = receipt.with_suffix(".legacy")
+        if not backup.exists():
+            with backup.open("xb") as stream:
+                stream.write(data)
+        if backup.read_bytes() == data:
+            write_replacing(receipt, hashlib.sha256(data).hexdigest())
+
+    def write_sidecar(self, video: Path, bundle: dict, cues=None, rating_key: str | None = None,
+                      previous: dict | None = None) -> tuple[Path, dict]:
         """Pick the notes for the chosen level, fit them to this copy using its dialogue, then write the
         trivia .srt (and the dialogue + trivia .srt) next to the video."""
         s = self.store.settings
@@ -1264,20 +1302,45 @@ class Service:
         fitted, stats = sync_track(track, cues) if cues else (
             track, {"notes": len(track["notes"]), "anchored": 0, "hidden": [], "speed": 1})
         dest = video.with_name(f"{video.stem}.{s.sub_lang}.srt")
-        self._refuse_to_replace(dest)
-        track_to_srt(fitted, dest, prefix=s.sub_prefix)
+        outputs = {dest: to_srt(fitted, s.sub_prefix)}
         combined = video.with_name(f"{video.stem}.{s.sub_combined_lang}.srt")
-        if s.sub_combined and cues and s.sub_combined_lang != s.sub_lang:
-            self._refuse_to_replace(combined)
+        if s.sub_combined and cues and combined != dest:
             dialogue = [(c.start_ms, c.end_ms, "\n".join(c.lines) or c.text) for c in cues]
-            write_replacing(combined, to_combined_srt(fitted, dialogue, s.sub_prefix))
-        elif combined.exists() and combined != dest and combined.read_text(encoding="utf-8", errors="ignore").count("\u24d8"):
-            combined.unlink()  # setting turned off: remove the combined file we wrote earlier
+            outputs[combined] = to_combined_srt(fitted, dialogue, s.sub_prefix)
+        with self._sidecar_lock:
+            if previous and any(p.is_file() and not self._receipt(p).exists() for p in (dest, combined)):
+                old = self.playable(bundle, which=previous["notes_set"], level=previous["notes_level"],
+                                    lang=previous["notes_lang"], categories=previous["notes_categories"],
+                                    spoilers=previous["notes_spoilers"])
+                old = sync_track(old, cues)[0] if cues else old
+                if old["notes"] and previous["sub_lang"] == s.sub_lang:
+                    self._adopt_legacy(dest, to_srt(old, previous["sub_prefix"]))
+                if (old["notes"] and combined != dest and cues and previous["sub_combined"]
+                        and previous["sub_combined_lang"] == s.sub_combined_lang):
+                    old_dialogue = [(c.start_ms, c.end_ms, "\n".join(c.lines) or c.text) for c in cues]
+                    self._adopt_legacy(combined, to_combined_srt(old, old_dialogue, previous["sub_prefix"]))
+            for path in outputs:
+                self._refuse_to_replace(path)
+            self._receipt(dest).parent.mkdir(exist_ok=True)
+            for path, content in outputs.items():
+                if path.is_file():
+                    self._refuse_to_replace(path)
+                    write_replacing(path, content)
+                else:
+                    # Exclusive creation protects dialogue that appeared after preflight.
+                    with path.open("x", encoding="utf-8", newline="\n") as stream:
+                        stream.write(content)
+                write_replacing(self._receipt(path), hashlib.sha256(content.encode()).hexdigest())
+            if combined not in outputs and self._owned(combined):
+                combined.unlink()
+                self._receipt(combined).unlink(missing_ok=True)
         return dest, stats
 
-    def rerender_all(self) -> int:
+    def rerender_all(self, previous: dict | None = None) -> int:
         """Rewrite every title's subtitle files after a display setting changed. No AI, no network."""
         done = 0
+        if previous is None:
+            previous = vars(self.store.settings).copy()
         for key, item in list(self.items.items()):
             if self.store.get_state(key).get("status") == "review":
                 continue  # waiting for "Send to Plex" (or Jellyfin, Emby, your player)
@@ -1288,8 +1351,10 @@ class Service:
             if not videos:
                 continue
             try:
-                stats = [self.write_sidecar(v, bundle, rating_key=key)[1] for v in videos][0]
-            except Exception:  # one bad title shouldn't stop the rest
+                stats = [self.write_sidecar(v, bundle, rating_key=key, previous=previous)[1] for v in videos][0]
+            except Exception as exc:  # one bad title shouldn't stop the rest
+                message = str(exc) if isinstance(exc, FileExistsError) else "Check subtitle files and storage permissions."
+                self.store.set_state(key, status="error", message="Subtitle update failed. Existing subtitles may be outdated. " + message)
                 log.error("re-rendering %s failed: %s", key, traceback.format_exc())
                 continue
             s = self.store.settings
@@ -1451,7 +1516,7 @@ class Service:
 
         def done(note: str = "", origin: str = "saved") -> dict:
             """Show the title as it now is (the queue set it to waiting), plus why nothing more was written."""
-            r = self.publish(rating_key, cues=cues, origin=origin, where=where)
+            r = self.publish(rating_key, cues=cues, origin=origin, where=where, cue_video=v)
             return st(message=f"{r.get('message', '')}. {note}".strip(". ") + ".") if note else r
 
         if not spans and not finding:
