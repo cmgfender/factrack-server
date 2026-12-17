@@ -6,7 +6,7 @@ in **folders of video files** (Jellyfin, Emby and plain folders are experimental
 Jellyfin and Emby apps, Plezy, Infuse, VLC) as subtitle tracks, and player apps can ask the server for notes timed to
 the exact file that's playing.
 
-Built on the open [Factrack format](https://github.com/cmgfender/factrack).
+Built on the open [Factrack format](https://github.com/cmgfender/factrack). On Apple TV, the [Factrack app](https://charleschuckcharlie.com/factrack) shows these notes over your Plex library.
 
 ## Run it on Unraid (or any Docker host)
 
