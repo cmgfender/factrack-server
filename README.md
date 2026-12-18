@@ -10,8 +10,9 @@ Built on the open [Factrack format](https://github.com/cmgfender/factrack).
 
 ## Run it on Unraid (or any Docker host)
 
-Images are built for amd64 and arm64. `:latest` follows the newest release work; pin a version with
-`:0.3.2` (or `:0.3` to get its fixes).
+Images are built for amd64 and arm64. `:latest` follows the newest release work; pin a version with a
+[release](https://github.com/cmgfender/factrack-server/releases) tag such as `:0.3.1` (or `:0.3` to get its fixes).
+On Unraid, use the template in [`unraid/`](unraid/factrack.xml) (Community Apps listing on its way).
 
 ```bash
 docker run -d --name factrack -p 8642:8642 \
@@ -24,6 +25,10 @@ Open `http://YOUR-SERVER:8642`. The setup wizard starts with **where your media 
 (with a Quick Connect code) or Emby, or pick folders of video files. Then it walks through picking libraries (it finds
 your media folders automatically), choosing where trivia comes from (community tracks only, Claude, Gemini, any
 OpenAI-compatible API, or Ollama), how it shows up, and making a first track. An Unraid template is in [`unraid/`](unraid/factrack.xml).
+
+New titles get notes within minutes: the server asks Plex, Jellyfin or Emby every 10 minutes whether anything
+was added (no Plex Pass needed), and reacts at once to a webhook if you set one up. Media folders are looked at on
+each scheduled check (once a day at 3 AM by default, in the server's time zone: Unraid passes its own as `TZ`).
 
 When setup finishes, the server checks everything a first run depends on (your media server or folders, that it can see and write next to
 your video files, subtitles, note repositories, AI settings) and says what to fix. Run it again any time from

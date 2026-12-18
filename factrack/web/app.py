@@ -2311,6 +2311,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         follow.start()
         threading.Thread(target=warm_track_list, daemon=True, name="warm-track-list").start()
         threading.Thread(target=_community_watcher, args=(store, service), daemon=True, name="community-watch").start()
+        threading.Thread(target=_library_watcher, args=(store, service), daemon=True, name="library-watch").start()
     return app
 
 
@@ -2465,6 +2466,54 @@ def community_watch(store: Store, service: Service, seen: dict) -> list[str]:
     return queued
 
 
+LIBRARY_WATCH_S = 600  # how often the media server is asked (cheaply) whether its libraries changed
+HOUSEKEEPING_S = 86400
+
+
+def _library_watcher(store: Store, service: Service, sleep=time.sleep):
+    """New titles get notes within minutes without a webhook (Plex's needs Plex Pass, Jellyfin's a plugin), and the
+    cache is kept in check once a day."""
+    last: dict = {}
+    housekept = float("-inf")
+    while True:
+        if time.monotonic() - housekept >= HOUSEKEEPING_S:
+            housekept = time.monotonic()
+            store.prune_cache()
+        try:
+            library_watch(store, service, last)
+        except Exception as e:  # the media server is off or busy: try again at the next look
+            log.info("Couldn't check the libraries for new titles just now: %s", e)
+        sleep(LIBRARY_WATCH_S)
+
+
+def library_watch(store: Store, service: Service, last: dict) -> list[str]:
+    """One look: when the media server's libraries changed since the last look, read them and queue the titles that
+    weren't there before (as a webhook's "new title" would). `last` is kept between calls. The first look only notes
+    what's there. Returns the keys it queued."""
+    s = store.settings
+    if not (s.setup_complete and s.auto_new_media):
+        last.clear()
+        return []
+    mark = service.library_print()
+    before, last["print"] = last.get("print"), mark
+    if mark is None or before is None or mark == before or not service.items:
+        return []  # first look, nothing changed, media folders, or the library wasn't read yet (then all are new)
+    known = set(service.items)
+    try:
+        service.scan()
+    except httpx.HTTPError:
+        last["print"] = before  # look again next time
+        raise
+    queued = []
+    for key in service.items:
+        if key not in known and (store.get_state(key).get("status") or "new") in ("new", "missing"):
+            service.enqueue(key, "new")
+            queued.append(key)
+    if queued:
+        log.info("New in the library: %d title%s queued", len(queued), "" if len(queued) == 1 else "s")
+    return queued
+
+
 def run_scheduled(store: Store, service: Service) -> list[str]:
     """One scheduled check: new titles (if on), and community notes added or removed since a title was done (if on).
     Neither uses the AI unless "AI writes notes" allows it for new titles. Returns the keys it queued."""
@@ -2497,9 +2546,20 @@ def run_scheduled(store: Store, service: Service) -> list[str]:
 
 
 def main():
+    import sys
+
     import uvicorn
-    uvicorn.run(create_app(), host=os.environ.get("FACTRACK_HOST", "0.0.0.0"),
-                port=int(os.environ.get("FACTRACK_PORT", "8642")))
+
+    from ..config import ConfigNotWritable
+    try:
+        app = create_app()
+    except ConfigNotWritable as e:  # one clear line in the container log, not a traceback
+        print(f"ERROR: {e}", file=sys.stderr, flush=True)
+        raise SystemExit(78)  # EX_CONFIG
+    # docker stop waits 10 s before it kills: an open now-playing stream must not hold the server past that, or the
+    # last second of status changes is lost with it.
+    uvicorn.run(app, host=os.environ.get("FACTRACK_HOST", "0.0.0.0"),
+                port=int(os.environ.get("FACTRACK_PORT", "8642")), timeout_graceful_shutdown=5)
 
 
 if __name__ == "__main__":

@@ -23,7 +23,7 @@ from . import llm as llm_mod
 from .config import Store
 from .generate import generate_notes
 from .media import NoSubtitles, find_subtitles
-from .plex import PlexItem, PlexServer, _files, map_path, media_app, plex_subtitle_streams
+from .plex import PlexItem, PlexServer, _files, _rows, map_path, media_app, plex_subtitle_streams
 from .jellyfin import KINDS as SERVER_KINDS, MediaServer
 from . import folders as folders_mod
 from . import lookup as lookup_mod
@@ -139,6 +139,34 @@ class Service:
         s = self.store.settings
         return MediaServer(kind, getattr(s, f"{kind}_url"), getattr(s, f"{kind}_token"), getattr(s, f"{kind}_user_id"),
                            device_id=s.client_id or "factrack", transport=self.media_transport)
+
+    def library_print(self) -> tuple | None:
+        """A cheap sign of whether the media server's chosen libraries changed: one small request, never a read of
+        every title. Plex gives each library's last content change; Jellyfin and Emby give their title counts. None
+        for media folders (looking at them would wake sleeping disks; the scheduled check covers them) or when
+        there's no media server."""
+        s = self.store.settings
+        source = (s.sources() or [None])[0]
+        if source == "plex":
+            srv = self.plex()
+            try:
+                wanted = set(s.libraries)
+                rows = _rows(srv._get("/library/sections"), "Directory")
+                return ("plex",) + tuple(sorted(
+                    (str(d.get("key")), str(d.get("contentChangedAt") or d.get("updatedAt") or d.get("scannedAt") or ""))
+                    for d in rows if str(d.get("key")) in wanted))
+            finally:
+                srv.client.close()
+        if source in ("jellyfin", "emby"):
+            srv = self.media_server(source)
+            try:
+                counts = srv._get("/Items/Counts", UserId=srv.user_id) if srv.user_id else srv._get("/Items/Counts")
+                if not isinstance(counts, dict):
+                    return None
+                return (source,) + tuple(sorted((str(k), str(v)) for k, v in counts.items() if isinstance(v, int)))
+            finally:
+                srv.client.close()
+        return None
 
     def _scan_server(self, source: str) -> tuple[list[dict], dict[str, PlexItem]]:
         s = self.store.settings

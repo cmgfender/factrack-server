@@ -1,0 +1,237 @@
+"""Things a server left running for months on someone's NAS runs into: hand-edited or damaged files, a settings
+folder it can't write, a cache that only grows, and new titles with no webhook to announce them."""
+
+import json
+import os
+import shutil
+import time
+
+import httpx
+import pytest
+
+from factrack.config import ConfigNotWritable, Store
+from factrack.plex import PlexItem
+from factrack.service import Service
+
+
+# ---- damaged or hand-edited files never stop the server from starting ----
+
+@pytest.mark.parametrize("name,content", [("state.json", "[]"), ("state.json", '"x"'), ("usage.json", "{}"),
+                                          ("lookups.json", "[1]"), ("settings.json", "[]")])
+def test_a_file_holding_the_wrong_kind_of_value_is_set_aside_not_fatal(tmp_path, name, content):
+    (tmp_path / name).write_text(content)
+    store = Store(tmp_path)
+    Service(store)  # used to crash on a state.json that wasn't an object
+    store.add_usage(time=time.time(), calls=1, chars=4)
+    assert store.usage()["today"]["titles"] == 1
+    assert store.lookups() == {} or name != "lookups.json"
+    assert list(tmp_path.glob(f"{name}.broken-*")), "the odd file is kept for the owner to look at"
+
+
+def test_a_title_status_that_isnt_an_object_is_dropped(tmp_path):
+    (tmp_path / "state.json").write_text(json.dumps({"1": {"status": "ready"}, "2": "oops", "3": None}))
+    store = Store(tmp_path)
+    assert store.state == {"1": {"status": "ready"}}
+    Service(store)
+
+
+def test_a_track_file_that_isnt_an_object_reads_as_no_notes(tmp_path):
+    store = Store(tmp_path)
+    p = store.track_path("movies/tt1")
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("[]")
+    assert store.load_track("movies/tt1") is None
+
+
+def test_damaged_paired_devices_are_kept_before_they_are_written_over(tmp_path):
+    from factrack.nowplaying import Devices
+    (tmp_path / "devices.json").write_text('{"devices": [')
+    d = Devices(tmp_path)
+    assert d.devices == []
+    assert list(tmp_path.glob("devices.json.broken-*"))
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="root can write anywhere")
+def test_a_settings_folder_it_cant_write_says_what_to_do(tmp_path):
+    ro = tmp_path / "config"
+    ro.mkdir()
+    ro.chmod(0o555)
+    try:
+        with pytest.raises(ConfigNotWritable) as e:
+            Store(ro)
+        assert "PUID" in str(e.value) and str(ro) in str(e.value)
+    finally:
+        ro.chmod(0o755)
+
+
+def test_the_message_for_a_folder_it_cant_write(tmp_path):
+    msg = str(ConfigNotWritable(tmp_path, PermissionError(13, "Permission denied")))
+    assert "Permission denied" in msg and "appdata" in msg and str(tmp_path) in msg
+
+
+# ---- the cache doesn't grow for ever ----
+
+def _file(p, size, age_days, now):
+    p.write_bytes(b"x" * size)
+    os.utime(p, (now - age_days * 86400, now - age_days * 86400))
+
+
+def test_the_cache_drops_old_files_and_keeps_under_its_size(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    now = time.time()
+    _file(cache / "old.srt", 10, 400, now)
+    _file(cache / "track-list.json", 10, 400, now)  # rewritten by the server itself: never removed here
+    _file(cache / "a.srt", 600, 3, now)
+    _file(cache / "b.srt", 600, 2, now)
+    _file(cache / "c.srt", 600, 1, now)
+    leftover = cache / "tmpabc"
+    leftover.mkdir()
+    (leftover / "dialogue.srt").write_text("half")
+    os.utime(leftover, (now - 2 * 86400, now - 2 * 86400))
+    fresh_tmp = cache / "tmpnew"
+    fresh_tmp.mkdir()  # in use right now by a title being worked on
+    monkeypatch.setattr(Store, "CACHE_MAX_BYTES", 1300)
+    removed, freed = store.prune_cache(now)
+    left = sorted(p.name for p in cache.iterdir())
+    assert left == ["b.srt", "c.srt", "tmpnew", "track-list.json"]
+    assert removed == 3 and freed == 610
+
+
+def test_a_cached_subtitle_used_again_counts_as_used(tmp_path):
+    from factrack.media import find_subtitles
+    video = tmp_path / "Film.mkv"
+    video.write_bytes(b"\0")
+    (tmp_path / "Film.en.ass").write_text(
+        "[Script Info]\nScriptType: v4.00+\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize\nStyle: Default,Arial,20\n\n"
+        "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+        "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Hi there\n")
+    cache = tmp_path / "cache"
+    if not shutil.which("ffmpeg"):
+        pytest.skip("needs ffmpeg to convert .ass")
+    sub, _ = find_subtitles(video, cache)
+    assert sub.parent == cache
+    old = time.time() - 300 * 86400
+    os.utime(sub, (old, old))
+    find_subtitles(video, cache)
+    assert sub.stat().st_mtime > old + 86400
+
+
+# ---- new titles without a webhook ----
+
+class FakePlex:
+    def __init__(self):
+        self.changed_at = "100"
+        self.items = {"1": "Film One"}
+        self.section_calls = self.all_calls = 0
+
+    def handler(self, request):
+        p = request.url.path
+        if p == "/library/sections":
+            self.section_calls += 1
+            return httpx.Response(200, json={"MediaContainer": {"Directory": [
+                {"key": "1", "title": "Movies", "type": "movie", "contentChangedAt": self.changed_at, "Location": []},
+                {"key": "9", "title": "Other", "type": "movie", "contentChangedAt": str(time.time()), "Location": []}]}})
+        if p == "/library/sections/1/all":
+            self.all_calls += 1
+            return httpx.Response(200, json={"MediaContainer": {"Metadata": [
+                {"ratingKey": k, "title": t, "year": 2000, "type": "movie", "Guid": [{"id": f"imdb://tt{k}"}],
+                 "Media": [{"Part": [{"file": f"/m/{t}.mkv"}]}]} for k, t in self.items.items()]}})
+        return httpx.Response(404)
+
+
+def _plex_setup(tmp_path):
+    from factrack.web.app import library_watch
+    store = Store(tmp_path)
+    store.update_settings(setup_complete=True, auto_new_media=True, plex_url="http://plex:32400", plex_token="t",
+                          libraries=["1"])
+    plex = FakePlex()
+    svc = Service(store, plex_transport=httpx.MockTransport(plex.handler))
+    queued = []
+    svc.enqueue = lambda key, trigger="manual", from_ms=None: queued.append((key, trigger))
+    return store, svc, plex, queued, library_watch
+
+
+def test_a_title_added_to_plex_is_queued_without_a_webhook(tmp_path):
+    store, svc, plex, queued, library_watch = _plex_setup(tmp_path)
+    svc.scan()
+    last = {}
+    assert library_watch(store, svc, last) == []  # the first look only notes what's there
+    reads = plex.all_calls
+    assert library_watch(store, svc, last) == [] and plex.all_calls == reads  # nothing changed: no full read
+    plex.items["2"] = "Film Two"
+    plex.changed_at = "200"
+    assert library_watch(store, svc, last) == ["2"]
+    assert queued == [("2", "new")]
+    assert library_watch(store, svc, last) == []  # once only
+
+
+def test_a_library_that_isnt_chosen_changing_reads_nothing(tmp_path):
+    store, svc, plex, queued, library_watch = _plex_setup(tmp_path)
+    svc.scan()
+    last = {}
+    library_watch(store, svc, last)
+    reads = plex.all_calls
+    library_watch(store, svc, last)  # section 9 changes every time; it isn't one of the chosen libraries
+    assert plex.all_calls == reads and not queued
+
+
+def test_new_titles_are_left_alone_when_the_owner_turned_it_off(tmp_path):
+    store, svc, plex, queued, library_watch = _plex_setup(tmp_path)
+    svc.scan()
+    last = {}
+    library_watch(store, svc, last)
+    store.update_settings(auto_new_media=False)
+    plex.items["2"], plex.changed_at = "Film Two", "200"
+    assert library_watch(store, svc, last) == [] and not queued
+
+
+def test_media_folders_are_not_watched(tmp_path):
+    from factrack.web.app import library_watch
+    store = Store(tmp_path)
+    store.update_settings(setup_complete=True, auto_new_media=True, media_folders=[str(tmp_path)])
+    svc = Service(store)
+    assert svc.library_print() is None
+    assert library_watch(store, svc, {}) == []
+
+
+def test_jellyfin_counts_are_the_sign_of_change(tmp_path):
+    store = Store(tmp_path)
+    store.update_settings(setup_complete=True, jellyfin_url="http://jf:8096", jellyfin_token="t", jellyfin_user_id="u")
+    counts = {"MovieCount": 3, "EpisodeCount": 10}
+    seen = []
+
+    def handler(request):
+        seen.append(str(request.url))
+        if request.url.path == "/Items/Counts":
+            return httpx.Response(200, json=counts)
+        return httpx.Response(404)
+    svc = Service(store, media_transport=httpx.MockTransport(handler))
+    a = svc.library_print()
+    counts["MovieCount"] = 4
+    assert svc.library_print() != a
+    assert "UserId=u" in seen[0]
+
+
+def test_the_watcher_lives_through_a_media_server_that_is_off(tmp_path, monkeypatch):
+    import factrack.web.app as appmod
+    store, svc, plex, queued, library_watch = _plex_setup(tmp_path)
+    calls = []
+
+    def boom(*a):
+        calls.append(1)
+        raise httpx.ConnectError("off")
+    monkeypatch.setattr(appmod, "library_watch", boom)
+    pruned = []
+    monkeypatch.setattr(store, "prune_cache", lambda: pruned.append(1))
+
+    class Stop(Exception):
+        pass
+
+    def sleep(_):
+        if len(calls) >= 3:
+            raise Stop
+    with pytest.raises(Stop):
+        appmod._library_watcher(store, svc, sleep=sleep)
+    assert len(calls) == 3 and pruned == [1]

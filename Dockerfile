@@ -1,9 +1,12 @@
 FROM python:3.12-slim
 
+# tzdata: the scheduled check runs at an hour "by the server's clock". Unraid passes its own time zone in TZ;
+# without the zone files Python ignores it and every schedule runs on UTC.
+
 # upgrade: security fixes released since the base image was built (CI's image scan checks this)
 RUN apt-get update \
  && apt-get upgrade -y \
- && apt-get install -y --no-install-recommends ffmpeg \
+ && apt-get install -y --no-install-recommends ffmpeg tzdata \
  && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
