@@ -786,7 +786,8 @@ def test_scheduled_checks_follow_the_settings(tmp_path):
     assert next_run(now, 6, 3) == datetime(2026, 12, 1, 15, 0)
     assert next_run(now, 1, 3) == datetime(2026, 12, 1, 14, 0)
     assert next_run(datetime(2026, 12, 1, 2, 0), 24, 3) == datetime(2026, 12, 1, 3, 0)
-    assert next_run(now, 168, 3) == datetime(2026, 12, 8, 3, 0)
+    assert next_run(now, 168, 3) == datetime(2026, 12, 6, 3, 0)  # weekly: Sundays, whenever the server started
+    assert next_run(datetime(2026, 12, 5, 23, 0), 168, 3) == datetime(2026, 12, 6, 3, 0)
 
     store, svc, c, video = _import_setup(tmp_path)
     assert c.post("/api/ui/settings", json={"schedule_every_h": 5}).status_code == 400

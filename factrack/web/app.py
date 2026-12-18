@@ -2380,11 +2380,11 @@ def _check_settings(changes: dict, current) -> None:
 
 
 def next_run(now: datetime, every_h: int, hour: int) -> datetime:
-    """The next scheduled check after `now`: every `every_h` hours, counted from `hour` o'clock."""
+    """The next scheduled check after `now`: every `every_h` hours, counted from `hour` o'clock (weekly: Sundays).
+    Counted from one fixed day, not from when the server started: counted from the start, a weekly check moved a
+    week away at every restart, and a server updated or restarted more often than weekly never ran it."""
     every_h = every_h if every_h in SCHEDULE_STEPS else 24
-    anchor = now.replace(hour=min(23, max(0, hour)), minute=0, second=0, microsecond=0)
-    if anchor > now:
-        anchor -= timedelta(days=1)
+    anchor = datetime(2000, 1, 2, min(23, max(0, hour)))  # a Sunday
     step = timedelta(hours=every_h)
     return anchor + step * (int((now - anchor) / step) + 1)
 
