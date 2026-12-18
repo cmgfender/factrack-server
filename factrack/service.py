@@ -104,6 +104,9 @@ class Service:
         self._refresh_lock = threading.Lock()
         self._refresh_busy = False
         self.community_down = 0.0  # when a repository last failed to answer
+        # Per repository: until when it isn't asked again after failing to answer. A repository that hangs instead
+        # of refusing cost every title its full timeout, one after another: the title list apps ask for took minutes.
+        self._repo_down_until: dict[str, float] = {}
         self._index: dict[str, tuple[float, frozenset | None]] = {}  # per repository: the titles its index lists
         self._index_prints: dict[str, dict[str, str]] = {}  # per repository: each title's index entry, to spot changes
         self._index_entries: dict[str, dict[str, dict]] = {}  # per repository: each title's index entry
@@ -402,6 +405,8 @@ class Service:
         listed = self.index_paths(url)
         if listed is not None and track_key not in listed:
             return None  # its index says it has nothing for this title: no request needed
+        if self._repo_resting(url):
+            raise CommunityDown(f"{url} didn't answer a moment ago; asking again shortly")
         try:
             with httpx.Client(transport=self.http_transport, timeout=20, follow_redirects=True) as c:
                 full = f"{url.rstrip('/')}/{track_key}/bundle.json"
@@ -418,10 +423,22 @@ class Service:
                             return None
             track = json.loads(bytes(body), parse_float=fk_number)  # 1000.0 is the whole number 1000 (SPEC 11.1)
         except httpx.HTTPError as e:
+            self._repo_failed(url)
             raise CommunityDown(f"{url}: {e}") from e
+        except CommunityDown:
+            self._repo_failed(url)
+            raise
         except (ValueError, RecursionError):
             return None
         return usable_bundle(track)
+
+    REPO_REST_S = 60  # a repository that didn't answer is left alone this long (a pressed button tries at once)
+
+    def _repo_failed(self, url: str) -> None:
+        self._repo_down_until[url.rstrip("/")] = time.time() + self.REPO_REST_S
+
+    def _repo_resting(self, url: str) -> bool:
+        return time.time() < self._repo_down_until.get(url.rstrip("/"), 0)
 
     # ---- Freshness: read a GitHub-published repository at its newest commit ----
     # raw.githubusercontent.com keeps a branch's files up to 5 minutes. A commit's files never change, so reading
@@ -440,8 +457,8 @@ class Service:
         if re.fullmatch(r"[0-9a-f]{40}", branch):
             return branch
         hit = self._heads.get(url)
-        if hit and time.time() - hit[0] < self.HEAD_CHECK_S:
-            return hit[2]
+        if hit and time.time() - hit[0] < self.HEAD_CHECK_S or self._repo_resting(url):
+            return hit[2] if hit else None
         api = f"https://api.github.com/repos/{owner}/{repo}/commits/{branch}"
         headers = {"Accept": "application/vnd.github.sha", **self.repo_headers(api)}
         if hit and hit[1]:
@@ -454,7 +471,10 @@ class Service:
                 sha, etag = r.text.strip(), r.headers.get("etag")
             elif r.status_code != 304:
                 sha = None  # rate limited or gone: read the branch as before until GitHub answers again
+                if r.status_code >= 500:
+                    self._repo_failed(url)
         except httpx.HTTPError:
+            self._repo_failed(url)  # GitHub didn't answer: reading the repository's files would likely hang too
             sha = None
         if hit and sha and hit[2] and sha != hit[2]:
             self._index.pop(url, None)  # published something new: compare its index now, not in 5 minutes
@@ -486,11 +506,15 @@ class Service:
         hit = self._index.get(url)
         if hit and time.time() - hit[0] < (self.INDEX_CACHE_S if hit[1] is not None else self.MISSING_CACHE_S):
             return hit[1]
+        if self._repo_resting(url):
+            return hit[1] if hit else None  # not asked while it rests; not kept either, so asked again after
         paths = None
         try:
             with httpx.Client(transport=self.http_transport, timeout=20, follow_redirects=True) as c:
                 full = f"{url.rstrip('/')}/index.json"
                 with c.stream("GET", self.read_url(full), headers=self.repo_headers(full)) as r:
+                    if r.status_code >= 500:
+                        self._repo_failed(url)
                     if r.status_code == 200:
                         body = bytearray()
                         for chunk in r.iter_bytes():
@@ -521,7 +545,10 @@ class Service:
                                 self._index_quality[url] = graded
                             else:
                                 self._index_quality.pop(url, None)
-        except (httpx.HTTPError, ValueError, RecursionError):
+        except httpx.HTTPError:
+            self._repo_failed(url)
+            paths = None
+        except (ValueError, RecursionError):
             paths = None
         if paths is None and hit and hit[1] is not None:
             paths = hit[1]  # couldn't read it this time: what it listed before is the better guess
@@ -540,6 +567,8 @@ class Service:
         try:
             with httpx.Client(transport=self.http_transport, timeout=20, follow_redirects=True) as c:
                 with c.stream("GET", self.read_url(full), headers=self.repo_headers(full)) as r:
+                    if r.status_code >= 500:
+                        self._repo_failed(url)
                     if r.status_code == 200:
                         body = bytearray()
                         for chunk in r.iter_bytes():
@@ -600,6 +629,7 @@ class Service:
         for k in [k for k in list(self._community) if k[1] == track_key]:
             self._community.pop(k, None)
         self._index.clear()  # a title published a minute ago is in the newest index only
+        self._repo_down_until.clear()  # a pressed button asks at once, even a repository that was resting
 
     def community_answered(self, track_key: str) -> bool:
         """Did every switched-on repository answer for this title (now, or earlier while this server has been

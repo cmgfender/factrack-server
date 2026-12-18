@@ -235,3 +235,68 @@ def test_the_watcher_lives_through_a_media_server_that_is_off(tmp_path, monkeypa
     with pytest.raises(Stop):
         appmod._library_watcher(store, svc, sleep=sleep)
     assert len(calls) == 3 and pruned == [1]
+
+
+# ---- a note repository that hangs instead of refusing ----
+
+def test_a_repository_that_doesnt_answer_is_asked_once_not_once_per_title(tmp_path):
+    store = Store(tmp_path)
+    store.update_settings(setup_complete=True)
+    asked = []
+
+    def handler(request):
+        asked.append(str(request.url))
+        raise httpx.ReadTimeout("no answer", request=request)
+    svc = Service(store, http_transport=httpx.MockTransport(handler))
+    for n in range(50):
+        svc.community_bundles(f"movies/tt{n + 1}")
+    assert len(asked) <= 2, asked  # GitHub's commit check, then nothing until it has rested
+    assert svc.community_down > 0
+
+
+def test_a_resting_repository_is_asked_again_later_and_at_once_on_a_button(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    store.update_settings(setup_complete=True)
+    down = [True]
+    asked = []
+
+    def handler(request):
+        asked.append(request.url.path)
+        if down[0]:
+            raise httpx.ConnectTimeout("no answer", request=request)
+        return httpx.Response(404)
+    svc = Service(store, http_transport=httpx.MockTransport(handler))
+    svc.community_bundles("movies/tt1")
+    n = len(asked)
+    svc.community_bundles("movies/tt2")
+    assert len(asked) == n  # resting
+    down[0] = False
+    svc.forget_community("movies/tt2")  # Get notes pressed
+    svc.community_bundles("movies/tt2")
+    assert len(asked) > n
+    monkeypatch.setattr(svc, "REPO_REST_S", 0)
+    assert not svc._repo_resting(store.settings.community_url)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="byte file names are a POSIX thing")
+def test_a_file_name_that_isnt_utf8_is_left_out_not_fatal_to_every_page(tmp_path):
+    from fastapi.testclient import TestClient
+    from factrack.web.app import create_app
+    media = tmp_path / "media"
+    good = media / "Good (2001) {imdb-tt0000001}"
+    good.mkdir(parents=True)
+    (good / "Good (2001).mkv").write_bytes(b"\0")
+    try:
+        with open(os.path.join(os.fsencode(media), b"Bad\xffname (2003).mkv"), "wb") as f:
+            f.write(b"\0")
+    except OSError:
+        pytest.skip("this file system refuses such names")
+    store = Store(tmp_path / "config")
+    store.update_settings(setup_complete=True, media_folders=[str(media)], media_roots=[str(tmp_path)])
+    svc = Service(store)
+    svc.scan()
+    c = TestClient(create_app(store, svc, background=False), client=("192.168.1.20", 50000))
+    for path in ("/api/v1/media/files", "/api/ui/items"):
+        r = c.get(path)
+        assert r.status_code == 200, path
+    assert [f["title"] for f in c.get("/api/v1/media/files").json()["files"]] == ["Good (2001)"]
