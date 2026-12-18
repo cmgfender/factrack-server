@@ -439,3 +439,26 @@ def test_settings_that_cant_be_saved_arent_half_applied(tmp_path, monkeypatch):
     r = c.post("/api/ui/settings", json={"notes_level": "heavy"})
     assert r.status_code == 507 and "disk is full" in r.json()["detail"]
     assert store.settings.notes_level == "medium"
+
+
+# ---- the media server stops accepting the sign-in ----
+
+def test_a_revoked_plex_sign_in_is_shown_on_the_library_in_words(tmp_path):
+    from fastapi.testclient import TestClient
+    from factrack.web.app import create_app, library_watch
+    store, svc, plex, queued, _ = _plex_setup(tmp_path)
+    svc.scan()
+    c = TestClient(create_app(store, svc, background=False))
+    assert c.get("/api/ui/items").json()["media_errors"] == []
+    real = plex.handler
+    plex.handler = lambda request: httpx.Response(401)
+    svc.plex_transport = httpx.MockTransport(lambda r: plex.handler(r))
+    with pytest.raises(httpx.HTTPStatusError):
+        library_watch(store, svc, {})
+    errs = c.get("/api/ui/items").json()["media_errors"]
+    assert len(errs) == 1 and "Sign in to Plex again" in errs[0]
+    svc.scan()  # a scan keeps the titles it had and says the same
+    assert len(svc.items) == 1 and "Sign in to Plex again" in svc.scan_errors["plex"]
+    plex.handler = real
+    library_watch(store, svc, {})  # it answers again: the message goes
+    assert c.get("/api/ui/items").json()["media_errors"] == []

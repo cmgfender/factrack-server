@@ -83,6 +83,19 @@ _DISK_TROUBLE = {
 }
 
 
+def media_trouble(source: str, e: Exception) -> str:
+    """What to do when the media server couldn't be read, in words (shown on the Library and in Settings)."""
+    name = media_app(source) if source != "files" else "the media folders"
+    if isinstance(e, httpx.HTTPStatusError) and e.response.status_code in (401, 403):
+        return (f"{name} didn't accept Factrack's sign-in (it may have been signed out or its password changed). "
+                f"Sign in to {name} again in Settings › Where your media is.")
+    if isinstance(e, httpx.HTTPStatusError):
+        return f"{name} answered with an error ({e.response.status_code}). Factrack tries again at its next look."
+    if isinstance(e, (httpx.ConnectError, httpx.TimeoutException)):
+        return f"Couldn't reach {name}. Is it running, and is its address in Settings right? Factrack tries again shortly."
+    return f"Couldn't read {name}: {e or type(e).__name__}"
+
+
 class CommunityDown(Exception):
     """A note repository didn't answer (as opposed to answering that it has no notes for a title)."""
 
@@ -221,7 +234,7 @@ class Service:
                 else:
                     libs, got = self._scan_server(source)
             except (httpx.HTTPError, OSError, ValueError) as e:
-                errors[source] = str(e) or type(e).__name__
+                errors[source] = media_trouble(source, e)
                 first_error = first_error or e
                 log.warning("Couldn't read the titles from %s: %s", media_app(source) if source != "files" else "the media folders", e)
                 got = {k: it for k, it in self.items.items() if it.source == source}

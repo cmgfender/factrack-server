@@ -954,7 +954,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if limit > 0:
             out = out[:limit]
         return {"items": out, "matching": matching, "counts": counts, "queue": service.queue.qsize(),
-                "current": service.current}
+                "current": service.current, "media_errors": sorted(set(service.scan_errors.values()))}
 
     @app.post("/api/ui/items/{key}/run")
     def run_item(key: str, regenerate: bool = False, fill: bool = False, more: bool = False, community: bool = False):
@@ -2509,7 +2509,16 @@ def library_watch(store: Store, service: Service, last: dict) -> list[str]:
     if not (s.setup_complete and s.auto_new_media):
         last.clear()
         return []
-    mark = service.library_print()
+    from ..service import media_trouble
+    source = (s.sources() or [None])[0]
+    try:
+        mark = service.library_print()
+    except (httpx.HTTPError, OSError, ValueError) as e:  # shown on the Library until the media server answers again
+        if source:
+            service.scan_errors = {**service.scan_errors, source: media_trouble(source, e)}
+        raise
+    if source in service.scan_errors and mark is not None:
+        service.scan_errors = {k: v for k, v in service.scan_errors.items() if k != source}
     before, last["print"] = last.get("print"), mark
     if mark is None or before is None or mark == before or not service.items:
         return []  # first look, nothing changed, media folders, or the library wasn't read yet (then all are new)

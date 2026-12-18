@@ -15,6 +15,7 @@
       <button class="btn primary" value="go" id="cw-go">Get notes</button></div>
   </form>
 </dialog>
+<div class="msg bad" id="mediaerr" hidden style="margin-bottom:18px"></div>
 <div class="card stack" id="firstcheck" hidden style="margin-bottom:18px"></div>
 <div class="card">
   <div class="libtabs" id="libtabs" role="tablist"></div>
@@ -173,8 +174,11 @@ function bind(list) {
 async function load() {
   const r = await api("/api/ui/items");
   ITEMS = r.items;
+  const errs = r.media_errors || [];
+  $("#mediaerr").hidden = !errs.length;
+  $("#mediaerr").innerHTML = errs.map(e => `${esc(e)} <a href="/settings#media">Settings</a>`).join("<br>");
   const has = ITEMS.filter(it => BUCKET[status(it)] === "has").length;
-  $("#summary").textContent = `${ITEMS.length} titles · ${has} with trivia` + (r.queue || r.current ? ` · ${r.queue + (r.current ? 1 : 0)} in progress` : "");
+  $("#summary").textContent = `${ITEMS.length} title${ITEMS.length === 1 ? "" : "s"} · ${has} with trivia` + (r.queue || r.current ? ` · ${r.queue + (r.current ? 1 : 0)} in progress` : "");
   render();
   // Check often only while something is being made; otherwise once a minute, and not while the tab is hidden.
   clearTimeout(timer); timer = setTimeout(tick, (r.queue || r.current) ? 2000 : 60000);
