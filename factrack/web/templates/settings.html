@@ -5,12 +5,11 @@
   <section class="card stack" id="whatsnew" hidden><div class="row"><h2 class="grow" style="margin:0">New in this version</h2>
     <button class="btn small" id="wn-hide">Got it</button></div>
     <ul class="wn">
-      <li><b>TV shows</b> get notes too. <a href="#media">See which libraries get notes</a>.</li>
-      <li><b>Maximalist</b>: every note, and the AI fills quiet stretches. <a href="#amount">Amount</a>.</li>
-      <li><b>Gemini</b> can write notes, as well as Claude and others. <a href="#ai">AI provider</a>.</li>
-      <li><b>Research on the web too</b>: the AI can read articles besides Wikipedia. <a href="#research">Turn it on</a>.</li>
-      <li><b>Find more</b>: a title already has notes? Open it and choose More › Find more for new ones.</li>
-      <li><b>AI, not checked</b>: AI notes nobody has checked yet now say so, on the title page and in Plex.</li>
+      <li><b>Jellyfin, Emby and plain folders</b> of video files work too (experimental). <a href="#media">Where your media is</a>.</li>
+      <li><b>Facts on your phone</b> while anything plays: open Now playing on a phone, or pair an app. <a href="#phones">Phones and tablets</a>.</li>
+      <li><b>New titles within minutes</b>, no Plex Pass or webhook needed.</li>
+      <li><b>Community quality tiers</b> (Bronze to Platinum) show how well checked each title's notes are.</li>
+      <li><b>Check setup</b> says what to fix, any time. <a href="#doctor">Run it</a>.</li>
     </ul>
   </section>
   <section class="card stack" id="doctor"><div class="row"><div class="grow"><h2 style="margin:0">Check setup</h2>
@@ -225,8 +224,8 @@
   $("#pw-save").onclick = () => pwSend($("#pw-new").value);
   $("#pw-remove").onclick = () => pwSend("");
   $("#pw-out").onclick = async () => { await api("/api/ui/logout", { method: "POST" }); location.href = "/login"; };
-  try { if (localStorage.getItem("factrack-wn") !== "0.3.2") $("#whatsnew").hidden = false; } catch (e) { $("#whatsnew").hidden = false; }
-  $("#wn-hide").onclick = () => { $("#whatsnew").hidden = true; try { localStorage.setItem("factrack-wn", "0.3.2"); } catch (e) {} };
+  try { if (localStorage.getItem("factrack-wn") !== "0.4.0") $("#whatsnew").hidden = false; } catch (e) { $("#whatsnew").hidden = false; }
+  $("#wn-hide").onclick = () => { $("#whatsnew").hidden = true; try { localStorage.setItem("factrack-wn", "0.4.0"); } catch (e) {} };
   // Show only what applies: the fill length with Maximalist, the base URL for providers that need one,
   // web research once there's an AI to do it.
   const fit = () => {

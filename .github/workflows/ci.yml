@@ -91,7 +91,7 @@ jobs:
       - if: failure()
         run: docker logs ft
   image:
-    # main publishes :latest (and :main); a v* tag also publishes :X.Y.Z and :X.Y, so people can pin a version.
+    # main publishes :main; a v* tag publishes :X.Y.Z and :X.Y, and a final release also :latest.
     needs: [test, image-smoke]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
@@ -112,8 +112,12 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository }}
+          # :latest is what Unraid's Apps tab installs: only a final release (v1.2.3, not v1.2.3-rc.1) moves it.
+          # Every merge to main publishes :main, for testing before a release.
+          flavor: |
+            latest=false
           tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') }}
             type=ref,event=branch
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}

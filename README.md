@@ -10,8 +10,9 @@ Built on the open [Factrack format](https://github.com/cmgfender/factrack).
 
 ## Run it on Unraid (or any Docker host)
 
-Images are built for amd64 and arm64. `:latest` follows the newest release work; pin a version with a
-[release](https://github.com/cmgfender/factrack-server/releases) tag such as `:0.3.1` (or `:0.3` to get its fixes).
+Images are built for amd64 and arm64. `:latest` is the newest [release](https://github.com/cmgfender/factrack-server/releases);
+pin one with its version (`:0.4.0`, or `:0.4` to get its fixes). `:main` follows every change as it's merged, for
+trying things out before a release.
 On Unraid, use the template in [`unraid/`](unraid/factrack.xml) (Community Apps listing on its way).
 
 ```bash
