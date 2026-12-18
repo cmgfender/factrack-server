@@ -135,6 +135,21 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     app = FastAPI(title="Factrack", version=_version(), docs_url="/api/docs", redoc_url=None)
     app.state.store, app.state.service = store, service
 
+    @app.exception_handler(OSError)
+    async def disk_trouble(request: Request, exc: OSError):
+        """A full or read-only disk says so, instead of "Internal Server Error"."""
+        import errno as _errno
+        if exc.errno in (_errno.ENOSPC, _errno.EDQUOT):
+            log.error("Disk full: %s", exc)
+            return JSONResponse({"detail": "The disk is full, so that couldn't be saved. Free some space (on Unraid: "
+                                           "the disk or pool holding appdata) and try again."}, 507)
+        if exc.errno in (_errno.EROFS, _errno.EACCES):
+            log.error("Can't write: %s", exc)
+            return JSONResponse({"detail": f"Factrack isn't allowed to write there ({exc.strerror}). Check the "
+                                           "Config and Media paths and their owner (PUID/PGID)."}, 500)
+        log.exception("Unexpected error", exc_info=exc)
+        return JSONResponse({"detail": "Something went wrong. Settings › Download diagnostics, and send the file."}, 500)
+
     @app.middleware("http")
     async def signed_in(request: Request, call_next):
         """With a password set (Settings > Password), every page and settings call needs the sign-in cookie."""

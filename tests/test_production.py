@@ -300,3 +300,142 @@ def test_a_file_name_that_isnt_utf8_is_left_out_not_fatal_to_every_page(tmp_path
         r = c.get(path)
         assert r.status_code == 200, path
     assert [f["title"] for f in c.get("/api/v1/media/files").json()["files"]] == ["Good (2001)"]
+
+
+# ---- a display setting changed while a title is being worked on ----
+
+def test_the_title_being_worked_on_is_written_again_after_a_display_change(tmp_path):
+    import threading
+    store = Store(tmp_path)
+    svc = Service(store)
+    svc.items = {"1": PlexItem(rating_key="1", title="T", year=2000, kind="movie", files=["/m/T.mkv"], imdb="tt1")}
+    started, release, done = threading.Event(), threading.Event(), threading.Event()
+    rendered = []
+
+    def process(key, trigger=None, **kw):
+        store.set_state(key, status="working")
+        started.set()
+        release.wait(5)
+        store.set_state(key, status="ready")
+    svc.process = process
+    svc._maybe_fill = lambda key: done.set()
+    def rerender(key, item, previous):
+        if store.get_state(key).get("status") in ("ready", "empty"):  # as the real one: a working title is skipped
+            rendered.append((key, previous.get("notes_level")))
+        return 1
+    svc._rerender = rerender
+    svc.enqueue("1", "manual")
+    assert started.wait(5)
+    before = vars(store.settings).copy()
+    store.update_settings(notes_level="heavy")
+    svc.rerender_all(before)  # the title is "working": skipped here...
+    rendered_during = list(rendered)
+    release.set()
+    svc.queue.join()
+    assert rendered_during == []
+    assert rendered == [("1", "medium")]  # ...and written again by the worker once done (previous: what it was)
+
+
+# ---- a full disk ----
+
+def _sidecar_setup(tmp_path):
+    store = Store(tmp_path / "config")
+    store.update_settings(community_enabled=False, sub_combined=False)
+    svc = Service(store)
+    video = tmp_path / "first.mkv"
+    video.touch()
+    item = PlexItem("r", "Sample", 2026, "movie", [str(video)], imdb="tt1234567", source="files")
+    svc.items["r"] = item
+    store.save_track(item.track_key, {
+        "format": "factrack-bundle/0.2", "title": "Sample", "ids": {"imdb": "tt1234567"}, "official": ["a"],
+        "reference": {"runtime_ms": 7200000},
+        "notes": [{"id": "a", "text": "A fact", "lang": "en", "start_ms": 8000, "duration_ms": 5000,
+                   "origin": "human", "reviewed": True}]})
+    return store, svc, video, store.load_track(item.track_key)
+
+
+def _full_disk_when(monkeypatch, match):
+    import errno
+    from pathlib import Path as P
+    real_open = P.open
+
+    def open_(self, mode="r", *a, **k):
+        f = real_open(self, mode, *a, **k)
+        if "x" in mode and match(self):
+            real_write = f.write
+
+            def write(text):
+                real_write(text[:3])
+                raise OSError(errno.ENOSPC, "No space left on device")
+            f.write = write
+        return f
+    monkeypatch.setattr(P, "open", open_)
+
+
+def test_a_full_media_disk_leaves_no_half_file_that_later_looks_like_someone_elses(tmp_path, monkeypatch):
+    store, svc, video, track = _sidecar_setup(tmp_path)
+    out = video.with_name("first.zxx.srt")
+    _full_disk_when(monkeypatch, lambda p: p == out)
+    with pytest.raises(OSError):
+        svc.write_sidecar(video, track, [])
+    assert not out.exists()
+    monkeypatch.undo()
+    svc.write_sidecar(video, track, [])  # space again: written, not refused
+    assert "A fact" in out.read_text()
+
+
+def test_a_full_settings_disk_doesnt_orphan_the_subtitle_file(tmp_path, monkeypatch):
+    store, svc, video, track = _sidecar_setup(tmp_path)
+    out = video.with_name("first.zxx.srt")
+    svc.write_sidecar(video, track, [])  # ours, with its receipt
+    store.update_settings(sub_prefix="NEW ")
+    receipts = tmp_path / "config" / "sidecars"
+    # The receipt can't be rewritten after the file is: the file must still count as ours.
+    import factrack.service as service_mod
+    real = service_mod.write_replacing
+    calls = []
+
+    def flaky(path, text):
+        calls.append(path)
+        if path.parent == receipts and len(calls) == 3:  # receipt (both) ok, file ok, final receipt fails
+            raise OSError(28, "No space left on device")
+        return real(path, text)
+    monkeypatch.setattr(service_mod, "write_replacing", flaky)
+    with pytest.raises(OSError):
+        svc.write_sidecar(video, track, [])
+    monkeypatch.undo()
+    assert "NEW A fact" in out.read_text()
+    svc.write_sidecar(video, track, [])  # still ours: not refused
+
+
+def test_an_empty_leftover_with_no_receipt_is_replaced(tmp_path):
+    store, svc, video, track = _sidecar_setup(tmp_path)
+    out = video.with_name("first.zxx.srt")
+    out.write_text("")  # an older version ran out of space on its first write
+    svc.write_sidecar(video, track, [])
+    assert "A fact" in out.read_text()
+
+
+def test_a_full_disk_message_says_what_to_do(tmp_path):
+    import errno
+    store, svc, video, track = _sidecar_setup(tmp_path)
+
+    def process(key, trigger=None, **kw):
+        raise OSError(errno.ENOSPC, "No space left on device", str(video.with_name("first.zxx.srt")))
+    svc.process = process
+    svc._maybe_fill = lambda key: None
+    svc.enqueue("r", "manual")
+    svc.queue.join()
+    msg = store.get_state("r")["message"]
+    assert "disk is full" in msg and str(tmp_path) in msg
+
+
+def test_settings_that_cant_be_saved_arent_half_applied(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from factrack.web.app import create_app
+    store = Store(tmp_path)
+    c = TestClient(create_app(store, Service(store), background=False))
+    monkeypatch.setattr(store, "save_settings", lambda: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+    r = c.post("/api/ui/settings", json={"notes_level": "heavy"})
+    assert r.status_code == 507 and "disk is full" in r.json()["detail"]
+    assert store.settings.notes_level == "medium"

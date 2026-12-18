@@ -209,11 +209,17 @@ class Store:
             self._write_json(self.root / "settings.json", asdict(self.settings), private=True)
 
     def update_settings(self, **changes) -> Settings:
+        """Changed and saved together: if saving fails (a full disk), nothing changes, in memory either."""
         with self._lock:
-            for k, v in changes.items():
-                if k in Settings.__dataclass_fields__:
+            before = {k: getattr(self.settings, k) for k in changes if k in Settings.__dataclass_fields__}
+            for k in before:
+                setattr(self.settings, k, changes[k])
+            try:
+                self.save_settings()
+            except OSError:
+                for k, v in before.items():
                     setattr(self.settings, k, v)
-            self.save_settings()
+                raise
             return self.settings
 
     # AI usage: one entry per title the AI wrote notes for

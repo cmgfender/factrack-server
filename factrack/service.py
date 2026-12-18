@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import errno
 import hashlib
 import json
 import logging
@@ -72,6 +73,16 @@ class _Queue(queue.Queue):
 
 
 
+_DISK_TROUBLE = {
+    errno.ENOSPC: "The disk is full: couldn't write to {where}. Free some space, then press Get notes.",
+    errno.EDQUOT: "The disk quota is used up: couldn't write to {where}. Free some space, then press Get notes.",
+    errno.EROFS: "{where} is read-only. Factrack writes a subtitle file next to each video: make the Media path "
+                 "read/write (on Unraid, the template's Media path without :ro), then press Get notes.",
+    errno.EACCES: "Factrack isn't allowed to write to {where}. Give its user (PUID/PGID, 99:100 on Unraid) write "
+                  "access to your media folders, then press Get notes.",
+}
+
+
 class CommunityDown(Exception):
     """A note repository didn't answer (as opposed to answering that it has no notes for a title)."""
 
@@ -128,6 +139,7 @@ class Service:
                 else:
                     store.set_state(key, status="new", message="Stopped by a restart. It runs again at the next "
                                     "scheduled check, or press Get notes.")
+        self._display_change: tuple[int, dict | None] = (0, None)  # (how many display changes, settings before the last)
         self._triggers: dict[str, str] = {}  # queued key -> what asked for it (manual, bulk, new, nightly, play, app)
         self._from_ms: dict[str, int] = {}  # queued by an app: where the viewer starts watching
 
@@ -1314,8 +1326,10 @@ class Service:
         try:
             if path.is_symlink() or not path.is_file():
                 return False
-            expected = self._receipt(path).read_bytes()
-            return expected == hashlib.sha256(path.read_bytes()).hexdigest().encode()
+            # One digest per line: while a file is being replaced its receipt names the old and the new content, so a
+            # full disk or a crash between the two writes never leaves a file of ours looking like someone else's.
+            expected = self._receipt(path).read_bytes().split()
+            return hashlib.sha256(path.read_bytes()).hexdigest().encode() in expected
         except OSError:
             return False
 
@@ -1324,9 +1338,18 @@ class Service:
             path.lstat()
         except FileNotFoundError:
             return
-        if not self._owned(path):
+        if not self._owned(path) and not (self._empty(path) and not self._receipt(path).exists()):
             raise FileExistsError(f"{path.name} already exists and isn't a Factrack file we can verify, so it was left alone. "
                                   "Pick another subtitle language code in Settings > Display.")
+
+    @staticmethod
+    def _empty(path: Path) -> bool:
+        """An empty file with no receipt (an earlier version's first write, cut short by a full disk) holds nothing to
+        protect. One of ours that someone emptied still has its receipt, and stays protected as their edit."""
+        try:
+            return not path.is_symlink() and path.is_file() and path.stat().st_size == 0
+        except OSError:
+            return False
 
     def _adopt_legacy(self, path: Path, expected: str) -> None:
         # Never infer ownership from a prefix. Preserve a byte-for-byte copy
@@ -1381,14 +1404,30 @@ class Service:
                 self._refuse_to_replace(path)
             self._receipt(dest).parent.mkdir(exist_ok=True)
             for path, content in outputs.items():
+                digest = hashlib.sha256(content.encode()).hexdigest()
                 if path.is_file():
                     self._refuse_to_replace(path)
+                    old_digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                    write_replacing(self._receipt(path), f"{old_digest}\n{digest}")  # either is ours meanwhile
                     write_replacing(path, content)
                 else:
                     # Exclusive creation protects dialogue that appeared after preflight.
-                    with path.open("x", encoding="utf-8", newline="\n") as stream:
-                        stream.write(content)
-                write_replacing(self._receipt(path), hashlib.sha256(content.encode()).hexdigest())
+                    created = False
+                    try:
+                        with path.open("x", encoding="utf-8", newline="\n") as stream:
+                            created = True
+                            stream.write(content)
+                    except OSError:
+                        if created:  # half a file of ours (a full disk): never leave it to look like someone else's
+                            path.unlink(missing_ok=True)
+                        raise
+                    try:
+                        write_replacing(self._receipt(path), digest)
+                    except OSError:
+                        path.unlink(missing_ok=True)  # without its receipt it would be refused for good
+                        raise
+                    continue
+                write_replacing(self._receipt(path), digest)
             if combined not in outputs and self._owned(combined):
                 combined.unlink()
                 self._receipt(combined).unlink(missing_ok=True)
@@ -1399,31 +1438,38 @@ class Service:
         done = 0
         if previous is None:
             previous = vars(self.store.settings).copy()
+        # The title being worked on now was rendered with the settings as they were: the worker renders it again
+        # once it's done (see _run). Without this it kept the old Amount while its status named the new one.
+        self._display_change = (self._display_change[0] + 1, previous)
         for key, item in list(self.items.items()):
-            if self.store.get_state(key).get("status") == "review":
-                continue  # waiting for "Send to Plex" (or Jellyfin, Emby, your player)
-            if not item.track_key or self.store.get_state(key).get("status") not in ("ready", "empty"):
-                continue
-            bundle = self.bundle_for(item.track_key)
-            videos = self.local_videos(item) if bundle else []
-            if not videos:
-                continue
-            try:
-                stats = [self.write_sidecar(v, bundle, rating_key=key, previous=previous)[1] for v in videos][0]
-            except Exception as exc:  # one bad title shouldn't stop the rest
-                message = str(exc) if isinstance(exc, FileExistsError) else "Check subtitle files and storage permissions."
-                self.store.set_state(key, status="error", message="Subtitle update failed. Existing subtitles may be outdated. " + message)
-                log.error("re-rendering %s failed: %s", key, traceback.format_exc())
-                continue
-            s = self.store.settings
-            shown, total = stats["notes"], len(bundle.get("notes", []))
-            # The same status line as Send to Plex: where the notes came from and what this copy leaves out stay.
-            self.store.set_state(key, status="ready" if shown else "empty", notes=shown, available=total, sync=stats,
-                                 unchecked=count_unchecked(bundle),
-                                 message=showing(shown, total, s.notes_level, self.store.get_state(key).get("origin"),
-                                                 len(stats.get("hidden") or [])))
-            done += 1
+            done += self._rerender(key, item, previous)
         return done
+
+    def _rerender(self, key: str, item: PlexItem, previous: dict) -> int:
+        """One title's subtitle files written again with the display settings as they are now. 1 if written."""
+        if self.store.get_state(key).get("status") == "review":
+            return 0  # waiting for "Send to Plex" (or Jellyfin, Emby, your player)
+        if not item.track_key or self.store.get_state(key).get("status") not in ("ready", "empty"):
+            return 0
+        bundle = self.bundle_for(item.track_key)
+        videos = self.local_videos(item) if bundle else []
+        if not videos:
+            return 0
+        try:
+            stats = [self.write_sidecar(v, bundle, rating_key=key, previous=previous)[1] for v in videos][0]
+        except Exception as exc:  # one bad title shouldn't stop the rest
+            message = str(exc) if isinstance(exc, FileExistsError) else "Check subtitle files and storage permissions."
+            self.store.set_state(key, status="error", message="Subtitle update failed. Existing subtitles may be outdated. " + message)
+            log.error("re-rendering %s failed: %s", key, traceback.format_exc())
+            return 0
+        s = self.store.settings
+        shown, total = stats["notes"], len(bundle.get("notes", []))
+        # The same status line as Send to Plex: where the notes came from and what this copy leaves out stay.
+        self.store.set_state(key, status="ready" if shown else "empty", notes=shown, available=total, sync=stats,
+                             unchecked=count_unchecked(bundle),
+                             message=showing(shown, total, s.notes_level, self.store.get_state(key).get("origin"),
+                                             len(stats.get("hidden") or [])))
+        return 1
 
     def _web_pages(self, item: PlexItem, wiki, model, st) -> list:
         """With "Research on the web too" on: up to 5 pages about the title besides Wikipedia (web_sources)."""
@@ -1487,6 +1533,7 @@ class Service:
         while True:
             key = self.queue.get()
             self.current = key
+            changes = self._display_change[0]
             try:
                 trigger = self._triggers.pop(key, None)
                 if trigger is None:  # a stale entry: never treat it as a press of the button (no AI limits)
@@ -1504,9 +1551,14 @@ class Service:
                 else:
                     self.process(key, trigger=trigger)
                     self._maybe_fill(key)
+                if self._display_change[0] != changes and key in self.items:  # a display setting changed meanwhile
+                    self._rerender(key, self.items[key], self._display_change[1] or vars(self.store.settings).copy())
             except Exception as e:  # keep the worker alive, show the error on the item
                 log.error("processing %s failed: %s", key, traceback.format_exc())
                 plain = isinstance(e, (RuntimeError, httpx.HTTPError, OSError)) and str(e)
+                if isinstance(e, OSError) and e.errno in _DISK_TROUBLE:
+                    plain, e = True, RuntimeError(_DISK_TROUBLE[e.errno].format(where=Path(e.filename).parent if e.filename
+                                                                              else "the media or settings folder"))
                 self.store.set_state(key, status="error", message=str(e)[:300] if plain else
                                      f"Something went wrong ({type(e).__name__}: {str(e)[:200]}). Press Get notes to try "
                                      "again. If it keeps happening, Settings › Download diagnostics and send the file.")
