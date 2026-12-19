@@ -103,9 +103,16 @@ def run(service, sample: int = 12) -> list[dict]:
 
     # Video files visible to this container
     picked = _sample(items, sample)
-    seen, unseen = [], []
+    seen, unseen, discs = [], [], []
     for it in picked:
-        (seen if service.local_video(it) else unseen).append(it)
+        (seen if service.local_video(it) else discs if service.disc_folder(it) else unseen).append(it)
+    disc_note = (f". {len(discs)} {'is a DVD or Blu-ray folder' if len(discs) == 1 else 'are DVD or Blu-ray folders'}"
+                 f" (e.g. {discs[0].label}), which can't take subtitle files") if discs else ""
+    if not seen and not unseen:
+        out.append(_check("Video files", WARN, f"All {len(picked)} sampled titles are DVD or Blu-ray folders "
+                          "(VIDEO_TS or BDMV), which can't take subtitle files",
+                          "Players show notes with single video files, such as MKV or MP4"))
+        return out
     if not seen:
         it = unseen[0]
         plex_file = it.files[0] if it.files else "(no file)"
@@ -119,7 +126,7 @@ def run(service, sample: int = 12) -> list[dict]:
     out.append(_check("Video files", OK if not unseen else WARN,
                       f"Found {len(seen)} of {len(picked)} sampled titles"
                       + (f". Missing, e.g. {unseen[0].label}: \"{unseen[0].files[0] if unseen[0].files else ''}\""
-                         if unseen else ""),
+                         if unseen else "") + disc_note,
                       "Add a folder mapping in Settings for the missing folder" if unseen else ""))
 
     # Writing next to videos

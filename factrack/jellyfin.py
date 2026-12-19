@@ -7,6 +7,8 @@ Jellyfin's sign-in with a code, which Emby doesn't have (Emby signs in with a us
 
 from __future__ import annotations
 
+import re
+
 import httpx
 
 from .plex import MediaItem, PlexBadAnswer
@@ -14,6 +16,10 @@ from .plex import MediaItem, PlexBadAnswer
 VERSION = "0.3"
 KINDS = ("jellyfin", "emby")
 PAGE = 500
+MAX_EPISODES_PER_FILE = 10  # a file said to hold more is taken as its first episode alone (a numbering mistake)
+# A file named as the first of several parts (Jellyfin's and Emby's stacking names: cd1, dvd1, part1, pt1, disc1,
+# disk1, or part a): its other parts are worth asking for even when the item doesn't say how many there are.
+_PART_ONE = re.compile(r"(?:[ ._-]+|(?<=[\])}]))[\[(]?(?:cd|dvd|part|pt|dis[ck])[ ._-]*(?:0*1|a)[\])]?$", re.I)
 SUB_CODECS = {"srt": "srt", "subrip": "srt", "ass": "ass", "ssa": "ssa", "vtt": "vtt", "webvtt": "vtt"}
 
 
@@ -182,18 +188,76 @@ class MediaServer:
             if not files and isinstance(it.get("Path"), str):
                 files = [it["Path"]]
             ids = _ids(it)
+            extra = {"id": str(it["Id"]), **self._parts(it, files)}
+            for stack in extra.get("parts") or []:
+                files = files + [f for f in stack if f not in files]
             common = dict(rating_key=item_key(self.kind, str(it["Id"])), title=str(it.get("Name") or ""),
                           year=_int(it.get("ProductionYear")), files=files, imdb=ids.get("imdb"), tmdb=ids.get("tmdb"),
-                          source=self.kind, extra={"id": str(it["Id"])})
+                          source=self.kind)
             if it.get("Type") == "Episode":
                 show_title, show_ids = shows.get(str(it.get("SeriesId")), (it.get("SeriesName"), {}))
-                out.append(MediaItem(kind="episode", show_title=show_title, show_imdb=show_ids.get("imdb"),
-                                     show_tmdb=show_ids.get("tmdb"), show_tvdb=show_ids.get("tvdb"),
-                                     season=_int(it.get("ParentIndexNumber")), episode=_int(it.get("IndexNumber")),
-                                     **common))
+                first, last = _int(it.get("IndexNumber")), _int(it.get("IndexNumberEnd"))
+                # One file holding several episodes (S01E01-E02) is one item here, numbered first to last. Plex lists
+                # each episode of such a file on its own, and so does Factrack: each has its own notes, and the
+                # file gets all of them in order.
+                numbers = list(range(first, last + 1)) if first is not None and last is not None and \
+                    first < last <= first + MAX_EPISODES_PER_FILE - 1 else [first]
+                for n in numbers:
+                    key = common["rating_key"] if n == first else f"{common['rating_key']}-e{n}"
+                    out.append(MediaItem(kind="episode", show_title=show_title, show_imdb=show_ids.get("imdb"),
+                                         show_tmdb=show_ids.get("tmdb"), show_tvdb=show_ids.get("tvdb"),
+                                         season=_int(it.get("ParentIndexNumber")), episode=n,
+                                         **dict(common, rating_key=key, extra=dict(extra))))
             elif it.get("Type") == "Movie":
-                out.append(MediaItem(kind="movie", **common))
+                out.append(MediaItem(kind="movie", extra=extra, **common))
         return out
+
+    def _parts(self, it: dict, files: list[str]) -> dict:
+        """Films (or episodes) split into several files ("Movie - cd1.mkv", "cd2"): Jellyfin and Emby list only each
+        version's first file, and its other files as that version's additional parts. {"parts": each split version's
+        paths in order, "part_ids": each later part's own item id (its subtitles are its own), "lengths": each
+        file's running time in ms}, or {} when nothing is split."""
+        count = _int(it.get("PartCount")) or 0
+        srcs = [m for m in it.get("MediaSources") or [] if isinstance(m, dict) and isinstance(m.get("Path"), str)]
+        if not srcs and files:
+            srcs = [{"Id": it.get("Id"), "Path": files[0]}]
+        stacks, ids, lengths = [], {}, {}
+        for src in srcs:
+            first = src["Path"]
+            if _int(src.get("RunTimeTicks")):
+                lengths[first] = _int(src["RunTimeTicks"]) // 10_000
+            # The title's own file (sources may be sorted best first), or another version, an item of its own
+            own = first == it.get("Path") or len(srcs) == 1 or \
+                str(src.get("Id") or "").replace("-", "").lower() == str(it["Id"]).replace("-", "").lower()
+            named = _PART_ONE.search(first.replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)[0])
+            if not named and not (own and count > 1):
+                continue
+            try:
+                body = self._get(f"/Videos/{it['Id'] if own else src.get('Id')}/AdditionalParts", userId=self.user_id)
+            except (httpx.HTTPError, ValueError):
+                continue
+            rows = body.get("Items") if isinstance(body, dict) else None
+            stack = [first]
+            for r in rows if isinstance(rows, list) else []:
+                if not isinstance(r, dict):
+                    continue
+                part_srcs = [m for m in r.get("MediaSources") or [] if isinstance(m, dict)]
+                path = r.get("Path") if isinstance(r.get("Path"), str) else next(
+                    (m["Path"] for m in part_srcs if isinstance(m.get("Path"), str)), None)
+                if not path or path in stack or path in files:
+                    continue
+                stack.append(path)
+                if r.get("Id"):
+                    ids[path] = str(r["Id"])
+                ticks = _int(r.get("RunTimeTicks")) or next((_int(m.get("RunTimeTicks")) for m in part_srcs
+                                                             if m.get("Path") == path), None)
+                if ticks:
+                    lengths[path] = ticks // 10_000
+            if len(stack) > 1:
+                stacks.append(stack)
+        if not stacks:
+            return {}
+        return {"parts": stacks, "part_ids": ids, "lengths": lengths}
 
     def item(self, item_id: str) -> dict:
         body = self._get(f"/Users/{self.user_id}/Items/{item_id}", Fields="MediaSources,Path,ProviderIds")
