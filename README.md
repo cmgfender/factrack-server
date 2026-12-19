@@ -32,9 +32,9 @@ Built on the open [Factrack format](https://github.com/cmgfender/factrack). On A
 Images are built for amd64 and arm64. `:latest` is the newest [release](https://github.com/cmgfender/factrack-server/releases);
 pin one with its version (`:0.4.0`, or `:0.4` to get its fixes). `:main` follows every change as it's merged, for
 trying things out before a release.
-On Unraid, open **Apps**, search for **Factrack** and click **Install** (the Community Apps listing is on its way;
-until it appears, the template is [`unraid/factrack.xml`](unraid/factrack.xml)). Set **Media** to the same share your
-media server uses, read/write, then **Apply**.
+On Unraid, open **Apps**, search for **Factrack** and click **Install**: it's in Community Apps (the template is
+[`unraid/factrack.xml`](unraid/factrack.xml)). Set **Media** to the same share your media server uses, read/write, then
+**Apply**.
 
 ```bash
 docker run -d --name factrack -p 8642:8642 \
