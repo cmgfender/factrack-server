@@ -2674,8 +2674,9 @@ def run_scheduled(store: Store, service: Service) -> list[str]:
         if s.nightly_scan and status in ("new", "missing"):
             service.enqueue(key, "nightly")
             queued.append(key)
-        elif (s.nightly_scan or s.community_updates) and status == "no-subs" and item.track_key:
-            # subtitles often arrive after the film (Bazarr, or Plex's subtitle search, as the title's page says)
+        elif (s.nightly_scan or s.community_updates) and status in ("no-subs", "error") and item.track_key:
+            # subtitles often arrive after the film (Bazarr, or Plex's subtitle search, as the title's page says), and
+            # an error is often fixed meanwhile (a folder mapping, a full disk, the AI provider back up)
             service.enqueue(key, "nightly")
             queued.append(key)
         elif s.community_updates and status in ("ready", "empty") and item.track_key:

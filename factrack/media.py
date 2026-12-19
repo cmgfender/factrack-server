@@ -12,6 +12,8 @@ import threading
 import tempfile
 from pathlib import Path
 
+from .client import VIDEO_EXTENSIONS
+
 ENGLISH = {"en", "eng", "english"}
 TEXT_CODECS = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"}
 SKIP_TAGS = {"forced", "zxx", "mis", "factrack"}  # forced: only foreign-language bits; zxx/mis: Factrack's own tracks
@@ -19,7 +21,7 @@ SKIP_TAGS = {"forced", "zxx", "mis", "factrack"}  # forced: only foreign-languag
 
 def _is_english(tag: str) -> bool:
     return any(part in ENGLISH for part in re.split(r"[-_ ]", tag))  # en, eng, en-US, en_GB, 2_English
-VIDEO_EXTS = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts", ".webm"}
+VIDEO_EXTS = {"." + e for e in VIDEO_EXTENSIONS}  # every video file a folder can hold (SPEC Appendix D)
 
 
 class NoSubtitles(Exception):
@@ -64,6 +66,12 @@ def _subtitle_tag(tag: str) -> bool:
     return bool(parts) and all(x in _FLAGS or x.isdigit() or _language([x]) is not None for x in parts)
 
 
+def _any_case(ext: str) -> str:
+    """A glob pattern for an extension in any letter case: Movie.en.SRT is as common as .srt on files from Windows
+    tools, and Plex, Jellyfin and Emby read it, but a glob on Linux matches case exactly."""
+    return "".join(f"[{c.lower()}{c.upper()}]" if c.isalpha() else c for c in ext)
+
+
 def sidecar_candidates(video: Path, ext: str = "srt", skip=None) -> list[Path]:
     """Sidecar subtitle files for this video, best first (English, then untagged; never forced or trivia).
     skip(path): files the caller knows are its own (Factrack's receipts), never the film's dialogue."""
@@ -77,7 +85,7 @@ def sidecar_candidates(video: Path, ext: str = "srt", skip=None) -> list[Path]:
             return False
         seen_files.add(key)
         return True
-    for p in video.parent.glob(f"{glob_escape(video.stem)}*.{ext}"):
+    for p in video.parent.glob(f"{glob_escape(video.stem)}*.{_any_case(ext)}"):
         if not matches(p) or p.name[len(video.stem)] != ".":  # "Aliens.en.srt" is not a subtitle for "Alien.mkv"
             continue
         tags = [t.lower() for t in p.name[len(video.stem):].split(".") if t and t.lower() != ext]
@@ -94,7 +102,7 @@ def sidecar_candidates(video: Path, ext: str = "srt", skip=None) -> list[Path]:
             if not folder.is_dir() or _identity(folder) in seen:
                 continue
             seen.add(_identity(folder))
-            for p in folder.glob(f"*.{ext}"):
+            for p in folder.glob(f"*.{_any_case(ext)}"):
                 tags = {t.lower() for t in p.stem.split(".")}
                 if matches(p) and any(_is_english(t) for t in tags) and not SKIP_TAGS & tags and not _forced(p.stem) \
                         and not _written_by_factrack(p) and new(p):
@@ -132,7 +140,7 @@ def viewer_subtitles(video: Path) -> list[dict]:
     matches = _belongs_to(video)
     found: list[dict] = []
     for ext in VIEWER_EXTS:
-        for p in video.parent.glob(f"{glob_escape(video.stem)}*.{ext}"):
+        for p in video.parent.glob(f"{glob_escape(video.stem)}*.{_any_case(ext)}"):
             if len(p.name) <= len(video.stem) or p.name[len(video.stem)] != ".":
                 continue
             tags = [t for t in p.name[len(video.stem):].split(".") if t and t.lower() != ext]
@@ -145,7 +153,7 @@ def viewer_subtitles(video: Path) -> list[dict]:
                 continue
             seen.add(_identity(folder))
             for ext in VIEWER_EXTS:
-                for p in folder.glob(f"*.{ext}"):
+                for p in folder.glob(f"*.{_any_case(ext)}"):
                     found.append({"path": p, "tags": [t for t in p.stem.split(".") if t]})
     out = []
     for f in sorted(found, key=lambda f: str(f["path"])):
