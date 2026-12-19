@@ -705,11 +705,21 @@ def to_cut(track: dict, edition: str | None = None, duration_ms: int | None = No
     notes = sorted((n for n in _list(out.get("notes")) if usable(n)), key=lambda n: (n["start_ms"], n["id"]))
     kept, hidden = [], []
     for n in notes:
-        r = next((r for r in cut["map"] if r[0] <= n["start_ms"] < r[1]), None)
-        if r is None:
+        k = next((k for k, r in enumerate(cut["map"]) if r[0] <= n["start_ms"] < r[1]), None)
+        if k is None:
             hidden.append(n["id"])
             continue
-        n["start_ms"] += r[2]
+        # The note's scene ends where its range does, unless the next range carries straight on (same shift)
+        end, shift = cut["map"][k][1], cut["map"][k][2]
+        while k + 1 < len(cut["map"]) and cut["map"][k + 1][0] == end and cut["map"][k + 1][2] == shift:
+            k += 1
+            end = cut["map"][k][1]
+        room = end - n["start_ms"]
+        if room < min(n["duration_ms"], CUT_SHORT_MS):  # the scene changes before it could be read
+            hidden.append(n["id"])
+            continue
+        n["start_ms"] += shift
+        n["duration_ms"] = min(n["duration_ms"], room)
         n["sync"] = {"method": "edition"}
         kept.append(n)
     kept.sort(key=lambda n: (n["start_ms"], n["id"]))
@@ -912,6 +922,7 @@ def unchecked(note: dict) -> bool:
     return (origin if isinstance(origin, str) else "ai") != "human" and note.get("reviewed") is not True
 LINE_WIDTH = 42
 LINES_PER_PAGE = 2
+MIN_WIDTH = 21  # the narrowest width a note is re-wrapped at to fill its pages evenly (SPEC 8.1 step 4)
 NBSP = "\u00a0"  # the unchecked label's spaces, so a line never breaks inside it (SPEC 8.1 step 2)
 CUT_SHORT_MS = 2000  # a note the next one cuts shorter than this is left out of subtitles (SPEC 8.1 step 5)
 
@@ -942,9 +953,20 @@ NO_START = set("、。，．・：；？！ー）」』】〕〉》〙〗｝］�
 NO_END = set("（「『【〔〈《〘〖｛［〝‘“")
 
 
+# Also two columns on screen, but written with spaces between words, so lines break only at spaces: Hangul, and
+# emoji (SPEC 2, double-width characters).
+DOUBLE = ((0x1100, 0x115F), (0xA960, 0xA97F), (0xAC00, 0xD7A3), (0x1F300, 0x1F64F), (0x1F680, 0x1F6FF),
+          (0x1F900, 0x1F9FF), (0x1FA70, 0x1FAFF))
+
+
+def is_double(ch: str) -> bool:
+    o = ord(ch)
+    return o >= 0x1100 and (is_wide(ch) or any(a <= o <= b for a, b in DOUBLE))
+
+
 def columns(text: str) -> int:
-    """How wide a line is: wide (Chinese and Japanese) characters count two, everything else one."""
-    return sum(2 if is_wide(c) else 1 for c in text)
+    """How wide a line is: double-width characters (Chinese, Japanese, Korean, emoji) count two, others one."""
+    return sum(2 if is_double(c) else 1 for c in text)
 
 
 def _units(text: str) -> list[tuple[str, str]]:
@@ -955,7 +977,8 @@ def _units(text: str) -> list[tuple[str, str]]:
         piece, sep = "", " "
         for ch in word:
             prev = piece[-1] if piece else ""
-            if piece and (is_wide(ch) or is_wide(prev)) and ch not in NO_START and prev not in NO_END:
+            if piece and (is_wide(ch) or is_wide(prev)) and ch not in NO_START and prev not in NO_END \
+                    and NBSP not in (ch, prev):  # never beside a no-break space
                 out.append((sep, piece))
                 piece, sep = "", ""
             piece += ch
@@ -985,7 +1008,7 @@ def pages(text: str) -> list[list[str]]:
         return [lines] if lines else [[""]]
     target = 2 * -(-len(lines) // LINES_PER_PAGE)
     best = lines
-    for width in range(LINE_WIDTH, 0, -1):
+    for width in range(LINE_WIDTH, MIN_WIDTH - 1, -1):  # never narrower: one very long word can't squeeze the rest
         cand = wrap(text, width)
         if len(cand) == target:
             best = cand
@@ -1018,10 +1041,16 @@ def _note_pages(track: dict, prefix: str, label: str = UNCHECKED_LABEL) -> list[
         if duration < min(note["duration_ms"], CUT_SHORT_MS):  # cut too short to read: the next note takes over
             continue
         body = plain(clean(note["text"]))
-        text = clean(prefix + body) if _trim(prefix) else body
+        # A prefix that ends in a space is joined to the first word by a no-break space (written as a space), so it
+        # never sits alone at the end of a line
+        lead = clean(prefix) if _trim(prefix) else ""
+        join = NBSP if lead and body and not _trim(prefix[-1]) else ""
+        text = lead + join + body
         if unchecked(note) and _trim(label):  # SPEC 8.1 step 2: say it's unchecked AI, in the subtitle itself
             text = _trim(text + " (" + plain(clean(label)).replace(" ", NBSP) + ")")  # never split across two lines
         pl = pages(text)
+        if join:
+            pl[0][0] = pl[0][0].replace(NBSP, " ", 1)
         for (s, e), page in zip(split_duration(note["start_ms"], duration, pl), pl):
             if e > s:  # a page with no time on screen (a note only a few milliseconds long) is left out
                 out.append((s, e, page))

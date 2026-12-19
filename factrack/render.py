@@ -22,14 +22,35 @@ def to_combined_srt(track: dict, dialogue: list[tuple[int, int, str]], prefix: s
 # ---- How 0.4.0 and earlier wrote these files (they kept no receipts before 0.3.2): a file that matches one of these
 # exactly is ours to replace when upgrading. Never used to write anything.
 
+def _legacy_wrap(text: str, width: int = LINE_WIDTH) -> list[str]:
+    """As wrap, with 0.4.0's columns: only Chinese and Japanese counted two (Korean and emoji one)."""
+    from .client import _units, is_wide
+
+    def cols(t: str) -> int:
+        return sum(2 if is_wide(c) else 1 for c in t)
+    lines: list[str] = []
+    line = ""
+    for sep, piece in _units(text):
+        if not line:
+            line = piece
+        elif cols(line) + cols(sep) + cols(piece) <= width:
+            line += sep + piece
+        else:
+            lines.append(line)
+            line = piece
+    if line:
+        lines.append(line)
+    return lines
+
+
 def _legacy_pages(text: str) -> list[list[str]]:
-    lines = wrap(text)
+    lines = _legacy_wrap(text)
     if len(lines) <= 1:
         return [lines] if lines else [[""]]
     target = 2 * -(-len(lines) // LINES_PER_PAGE)
     best = lines
     for width in range(LINE_WIDTH, 0, -1):
-        cand = wrap(text, width)
+        cand = _legacy_wrap(text, width)
         if len(cand) == target:
             best = cand
             break
