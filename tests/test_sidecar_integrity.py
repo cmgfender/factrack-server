@@ -50,6 +50,23 @@ class Sidecars(unittest.TestCase):
         self.assertEqual(path.read_text(), "Personal dialogue")
         self.assertEqual(self.store.get_state("r")["status"], "error")
 
+    def test_a_new_track_code_takes_the_old_files_away(self):
+        """Settings > Display: a new code for the trivia track left the file under the old code, a second trivia
+        track in the player that was never updated again."""
+        self.store.set_state("r", status="ready")
+        self.service.write_sidecar(self.video, self.store.load_track(self.item.track_key), [])
+        old = vars(self.store.settings).copy()
+        self.store.update_settings(sub_lang="und")
+        self.assertEqual(self.service.rerender_all(old), 1)
+        self.assertEqual(sorted(p.name for p in self.root.glob("*.srt")), ["first.und.srt"])
+        # a file under the old code that isn't ours stays
+        theirs = self.root / "first.zxx.srt"
+        theirs.write_text("1\n00:00:01,000 --> 00:00:02,000\nTheirs\n", encoding="utf-8")
+        old = vars(self.store.settings).copy()
+        self.store.update_settings(sub_lang="qaa")
+        self.assertEqual(self.service.rerender_all(old), 1)
+        self.assertEqual(sorted(p.name for p in self.root.glob("*.srt")), ["first.qaa.srt", "first.zxx.srt"])
+
     def test_F1_preserve_original_dialogue(self):
         self.store.update_settings(sub_lang="en", sub_prefix="- ", sub_combined=False)
         existing = self.root / "first.en.srt"

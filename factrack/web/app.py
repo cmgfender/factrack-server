@@ -2020,7 +2020,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 new_busy[:] = [True]
             if start:
                 threading.Thread(target=_webhook_new_batch, daemon=True).start()
-        elif event in ("PlaybackStart", "playback.start") and store.settings.ai_when == "play" and key:
+        elif event in ("PlaybackStart", "playback.start") and key:
             _webhook_play(key)
         return {"ok": True}
 
@@ -2051,13 +2051,16 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 new_busy[:] = [True]
             if start:
                 threading.Thread(target=_webhook_new_batch, daemon=True).start()
-        elif payload.get("event") in ("media.play", "media.resume") and store.settings.ai_when == "play":
+        elif payload.get("event") in ("media.play", "media.resume"):
             _webhook_play(key)
         return {"ok": True}
 
     def _webhook_play(key: str):
-        """Someone started watching: write notes now if the title has none (and the limits allow)."""
-        if key in service.items and (store.get_state(key).get("status") or "new") in ("new", "missing"):
+        """Someone started watching: write notes now if the title has none (and the limits allow), or look again for
+        subtitles that weren't there before (often picked in the player just now)."""
+        status = store.get_state(key).get("status") or "new"
+        if key in service.items and (status == "no-subs" or (store.settings.ai_when == "play"
+                                                              and status in ("new", "missing"))):
             service.enqueue(key, "play")
 
     new_lock, new_pending, new_busy = threading.Lock(), [], []
@@ -2669,6 +2672,10 @@ def run_scheduled(store: Store, service: Service) -> list[str]:
         state = store.get_state(key)
         status = state.get("status") or "new"
         if s.nightly_scan and status in ("new", "missing"):
+            service.enqueue(key, "nightly")
+            queued.append(key)
+        elif (s.nightly_scan or s.community_updates) and status == "no-subs" and item.track_key:
+            # subtitles often arrive after the film (Bazarr, or Plex's subtitle search, as the title's page says)
             service.enqueue(key, "nightly")
             queued.append(key)
         elif s.community_updates and status in ("ready", "empty") and item.track_key:
