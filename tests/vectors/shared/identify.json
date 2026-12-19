@@ -269,6 +269,71 @@
     }
   },
   {
+    "path": "TV/The Office (US) (2005)/Season 02/The Office (US) - S02E01.mkv",
+    "expected": {
+      "kind": "episode",
+      "key": null,
+      "ids": {},
+      "title": "The Office (US)",
+      "year": null,
+      "season": 2,
+      "episode": 1,
+      "by": "name"
+    }
+  },
+  {
+    "path": "TV/Shameless (US)/Season 1/S01E01.mkv",
+    "expected": {
+      "kind": "episode",
+      "key": null,
+      "ids": {},
+      "title": "Shameless (US)",
+      "year": null,
+      "season": 1,
+      "episode": 1,
+      "by": "name"
+    }
+  },
+  {
+    "path": "Movies/(500) Days of Summer (2009)/(500) Days of Summer (2009).mkv",
+    "expected": {
+      "kind": "movie",
+      "key": null,
+      "ids": {},
+      "title": "(500) Days of Summer",
+      "year": 2009,
+      "season": null,
+      "episode": null,
+      "by": "name"
+    }
+  },
+  {
+    "path": "Movies/[REC] (2007)/[REC].mkv",
+    "expected": {
+      "kind": "movie",
+      "key": null,
+      "ids": {},
+      "title": "[REC]",
+      "year": 2007,
+      "season": null,
+      "episode": null,
+      "by": "name"
+    }
+  },
+  {
+    "path": "Movies/Heat (1995) - [1080p]/Heat (1995) - [1080p].mkv",
+    "expected": {
+      "kind": "movie",
+      "key": null,
+      "ids": {},
+      "title": "Heat",
+      "year": 1995,
+      "season": null,
+      "episode": null,
+      "by": "name"
+    }
+  },
+  {
     "path": "TV/Example Show/Season 1/Example Show - s01e01.mkv",
     "show_nfo": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\" ?>\n<tvshow>\n  <title>Example Show</title>\n  <uniqueid type=\"tvdb\" default=\"true\">81189</uniqueid>\n  <uniqueid type=\"imdb\">tt0903747</uniqueid>\n</tvshow>\n",
     "expected": {

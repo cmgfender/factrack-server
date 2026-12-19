@@ -1207,9 +1207,24 @@ def _clean_name(s: str) -> str:
     return s
 
 
+_PAIRS = {"(": ")", "[": "]", "{": "}"}
+_JUNK = " \t\n\r\f\v-[](){}.,"
+
+
 def _tidy(s: str) -> str:
+    """Spaces, dashes, dots, commas and brackets trimmed from both ends, except a bracket that is part of the name:
+    "The Office (US)" and "(500) Days of Summer" keep theirs (SPEC Appendix D)."""
     s = re.sub(r"[ \t]+", " ", s).strip()
-    return re.sub(r"[\s\-\[\](){}.,]+$", "", re.sub(r"^[\s\-\[\](){}.,]+", "", s))
+    while s and s[-1] in _JUNK:
+        opener = next((o for o, c in _PAIRS.items() if c == s[-1]), None)
+        if opener and s.count(opener) >= s.count(s[-1]):
+            break  # a closing bracket that closes one earlier on
+        s = s[:-1]
+    while s and s[0] in _JUNK:
+        if s[0] in _PAIRS and s.count(_PAIRS[s[0]]) >= s.count(s[0]):
+            break  # an opening bracket that is closed later on
+        s = s[1:]
+    return s
 
 
 def _title_year(name: str) -> tuple[str, int | None]:
