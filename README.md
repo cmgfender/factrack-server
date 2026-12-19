@@ -8,6 +8,10 @@ the exact file that's playing.
 
 Built on the open [Factrack format](https://github.com/cmgfender/factrack).
 
+| The Library | A title's notes, each with its proof | On a phone while you watch |
+|---|---|---|
+| ![Library](unraid/screenshots/1-library.png) | ![Notes with proof](unraid/screenshots/2-notes-with-proof.png) | ![Now playing](unraid/screenshots/3-now-playing-phone.png) |
+
 ## Run it on Unraid (or any Docker host)
 
 Images are built for amd64 and arm64. `:latest` is the newest [release](https://github.com/cmgfender/factrack-server/releases);
