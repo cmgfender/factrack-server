@@ -412,7 +412,8 @@ class DialogueFiles(unittest.TestCase):
         video.touch()
         (self.root / "Subs").mkdir()
         (self.root / "Subs" / "English.srt").write_text(srt([(1000, 2000, "Hello")]), encoding="utf-8")
-        os.symlink(self.root / "Subs", self.root / "subs")
+        if not (self.root / "subs").exists():  # a case-insensitive disk already answers to both names
+            os.symlink(self.root / "Subs", self.root / "subs")
         # as on macOS, the path keeps the name it was given ("subs"), so only the file system knows it's "Subs"
         with mock.patch.object(Path, "resolve", lambda self, strict=False: self.absolute()):
             self.assertEqual(self.names(video), ["English.srt"])
