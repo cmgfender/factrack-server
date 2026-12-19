@@ -32,7 +32,7 @@ from . import web_sources
 from .sources import fetch_wikipedia, number_sources
 from .srt import Cue, read_srt
 from .sync import sync_track
-from .render import to_combined_srt, to_srt
+from .render import legacy_to_combined_srt, legacy_to_srt, to_combined_srt, to_srt
 from .track import build_track, playable, write_replacing
 from .client import SOURCES, TIERS, languages, merge_bundles, quality, cuts, to_cut, unchecked
 from .client import _number as fk_number, usable as fk_usable
@@ -106,6 +106,7 @@ class Service:
         self.store = store
         self._scan_lock = threading.Lock()
         self._sidecar_lock = threading.Lock()
+        self._lengths: dict = {}  # (path, size, mtime) -> running time in ms, measured once per file
         self.plex_transport = plex_transport
         self.media_transport = media_transport  # Jellyfin and Emby (tests swap in fakes)
         self.lookup_transport: httpx.BaseTransport | None = http_transport  # Wikidata and OpenSubtitles
@@ -271,34 +272,32 @@ class Service:
 
     def _upgrade_subtitles(self) -> None:
         """After an update that changed how subtitle files are written, write every title's files again once, in
-        the background (no AI, no network): until then they'd keep the old version's problems."""
+        the background (no AI, no network): until then they'd keep the old version's problems. Nothing here runs on
+        the scan itself, which answers the page."""
         if getattr(self, "_subtitles_checked", False):
             return
         self._subtitles_checked = True
         marker = self.store.root / "subtitle-format"
-        try:
-            if marker.read_text(encoding="utf-8").strip() == self.SUBTITLE_FORMAT:
-                return
-        except OSError:
-            pass
 
-        def done():
+        def run():
+            try:
+                if marker.read_text(encoding="utf-8").strip() == self.SUBTITLE_FORMAT:
+                    return
+            except OSError:
+                pass
+            if (self.store.root / "sidecars").is_dir():  # files written by an earlier version: bring them up to date
+                try:
+                    n = self.rerender_all()
+                except Exception:  # noqa: BLE001 - try again after the next start
+                    log.error("Updating subtitle files failed: %s", traceback.format_exc())
+                    return
+                log.info("Subtitle files written again for this version: %d titles", n)
             try:
                 write_replacing(marker, self.SUBTITLE_FORMAT + "\n")
             except OSError as e:
                 log.warning("Couldn't note the subtitle format: %s", e)
-        if not (self.store.root / "sidecars").is_dir():  # nothing written yet: nothing to bring up to date
-            return done()
-
-        def run():
-            try:
-                n = self.rerender_all()
-            except Exception:  # noqa: BLE001 - try again after the next start
-                log.error("Updating subtitle files failed: %s", traceback.format_exc())
-                return
-            log.info("Subtitle files written again for this version: %d titles", n)
-            done()
-        threading.Thread(target=run, daemon=True, name="subtitle-upgrade").start()
+        self._upgrade_thread = threading.Thread(target=run, daemon=True, name="subtitle-upgrade")
+        self._upgrade_thread.start()
 
     # ---- files the name couldn't settle: look them up in the background ----
     LOOKUP_RETRY_S = 7 * 86400  # a title not found is tried again a week later (catalogues grow)
@@ -423,7 +422,7 @@ class Service:
                 self.plex().refresh(item.rating_key)
             elif item.source in SERVER_KINDS:
                 self.media_server(item.source).refresh(item.extra.get("id") or item.rating_key.split("-", 1)[-1])
-        except (httpx.HTTPError, RuntimeError, ValueError) as e:
+        except Exception as e:  # noqa: BLE001 - only a nudge: the files are written either way
             log.warning("%s: couldn't ask %s to refresh: %s", item.label, item.app, e)
             return False
         return True
@@ -629,7 +628,7 @@ class Service:
     # ---- Quality tiers (SPEC 3.8) ----
     MAX_SMALL_BYTES = 1 << 20
 
-    def _small_json(self, full: str):
+    def _small_json(self, full: str, repo: str):
         """A small JSON file from a repository (quality.json, ratings.json), cached like bundles; None if absent."""
         hit = self._small.get(full)
         if hit and time.time() - hit[0] < (self.COMMUNITY_CACHE_S if hit[1] is not None else self.MISSING_CACHE_S):
@@ -639,7 +638,7 @@ class Service:
             with httpx.Client(transport=self.http_transport, timeout=20, follow_redirects=True) as c:
                 with c.stream("GET", self.read_url(full), headers=self.repo_headers(full)) as r:
                     if r.status_code >= 500:
-                        self._repo_failed(url)
+                        self._repo_failed(repo)
                     if r.status_code == 200:
                         body = bytearray()
                         for chunk in r.iter_bytes():
@@ -674,7 +673,7 @@ class Service:
                 continue
             base = url.rstrip("/")
             if url in self._index_quality:
-                q = self._small_json(f"{base}/{track_key}/quality.json")
+                q = self._small_json(f"{base}/{track_key}/quality.json", url)
                 if not isinstance(q, dict):  # published in the index, but its details couldn't be read
                     q = {lang: {"tier": t, "next": []} for lang, t in (self._index_quality[url].get(track_key) or {}).items()}
                 q = {k: v for k, v in q.items() if isinstance(v, dict) and (v.get("tier") in TIERS or v.get("tier") is None)}
@@ -682,7 +681,7 @@ class Service:
                 bundle = self._community_one(track_key, url)
                 if not bundle:
                     continue
-                ratings = self._small_json(f"{base}/{track_key}/ratings.json")
+                ratings = self._small_json(f"{base}/{track_key}/ratings.json", url)
                 q = {lang: quality(bundle, lang, ratings if isinstance(ratings, dict) else None)
                      for lang in languages(bundle)}
             if q:
@@ -776,10 +775,76 @@ class Service:
         return merged if merged.get("notes") or own is not None else (bundles[0] if bundles else merged)
 
     def dialogue(self, video: Path, rating_key: str | None = None, progress=None) -> tuple[list, str]:
+        """The dialogue of a video, and where it came from. For the first file of a film split into parts (pt1, pt2)
+        it is the whole film's: every part's dialogue end to end, on the film's clock, so notes are written and fitted
+        for the whole film and not only its first part. Raises NoSubtitles when there is none."""
+        parts = self.parts_of(video, rating_key)
+        if len(parts) < 2:
+            return self.file_dialogue(video, rating_key, progress)
+        own, where = [], None
+        for part in parts:
+            try:
+                cues, found = self.file_dialogue(part, rating_key, progress)
+            except NoSubtitles:
+                cues, found = [], None
+            own.append(cues)
+            where = where or found
+        lengths = self.part_lengths(parts, rating_key, own)
+        if lengths is None or not any(own):
+            return self.file_dialogue(video, rating_key, progress)  # can't place the later parts: the first one's
+        return join_parts(own, lengths), f"{where} (all {len(parts)} parts)"
+
+    def parts_of(self, video: Path, rating_key: str | None) -> list[Path]:
+        """The parts of the film this file starts (pt1, pt2...), in order, or [video] for a file that isn't the first
+        part of one."""
+        item = self.items.get(rating_key) if rating_key else None
+        if item is None:
+            return [video]
+        for group in stacked(self.local_videos(item)):
+            if group[0] == video:
+                return group
+        return [video]
+
+    def part_lengths(self, parts: list[Path], rating_key: str | None, own: list[list]) -> list[int] | None:
+        """Each part's running time in ms: measured from the file, else as the media app measured it, else (only to
+        place the parts after it) up to the end of its last line of dialogue. None when a part before the last can't
+        be measured at all, so the parts after it can't be placed."""
+        item = self.items.get(rating_key) if rating_key else None
+        app = (item.extra.get("lengths") if item else None) or {}
+        by_local = {}
+        if isinstance(app, dict) and item is not None:
+            for f, ms in app.items():
+                local = Path(f) if item.source == "files" else map_path(f, self.store.settings.path_mappings)
+                by_local[local] = ms
+        out = []
+        for i, part in enumerate(parts):
+            n = self._file_length(part) or by_local.get(part)
+            if not n and i < len(parts) - 1 and own[i]:
+                n = max(c.end_ms for c in own[i])
+            if not n:
+                if i < len(parts) - 1:
+                    return None
+                n = max((c.end_ms for c in own[i]), default=0) or 1  # the last part: nothing comes after it
+            out.append(int(n))
+        return out
+
+    def _file_length(self, video: Path) -> int | None:
+        try:
+            st = video.stat()
+        except OSError:
+            return None
+        key = (str(video), st.st_size, st.st_mtime_ns)
+        if key not in self._lengths:
+            self._lengths[key] = video_duration_ms(video)
+        return self._lengths[key]
+
+    def file_dialogue(self, video: Path, rating_key: str | None = None, progress=None) -> tuple[list, str]:
         """The dialogue of one video file, and where it came from: a sidecar or embedded track first, then the
         subtitles the media app itself downloaded for that file. Raises NoSubtitles when there are none."""
         try:
-            subs, where = find_subtitles(video, self.store.root / "cache", progress)
+            # never a file this server wrote, whatever it's called (a combined track coded "eng" is still ours)
+            subs, where = find_subtitles(video, self.store.root / "cache", progress,
+                                         skip=lambda p: self._receipt(p).exists())
             return read_srt(subs), where
         except NoSubtitles as first:
             item = self.items.get(rating_key) if rating_key else None
@@ -1435,10 +1500,8 @@ class Service:
         first = None
         for group in stacked(videos):
             if len(group) > 1:
-                done = self.write_parts(group, bundle, rating_key, previous)
-                if done:
-                    first = first or done
-                    continue
+                first = first or self.write_parts(group, bundle, rating_key, previous)
+                continue
             for video in group:
                 together = self._episodes_in(video, rating_key)
                 if len(together) > 1:  # one file holding two episodes (S01E01-E02): both episodes' notes, in order
@@ -1504,35 +1567,47 @@ class Service:
         return self.write_sidecar(video, bundle, cues, rating_key=rating_key, previous=previous, fitted=(merged, mine))
 
     def write_parts(self, parts: list[Path], bundle: dict, rating_key: str | None,
-                    previous: dict | None) -> tuple[Path, dict] | None:
+                    previous: dict | None) -> tuple[Path, dict]:
         """A film in several files: fit the notes once to the whole film (the parts' dialogue end to end), then give
-        each part the notes that fall in it, on its own clock. None when a part's length can't be read."""
-        lengths = [video_duration_ms(p) for p in parts]
-        if any(not n for n in lengths):
-            return None
-        track = self.playable(bundle)
-        whole, own, at = [], [], 0
-        for part, length in zip(parts, lengths):
+        each part the notes that fall in it, on its own clock. When a part before the last can't be measured, the
+        parts after it can't be placed: they get no notes rather than the first part's."""
+        own = []
+        for part in parts:
             try:
-                cues = self.dialogue(part, rating_key)[0]
+                own.append(self.file_dialogue(part, rating_key)[0])
             except NoSubtitles:
-                cues = []
-            own.append(cues)
-            whole += [Cue(0, c.start_ms + at, c.end_ms + at, c.text, c.lines, c.styled) for c in cues]
-            at += length
+                own.append([])
+        lengths = self.part_lengths(parts, rating_key, own)
+        track = self.playable(bundle)
+        if lengths is None:
+            log.warning("%s: can't measure every part, so only the first part gets notes", parts[0].name)
+            done = self.write_sidecar(parts[0], bundle, own[0], rating_key=rating_key, previous=previous)
+            empty = (dict(track, notes=[]), {"notes": 0, "anchored": 0, "hidden": [], "speed": 1})
+            for part, cues in zip(parts[1:], own[1:]):
+                self.write_sidecar(part, bundle, cues, rating_key=rating_key, previous=previous, fitted=empty)
+            return done
+        whole = join_parts(own, lengths)
         if whole:
             fitted, stats = sync_track(track, whole)
+        elif cuts(track):
+            item = self.items.get(rating_key) if rating_key else None
+            fitted, stats = to_cut(track, (item.extra.get("edition") if item else None) or edition_name(parts[0]),
+                                   sum(lengths))
         else:
-            fitted, stats = to_cut(track, edition_name(parts[0]), at)
-        first, at = None, 0
-        for part, length, cues in zip(parts, lengths, own):
-            piece = dict(fitted, notes=[dict(n, start_ms=n["start_ms"] - at) for n in fitted["notes"]
-                                        if at <= n["start_ms"] < at + length])
+            fitted, stats = track, {"notes": len(track["notes"]), "anchored": 0, "hidden": [], "speed": 1}
+        first, at, written = None, 0, set()
+        for i, (part, length, cues) in enumerate(zip(parts, lengths, own)):
+            last = i == len(parts) - 1
+            mine = [n for n in fitted["notes"] if at <= n["start_ms"] and (last or n["start_ms"] < at + length)]
+            written |= {n["id"] for n in mine}
+            piece = dict(fitted, notes=[dict(n, start_ms=n["start_ms"] - at) for n in mine])
             done = self.write_sidecar(part, bundle, cues, rating_key=rating_key, previous=previous,
                                       fitted=(piece, stats))
             first = first or done
             at += length
-        return first
+        # The count is what the files hold: a note placed before the film starts isn't in any part
+        left_out = [n["id"] for n in fitted["notes"] if n["id"] not in written]
+        return first[0], dict(stats, notes=len(written), hidden=list(stats.get("hidden") or []) + left_out)
 
     def write_sidecar(self, video: Path, bundle: dict, cues=None, rating_key: str | None = None,
                       previous: dict | None = None, fitted: tuple[dict, dict] | None = None) -> tuple[Path, dict]:
@@ -1572,13 +1647,20 @@ class Service:
                 old = self.playable(bundle, which=previous["notes_set"], level=previous["notes_level"],
                                     lang=previous["notes_lang"], categories=previous["notes_categories"],
                                     spoilers=previous["notes_spoilers"])
+                lengths = {n["id"]: n["duration_ms"] for n in old["notes"]}
                 old = sync_track(old, cues)[0] if cues else old
+                # As 0.4.0 and earlier wrote them: the current way, or the old one (lengths not scaled to the copy's
+                # speed, trivia above the dialogue), so files from before receipts are still recognised after updating
+                legacy = dict(old, notes=[dict(n, duration_ms=lengths.get(n["id"], n["duration_ms"])) for n in old["notes"]])
                 if old["notes"] and previous["sub_lang"] == s.sub_lang:
-                    self._adopt_legacy(dest, to_srt(old, previous["sub_prefix"]))
+                    for render in (to_srt(old, previous["sub_prefix"]), legacy_to_srt(legacy, previous["sub_prefix"])):
+                        self._adopt_legacy(dest, render)
                 if (old["notes"] and combined != dest and cues and previous["sub_combined"]
                         and previous["sub_combined_lang"] == s.sub_combined_lang):
                     old_dialogue = [(c.start_ms, c.end_ms, "\n".join(c.lines) or c.text) for c in cues]
-                    self._adopt_legacy(combined, to_combined_srt(old, old_dialogue, previous["sub_prefix"]))
+                    for render in (to_combined_srt(old, old_dialogue, previous["sub_prefix"]),
+                                   legacy_to_combined_srt(legacy, old_dialogue, previous["sub_prefix"])):
+                        self._adopt_legacy(combined, render)
             for path in outputs:
                 self._refuse_to_replace(path)
             self._receipt(dest).parent.mkdir(exist_ok=True)
@@ -1931,6 +2013,17 @@ class _Metered:
             self.chars += sum(len(u) for u in urls)
             return urls
         return counted
+
+
+def join_parts(own: list[list], lengths: list[int]) -> list:
+    """The dialogue of a film's parts end to end, on the whole film's clock."""
+    out, at = [], 0
+    for cues, length in zip(own, lengths):
+        # numbered again from 1: the AI names lines by number, so a number must mean one line of the whole film
+        out += [Cue(len(out) + k + 1, c.start_ms + at, c.end_ms + at, c.text, c.lines, c.styled)
+                for k, c in enumerate(cues)]
+        at += length
+    return out
 
 
 def _later(note: dict, by: int) -> dict:

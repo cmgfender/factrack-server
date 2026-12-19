@@ -2483,6 +2483,13 @@ def _check_settings(changes: dict, current) -> None:
     for k, name in (("plex_url", "Plex address"), ("ai_base_url", "API base URL")):
         if k in changes and changes[k] and not re.match(r"^https?://[^\s/]+", changes[k].strip()):
             raise HTTPException(400, f"{name} should start with http:// or https://")
+        if k in changes and changes[k]:
+            try:  # a port that isn't a number (http://plex:abc) passed the check above and failed later
+                port = httpx.URL(changes[k].strip()).port
+            except Exception:  # noqa: BLE001 - httpx raises several kinds for a bad address
+                port = 0
+            if port is not None and not 1 <= port <= 65535:
+                raise HTTPException(400, f"{name} isn't a valid address (check the port number)")
     if "path_mappings" in changes and not all(isinstance(a, str) and isinstance(b, str) for a, b in changes["path_mappings"].items()):
         raise HTTPException(400, "Folder mappings must map a folder to a folder")
 

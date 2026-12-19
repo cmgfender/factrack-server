@@ -9,7 +9,7 @@ import httpx
 
 from factrack import service as service_mod
 from factrack.config import Store
-from factrack.media import edition_name, stacked
+from factrack.media import edition_name, sidecar_candidates, stacked
 from factrack.plex import PlexItem
 from factrack.service import Service
 from factrack.srt import parse_srt, read_srt
@@ -32,7 +32,7 @@ def fmt(ms):
     return f"{ms // 3600000:02}:{ms // 60000 % 60:02}:{ms // 1000 % 60:02},{ms % 1000:03}"
 
 
-class SubtitleFiles(unittest.TestCase):
+class _Sample(unittest.TestCase):
     def setUp(self):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -51,6 +51,8 @@ class SubtitleFiles(unittest.TestCase):
     def times(self, path):
         return [c.start_ms for c in read_srt(path)]
 
+
+class SubtitleFiles(_Sample):
     def test_other_cut_without_dialogue_uses_the_cut_map(self):
         video = self.root / "Sample (2026) {edition-Theatrical}.mkv"
         video.touch()
@@ -129,10 +131,6 @@ class SubtitleFiles(unittest.TestCase):
         self.assertIn("next scan", state["message"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class DoubleEpisode(unittest.TestCase):
     """Plex lists a file holding two episodes (S01E01-E02) as two episodes of the same file: its subtitle files must
     hold both episodes' notes, each at its own time, whichever episode was sent last."""
@@ -200,17 +198,206 @@ class Upgrade(unittest.TestCase):
             self.assertEqual(calls, [1])
             self.assertEqual((store.root / "subtitle-format").read_text().strip(), Service.SUBTITLE_FORMAT)
             again = Service(store)
-            with mock.patch.object(service_mod.threading, "Thread") as thread:
+            again.rerender_all = lambda: calls.append(2) or 0
+            started.clear()
+            with mock.patch.object(service_mod.threading, "Thread",
+                                   side_effect=lambda target, **kw: started.append(target) or mock.Mock()):
                 again._upgrade_subtitles()
-            thread.assert_not_called()
+            started[0]()
+            self.assertEqual(calls, [1])  # already this version's files: not written again
             store.flush_state()
 
     def test_fresh_install_just_notes_the_format(self):
         with TemporaryDirectory() as folder:
             store = Store(Path(folder) / "config")
             svc = Service(store)
-            with mock.patch.object(service_mod.threading, "Thread") as thread:
+            calls, started = [], []
+            svc.rerender_all = lambda: calls.append(1) or 0
+            with mock.patch.object(service_mod.threading, "Thread",
+                                   side_effect=lambda target, **kw: started.append(target) or mock.Mock()):
                 svc._upgrade_subtitles()
-            thread.assert_not_called()
+            self.assertFalse((store.root / "subtitle-format").exists())  # nothing on the scan itself
+            started[0]()
+            self.assertEqual(calls, [])
             self.assertEqual((store.root / "subtitle-format").read_text().strip(), Service.SUBTITLE_FORMAT)
             store.flush_state()
+
+
+# Written by server 0.3.2 (same subtitle rendering as 0.4.0), before files had receipts: trivia above the dialogue.
+def _old_note(nid, start_s, line, duration_ms=6000):
+    return dict(note(nid, start_s, line), text=f"A fact about {nid} that runs long enough to need a second line on screen",
+                duration_ms=duration_ms)
+
+
+OLD_BUNDLE = {"format": "factrack-bundle/0.2", "title": "Sample", "ids": {"imdb": "tt1234567"},
+              "reference": {"runtime_ms": 3_000_000}, "official": ["a", "b", "c"],
+              "notes": [_old_note("a", 60, "Clouds are very high today", 9000),
+                        _old_note("b", 64, "The ferry comes in at noon"),
+                        _old_note("c", 700, "Light the lamp before dark")]}
+OLD_DIALOGUE = '1\n00:01:00,000 --> 00:01:02,000\nClouds are very high today\n\n2\n00:01:04,000 --> 00:01:06,500\nThe ferry comes in at noon\n\n3\n00:11:40,000 --> 00:11:43,000\nLight the lamp before dark\n'
+OLD_ZXX = '1\n00:01:00,000 --> 00:01:09,000\nⓘ A fact about a that runs long enough to\nneed a second line on screen\n\n2\n00:11:40,000 --> 00:11:46,000\nⓘ A fact about c that runs long enough to\nneed a second line on screen\n'
+OLD_MIS = '1\n00:01:00,000 --> 00:01:02,000\n<i>ⓘ A fact about a that runs long enough to</i>\n<i>need a second line on screen</i>\nClouds are very high today\n\n2\n00:01:02,000 --> 00:01:04,000\n<i>ⓘ A fact about a that runs long enough to</i>\n<i>need a second line on screen</i>\n\n3\n00:01:04,000 --> 00:01:06,500\n<i>ⓘ A fact about a that runs long enough to</i>\n<i>need a second line on screen</i>\nThe ferry comes in at noon\n\n4\n00:01:06,500 --> 00:01:09,000\n<i>ⓘ A fact about a that runs long enough to</i>\n<i>need a second line on screen</i>\n\n5\n00:11:40,000 --> 00:11:43,000\n<i>ⓘ A fact about c that runs long enough to</i>\n<i>need a second line on screen</i>\nLight the lamp before dark\n\n6\n00:11:43,000 --> 00:11:46,000\n<i>ⓘ A fact about c that runs long enough to</i>\n<i>need a second line on screen</i>\n'
+
+
+class UpgradeFromOldFiles(unittest.TestCase):
+    """Files an older server wrote before it kept receipts are recognised and replaced after updating, never
+    refused as someone else's; a file someone edited since is still left alone."""
+
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.store = Store(self.root / "config")
+        self.addCleanup(self.store.flush_state)
+        self.store.update_settings(community_enabled=False, sub_combined=True, notes_level="heavy")
+        self.service = Service(self.store)
+        self.video = self.root / "Sample.mkv"
+        self.video.touch()
+        (self.root / "Sample.en.srt").write_text(OLD_DIALOGUE, encoding="utf-8")
+
+    def test_old_files_are_replaced(self):
+        (self.root / "Sample.zxx.srt").write_text(OLD_ZXX, encoding="utf-8")
+        (self.root / "Sample.mis.srt").write_text(OLD_MIS, encoding="utf-8")
+        self.service.write_sidecars([self.video], OLD_BUNDLE, None, vars(self.store.settings))
+        mis = (self.root / "Sample.mis.srt").read_text(encoding="utf-8")
+        self.assertNotEqual(mis, OLD_MIS)
+        first = parse_srt(mis)[0]
+        self.assertEqual(first.lines[0], "Clouds are very high today")  # the dialogue first now, trivia under it
+
+    def test_edited_old_file_is_left_alone(self):
+        (self.root / "Sample.zxx.srt").write_text(OLD_ZXX, encoding="utf-8")
+        (self.root / "Sample.mis.srt").write_text(OLD_MIS.replace("Clouds", "Cloudz"), encoding="utf-8")
+        with self.assertRaises(FileExistsError):
+            self.service.write_sidecars([self.video], OLD_BUNDLE, None, vars(self.store.settings))
+
+
+class FilmParts(_Sample):
+    """A film split into files (pt1, pt2): one film's notes, each in the part it falls in, whether or not the parts
+    can be measured; the AI and the review pages see the whole film's dialogue."""
+
+    def setUp(self):
+        super().setUp()
+        self.one, self.two = self.root / "Sample (2026) - pt1.mkv", self.root / "Sample (2026) - pt2.mkv"
+        self.one.touch(), self.two.touch()
+        self.service.items["r"] = PlexItem("r", "Sample", 2026, "movie", [str(self.one), str(self.two)],
+                                           imdb="tt1234567", source="files")
+
+    def subs(self, one=True, two=True):
+        if one:
+            (self.root / "Sample (2026) - pt1.en.srt").write_text(srt(
+                [(60_000, 62_000, LINES[0]), (700_000, 702_000, LINES[1])]), encoding="utf-8")
+        if two:
+            (self.root / "Sample (2026) - pt2.en.srt").write_text(srt(
+                [(300_000, 302_000, LINES[2]), (900_000, 902_000, LINES[3]), (1_500_000, 1_502_000, LINES[4])]),
+                encoding="utf-8")
+
+    def parts(self):
+        return (self.times(self.root / "Sample (2026) - pt1.zxx.srt"),
+                self.times(self.root / "Sample (2026) - pt2.zxx.srt"))
+
+    def test_whole_film_dialogue_from_the_first_part(self):
+        self.subs()
+        lengths = {self.one: 1_000_000, self.two: 2_000_000}
+        with mock.patch.object(service_mod, "video_duration_ms", side_effect=lambda v: lengths[v]):
+            cues, where = self.service.dialogue(self.one, "r")
+            own = self.service.dialogue(self.two, "r")[0]
+        self.assertEqual([c.start_ms for c in cues], [60_000, 700_000, 1_300_000, 1_900_000, 2_500_000])
+        self.assertEqual([c.index for c in cues], [1, 2, 3, 4, 5])  # one number per line of the whole film
+        self.assertIn("all 2 parts", where)
+        self.assertEqual([c.start_ms for c in own], [300_000, 900_000, 1_500_000])
+
+    def test_status_counts_the_notes_written(self):
+        self.subs()
+        lengths = {self.one: 1_000_000, self.two: 2_000_000}
+        with mock.patch.object(service_mod, "video_duration_ms", side_effect=lambda v: lengths[v]):
+            _, stats = self.service.write_sidecars([self.one, self.two], self.bundle, "r", None)
+        self.assertEqual(self.parts(), ([60_000, 700_000], [300_000, 900_000, 1_500_000]))
+        self.assertEqual(stats["notes"], 5)
+
+    def test_lengths_from_the_media_app_when_a_file_cant_be_measured(self):
+        self.subs()
+        self.service.items["r"].extra["lengths"] = {str(self.one): 1_000_000, str(self.two): 2_000_000}
+        with mock.patch.object(service_mod, "video_duration_ms", return_value=None):
+            self.service.write_sidecars([self.one, self.two], self.bundle, "r", None)
+        self.assertEqual(self.parts(), ([60_000, 700_000], [300_000, 900_000, 1_500_000]))
+
+    def test_unmeasured_parts_placed_by_their_dialogue(self):
+        self.subs()
+        with mock.patch.object(service_mod, "video_duration_ms", return_value=None):
+            self.service.write_sidecars([self.one, self.two], self.bundle, "r", None)
+        self.assertEqual(self.parts(), ([60_000, 700_000], [300_000, 900_000, 1_500_000]))
+
+    def test_a_part_that_cant_be_placed_gets_no_notes(self):
+        self.subs(one=False)  # part one: no length, no dialogue; part two can't be placed after it
+        with mock.patch.object(service_mod, "video_duration_ms", return_value=None):
+            _, stats = self.service.write_sidecars([self.one, self.two], self.bundle, "r", None)
+        self.assertEqual(self.parts()[1], [])  # never part one's notes
+        self.assertEqual(len(self.parts()[0]), 5)
+
+    def test_parts_of_another_cut_follow_the_media_app_edition(self):
+        self.service.items["r"].extra["edition"] = "Theatrical Cut"
+        lengths = {self.one: 1_000_000, self.two: 1_400_000}
+        with mock.patch.object(service_mod, "video_duration_ms", side_effect=lambda v: lengths[v]):
+            _, stats = self.service.write_sidecars([self.one, self.two], self.bundle, "r", None)
+        # n1's scene isn't in this cut; n2 moves up into part one, n3 and n4 into part two
+        self.assertEqual(self.parts(), ([60_000, 700_000], [300_000, 900_000]))
+        self.assertEqual(stats["edition"], "Theatrical")
+        self.assertEqual(stats["hidden"], ["n1"])
+
+
+class DialogueFiles(unittest.TestCase):
+    """Which files count as the film's dialogue, and reading them whatever their encoding."""
+
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+
+    def names(self, video, skip=None):
+        return [p.name for p in sidecar_candidates(video, skip=skip)]
+
+    def test_damaged_utf16_is_read_not_crashed_on(self):
+        text = srt([(1000, 2000, "Hello there."), (3000, 4000, "General Kenobi.")])
+        for name, data in (("le", b"\xff\xfe" + text.encode("utf-16-le")), ("be", b"\xfe\xff" + text.encode("utf-16-be")),
+                           ("u32", text.encode("utf-32")), ("nobom", text.encode("utf-16-le"))):
+            path = self.root / f"{name}.srt"
+            path.write_bytes(data[:-1])  # the last byte cut off (an interrupted copy)
+            self.assertEqual([c.text for c in read_srt(path)], ["Hello there.", "General Kenobi."], name)
+
+    def test_forced_subtitles_are_never_the_dialogue(self):
+        video = self.root / "Film.mkv"
+        video.touch()
+        for name in ("Film.en.forced.srt", "Film.en-forced.srt", "Film.English (Forced).srt", "Film.foreign.srt"):
+            (self.root / name).write_text(srt([(1000, 2000, "Hola")]), encoding="utf-8")
+        self.assertEqual(self.names(video), [])
+        (self.root / "Film.en.srt").write_text(srt([(1000, 2000, "Hello")]), encoding="utf-8")
+        self.assertEqual(self.names(video), ["Film.en.srt"])
+
+    def test_another_title_with_the_same_start_is_not_this_ones(self):
+        video = self.root / "Alien.mkv"
+        video.touch()
+        (self.root / "Alien.Resurrection.en.srt").write_text(srt([(1000, 2000, "Hi")]), encoding="utf-8")
+        self.assertEqual(self.names(video), [])
+        (self.root / "Alien.en.sdh.srt").write_text(srt([(1000, 2000, "Hi")]), encoding="utf-8")
+        self.assertEqual(self.names(video), ["Alien.en.sdh.srt"])
+
+    def test_files_the_server_wrote_are_never_the_dialogue(self):
+        video = self.root / "Film.mkv"
+        video.touch()
+        own = self.root / "Film.eng.srt"  # the dialogue + trivia track, set to the code "eng"
+        own.write_text(srt([(1000, 2000, "Hello")]), encoding="utf-8")
+        self.assertEqual(self.names(video), ["Film.eng.srt"])
+        self.assertEqual(self.names(video, skip=lambda p: p.name == own.name), [])
+
+    def test_bad_port_in_an_address_is_refused(self):
+        from fastapi import HTTPException
+        from factrack.web.app import _check_settings
+        for url in ("http://plex:abc", "http://plex:99999", "http://plex:0"):
+            with self.assertRaises(HTTPException, msg=url) as got:
+                _check_settings({"plex_url": url}, None)
+            self.assertEqual(got.exception.status_code, 400)
+        _check_settings({"plex_url": "http://192.168.1.10:32400"}, None)
+
+
+if __name__ == "__main__":
+    unittest.main()

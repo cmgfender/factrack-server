@@ -20,6 +20,7 @@
 - Films split into parts (pt1, pt2) and double episodes in one file get the right notes in each.
 - The dialogue + trivia track keeps the trivia in one place under the dialogue, keeps the film's italics, and reads more subtitle files (UTF-16, missing blank lines).
 - Notes never overlap or flash by after a cut scene, and never end on a lone word.
+- Dialogue is never read from forced subtitles or another title's file; files from 0.3 are replaced after updating, not refused.
 
 ### 0.4.0 (2026-12)
 - First Community Apps release.

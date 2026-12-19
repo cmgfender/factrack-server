@@ -40,10 +40,19 @@ def format_time(ms: int) -> str:
 
 def read_srt(path: str | Path) -> list[Cue]:
     raw = Path(path).read_bytes()
-    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):  # UTF-16 with a byte-order mark (Windows subtitle tools write these)
-        return parse_srt(raw.decode("utf-16"))
-    if len(raw) >= 2 and raw.count(b"\x00") * 3 > len(raw):  # UTF-16 without one: every other byte is zero
-        return parse_srt(raw.decode("utf-16-le" if raw[1:2] == b"\x00" else "utf-16-be", errors="replace"))
+    # UTF-32 and UTF-16, with a byte-order mark (Windows subtitle tools write these) or without one (zero bytes give
+    # them away). A file cut short or damaged is read as far as it goes, never an error.
+    if raw[:4] in (b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff"):
+        return parse_srt(raw[4:].decode("utf-32-le" if raw[0] == 0xFF else "utf-32-be", errors="replace").rstrip("\ufffd"))
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return parse_srt(raw[2:].decode("utf-16-le" if raw[0] == 0xFF else "utf-16-be", errors="replace").rstrip("\ufffd"))
+    zeros = raw[:4096].count(b"\x00")
+    if len(raw) >= 4 and zeros * 3 > len(raw[:4096]):
+        if raw[:4096].count(b"\x00\x00\x00") * 6 > len(raw[:4096]):
+            enc = "utf-32-le" if raw[1:4] == b"\x00\x00\x00" else "utf-32-be"
+        else:
+            enc = "utf-16-le" if raw[1:2] == b"\x00" else "utf-16-be"
+        return parse_srt(raw.decode(enc, errors="replace").rstrip("\ufffd"))
     for enc in ("utf-8-sig", "cp1252", "latin-1"):
         try:
             text = raw.decode(enc)
@@ -141,6 +150,7 @@ def _lines(block: list[str]) -> tuple[tuple[str, ...], tuple[str, ...]]:
 def write_srt(cues: list[Cue], path: str | Path, width: int = 42) -> None:
     out = []
     for i, cue in enumerate(cues, 1):
-        wrapped = "\n".join(textwrap.wrap(cue.text, width=width)) or cue.text
+        # The cue's own lines (and italics) when it has them: dialogue moved to match the video stays as written
+        wrapped = "\n".join(cue.styled or cue.lines) or "\n".join(textwrap.wrap(cue.text, width=width)) or cue.text
         out.append(f"{i}\n{format_time(cue.start_ms)} --> {format_time(cue.end_ms)}\n{wrapped}\n")
     Path(path).write_text("\n".join(out), encoding="utf-8")

@@ -99,3 +99,24 @@ def test_a_hostile_quality_file_is_tamed(tmp_path):
         assert all(x["url"] != DEFAULT for x in repos)  # nothing usable from it: not listed
     finally:
         PUBLISHED = old
+
+
+def test_a_repository_outage_keeps_the_published_tier(tmp_path):
+    """quality.json answering 503 (a GitHub outage) falls back to the index's tier, and the repository rests."""
+    seen = []
+    store = Store(tmp_path / "config")
+    store.update_settings(setup_complete=True)
+    inner = transport(seen)
+
+    def handle(req: httpx.Request):
+        if str(req.url).endswith("/quality.json"):
+            seen.append(str(req.url))
+            return httpx.Response(503)
+        return inner.handle_request(req)
+    svc = Service(store, http_transport=httpx.MockTransport(handle))
+    c = TestClient(appmod.create_app(store, svc, background=False), client=LAN)
+    r = c.get(f"/api/v1/tracks/{KEY}/quality")
+    assert r.status_code == 200, r.text
+    mine = next(x for x in r.json()["repositories"] if x["url"] == DEFAULT)
+    assert mine["quality"]["en"]["tier"] == "platinum"
+    assert svc._repo_resting(DEFAULT)

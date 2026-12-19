@@ -15,6 +15,7 @@ import re
 from pathlib import Path
 
 from . import client as fk
+from .media import _PART, stacked
 from .plex import MediaItem
 
 log = logging.getLogger("factrack")
@@ -162,18 +163,48 @@ def identify(video: Path, root: str = "", matches: dict | None = None, looked_up
 def scan(roots: list[str], matches: dict | None = None, looked_up: dict | None = None) -> tuple[list[MediaItem], list[dict]]:
     """Every title in the folders, and what still needs a lookup: [{"path", "title", "year", "kind"}]."""
     items, todo, seen = [], [], {}
-    for video in videos(roots):
-        root = next((r for r in roots if str(video).startswith(str(Path(r)) + os.sep)), "")
-        found = identify(video, root, matches, looked_up)
+    found_videos = list(videos(roots))
+    root_of = {v: next((r for r in roots if str(v).startswith(str(Path(r)) + os.sep)), "") for v in found_videos}
+    ids = {v: identify(v, root_of[v], matches, looked_up) for v in found_videos}
+
+    def same(v: Path) -> tuple:  # what the file's own name, tags and .nfo say (a lookup or a fix names only one part)
+        found = identify(v, root_of[v])
+        return (found["key"], found.get("title"), found.get("year"), found.get("season"), found.get("episode"))
+    # A film split into parts (Movie - pt1.mkv, Movie - pt2.mkv) is one title, as in Plex: its later parts join the
+    # first part's title instead of becoming titles of their own. Only files the names say are the same title:
+    # "Deathly Hallows Part 1" and "Part 2" in one folder are two films.
+    later: dict[Path, Path] = {}
+    for group in stacked(found_videos):
+        if len(group) > 1 and len({same(v) for v in group}) == 1:
+            for part in group[1:]:
+                later[part] = group[0]
+    firsts: dict[Path, MediaItem] = {}
+    for video in found_videos:
+        if video in later:
+            continue
+        root = root_of[video]
+        found = ids[video]
         # Two versions of one title in one folder (a 4K and a 1080p file) are one title, as in Plex.
         group = (str(video.parent), found["key"] or (found["title"], found.get("year"), found.get("season"), found.get("episode")))
         if found["kind"] == "movie" and group in seen:
             seen[group].files.append(str(video))
+            firsts[video] = seen[group]
             continue
         it = to_item(video, found, root)
         if found["kind"] == "movie":
             seen[group] = it
+        firsts[video] = it
         items.append(it)
         if found["key"] is None and found.get("title") and found.get("by") != "viewer":
             todo.append({"path": str(video), "title": found["title"], "year": found.get("year"), "kind": found["kind"]})
+    for part, first in later.items():
+        if first in firsts:
+            firsts[first].files.append(str(part))
+    for it in {id(x): x for x in firsts.values()}.values():
+        it.files.sort(key=lambda f: (_part_order(f), f))
     return items, todo
+
+
+def _part_order(path: str) -> int:
+    m = _PART.search(Path(path).stem)
+    return int(m.group(1)) if m else 0
