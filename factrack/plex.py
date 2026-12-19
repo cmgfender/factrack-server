@@ -200,7 +200,7 @@ def plex_subtitle_streams(meta: dict, plex_file: str | None = None) -> list[dict
                 lang = str(s.get("languageCode") or s.get("languageTag") or "").lower()
                 title = str(s.get("title") or s.get("displayTitle") or "").lower()
                 if (s.get("streamType") != 3 or not s.get("key") or codec not in PLEX_SUB_CODECS
-                        or s.get("forced") or "forced" in title or "trivia" in title
+                        or s.get("forced") or "forced" in title or "trivia" in title or "commentary" in title
                         or lang.split("-")[0] not in ("en", "eng")):
                     continue
                 out.append({"id": str(s.get("id") or s["key"].rsplit("/", 1)[-1]), "key": s["key"],

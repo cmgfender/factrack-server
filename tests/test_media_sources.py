@@ -756,3 +756,27 @@ def test_a_title_showing_an_error_is_tried_again_on_schedule(tmp_path):
     store.set_state(key, status="error", message="Can't see the video file. Check folder mappings in Settings.")
     queued = _record(svc)
     assert appmod.run_scheduled(store, svc) == [key] and queued == [(key, "nightly")]
+
+
+def test_an_upgraded_video_file_gets_the_notes_again(tmp_path):
+    """Radarr and Sonarr upgrade a film to a new file name (Bluray-1080p to Remux-2160p). Plex keeps the title, so it
+    stayed Ready while the new file had no trivia track, and the old file's track was left behind."""
+    media, store, svc, c = folder_app(tmp_path)
+    _video(media, "Movies/Fargo (1996) tt0116282.mkv")
+    c.post("/api/ui/folders", json={"folders": [str(media / "Movies")]})
+    key = next(iter(svc.items))
+    store.save_track("movies/tt0116282", _bundle())
+    assert svc.publish(key)["files"] == svc.items[key].files
+    svc.scan()  # the same file: nothing happens
+    assert store.get_state(key)["status"] == "ready"
+    old = _video(tmp_path / "before", "Fargo (1996) Bluray-1080p.mkv")  # the copy the notes were written for
+    svc.write_sidecar(old, store.load_track("movies/tt0116282"), [])
+    left = old.with_name(old.stem + ".zxx.srt")
+    assert left.is_file()
+    old.unlink()  # replaced by the upgrade
+    store.set_state(key, files=[str(old)])
+    queued = _record(svc)
+    svc.scan()
+    assert queued == [(key, "community")] and not left.exists()  # ours beside the gone file, not the viewer's own
+    assert old.with_name(old.stem + ".en.srt").is_file()
+    assert store.get_state(key)["files"] == svc.items[key].files

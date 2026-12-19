@@ -263,6 +263,10 @@ class Service:
             if was and it.track_key and was != it.track_key and st.get("status") not in ("queued", "working"):
                 self._match_changed(key, it)
                 continue
+            if (st.get("status") in ("ready", "empty") and isinstance(st.get("files"), list) and it.files
+                    and sorted(st["files"]) != sorted(it.files)):
+                self._files_changed(key, it, st["files"])
+                continue
             if not st and it.track_key and self.store.load_track(it.track_key):
                 self.store.set_state(key, status="ready", message="Track on disk")
         log.info("Scanned %s: %d titles", ", ".join(media_app(x) if x != "files" else "media folders" for x in sources)
@@ -272,7 +276,7 @@ class Service:
         return len(items)
 
     # Changed whenever an update writes subtitle files differently: titles already sent are written again once.
-    SUBTITLE_FORMAT = "2026-12-19.5"
+    SUBTITLE_FORMAT = "2026-12-19.6"
 
     def _upgrade_subtitles(self) -> None:
         """After an update that changed how subtitle files are written, write every title's files again once, in
@@ -412,6 +416,22 @@ class Service:
         self.store.set_state(key, status="new", message=f"Matched to another title in {item.app}; getting its notes.",
                              track_key=None, notes=0, origin=None, sidecar=None, community_ids=[], community_print="")
         self.enqueue(key, "new")
+
+    def _files_changed(self, key: str, item: PlexItem, before: list[str]) -> None:
+        """The title's video file changed (Radarr or Sonarr upgraded it to a new file name): the new file has no notes
+        yet, and our files beside the old one, if it's gone, are left over. Its notes are written again (never the AI)."""
+        s = self.store.settings
+        old = PlexItem(key, item.title, item.year, item.kind, [f for f in before if f not in item.files],
+                       source=item.source)
+        gone = [p for p in self._mapped(old) if not p.exists()]
+        with self._sidecar_lock:
+            for video in gone:
+                for code in dict.fromkeys((s.sub_lang, s.sub_combined_lang)):
+                    if self._owned(p := video.with_name(f"{video.stem}.{code}.srt")):
+                        self._remove_own(p)
+        log.info("%s: its video file changed; writing its notes again", item.label)
+        self.store.set_state(key, files=list(item.files))
+        self.enqueue(key, "community")
 
     def lookup_state(self, item: PlexItem) -> str | None:
         """For a file with no title yet: "searching" while its name is being looked up, "not-found" after."""
@@ -1503,6 +1523,7 @@ class Service:
         log.info("%s: %s", item.label, msg)
         fields = dict(status="ready" if shown else "empty", origin=origin, notes=shown, available=total,
                       track_key=item.track_key,  # which title the files hold: a match fixed later is noticed
+                      files=list(item.files),  # and beside which video files: an upgraded copy is noticed
                       unchecked=count_unchecked(track), community_print=self.community_print(item.track_key),
                       community_ids=self.community_ids(item.track_key), sidecar=str(srt), sync=sync, message=msg,
                       finished=time.time(), progress=1)  # not the last step's 0.57 on a finished title
@@ -1805,8 +1826,16 @@ class Service:
         videos = self.local_videos(item) if bundle else []
         if not videos:
             return 0
+        s = self.store.settings
+        codes = {previous.get("sub_lang"), previous.get("sub_combined_lang"), s.sub_lang, s.sub_combined_lang} - {None}
+        files = [v.with_name(f"{v.stem}.{code}.srt") for v in videos for code in codes]
+        had = {p for p in files if p.is_file()}
         try:
             stats = self.write_sidecars(videos, bundle, key, previous)[1]
+            # A file added or taken away (a new code, the dialogue + trivia track switched on, a part's first file)
+            # shows in the media app only once it looks at the folder again. A file rewritten in place needs nothing.
+            if {p for p in files if p.is_file()} != had:
+                self.refresh_in_app(item)
         except Exception as exc:  # one bad title shouldn't stop the rest
             message = str(exc) if isinstance(exc, FileExistsError) else "Check subtitle files and storage permissions."
             self.store.set_state(key, status="error", message="Subtitle update failed. Existing subtitles may be outdated. " + message)
@@ -1816,7 +1845,7 @@ class Service:
         shown, total = stats["notes"], len(bundle.get("notes", []))
         # The same status line as Send to Plex: where the notes came from and what this copy leaves out stay.
         self.store.set_state(key, status="ready" if shown else "empty", notes=shown, available=total, sync=stats,
-                             unchecked=count_unchecked(bundle), track_key=item.track_key,
+                             unchecked=count_unchecked(bundle), track_key=item.track_key, files=list(item.files),
                              message=showing(shown, total, s.notes_level, self.store.get_state(key).get("origin"),
                                              len(stats.get("hidden") or [])))
         return 1

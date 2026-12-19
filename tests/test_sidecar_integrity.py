@@ -67,6 +67,22 @@ class Sidecars(unittest.TestCase):
         self.assertEqual(self.service.rerender_all(old), 1)
         self.assertEqual(sorted(p.name for p in self.root.glob("*.srt")), ["first.qaa.srt", "first.zxx.srt"])
 
+    def test_the_media_app_is_told_when_a_rewrite_adds_or_removes_a_file(self):
+        """A display change that adds or removes files (a new code, the dialogue + trivia track switched on) left the
+        media app listing the old ones until its own next scan. One that only rewrites a file in place asks nothing."""
+        self.store.set_state("r", status="ready")
+        self.service.write_sidecar(self.video, self.store.load_track(self.item.track_key), [])
+        asked = []
+        self.service.refresh_in_app = lambda item: asked.append(item.rating_key) or True
+        old = vars(self.store.settings).copy()
+        self.store.update_settings(sub_prefix="NEW ")
+        self.assertEqual(self.service.rerender_all(old), 1)
+        self.assertEqual(asked, [])
+        old = vars(self.store.settings).copy()
+        self.store.update_settings(sub_lang="und")
+        self.assertEqual(self.service.rerender_all(old), 1)
+        self.assertEqual(asked, ["r"])
+
     def test_F1_preserve_original_dialogue(self):
         self.store.update_settings(sub_lang="en", sub_prefix="- ", sub_combined=False)
         existing = self.root / "first.en.srt"
