@@ -11,6 +11,8 @@ from urllib.parse import urlencode
 
 import httpx
 
+from .media import partial_track
+
 PLEX_TV = "https://plex.tv"
 PRODUCT = "Factrack"
 
@@ -204,12 +206,14 @@ def plex_subtitle_streams(meta: dict, plex_file: str | None = None) -> list[dict
         for p in m.get("Part") or []:
             if plex_file and p.get("file") != plex_file:
                 continue
+            # a subtitle's title can be a release name, holding the film's or show's own name ("Signs.2002...")
+            own = " ".join(str(meta.get(k) or "") for k in ("title", "grandparentTitle")) + " " + str(p.get("file") or "")
             for s in p.get("Stream") or []:
                 codec = str(s.get("codec") or "").lower()
                 lang = str(s.get("languageCode") or s.get("languageTag") or "").lower()
                 title = str(s.get("title") or s.get("displayTitle") or "").lower()
                 if (s.get("streamType") != 3 or not s.get("key") or codec not in PLEX_SUB_CODECS
-                        or s.get("forced") or "forced" in title or "trivia" in title or "commentary" in title
+                        or s.get("forced") or partial_track(title, own)
                         or lang.split("-")[0] not in ("en", "eng")):
                     continue
                 out.append({"id": str(s.get("id") or s["key"].rsplit("/", 1)[-1]), "key": s["key"],

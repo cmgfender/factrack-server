@@ -430,6 +430,23 @@ def test_a_full_disk_message_says_what_to_do(tmp_path):
     assert "disk is full" in msg and str(tmp_path) in msg
 
 
+def test_a_name_too_long_for_a_subtitle_file_says_what_to_do(tmp_path):
+    """A video named with 251 bytes or more has no room for ".zxx.srt" in a 255-byte file name: the title said
+    "[Errno 36] File name too long" and a whole path."""
+    store, svc, video, track = _sidecar_setup(tmp_path)
+    long = video.with_name("L" * 250 + ".mkv")
+    long.touch()
+
+    def process(key, trigger=None, **kw):
+        svc.write_sidecar(long, track, [])
+    svc.process = process
+    svc._maybe_fill = lambda key: None
+    svc.enqueue("r", "manual")
+    svc.queue.join()
+    msg = store.get_state("r")["message"]
+    assert "too long" in msg and "Shorten the video's name" in msg and str(tmp_path) in msg and "LLLL" not in msg
+
+
 def test_settings_that_cant_be_saved_arent_half_applied(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
     from factrack.web.app import create_app

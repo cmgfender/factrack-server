@@ -2689,6 +2689,10 @@ def run_scheduled(store: Store, service: Service) -> list[str]:
             # an error is often fixed meanwhile (a folder mapping, a full disk, the AI provider back up)
             service.enqueue(key, "nightly")
             queued.append(key)
+        elif status in ("ready", "empty") and item.track_key and service.copy_changed(key, item):
+            # a better copy saved over the old one, or new or re-synced subtitles: fit again (no AI)
+            service.enqueue(key, "nightly")
+            queued.append(key)
         elif s.community_updates and status in ("ready", "empty") and item.track_key:
             try:  # community notes added, removed, corrected, retimed or checked: refit and rewrite (no AI)
                 # A repository that can't be reached is not "its notes were removed": leave the title as it is.

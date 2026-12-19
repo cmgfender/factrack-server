@@ -401,6 +401,14 @@ class DialogueFiles(unittest.TestCase):
             path.write_bytes(data[:-1])  # the last byte cut off (an interrupted copy)
             self.assertEqual([c.text for c in read_srt(path)], ["Hello there.", "General Kenobi."], name)
 
+    def test_every_kind_of_line_end_is_read(self):
+        """CR alone (classic Mac OS tools) read as one long line, and the title was marked as having no subtitles."""
+        text = srt([(1000, 2000, "Hello there.\nSecond line"), (3000, 4000, "General Kenobi.")])
+        for name, end in (("lf", "\n"), ("crlf", "\r\n"), ("cr", "\r"), ("crcrlf", "\r\r\n")):
+            path = self.root / f"{name}.srt"
+            path.write_bytes(text.replace("\n", end).encode("utf-8"))
+            self.assertEqual([c.lines for c in read_srt(path)], [("Hello there.", "Second line"), ("General Kenobi.",)], name)
+
     def test_forced_subtitles_are_never_the_dialogue(self):
         video = self.root / "Film.mkv"
         video.touch()
@@ -431,6 +439,67 @@ class DialogueFiles(unittest.TestCase):
         self.assertEqual(self.names(video), [])
         (self.root / "Film.en.srt").write_text(srt([(1000, 2000, "Hello")]), encoding="utf-8")
         self.assertEqual(self.names(video), ["Film.en.srt"])
+
+    def test_signs_and_songs_tracks_are_never_the_dialogue(self):
+        """Most anime releases carry a "Signs & Songs" track beside the full subtitles: only the signs on screen and
+        the words sung. It sorted first ("signs" before "srt"), so notes were lined up with a handful of lines and the
+        dialogue + trivia track showed hardly any dialogue. Lyrics, karaoke and foreign-parts tracks are the same."""
+        import json
+        from factrack import media
+        from factrack.jellyfin import MediaServer
+        from factrack.plex import plex_subtitle_streams
+        video = self.root / "Film.mkv"
+        video.touch()
+        for name in ("Film.en.signs.srt", "Film.en.signs & songs.srt", "Film.eng.songs.srt", "Film.en.lyrics.srt"):
+            (self.root / name).write_text(srt([(1000, 2000, "SUNNY HILL BAKERY")]), encoding="utf-8")
+        (self.root / "Subs").mkdir()
+        (self.root / "Subs" / "3_English Signs-Songs.srt").write_text(srt([(1000, 2000, "SUNNY")]), encoding="utf-8")
+        self.assertEqual(self.names(video), [])
+        (self.root / "Film.en.srt").write_text(srt([(1000, 2000, "Hello")]), encoding="utf-8")
+        (self.root / "Subs" / "2_English Full (with Songs).srt").write_text(srt([(1000, 2000, "Hi")]), encoding="utf-8")
+        self.assertEqual(self.names(video), ["Film.en.srt", "2_English Full (with Songs).srt"])
+        # the film Signs (2002): its name is not a kind of track
+        signs = self.root / "Signs (2002).mkv"
+        signs.touch()
+        (self.root / "Subs" / "Signs (2002).en.srt").write_text(srt([(1000, 2000, "Hi")]), encoding="utf-8")
+        self.assertIn("Signs (2002).en.srt", self.names(signs))
+
+        def probe(*a, **k):
+            return mock.Mock(returncode=0, stdout=json.dumps({"streams": [
+                {"index": 2, "codec_name": "ass", "tags": {"language": "eng", "title": "Signs & Songs"}},
+                {"index": 3, "codec_name": "subrip", "tags": {"language": "eng", "title": "Foreign Parts Only"}},
+                {"index": 4, "codec_name": "subrip", "tags": {"language": "eng"}, "disposition": {"lyrics": 1}},
+                {"index": 5, "codec_name": "ass", "tags": {"language": "eng", "title": "Full Subtitles"}}]}))
+        with mock.patch.object(media.shutil, "which", return_value="/usr/bin/ffprobe"), \
+                mock.patch.object(media.subprocess, "run", probe):
+            self.assertEqual([s["index"] for s in media.embedded_text_streams(video)], [5])
+            self.assertEqual(media.reference_stream(video)["index"], 5)
+        plex = {"Media": [{"Part": [{"file": "/m/Film.mkv", "Stream": [
+            {"streamType": 3, "key": "/library/streams/7", "codec": "srt", "languageCode": "eng", "title": "Signs"},
+            {"streamType": 3, "key": "/library/streams/8", "codec": "srt", "languageCode": "eng", "title": "English"}]}]}]}
+        self.assertEqual([s["key"] for s in plex_subtitle_streams(plex)], ["/library/streams/8"])
+        film = {"title": "Signs", "Media": [{"Part": [{"file": "/m/Signs (2002).mkv", "Stream": [
+            {"streamType": 3, "key": "/library/streams/9", "codec": "srt", "languageCode": "eng",
+             "title": "Signs.2002.1080p.BluRay"}]}]}]}
+        self.assertEqual([s["key"] for s in plex_subtitle_streams(film)], ["/library/streams/9"])
+        jelly = {"Id": "a", "MediaSources": [{"Id": "b", "MediaStreams": [
+            {"Type": "Subtitle", "IsExternal": True, "Index": 2, "Codec": "srt", "Language": "eng", "Title": "Songs"},
+            {"Type": "Subtitle", "IsExternal": True, "Index": 3, "Codec": "srt", "Language": "eng"}]}]}
+        server = MediaServer("jellyfin", "http://jf")
+        self.assertEqual([s["id"] for s in server.subtitle_streams(jelly)], ["b-3"])
+
+    def test_a_macs_hidden_files_are_not_videos_or_subtitles(self):
+        """A Mac copying to a network share or an exFAT drive leaves "._Film.mkv" beside each video and
+        "._2_English.srt" beside each subtitle. The first made the Subs folder look shared by two videos, so the film's
+        own subtitles were nobody's: no dialogue to line notes up with, nothing in a player's subtitle list."""
+        video = self.root / "Film.mkv"
+        video.touch()
+        (self.root / "._Film.mkv").write_bytes(b"\x00\x05\x16\x07Mac OS X")
+        (self.root / "Subs").mkdir()
+        (self.root / "Subs" / "2_English.srt").write_text(srt([(1000, 2000, "Hello")]), encoding="utf-8")
+        (self.root / "Subs" / "._2_English.srt").write_bytes(b"\x00\x05\x16\x07Mac OS X")
+        self.assertEqual(self.names(video), ["2_English.srt"])
+        self.assertEqual([f["path"].name for f in viewer_subtitles(video)], ["2_English.srt"])
 
     def test_another_title_with_the_same_start_is_not_this_ones(self):
         video = self.root / "Alien.mkv"

@@ -23,7 +23,8 @@ import httpx
 from . import llm as llm_mod
 from .config import Store
 from .generate import generate_notes
-from .media import NoSubtitles, edition_name, find_subtitles, stacked, unplaced_parts, video_duration_ms
+from .media import (NoSubtitles, edition_name, find_subtitles, sidecar_candidates, stacked, unplaced_parts,
+                    video_duration_ms)
 from .plex import PlexItem, PlexServer, _files, _rows, map_path, media_app, optimized_copy, plex_subtitle_streams
 from .jellyfin import KINDS as SERVER_KINDS, MediaServer
 from . import folders as folders_mod
@@ -80,6 +81,8 @@ _DISK_TROUBLE = {
                  "read/write (on Unraid, the template's Media path without :ro), then press Get notes.",
     errno.EACCES: "Factrack isn't allowed to write to {where}. Give its user (PUID/PGID, 99:100 on Unraid) write "
                   "access to your media folders, then press Get notes.",
+    errno.ENAMETOOLONG: "A video's file name in {where} is too long to put a subtitle file beside it (a file name "
+                        "can be at most 255 bytes). Shorten the video's name, then press Get notes.",
 }
 
 
@@ -283,7 +286,7 @@ class Service:
         return len(items)
 
     # Changed whenever an update writes subtitle files differently: titles already sent are written again once.
-    SUBTITLE_FORMAT = "2026-12-19.6"
+    SUBTITLE_FORMAT = "2026-12-19.7"
 
     def _upgrade_subtitles(self) -> None:
         """After an update that changed how subtitle files are written, write every title's files again once, in
@@ -546,6 +549,48 @@ class Service:
         """Every version of the title (e.g. a 4K and a 1080p file) that this container can see. A DVD or Blu-ray
         folder (Jellyfin and Emby list one as a title) is left out: no player reads a subtitle file beside it."""
         return [p for p in self._mapped(item) if p.is_file()]
+
+    def _ours(self, path: Path) -> bool:
+        """A subtitle file this server wrote, whatever it's called (a combined track coded "eng" is still ours)."""
+        return self._receipt(path).exists() or self._owned(path)
+
+    def copy_stamp(self, item: PlexItem) -> str | None:
+        """What a title's notes were fitted to: each video file (its size and time) and the subtitle files beside it
+        that could be its dialogue. None while a video can't be seen (a sleeping share): nothing to compare then."""
+        seen = []
+        for video in self._mapped(item):
+            try:
+                st = video.stat()
+            except OSError:
+                return None
+            if not video.is_file():  # a DVD or Blu-ray folder gets no notes
+                continue
+            seen.append((str(video), st.st_size, st.st_mtime_ns))
+            for ext in ("srt", "ass", "ssa", "vtt"):
+                for sub in sidecar_candidates(video, ext, skip=self._ours):
+                    try:
+                        st = sub.stat()
+                    except OSError:
+                        continue
+                    seen.append((str(sub), st.st_size, st.st_mtime_ns))
+        if not seen:
+            return None
+        return hashlib.sha256(repr(sorted(seen)).encode("utf-8", "surrogateescape")).hexdigest()[:20]
+
+    def copy_changed(self, key: str, item: PlexItem) -> bool:
+        """The title's video or its subtitles changed since its notes were fitted, under the same names: a better copy
+        saved over the old one (Radarr or Sonarr keeping the file name), or subtitles Bazarr replaced or re-synced.
+        Its notes stayed timed to what was there before. A title written before this was noted only notes it now."""
+        now = self.copy_stamp(item)
+        if now is None:
+            return False
+        was = self.store.get_state(key).get("stamp")
+        if was is None:
+            self.store.set_state(key, stamp=now)
+            return False
+        if was != now:
+            log.info("%s: its video or subtitle files changed; fitting its notes again", item.label)
+        return was != now
 
     def disc_folder(self, item: PlexItem) -> bool:
         """The title is a DVD or Blu-ray folder this container can see, and no single video file."""
@@ -999,8 +1044,7 @@ class Service:
         subtitles the media app itself downloaded for that file. Raises NoSubtitles when there are none."""
         try:
             # never a file this server wrote, whatever it's called (a combined track coded "eng" is still ours)
-            subs, where = find_subtitles(video, self.store.root / "cache", progress,
-                                         skip=lambda p: self._receipt(p).exists() or self._owned(p))
+            subs, where = find_subtitles(video, self.store.root / "cache", progress, skip=self._ours)
             return read_srt(subs), where
         except NoSubtitles as first:
             item = self.items.get(rating_key) if rating_key else None
@@ -1587,6 +1631,7 @@ class Service:
         fields = dict(status="ready" if shown else "empty", origin=origin, notes=shown, available=total,
                       track_key=item.track_key,  # which title the files hold: a match fixed later is noticed
                       files=list(item.files),  # and beside which video files: an upgraded copy is noticed
+                      stamp=self.copy_stamp(item),  # and what they were fitted to: one saved over the old is too
                       unchecked=count_unchecked(track), community_print=self.community_print(item.track_key),
                       community_ids=self.community_ids(item.track_key), sidecar=str(srt), sync=sync, message=msg,
                       finished=time.time(), progress=1)  # not the last step's 0.57 on a finished title
@@ -1938,6 +1983,7 @@ class Service:
         # The same status line as Send to Plex: where the notes came from and what this copy leaves out stay.
         self.store.set_state(key, status="ready" if shown else "empty", notes=shown, available=total, sync=stats,
                              unchecked=count_unchecked(bundle), track_key=item.track_key, files=list(item.files),
+                             stamp=self.copy_stamp(item),
                              message=showing(shown, total, s.notes_level, self.store.get_state(key).get("origin"),
                                              len(stats.get("hidden") or [])))
         return 1
