@@ -104,6 +104,7 @@ class Service:
                  http_transport: httpx.BaseTransport | None = None, llm_factory=None,
                  media_transport: httpx.BaseTransport | None = None):
         self.store = store
+        self._scan_lock = threading.Lock()
         self._sidecar_lock = threading.Lock()
         self.plex_transport = plex_transport
         self.media_transport = media_transport  # Jellyfin and Emby (tests swap in fakes)
@@ -214,7 +215,13 @@ class Service:
 
     def scan(self) -> int:
         """Reload every title from where the media is: the chosen Plex, Jellyfin and Emby libraries, and the media
-        folders. A source that doesn't answer keeps the titles it had; only when every one fails is that an error."""
+        folders. A source that doesn't answer keeps the titles it had; only when every one fails is that an error.
+        One scan at a time: the 10-minute watch, a webhook, the button and a settings change can all start one, and
+        a slow one finishing last would put back what an earlier settings change took away."""
+        with self._scan_lock:
+            return self._scan()
+
+    def _scan(self) -> int:
         sources = self.store.settings.sources()
         items: dict[str, PlexItem] = {}
         libraries: list[dict] = []

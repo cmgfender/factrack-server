@@ -546,3 +546,31 @@ def test_a_hand_edited_usage_row_doesnt_stop_the_ai(tmp_path, bad):
     (tmp_path / "config" / "usage.json").write_text(json.dumps(bad + [{"time": time.time(), "calls": 2}]))
     u = store.usage()
     assert u["today"]["titles"] == 1 and u["today"]["calls"] == 2
+
+
+def test_a_slow_scan_cant_put_back_libraries_a_newer_scan_dropped(tmp_path):
+    """The 10-minute watch was reading Plex when you unticked a library; that scan finishing last used to bring the
+    library back until the next one. Scans now take turns."""
+    import threading
+    started, release = threading.Event(), threading.Event()
+
+    def handler(request):
+        if request.url.path == "/library/sections":
+            return httpx.Response(200, json={"MediaContainer": {"Directory": [
+                {"key": k, "title": "Lib " + k, "type": "movie", "Location": []} for k in ("1", "2")]}})
+        rows = []
+        if request.url.path.startswith("/library/sections/1/all"):
+            rows = [{"ratingKey": "11", "title": "A", "type": "movie", "year": 2000,
+                     "Guid": [{"id": "imdb://tt0000001"}], "Media": []}]
+            if not started.is_set():
+                started.set(); release.wait(5)
+        return httpx.Response(200, json={"MediaContainer": {"size": len(rows), "totalSize": len(rows), "Metadata": rows}})
+    store = Store(tmp_path / "config")
+    store.update_settings(plex_url="http://tower:32400", plex_token="t", libraries=["1", "2"], setup_complete=True)
+    svc = Service(store, plex_transport=httpx.MockTransport(handler))
+    slow = threading.Thread(target=svc.scan); slow.start()
+    assert started.wait(5)
+    store.update_settings(libraries=["2"])
+    fast = threading.Thread(target=svc.scan); fast.start()
+    time.sleep(0.2); release.set(); slow.join(5); fast.join(5)
+    assert "11" not in svc.items

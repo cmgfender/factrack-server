@@ -67,6 +67,11 @@ jobs:
           test "$code" = 78
           echo "$out" | grep -q "can't write to its settings folder"
           ! echo "$out" | grep -q Traceback
+      - name: A mistyped PUID stops it with one clear line; UMASK sets the files' permissions
+        run: |
+          set +e; out=$(docker run --rm -e PUID=nobody factrack-smoke 2>&1); code=$?; set -e
+          echo "$out"; test "$code" = 78; echo "$out" | grep -q "PUID and PGID must be numbers"
+          test "$(docker run --rm -e UMASK=002 factrack-smoke sh -c umask)" = 0002
       - name: docker stop shuts it down cleanly, well inside the 10 s before Docker kills it
         run: |
           start=$(date +%s); docker stop ft; end=$(date +%s)

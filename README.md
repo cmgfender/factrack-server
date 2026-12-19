@@ -37,7 +37,8 @@ your video files, subtitles, note repositories, AI settings) and says what to fi
 
 It runs as user 99, group 100 (Unraid's `nobody:users`), so the files it writes match the rest of your shares. Set
 `PUID` and `PGID` to change that (`-e PUID=1000 -e PGID=1000`), or `PUID=0` to run as root. On first start it takes
-over its settings folder from older versions that ran as root.
+over its settings folder from older versions that ran as root. `UMASK` (such as `-e UMASK=002`) sets the
+permissions of the subtitle files it writes, as in other containers.
 
 **Password.** The last step of setup asks for a password for the pages; without one, anyone on your network can
 open them. Set or change it any time in **Settings > Password**. Plex apps, the Plex webhook and apps using the public API (`/api/v1`) keep working without
