@@ -1074,6 +1074,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         view = "server" if store.settings.notes_source == "server" else "both"
         bundle = service.bundle_for(it.track_key, view) if it.track_key else None
         d["track"] = bundle
+        d["track_rev"] = _track_rev(it.track_key) if it.track_key else ""
         if bundle:  # where each note comes from, so the page can label it and offer Share only for ours
             theirs = set(service.community_ids(it.track_key))
             from ..service import checked_wins
@@ -1119,11 +1120,22 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         log.info("%s: restored notes from backup %s", it.label, backup)
         return service.publish(key, origin="edited")
 
+    def _track_rev(track_key: str) -> str:
+        """Which saved version of this server's own notes a page opened, so a save can't wipe out notes written
+        since (the AI finishing a run, or another tab)."""
+        import hashlib
+        own = store.load_track(track_key)
+        return hashlib.sha256(json.dumps(own, sort_keys=True).encode()).hexdigest()[:16] if own else "none"
+
     @app.put("/api/ui/items/{key}/track")
-    def save_track(key: str, track: dict = Body(...)):
+    def save_track(key: str, track: dict = Body(...), rev: str | None = None):
         it = service.items.get(key)
         if it is None or not it.track_key:
             raise HTTPException(404)
+        if rev and rev != _track_rev(it.track_key):
+            raise HTTPException(409, "These notes changed after you opened them (the AI wrote more, or another tab "
+                                     "saved), so your changes weren't saved over them. Copy anything you typed, "
+                                     "then press Undo changes to see the notes as they are now.")
         from ..track import as_bundle
         notes = track.get("notes")
         if not isinstance(notes, list) or not all(isinstance(n, dict) and isinstance(n.get("id"), str)
