@@ -352,7 +352,7 @@
           {
             "id": "n09",
             "start_ms": 300000,
-            "duration_ms": 8000,
+            "duration_ms": 5000,
             "anchor": {
               "text": "Get to the boat. Now!",
               "cue_start_ms": 395000,

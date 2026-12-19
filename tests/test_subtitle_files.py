@@ -62,6 +62,16 @@ class SubtitleFiles(_Sample):
         self.assertEqual(stats["hidden"], ["n1"])
         self.assertEqual(stats["edition"], "Theatrical")
 
+    def test_note_on_another_cut_ends_with_its_scene(self):
+        video = self.root / "Sample (2026) {edition-Theatrical}.mkv"
+        video.touch()
+        for start_s, ends in ((596, [600_000]), (599, [])):  # 4 s left before the cut: shortened; 1 s: left out
+            bundle = dict(self.bundle, official=["n0", "late"], notes=[self.bundle["notes"][0], note("late", start_s, LINES[1])])
+            with mock.patch.object(service_mod, "video_duration_ms", return_value=2_400_000):
+                path, stats = self.service.write_sidecar(video, bundle)
+            self.assertEqual([c.end_ms for c in read_srt(path)][1:], ends)
+            self.assertEqual(stats["hidden"], [] if ends else ["late"])
+
     def test_reference_cut_without_dialogue_stays_as_written(self):
         video = self.root / "Sample (2026).mkv"
         video.touch()
@@ -237,6 +247,17 @@ OLD_BUNDLE = {"format": "factrack-bundle/0.2", "title": "Sample", "ids": {"imdb"
 OLD_DIALOGUE = '1\n00:01:00,000 --> 00:01:02,000\nClouds are very high today\n\n2\n00:01:04,000 --> 00:01:06,500\nThe ferry comes in at noon\n\n3\n00:11:40,000 --> 00:11:43,000\nLight the lamp before dark\n'
 OLD_ZXX = '1\n00:01:00,000 --> 00:01:09,000\nⓘ A fact about a that runs long enough to\nneed a second line on screen\n\n2\n00:11:40,000 --> 00:11:46,000\nⓘ A fact about c that runs long enough to\nneed a second line on screen\n'
 OLD_MIS = '1\n00:01:00,000 --> 00:01:02,000\n<i>ⓘ A fact about a that runs long enough to</i>\n<i>need a second line on screen</i>\nClouds are very high today\n\n2\n00:01:02,000 --> 00:01:04,000\n<i>ⓘ A fact about a that runs long enough to</i>\n<i>need a second line on screen</i>\n\n3\n00:01:04,000 --> 00:01:06,500\n<i>ⓘ A fact about a that runs long enough to</i>\n<i>need a second line on screen</i>\nThe ferry comes in at noon\n\n4\n00:01:06,500 --> 00:01:09,000\n<i>ⓘ A fact about a that runs long enough to</i>\n<i>need a second line on screen</i>\n\n5\n00:11:40,000 --> 00:11:43,000\n<i>ⓘ A fact about c that runs long enough to</i>\n<i>need a second line on screen</i>\nLight the lamp before dark\n\n6\n00:11:43,000 --> 00:11:46,000\n<i>ⓘ A fact about c that runs long enough to</i>\n<i>need a second line on screen</i>\n'
+
+
+class LegacyRenders(unittest.TestCase):
+    def test_old_files_recognised_as_0_4_0_wrote_them(self):
+        # 0.4.0 counted Korean as one column, so a line of 36 Hangul syllables stayed on one line
+        from factrack.render import legacy_to_srt
+        from factrack.client import to_srt
+        track = {"notes": [{"id": "k", "text": "가" * 25 + " " + "나" * 10, "lang": "ko", "start_ms": 1000,
+                            "duration_ms": 8000, "origin": "human", "reviewed": True}]}
+        self.assertEqual(legacy_to_srt(track, "").splitlines()[2:], ["가" * 25 + " " + "나" * 10])
+        self.assertEqual(to_srt(track, "").splitlines()[2:4], ["가" * 25, "나" * 10])
 
 
 class UpgradeFromOldFiles(unittest.TestCase):
