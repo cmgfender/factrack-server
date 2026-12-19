@@ -259,6 +259,10 @@ class Service:
                 self.enqueue(key, "community")
         for key, it in items.items():
             st = self.store.get_state(key)
+            was = st.get("track_key")
+            if was and it.track_key and was != it.track_key and st.get("status") not in ("queued", "working"):
+                self._match_changed(key, it)
+                continue
             if not st and it.track_key and self.store.load_track(it.track_key):
                 self.store.set_state(key, status="ready", message="Track on disk")
         log.info("Scanned %s: %d titles", ", ".join(media_app(x) if x != "files" else "media folders" for x in sources)
@@ -268,7 +272,7 @@ class Service:
         return len(items)
 
     # Changed whenever an update writes subtitle files differently: titles already sent are written again once.
-    SUBTITLE_FORMAT = "2026-12-19.4"
+    SUBTITLE_FORMAT = "2026-12-19.5"
 
     def _upgrade_subtitles(self) -> None:
         """After an update that changed how subtitle files are written, write every title's files again once, in
@@ -374,6 +378,41 @@ class Service:
                 more.extra["library"] = new.extra["library"]
                 self.items[more.rating_key] = more
 
+    def own_sidecars(self, item: PlexItem) -> list[Path]:
+        """Our subtitle files beside a title's videos, in either track's code."""
+        s = self.store.settings
+        return [p for video in self.local_videos(item) for lang in dict.fromkeys((s.sub_lang, s.sub_combined_lang))
+                if self._owned(p := video.with_name(f"{video.stem}.{lang}.srt"))]
+
+    def _remove_own(self, path: Path) -> None:
+        path.unlink(missing_ok=True)
+        self._receipt(path).unlink(missing_ok=True)
+
+    def drop_sidecars(self, item: PlexItem) -> int:
+        """Remove our subtitle files beside a title (they hold another title's notes). Another title sharing the file
+        (the other episode of a double episode) has its own notes written again."""
+        with self._sidecar_lock:
+            gone = self.own_sidecars(item)
+            for p in gone:
+                self._remove_own(p)
+        if gone:
+            for k, other in list(self.items.items()):
+                if (k != item.rating_key and set(other.files) & set(item.files) and other.track_key
+                        and self.store.get_state(k).get("status") in ("ready", "empty")):
+                    self.enqueue(k, "community")
+        return len(gone)
+
+    def _match_changed(self, key: str, item: PlexItem) -> None:
+        """The title was matched again in Plex, Jellyfin or Emby (Fix Match, Identify): the files beside it held the
+        notes of the title it was before, and kept showing them. They go, and it starts again as the title it is."""
+        was = self.store.get_state(key).get("track_key")
+        removed = self.drop_sidecars(item)
+        log.info("%s: now matched as %s (was %s); %d old subtitle file%s removed", item.label, item.track_key, was,
+                 removed, "" if removed == 1 else "s")
+        self.store.set_state(key, status="new", message=f"Matched to another title in {item.app}; getting its notes.",
+                             track_key=None, notes=0, origin=None, sidecar=None, community_ids=[], community_print="")
+        self.enqueue(key, "new")
+
     def lookup_state(self, item: PlexItem) -> str | None:
         """For a file with no title yet: "searching" while its name is being looked up, "not-found" after."""
         if item.source != "files" or item.track_key or not item.files:
@@ -399,8 +438,10 @@ class Service:
             else:
                 matches.pop(f, None)
         self.store.update_settings(file_matches=matches)
+        self.drop_sidecars(item)  # they hold the notes of the title it was taken for
         self._refresh_file(item.files[0])
-        self.store.set_state(key, status="new", message="Matched by hand. Press Get notes.", origin=None)
+        self.store.set_state(key, status="new", message="Matched by hand. Press Get notes.", origin=None,
+                             track_key=None, notes=0, sidecar=None, community_ids=[], community_print="")
         return self.items[key]
 
     def file_hash(self, path: str) -> str:
@@ -1256,9 +1297,14 @@ class Service:
         item = self.items.get(rating_key)
         if item is None:
             raise KeyError(rating_key)
+        was = self.store.get_state(rating_key)
+        was = was.get("before") if was.get("status") in ("queued", "working") else was.get("status")
+
         def st(key, **fields):
             if "status" in fields or "message" in fields:
                 lvl = logging.WARNING if fields.get("status") in ("error", "no-subs", "no-sources", "skipped") else logging.INFO
+                if fields.get("status") == "no-subs" == was:  # looked again on the schedule: no news is not a warning
+                    lvl = logging.INFO
                 log.log(lvl, "%s: %s%s", item.label, f"[{fields['status']}] " if "status" in fields else "",
                         fields.get("message", ""))
             return self.store.set_state(key, **fields)
@@ -1456,6 +1502,7 @@ class Service:
             msg += f" {item.app} didn't answer when asked to look for the new subtitles, so they show after its next scan."
         log.info("%s: %s", item.label, msg)
         fields = dict(status="ready" if shown else "empty", origin=origin, notes=shown, available=total,
+                      track_key=item.track_key,  # which title the files hold: a match fixed later is noticed
                       unchecked=count_unchecked(track), community_print=self.community_print(item.track_key),
                       community_ids=self.community_ids(item.track_key), sidecar=str(srt), sync=sync, message=msg,
                       finished=time.time(), progress=1)  # not the last step's 0.57 on a finished title
@@ -1701,6 +1748,10 @@ class Service:
                         self._adopt_legacy(combined, render)
             for path in outputs:
                 self._refuse_to_replace(path)
+            if previous:  # the track's code changed (Settings > Display): the files under the old code are ours, stale
+                for code in {previous.get("sub_lang"), previous.get("sub_combined_lang")} - {s.sub_lang, s.sub_combined_lang, None}:
+                    if self._owned(stale := video.with_name(f"{video.stem}.{code}.srt")):
+                        self._remove_own(stale)
             self._receipt(dest).parent.mkdir(exist_ok=True)
             for path, content in outputs.items():
                 digest = hashlib.sha256(content.encode()).hexdigest()
@@ -1765,7 +1816,7 @@ class Service:
         shown, total = stats["notes"], len(bundle.get("notes", []))
         # The same status line as Send to Plex: where the notes came from and what this copy leaves out stay.
         self.store.set_state(key, status="ready" if shown else "empty", notes=shown, available=total, sync=stats,
-                             unchecked=count_unchecked(bundle),
+                             unchecked=count_unchecked(bundle), track_key=item.track_key,
                              message=showing(shown, total, s.notes_level, self.store.get_state(key).get("origin"),
                                              len(stats.get("hidden") or [])))
         return 1
