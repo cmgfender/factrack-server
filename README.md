@@ -1,31 +1,39 @@
-# factrack-server
+# Factrack server
 
-Trivia pop-ups for your movies and shows, like the story notes some TV channels show. Every note carries its proof: the exact
-source passage and a link to the exact page version. Your media can be in **Plex**, **Jellyfin** or **Emby**, or just
-in **folders of video files** (Jellyfin, Emby and plain folders are experimental). Notes reach any player (Plex,
-Jellyfin and Emby apps, Plezy, Infuse, VLC) as subtitle tracks, and player apps can ask the server for notes timed to
-the exact file that's playing.
+### If your player shows subtitles, it shows Factrack.
 
-Built on the open [Factrack format](https://github.com/cmgfender/factrack). On Apple TV, the [Factrack app](https://charleschuckcharlie.com/factrack) shows these notes over your Plex library.
+**Rediscover the movies and shows you already own.** Trivia pops up while you watch, and every note shows its proof.
 
-**Official site:** [charleschuckcharlie.com/factrack/server](https://charleschuckcharlie.com/factrack/server) ·
-**Community:** [rate, add and fix notes](https://charleschuckcharlie.com/factrack/community)
+Keep the player you have. The server writes a small subtitle file next to each
+video, and your media server offers it like any other subtitle. So it works in the Plex app, Jellyfin, Emby, Infuse,
+Plezy, VLC or a smart TV, on your TV, phone or computer. Open the subtitles menu, pick the trivia track (Plex lists it
+as "No linguistic content"), and notes appear on screen. No new app, nothing to install on your TV.
 
-<p align="center">
-  <img src="docs/screenshots/library.png" alt="Factrack Library page: each title's status and how many trivia notes it has, with a setup check at the top" width="100%">
-</p>
+- **Every note is proved:** a word-for-word source quote and a link.
+- **Your whole library, automatically:** new titles get notes within minutes.
+- **Free, private, open source:** no account, no ads, no tracking.
 
-<p align="center">
-  <img src="docs/screenshots/title.png" alt="A title page: each note with the line it pops up on and its proof quoted from Wikipedia" width="64%">
-  &nbsp;
-  <img src="docs/screenshots/now-playing.png" alt="Now playing on a phone: the trivia note for the moment being watched" width="30%">
-</p>
+**[Install on Unraid or Docker](#run-it-on-unraid-or-any-docker-host)** ·
+[Official site](https://charleschuckcharlie.com/factrack/server) ·
+[Community](https://charleschuckcharlie.com/factrack/community)
+
+| The Library on your server | A title's notes, each with its proof | Optional: notes on your phone too |
+|---|---|---|
+| ![Library](unraid/screenshots/1-library.png) | ![Notes with proof](unraid/screenshots/2-notes-with-proof.png) | ![Now playing](unraid/screenshots/3-now-playing-phone.png) |
 
 <sub>Screenshots from the end-to-end test, with made-up films.</sub>
 
-| The Library | A title's notes, each with its proof | On a phone while you watch |
-|---|---|---|
-| ![Library](unraid/screenshots/1-library.png) | ![Notes with proof](unraid/screenshots/2-notes-with-proof.png) | ![Now playing](unraid/screenshots/3-now-playing-phone.png) |
+## How it works
+
+1. **Point it at your library.** Plex, or Jellyfin, Emby or plain folders (experimental). Setup takes about five minutes.
+2. **It gathers notes.** The community's checked notes first. An AI you choose can fill gaps with your own key;
+   any note its source doesn't back up is thrown out.
+3. **It times them to your copy,** so notes land on the right line in any cut or rip.
+4. **Press play in your usual player** and pick the trivia subtitle track.
+
+Also: Light, Medium or Heavy amounts, spoilers off for first-time viewers, and **Now playing** on any phone.
+Built on the open [Factrack standard](https://charleschuckcharlie.com/factrack/standard); the
+[Apple TV app](https://charleschuckcharlie.com/factrack) is coming soon.
 
 ## Run it on Unraid (or any Docker host)
 
@@ -164,7 +172,7 @@ copy its address from **Settings** (it ends in a secret `?key=…`, so strangers
 Settings > Webhooks. Upgrading from 0.3.1 or earlier? Copy the address again, because the old one without a key is
 now refused.
 
-## How it works
+## How notes are made
 
 1. Reads the movie's own English subtitles: a file next to it, a text track inside it, or the subtitles Plex downloaded
    for it. That's the timeline notes get pinned to.
