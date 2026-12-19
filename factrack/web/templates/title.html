@@ -1,6 +1,6 @@
 {% extends "base.html" %}{% set nav = "library" %}
 {% block body %}
-<p><a href="/" class="hint">← Library</a></p>
+<p><a href="{{ base }}/" class="hint">← Library</a></p>
 <div style="margin-bottom:14px"><h1 id="t">…</h1><p class="sub" style="margin:0" id="meta"></p><div id="quality"></div></div>
 <div class="row" style="margin-bottom:18px">
   <button class="btn primary" id="get" hidden title="Looks for community notes first (free), then has the AI write some if none exist">Get notes</button>
@@ -108,7 +108,7 @@ async function load() {
   D = await api(`/api/ui/items/${KEY}`); T = D.track;
   $("#t").textContent = D.label;
   $("#meta").innerHTML = `${pill(D.state.status)} ${esc(D.state.message || "")}` + (D.state.subtitles ? `. Timed to ${esc(D.state.subtitles)}.` : "");
-  if (D.track_key) $("#dl").href = `/api/v1/tracks/${D.track_key}/bundle`;
+  if (D.track_key) $("#dl").href = BASE + `/api/v1/tracks/${D.track_key}/bundle`;
   if (D.track_key) api(`/api/v1/tracks/${D.track_key}/quality`).then(r => {
     $("#quality").innerHTML = (r.repositories || []).map((repo, i) =>  // the default repository is "the community" everywhere on this server
       qualityLine(i === 0 ? { ...repo, name: "Community" } : repo, SETTINGS.notes_lang || "en")).join("");
@@ -168,7 +168,7 @@ function render() {
     ? ` <b>${G.length} stretch${G.length > 1 ? "es" : ""}</b> (shaded) go ${mins}+ minutes without a note. <a href="#" id="fill">Fill the gaps</a> has the AI write notes for them, with proof.`
     : ` ${G.length} stretch${G.length > 1 ? "es" : ""} (shaded) go ${mins}+ minutes without a note. The Maximalist amount fills them.`;
   $("#levels-hint").innerHTML = `${esc(APP)} shows <b>${(LV[lvl] || []).length} of these ${T.notes.length}</b>, because your amount is set to ${esc(lvlName)} `
-    + `(<a href="/settings">change it</a>). The best notes are at the top: press Move up on a note to make it more likely to show.` + gapLine;
+    + `(<a href="{{ base }}/settings">change it</a>). The best notes are at the top: press Move up on a note to make it more likely to show.` + gapLine;
   const fillLink = $("#fill");
   if (fillLink) fillLink.onclick = async e => { e.preventDefault();
     if (!confirm("Have the AI write notes for the empty stretches? This uses AI credits. Every note this title has stays.")) return;
@@ -271,7 +271,7 @@ $("#undo").onclick = () => { unsaved = false; $("#savebar").hidden = true; show(
 $("#add").onclick = () => addNote();
 $("#save").onclick = async () => {
   try { T.notes.forEach(n => n.duration_ms = Math.max(6000, Math.min(12000, Math.round(n.text.length * 1000 / 15))));
-    await api(`/api/ui/items/${KEY}/track`, { method: "PUT", body: T }); unsaved = false;
+    await api(`/api/ui/items/${KEY}/track?rev=${encodeURIComponent(D.track_rev || "")}`, { method: "PUT", body: T }); unsaved = false;
     $("#savebar").classList.add("done"); $("#dirty").textContent = `Saved. ${APP} will show the change the next time you play it.`;
     hideBar = setTimeout(() => { if (!unsaved) $("#savebar").hidden = true; }, 6000); load();
   } catch (e) { show($("#msg"), "Not saved: " + e.message, "bad"); $("#dirty").textContent = "Not saved yet. The reason is at the top of the page."; $("#msg").scrollIntoView({ behavior: "smooth" }); }
@@ -313,7 +313,7 @@ loadBackups();
 $("#bak-open").onclick = () => { $(".more").open = false; $("#bak-card").hidden = !$("#bak-card").hidden; };
 $("#imp-open").onclick = () => { $("#imp").hidden = !$("#imp").hidden; if (!$("#imp").hidden) $("#imp-text").focus(); };
 async function copyText(url, what) {
-  try { const r = await fetch(url); const t = await r.text();
+  try { const r = await fetch(BASE + url); const t = await r.text();
     if (!r.ok) { let d = t; try { d = JSON.parse(t).detail; } catch (e) {} throw new Error(d); }
     try { await navigator.clipboard.writeText(t); $("#imp-copied").textContent = `Copied ${what}.`; }
     catch (e) { $("#imp-text").value = t; $("#imp-copied").textContent = "Your browser blocked copying, so it's in the box below: copy it from there."; }

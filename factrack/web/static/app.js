@@ -1,7 +1,9 @@
+// window.BASE is the sub-path the pages are served under behind a reverse proxy (FACTRACK_BASE_PATH), or "".
+const BASE = window.BASE || "";
 async function api(path, opts = {}) {
   const o = { headers: {}, ...opts };
   if (o.body && typeof o.body !== "string") { o.body = JSON.stringify(o.body); o.headers["Content-Type"] = "application/json"; }
-  const r = await fetch(path, o);
+  const r = await fetch(path.startsWith("/") ? (window.BASE || "") + path : path, o);
   let data = null;
   try { data = await r.json(); } catch (e) {}
   if (!r.ok) throw new Error((data && data.detail) || `${r.status} ${r.statusText}`);

@@ -27,6 +27,8 @@ jobs:
           exit 1
       # With constraints.txt: test the versions the Docker image ships, not whatever was released this morning.
       - run: pip install -e '.[dev]' -c constraints.txt && python -m playwright install --with-deps chromium
+      - name: Unraid template and ca_profile.xml are well-formed
+        run: python -c "import xml.etree.ElementTree as E; [E.parse(f) for f in ('ca_profile.xml', 'unraid/factrack.xml')]"
       - name: Unit tests
         run: pytest -q
       - name: End-to-end walkthrough in a browser
@@ -55,6 +57,29 @@ jobs:
           KEY=$(docker exec ft python -c "import json; print(json.load(open('/config/settings.json'))['webhook_key'])")
           curl -fs -F 'payload={"event":"media.pause","Metadata":{"ratingKey":"1"}}' "http://127.0.0.1:8642/api/v1/plex/webhook?key=$KEY" | grep -q '"ok":true'
           test "$(curl -s -o /dev/null -w '%{http_code}' -F 'payload={}' http://127.0.0.1:8642/api/v1/plex/webhook)" = 403
+      - name: The server's clock follows TZ (Unraid passes its own time zone)
+        run: test "$(docker run --rm --entrypoint python -e TZ=America/New_York factrack-smoke -c 'import time; print(time.strftime("%Z", time.localtime(1767225600)))')" = EST
+      - name: A settings folder it can't write stops it with one clear line, not a traceback
+        run: |
+          mkdir -p /tmp/ro && sudo chown root:root /tmp/ro && sudo chmod 555 /tmp/ro
+          set +e; out=$(docker run --rm -e PUID=0 --user 1234:1234 -v /tmp/ro:/config factrack-smoke 2>&1); code=$?; set -e
+          echo "$out"
+          test "$code" = 78
+          echo "$out" | grep -q "can't write to its settings folder"
+          ! echo "$out" | grep -q Traceback
+      - name: A mistyped PUID stops it with one clear line; UMASK sets the files' permissions
+        run: |
+          set +e; out=$(docker run --rm -e PUID=nobody factrack-smoke 2>&1); code=$?; set -e
+          echo "$out"; test "$code" = 78; echo "$out" | grep -q "PUID and PGID must be numbers"
+          test "$(docker run --rm -e UMASK=002 factrack-smoke sh -c umask)" = 0002
+      - name: docker stop shuts it down cleanly, well inside the 10 s before Docker kills it
+        run: |
+          start=$(date +%s); docker stop ft; end=$(date +%s)
+          docker logs ft 2>&1 | tail -5
+          test $((end - start)) -lt 9
+          docker logs ft 2>&1 | grep -q "Finished server process"
+          docker start ft
+          for i in $(seq 1 30); do curl -fs http://127.0.0.1:8642/healthz && break; sleep 1; done
       - name: ffmpeg and ffprobe are in the image
         run: docker exec ft sh -c 'ffprobe -version >/dev/null && ffmpeg -version >/dev/null'
       - name: The server runs as 99:100, not root, and owns its settings folder
@@ -71,7 +96,7 @@ jobs:
       - if: failure()
         run: docker logs ft
   image:
-    # main publishes :latest (and :main); a v* tag also publishes :X.Y.Z and :X.Y, so people can pin a version.
+    # main publishes :main; a v* tag publishes :X.Y.Z and :X.Y, and a final release also :latest.
     needs: [test, image-smoke]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
@@ -92,8 +117,12 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository }}
+          # :latest is what Unraid's Apps tab installs: only a final release (v1.2.3, not v1.2.3-rc.1) moves it.
+          # Every merge to main publishes :main, for testing before a release.
+          flavor: |
+            latest=false
           tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') }}
             type=ref,event=branch
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}

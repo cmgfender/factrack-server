@@ -149,6 +149,8 @@ def test_apps_get_notes_and_the_video_for_a_file(tmp_path):
     notes = c.get(f"/api/v1/media/files/{fid}/notes").json()
     assert notes["key"] == "movies/tt0111161" and notes["fitted_to_file"] and [n["id"] for n in notes["notes"]] == ["n1"]
     # Plays with seeking on your network...
+    h = c.head(f"/api/v1/media/files/{fid}/stream")  # players check the size first
+    assert h.status_code == 200 and h.headers["content-length"] == str(v.stat().st_size) and h.content == b""
     r = c.get(f"/api/v1/media/files/{fid}/stream", headers={"Range": "bytes=0-99"})
     assert r.status_code == 206 and len(r.content) == 100
     # ...but never across the internet, even behind a proxy on your network.
@@ -501,3 +503,29 @@ def test_a_video_without_subtitle_files_offers_none(tmp_path):
     c.post("/api/ui/folders", json={"folders": [str(media / "Movies")]})
     fid = c.get("/api/v1/media/files").json()["files"][0]["id"]
     assert c.get(f"/api/v1/media/files/{fid}/subtitles").json() == {"subtitles": []}
+
+
+def test_saving_an_old_page_cant_wipe_out_notes_written_since(tmp_path):
+    """The title page opened before the AI finished (or in another tab): its save is refused with a reason, rather
+    than replacing the new notes. A page that reloaded after saving can save again."""
+    import copy
+    media, store, svc, c = folder_app(tmp_path)
+    _video(media, "Movies/The Shawshank Redemption (1994) {imdb-tt0111161}/The Shawshank Redemption (1994).mkv")
+    c.post("/api/ui/folders", json={"folders": [str(media / "Movies")]})
+    store.update_settings(notes_source="server")
+    store.save_track("movies/tt0111161", _bundle())
+    key = next(iter(svc.items))
+    opened = c.get(f"/api/ui/items/{key}").json()
+    mine = copy.deepcopy(opened["track"]); mine["notes"][0]["text"] = "The lighthouse was built for the film."
+    later = _bundle(); later["notes"].append(dict(later["notes"][0], id="n2", start_ms=60_000, text="Written by the AI."))
+    later["official"].append("n2")
+    store.save_track("movies/tt0111161", later)  # the AI finished meanwhile
+    r = c.put(f"/api/ui/items/{key}/track?rev={opened['track_rev']}", json=mine)
+    assert r.status_code == 409 and "changed after you opened" in r.json()["detail"]
+    assert [n["id"] for n in store.load_track("movies/tt0111161")["notes"]] == ["n1", "n2"]
+    fresh = c.get(f"/api/ui/items/{key}").json()
+    for _ in range(2):  # save, reload, save again
+        t = copy.deepcopy(fresh["track"]); t["notes"][0]["text"] += " Really."
+        assert c.put(f"/api/ui/items/{key}/track?rev={fresh['track_rev']}", json=t).status_code == 200
+        fresh = c.get(f"/api/ui/items/{key}").json()
+    assert c.put(f"/api/ui/items/{key}/track", json=fresh["track"]).status_code == 200  # apps that send no rev

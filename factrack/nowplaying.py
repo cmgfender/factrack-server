@@ -228,7 +228,16 @@ class Devices:
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
             self.devices = [d for d in data.get("devices", []) if isinstance(d, dict) and d.get("token_sha256")]
-        except (OSError, ValueError, AttributeError):
+        except FileNotFoundError:
+            self.devices = []
+        except (OSError, ValueError, AttributeError, RecursionError) as e:
+            # Damaged: keep a copy before the next pairing writes over it, so paired phones can be put back by hand.
+            log.error("devices.json can't be read (%s); a copy is kept next to it as .broken", e)
+            try:
+                import shutil
+                shutil.copy2(self.path, self.path.with_name(f"devices.json.broken-{int(time.time())}"))
+            except OSError:
+                pass
             self.devices = []
 
     def _save(self) -> None:

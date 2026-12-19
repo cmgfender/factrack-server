@@ -70,6 +70,74 @@ class _CachedStatic(StaticFiles):
         return r
 
 
+_BASE_RE = re.compile(r"^(/[A-Za-z0-9._~-]+)+$")
+
+
+def base_path(raw: str | None = None) -> str:
+    """The sub-path the pages are served under behind a reverse proxy (FACTRACK_BASE_PATH, such as /factrack), or ""
+    for a server at the root of its address. Anything that isn't a plain path is left out, with a warning."""
+    raw = (os.environ.get("FACTRACK_BASE_PATH", "") if raw is None else raw).strip().rstrip("/")
+    if raw and not raw.startswith("/"):
+        raw = "/" + raw
+    if raw and not _BASE_RE.match(raw):
+        log.warning("FACTRACK_BASE_PATH %r isn't a plain path like /factrack, so it's ignored", raw)
+        return ""
+    return raw
+
+
+class _BasePath:
+    """Serves the app under a sub-path (example.com/factrack). Works whether the proxy passes the sub-path on or
+    strips it: a request that still carries it has it taken off, so the app inside always sees its own paths. Links,
+    redirects, the API docs and the pairing address add the sub-path back (BASE in create_app)."""
+
+    def __init__(self, app, base: str):
+        self.app, self.base = app, base
+
+    async def __call__(self, scope, receive, send):
+        if self.base and scope["type"] in ("http", "websocket"):
+            path = scope.get("path", "")
+            if path == self.base or path.startswith(self.base + "/"):
+                rest = path[len(self.base):] or "/"
+                scope = {**scope, "path": rest, "raw_path": rest.encode()}
+        return await self.app(scope, receive, send)
+
+
+class _HeadAsGet:
+    """HEAD answers like GET without the body, as HTTP expects: uptime monitors and some proxies check a server with
+    HEAD /healthz, which FastAPI otherwise refuses (405) on every route but the static files."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope.get("method") != "HEAD":
+            return await self.app(scope, receive, send)
+
+        done = False
+
+        async def headers_only(message):
+            nonlocal done
+            if message["type"] != "http.response.body":
+                return await send(message)
+            if not done:
+                done = True
+                await send({"type": "http.response.body", "body": b"", "more_body": False})
+            if message.get("more_body"):  # a video or a live feed: stop it now rather than read it all for nothing
+                raise _HeadDone
+        try:
+            await self.app({**scope, "method": "GET"}, receive, headers_only)
+        except _HeadDone:
+            pass
+        except BaseExceptionGroup as e:  # raised from inside a task group (the http middlewares)
+            _, rest = e.split(_HeadDone)
+            if rest is not None:
+                raise
+
+
+class _HeadDone(Exception):
+    pass
+
+
 class _BodyLimit:
     """Refuses a request body over its limit before anything reads it into memory: at once when Content-Length says
     so, otherwise as soon as more than that has arrived. The body is read here, up to the limit, and handed on."""
@@ -132,8 +200,32 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     from .. import logs
     logs.setup(store)
-    app = FastAPI(title="Factrack", version=_version(), docs_url="/api/docs", redoc_url=None)
+    BASE = base_path()
+    # Under a sub-path the docs page must fetch BASE/openapi.json, so it's served below instead of by FastAPI.
+    app = FastAPI(title="Factrack", version=_version(), docs_url=None if BASE else "/api/docs", redoc_url=None)
+    if BASE:
+        from fastapi.openapi.docs import get_swagger_ui_html
+
+        @app.get("/api/docs", include_in_schema=False)
+        def api_docs():
+            return get_swagger_ui_html(openapi_url=BASE + app.openapi_url, title="Factrack - API")
+
     app.state.store, app.state.service = store, service
+
+    @app.exception_handler(OSError)
+    async def disk_trouble(request: Request, exc: OSError):
+        """A full or read-only disk says so, instead of "Internal Server Error"."""
+        import errno as _errno
+        if exc.errno in (_errno.ENOSPC, _errno.EDQUOT):
+            log.error("Disk full: %s", exc)
+            return JSONResponse({"detail": "The disk is full, so that couldn't be saved. Free some space (on Unraid: "
+                                           "the disk or pool holding appdata) and try again."}, 507)
+        if exc.errno in (_errno.EROFS, _errno.EACCES):
+            log.error("Can't write: %s", exc)
+            return JSONResponse({"detail": f"Factrack isn't allowed to write there ({exc.strerror}). Check the "
+                                           "Config and Media paths and their owner (PUID/PGID)."}, 500)
+        log.exception("Unexpected error", exc_info=exc)
+        return JSONResponse({"detail": "Something went wrong. Settings › Download diagnostics, and send the file."}, 500)
 
     @app.middleware("http")
     async def signed_in(request: Request, call_next):
@@ -144,7 +236,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             if not auth.session_ok(got, s.ui_password_hash, s.session_secret):
                 if request.method == "GET" and not request.url.path.startswith("/api/"):
                     from urllib.parse import quote
-                    return RedirectResponse("/login?next=" + quote(request.url.path), 303)
+                    return RedirectResponse(BASE + "/login?next=" + quote(request.url.path), 303)
                 return JSONResponse({"detail": "Sign in first."}, 401)
         return await call_next(request)
 
@@ -237,9 +329,12 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     app.add_middleware(_AppsOnlyCORS, allow_origins=["*"], allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
     # Big lists (a Library of thousands of titles) go out compressed; a phone on Wi-Fi notices.
     app.add_middleware(GZipMiddleware, minimum_size=1024)
-    app.add_middleware(_BodyLimit)  # outermost: a body that's too big is refused before anything reads it
+    app.add_middleware(_BodyLimit)  # a body that's too big is refused before anything reads it
+    app.add_middleware(_HeadAsGet)
+    app.add_middleware(_BasePath, base=BASE)  # outermost: takes a reverse proxy's sub-path off first
     app.mount("/static", _CachedStatic(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
+    templates.env.globals["base"] = BASE  # every page, including ones rendered without page()
 
     def page(request: Request, name: str, **ctx):
         return templates.TemplateResponse(request, name, {"settings": store.settings.public(), "version": _version(),
@@ -289,7 +384,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     @app.get("/", response_class=HTMLResponse)
     def home(request: Request):
         if not store.settings.setup_complete:
-            return RedirectResponse("/setup")
+            return RedirectResponse(BASE + "/setup")
         ensure_scanned()
         return page(request, "library.html")
 
@@ -438,16 +533,31 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     def plex_pin():
         try:
             return plexmod.create_pin(store.settings.client_id, transport=service.plex_transport)
-        except httpx.HTTPError as e:
-            raise HTTPException(502, f"Couldn't reach plex.tv: {e}")
+        except (httpx.HTTPError, KeyError, TypeError, ValueError) as e:
+            raise HTTPException(502, f"Couldn't reach plex.tv just now ({type(e).__name__}). Try again in a minute.")
 
     @app.get("/api/ui/plex/pin/{pin_id}")
     def plex_pin_check(pin_id: int):
-        token = plexmod.check_pin(store.settings.client_id, pin_id, transport=service.plex_transport)
+        """Polled every 2 s while the person signs in on plex.tv. A blip on the way keeps it waiting instead of
+        ending the sign-in; only a code plex.tv no longer knows ends it."""
+        try:
+            token = plexmod.check_pin(store.settings.client_id, pin_id, transport=service.plex_transport)
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code == 404:
+                raise HTTPException(410, "That sign-in code ran out. Press Sign in with Plex again.")
+            log.warning("plex.tv answered %s while waiting for sign-in", e.response.status_code)
+            return {"done": False}
+        except httpx.HTTPError as e:
+            log.warning("Couldn't reach plex.tv while waiting for sign-in: %s", type(e).__name__)
+            return {"done": False}
         if not token:
             return {"done": False}
         store.update_settings(plex_token=token)
-        return {"done": True, "servers": _servers(token)}
+        try:
+            return {"done": True, "servers": _servers(token)}
+        except httpx.HTTPError as e:
+            raise HTTPException(502, f"Signed in, but plex.tv didn't list your servers ({type(e).__name__}). "
+                                     "Press Sign in with Plex again, or type the server's address instead.")
 
     def _servers(token: str) -> list[dict]:
         servers = plexmod.list_servers(store.settings.client_id, token, transport=service.plex_transport)
@@ -939,7 +1049,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if limit > 0:
             out = out[:limit]
         return {"items": out, "matching": matching, "counts": counts, "queue": service.queue.qsize(),
-                "current": service.current}
+                "current": service.current, "media_errors": sorted(set(service.scan_errors.values()))}
 
     @app.post("/api/ui/items/{key}/run")
     def run_item(key: str, regenerate: bool = False, fill: bool = False, more: bool = False, community: bool = False):
@@ -1001,6 +1111,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         view = "server" if store.settings.notes_source == "server" else "both"
         bundle = service.bundle_for(it.track_key, view) if it.track_key else None
         d["track"] = bundle
+        d["track_rev"] = _track_rev(it.track_key) if it.track_key else ""
         if bundle:  # where each note comes from, so the page can label it and offer Share only for ours
             theirs = set(service.community_ids(it.track_key))
             from ..service import checked_wins
@@ -1046,11 +1157,22 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         log.info("%s: restored notes from backup %s", it.label, backup)
         return service.publish(key, origin="edited")
 
+    def _track_rev(track_key: str) -> str:
+        """Which saved version of this server's own notes a page opened, so a save can't wipe out notes written
+        since (the AI finishing a run, or another tab)."""
+        import hashlib
+        own = store.load_track(track_key)
+        return hashlib.sha256(json.dumps(own, sort_keys=True).encode()).hexdigest()[:16] if own else "none"
+
     @app.put("/api/ui/items/{key}/track")
-    def save_track(key: str, track: dict = Body(...)):
+    def save_track(key: str, track: dict = Body(...), rev: str | None = None):
         it = service.items.get(key)
         if it is None or not it.track_key:
             raise HTTPException(404)
+        if rev and rev != _track_rev(it.track_key):
+            raise HTTPException(409, "These notes changed after you opened them (the AI wrote more, or another tab "
+                                     "saved), so your changes weren't saved over them. Copy anything you typed, "
+                                     "then press Undo changes to see the notes as they are now.")
         from ..track import as_bundle
         notes = track.get("notes")
         if not isinstance(notes, list) or not all(isinstance(n, dict) and isinstance(n.get("id"), str)
@@ -1986,7 +2108,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         https = request.url.scheme == "https" or \
             request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower() == "https"
         resp.set_cookie(auth.COOKIE, auth.session_token(s.ui_password_hash, s.session_secret), max_age=auth.SESSION_DAYS * 86400,
-                        httponly=True, samesite="lax", secure=https)  # secure: never sent over plain http once on https
+                        httponly=True, samesite="lax", secure=https,  # secure: never sent over plain http once on https
+                        path=BASE or "/")  # under a sub-path, other apps on the same domain never see it
         return resp
 
     # Wrong passwords per address: 10 in 10 minutes locks sign-in for that address only, so someone guessing can't
@@ -2017,7 +2140,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     @app.post("/api/ui/logout")
     def logout():
         resp = JSONResponse({"ok": True})
-        resp.delete_cookie(auth.COOKIE)
+        resp.delete_cookie(auth.COOKIE, path=BASE or "/")
         return resp
 
     @app.post("/api/ui/password")
@@ -2256,7 +2379,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         """A QR code that pairs the phone that scans it (one use, 10 minutes). It holds this page's own address,
         which the phone must be able to reach too: a page opened as localhost says so instead."""
         import segno
-        base = str(request.base_url).rstrip("/")
+        base = str(request.base_url).rstrip("/") + BASE
         host = request.url.hostname or ""
         inv = devices.invite()
         link = "factrack://pair?" + urlencode({"server": base, "invite": inv["invite"]})
@@ -2311,6 +2434,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         follow.start()
         threading.Thread(target=warm_track_list, daemon=True, name="warm-track-list").start()
         threading.Thread(target=_community_watcher, args=(store, service), daemon=True, name="community-watch").start()
+        threading.Thread(target=_library_watcher, args=(store, service), daemon=True, name="library-watch").start()
     return app
 
 
@@ -2364,11 +2488,11 @@ def _check_settings(changes: dict, current) -> None:
 
 
 def next_run(now: datetime, every_h: int, hour: int) -> datetime:
-    """The next scheduled check after `now`: every `every_h` hours, counted from `hour` o'clock."""
+    """The next scheduled check after `now`: every `every_h` hours, counted from `hour` o'clock (weekly: Sundays).
+    Counted from one fixed day, not from when the server started: counted from the start, a weekly check moved a
+    week away at every restart, and a server updated or restarted more often than weekly never ran it."""
     every_h = every_h if every_h in SCHEDULE_STEPS else 24
-    anchor = now.replace(hour=min(23, max(0, hour)), minute=0, second=0, microsecond=0)
-    if anchor > now:
-        anchor -= timedelta(days=1)
+    anchor = datetime(2000, 1, 2, min(23, max(0, hour)))  # a Sunday
     step = timedelta(hours=every_h)
     return anchor + step * (int((now - anchor) / step) + 1)
 
@@ -2465,6 +2589,63 @@ def community_watch(store: Store, service: Service, seen: dict) -> list[str]:
     return queued
 
 
+LIBRARY_WATCH_S = 600  # how often the media server is asked (cheaply) whether its libraries changed
+HOUSEKEEPING_S = 86400
+
+
+def _library_watcher(store: Store, service: Service, sleep=time.sleep):
+    """New titles get notes within minutes without a webhook (Plex's needs Plex Pass, Jellyfin's a plugin), and the
+    cache is kept in check once a day."""
+    last: dict = {}
+    housekept = float("-inf")
+    while True:
+        if time.monotonic() - housekept >= HOUSEKEEPING_S:
+            housekept = time.monotonic()
+            store.prune_cache()
+        try:
+            library_watch(store, service, last)
+        except Exception as e:  # the media server is off or busy: try again at the next look
+            log.info("Couldn't check the libraries for new titles just now: %s", e)
+        sleep(LIBRARY_WATCH_S)
+
+
+def library_watch(store: Store, service: Service, last: dict) -> list[str]:
+    """One look: when the media server's libraries changed since the last look, read them and queue the titles that
+    weren't there before (as a webhook's "new title" would). `last` is kept between calls. The first look only notes
+    what's there. Returns the keys it queued."""
+    s = store.settings
+    if not (s.setup_complete and s.auto_new_media):
+        last.clear()
+        return []
+    from ..service import media_trouble
+    source = (s.sources() or [None])[0]
+    try:
+        mark = service.library_print()
+    except (httpx.HTTPError, OSError, ValueError) as e:  # shown on the Library until the media server answers again
+        if source:
+            service.scan_errors = {**service.scan_errors, source: media_trouble(source, e)}
+        raise
+    if source in service.scan_errors and mark is not None:
+        service.scan_errors = {k: v for k, v in service.scan_errors.items() if k != source}
+    before, last["print"] = last.get("print"), mark
+    if mark is None or before is None or mark == before or not service.items:
+        return []  # first look, nothing changed, media folders, or the library wasn't read yet (then all are new)
+    known = set(service.items)
+    try:
+        service.scan()
+    except httpx.HTTPError:
+        last["print"] = before  # look again next time
+        raise
+    queued = []
+    for key in service.items:
+        if key not in known and (store.get_state(key).get("status") or "new") in ("new", "missing"):
+            service.enqueue(key, "new")
+            queued.append(key)
+    if queued:
+        log.info("New in the library: %d title%s queued", len(queued), "" if len(queued) == 1 else "s")
+    return queued
+
+
 def run_scheduled(store: Store, service: Service) -> list[str]:
     """One scheduled check: new titles (if on), and community notes added or removed since a title was done (if on).
     Neither uses the AI unless "AI writes notes" allows it for new titles. Returns the keys it queued."""
@@ -2497,9 +2678,20 @@ def run_scheduled(store: Store, service: Service) -> list[str]:
 
 
 def main():
+    import sys
+
     import uvicorn
-    uvicorn.run(create_app(), host=os.environ.get("FACTRACK_HOST", "0.0.0.0"),
-                port=int(os.environ.get("FACTRACK_PORT", "8642")))
+
+    from ..config import ConfigNotWritable
+    try:
+        app = create_app()
+    except ConfigNotWritable as e:  # one clear line in the container log, not a traceback
+        print(f"ERROR: {e}", file=sys.stderr, flush=True)
+        raise SystemExit(78)  # EX_CONFIG
+    # docker stop waits 10 s before it kills: an open now-playing stream must not hold the server past that, or the
+    # last second of status changes is lost with it.
+    uvicorn.run(app, host=os.environ.get("FACTRACK_HOST", "0.0.0.0"),
+                port=int(os.environ.get("FACTRACK_PORT", "8642")), timeout_graceful_shutdown=5)
 
 
 if __name__ == "__main__":

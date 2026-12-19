@@ -120,14 +120,33 @@ class Settings:
         return out[:1]
 
 
+class ConfigNotWritable(OSError):
+    """The settings folder can't be created or written: the server can't run without it."""
+
+    def __init__(self, root: Path, cause: OSError):
+        who = f"user {os.getuid()}, group {os.getgid()}" if hasattr(os, "getuid") else "this user"
+        super().__init__(
+            f"Factrack can't write to its settings folder {root} ({cause.strerror or cause}). It runs as {who}. "
+            "Check that the folder exists and that this user may write to it: on Unraid, the Config path in the "
+            "template (usually /mnt/user/appdata/factrack) and the PUID/PGID settings. To fix it, give the folder to "
+            "that user (on Unraid: chown -R 99:100 /mnt/user/appdata/factrack), or set PUID=0 to run as root.")
+
+
 class Store:
     def __init__(self, root: str | Path | None = None):
         self.root = Path(root or os.environ.get("FACTRACK_CONFIG", "./data"))
-        self.root.mkdir(parents=True, exist_ok=True)
-        (self.root / "tracks").mkdir(exist_ok=True)
+        try:
+            self.root.mkdir(parents=True, exist_ok=True)
+            (self.root / "tracks").mkdir(exist_ok=True)
+            probe = self.root / f".write-test.{os.getpid()}"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink()
+        except OSError as e:  # the commonest first-run trouble on a NAS: say what to change, not a traceback
+            raise ConfigNotWritable(self.root, e) from e
         self._lock = threading.RLock()
         self.settings = self._load_settings()
-        self.state: dict[str, dict] = self._read_json(self.root / "state.json", {})
+        state = self._read_json(self.root / "state.json", {})
+        self.state: dict[str, dict] = {k: v for k, v in state.items() if isinstance(v, dict)}
         self._state_dirty, self._state_wake, self._state_io = False, threading.Event(), threading.Lock()
 
     # settings
@@ -190,11 +209,17 @@ class Store:
             self._write_json(self.root / "settings.json", asdict(self.settings), private=True)
 
     def update_settings(self, **changes) -> Settings:
+        """Changed and saved together: if saving fails (a full disk), nothing changes, in memory either."""
         with self._lock:
-            for k, v in changes.items():
-                if k in Settings.__dataclass_fields__:
+            before = {k: getattr(self.settings, k) for k in changes if k in Settings.__dataclass_fields__}
+            for k in before:
+                setattr(self.settings, k, changes[k])
+            try:
+                self.save_settings()
+            except OSError:
+                for k, v in before.items():
                     setattr(self.settings, k, v)
-            self.save_settings()
+                raise
             return self.settings
 
     # AI usage: one entry per title the AI wrote notes for
@@ -207,12 +232,15 @@ class Store:
     def usage(self, now: float | None = None) -> dict:
         import time as _t
         now = now or _t.time()
-        log = self._read_json(self.root / "usage.json", [])
+        # A hand-edited row without a proper time is left out, rather than stopping every AI run and the panel.
+        log = [r for r in self._read_json(self.root / "usage.json", [])
+               if isinstance(r, dict) and type(r.get("time")) in (int, float) and 0 <= r["time"] < 1e11]
         day = _t.strftime("%Y-%m-%d", _t.localtime(now))
         month = day[:7]
         def total(rows):
-            return {"titles": len(rows), "calls": sum(r.get("calls", 0) for r in rows),
-                    "tokens": sum(r.get("chars", 0) for r in rows) // 4}  # about 4 characters a token
+            num = lambda v: v if isinstance(v, (int, float)) and not isinstance(v, bool) else 0  # noqa: E731
+            return {"titles": len(rows), "calls": sum(num(r.get("calls")) for r in rows),
+                    "tokens": int(sum(num(r.get("chars")) for r in rows)) // 4}  # about 4 characters a token
         today = [r for r in log if _t.strftime("%Y-%m-%d", _t.localtime(r["time"])) == day]
         this_month = [r for r in log if _t.strftime("%Y-%m", _t.localtime(r["time"])) == month]
         auto = lambda rows: sum(1 for r in rows if not r.get("manual"))  # noqa: E731
@@ -296,7 +324,7 @@ class Store:
         from .track import as_bundle
         p = self.track_path(track_key)
         t = self._read_json(p, None) if p.exists() else None
-        return as_bundle(t) if t else None
+        return as_bundle(t) if isinstance(t, dict) and t else None
 
     def save_track(self, track_key: str, track: dict) -> Path:
         p = self.track_path(track_key)
@@ -360,6 +388,53 @@ class Store:
         base = self.root / "tracks"
         return {str(p.relative_to(base))[:-5]: p for p in base.rglob("*.json")}
 
+    # cache/: subtitles read out of videos or downloaded from the media server, and their timing checks. All of it
+    # can be made again, but a library's worth adds up (a new copy each time a subtitle file changes, and temporary
+    # folders a crash or a stopped container left behind), so old files go.
+    CACHE_MAX_AGE_DAYS = 180
+    CACHE_MAX_BYTES = 2 * 1024 ** 3
+    CACHE_KEEP = frozenset({"track-list.json"})
+
+    def prune_cache(self, now: float | None = None) -> tuple[int, int]:
+        """Remove cache files unused for CACHE_MAX_AGE_DAYS, then the oldest until the cache is under CACHE_MAX_BYTES,
+        and temporary folders over a day old. Returns (files removed, bytes freed). Never raises."""
+        import shutil
+        import time as _t
+        now = now or _t.time()
+        cache = self.root / "cache"
+        removed = freed = 0
+        try:
+            entries = list(cache.iterdir())
+        except OSError:
+            return 0, 0
+        files = []
+        for p in entries:
+            try:
+                st = p.lstat()
+                if p.is_dir() and not p.is_symlink():
+                    if now - st.st_mtime > 86400:  # tempfile folders: never in use this long
+                        shutil.rmtree(p, ignore_errors=True)
+                        removed += 1
+                    continue
+                if p.name in self.CACHE_KEEP or p.name.startswith("."):
+                    continue
+                files.append((max(st.st_mtime, st.st_atime), st.st_size, p))
+            except OSError:
+                continue
+        files.sort()
+        total = sum(size for _, size, _ in files)
+        for used, size, p in files:
+            if now - used <= self.CACHE_MAX_AGE_DAYS * 86400 and total <= self.CACHE_MAX_BYTES:
+                break
+            try:
+                p.unlink()
+            except OSError:
+                continue
+            removed, freed, total = removed + 1, freed + size, total - size
+        if removed:
+            log.info("Cache: removed %d old file%s (%.1f MB)", removed, "" if removed == 1 else "s", freed / 1e6)
+        return removed, freed
+
     # files the name couldn't settle: what a lookup by hash or name found (or that it found nothing, and when)
     def lookups(self) -> dict:
         """Read once, then kept in memory (the Library asks for every file's on each refresh). A copy: don't edit."""
@@ -377,14 +452,22 @@ class Store:
 
     @staticmethod
     def _read_json(path: Path, default):
+        """The file's contents, or `default` when it's missing or damaged. With a default of {} or [], a file holding
+        another kind of value (a bad hand edit) counts as damaged too: every caller expects that kind."""
         try:
-            return json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return default
-        except (ValueError, OSError) as e:  # damaged (a crash mid-write on an old version, a bad hand edit)
+        except (ValueError, OSError, RecursionError) as e:  # damaged (a crash mid-write on an old version, a bad hand edit)
             log.error("%s can't be read (%s); a copy is kept next to it as .broken", path.name, e)
             Store._keep_broken(path)
             return default
+        if default is not None and not isinstance(data, type(default)):
+            log.error("%s holds %s, not %s; a copy is kept next to it as .broken", path.name, type(data).__name__,
+                      type(default).__name__)
+            Store._keep_broken(path)
+            return default
+        return data
 
     @staticmethod
     def _keep_broken(path: Path) -> None:

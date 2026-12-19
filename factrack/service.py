@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import errno
 import hashlib
 import json
 import logging
@@ -23,7 +24,7 @@ from . import llm as llm_mod
 from .config import Store
 from .generate import generate_notes
 from .media import NoSubtitles, find_subtitles
-from .plex import PlexItem, PlexServer, _files, map_path, media_app, plex_subtitle_streams
+from .plex import PlexItem, PlexServer, _files, _rows, map_path, media_app, plex_subtitle_streams
 from .jellyfin import KINDS as SERVER_KINDS, MediaServer
 from . import folders as folders_mod
 from . import lookup as lookup_mod
@@ -72,6 +73,29 @@ class _Queue(queue.Queue):
 
 
 
+_DISK_TROUBLE = {
+    errno.ENOSPC: "The disk is full: couldn't write to {where}. Free some space, then press Get notes.",
+    errno.EDQUOT: "The disk quota is used up: couldn't write to {where}. Free some space, then press Get notes.",
+    errno.EROFS: "{where} is read-only. Factrack writes a subtitle file next to each video: make the Media path "
+                 "read/write (on Unraid, the template's Media path without :ro), then press Get notes.",
+    errno.EACCES: "Factrack isn't allowed to write to {where}. Give its user (PUID/PGID, 99:100 on Unraid) write "
+                  "access to your media folders, then press Get notes.",
+}
+
+
+def media_trouble(source: str, e: Exception) -> str:
+    """What to do when the media server couldn't be read, in words (shown on the Library and in Settings)."""
+    name = media_app(source) if source != "files" else "the media folders"
+    if isinstance(e, httpx.HTTPStatusError) and e.response.status_code in (401, 403):
+        return (f"{name} didn't accept Factrack's sign-in (it may have been signed out or its password changed). "
+                f"Sign in to {name} again in Settings › Where your media is.")
+    if isinstance(e, httpx.HTTPStatusError):
+        return f"{name} answered with an error ({e.response.status_code}). Factrack tries again at its next look."
+    if isinstance(e, (httpx.ConnectError, httpx.TimeoutException)):
+        return f"Couldn't reach {name}. Is it running, and is its address in Settings right? Factrack tries again shortly."
+    return f"Couldn't read {name}: {e or type(e).__name__}"
+
+
 class CommunityDown(Exception):
     """A note repository didn't answer (as opposed to answering that it has no notes for a title)."""
 
@@ -80,6 +104,7 @@ class Service:
                  http_transport: httpx.BaseTransport | None = None, llm_factory=None,
                  media_transport: httpx.BaseTransport | None = None):
         self.store = store
+        self._scan_lock = threading.Lock()
         self._sidecar_lock = threading.Lock()
         self.plex_transport = plex_transport
         self.media_transport = media_transport  # Jellyfin and Emby (tests swap in fakes)
@@ -104,6 +129,9 @@ class Service:
         self._refresh_lock = threading.Lock()
         self._refresh_busy = False
         self.community_down = 0.0  # when a repository last failed to answer
+        # Per repository: until when it isn't asked again after failing to answer. A repository that hangs instead
+        # of refusing cost every title its full timeout, one after another: the title list apps ask for took minutes.
+        self._repo_down_until: dict[str, float] = {}
         self._index: dict[str, tuple[float, frozenset | None]] = {}  # per repository: the titles its index lists
         self._index_prints: dict[str, dict[str, str]] = {}  # per repository: each title's index entry, to spot changes
         self._index_entries: dict[str, dict[str, dict]] = {}  # per repository: each title's index entry
@@ -125,6 +153,7 @@ class Service:
                 else:
                     store.set_state(key, status="new", message="Stopped by a restart. It runs again at the next "
                                     "scheduled check, or press Get notes.")
+        self._display_change: tuple[int, dict | None] = (0, None)  # (how many display changes, settings before the last)
         self._triggers: dict[str, str] = {}  # queued key -> what asked for it (manual, bulk, new, nightly, play, app)
         self._from_ms: dict[str, int] = {}  # queued by an app: where the viewer starts watching
 
@@ -139,6 +168,34 @@ class Service:
         s = self.store.settings
         return MediaServer(kind, getattr(s, f"{kind}_url"), getattr(s, f"{kind}_token"), getattr(s, f"{kind}_user_id"),
                            device_id=s.client_id or "factrack", transport=self.media_transport)
+
+    def library_print(self) -> tuple | None:
+        """A cheap sign of whether the media server's chosen libraries changed: one small request, never a read of
+        every title. Plex gives each library's last content change; Jellyfin and Emby give their title counts. None
+        for media folders (looking at them would wake sleeping disks; the scheduled check covers them) or when
+        there's no media server."""
+        s = self.store.settings
+        source = (s.sources() or [None])[0]
+        if source == "plex":
+            srv = self.plex()
+            try:
+                wanted = set(s.libraries)
+                rows = _rows(srv._get("/library/sections"), "Directory")
+                return ("plex",) + tuple(sorted(
+                    (str(d.get("key")), str(d.get("contentChangedAt") or d.get("updatedAt") or d.get("scannedAt") or ""))
+                    for d in rows if str(d.get("key")) in wanted))
+            finally:
+                srv.client.close()
+        if source in ("jellyfin", "emby"):
+            srv = self.media_server(source)
+            try:
+                counts = srv._get("/Items/Counts", UserId=srv.user_id) if srv.user_id else srv._get("/Items/Counts")
+                if not isinstance(counts, dict):
+                    return None
+                return (source,) + tuple(sorted((str(k), str(v)) for k, v in counts.items() if isinstance(v, int)))
+            finally:
+                srv.client.close()
+        return None
 
     def _scan_server(self, source: str) -> tuple[list[dict], dict[str, PlexItem]]:
         s = self.store.settings
@@ -158,7 +215,13 @@ class Service:
 
     def scan(self) -> int:
         """Reload every title from where the media is: the chosen Plex, Jellyfin and Emby libraries, and the media
-        folders. A source that doesn't answer keeps the titles it had; only when every one fails is that an error."""
+        folders. A source that doesn't answer keeps the titles it had; only when every one fails is that an error.
+        One scan at a time: the 10-minute watch, a webhook, the button and a settings change can all start one, and
+        a slow one finishing last would put back what an earlier settings change took away."""
+        with self._scan_lock:
+            return self._scan()
+
+    def _scan(self) -> int:
         sources = self.store.settings.sources()
         items: dict[str, PlexItem] = {}
         libraries: list[dict] = []
@@ -178,7 +241,7 @@ class Service:
                 else:
                     libs, got = self._scan_server(source)
             except (httpx.HTTPError, OSError, ValueError) as e:
-                errors[source] = str(e) or type(e).__name__
+                errors[source] = media_trouble(source, e)
                 first_error = first_error or e
                 log.warning("Couldn't read the titles from %s: %s", media_app(source) if source != "files" else "the media folders", e)
                 got = {k: it for k, it in self.items.items() if it.source == source}
@@ -374,6 +437,8 @@ class Service:
         listed = self.index_paths(url)
         if listed is not None and track_key not in listed:
             return None  # its index says it has nothing for this title: no request needed
+        if self._repo_resting(url):
+            raise CommunityDown(f"{url} didn't answer a moment ago; asking again shortly")
         try:
             with httpx.Client(transport=self.http_transport, timeout=20, follow_redirects=True) as c:
                 full = f"{url.rstrip('/')}/{track_key}/bundle.json"
@@ -390,10 +455,22 @@ class Service:
                             return None
             track = json.loads(bytes(body), parse_float=fk_number)  # 1000.0 is the whole number 1000 (SPEC 11.1)
         except httpx.HTTPError as e:
+            self._repo_failed(url)
             raise CommunityDown(f"{url}: {e}") from e
+        except CommunityDown:
+            self._repo_failed(url)
+            raise
         except (ValueError, RecursionError):
             return None
         return usable_bundle(track)
+
+    REPO_REST_S = 60  # a repository that didn't answer is left alone this long (a pressed button tries at once)
+
+    def _repo_failed(self, url: str) -> None:
+        self._repo_down_until[url.rstrip("/")] = time.time() + self.REPO_REST_S
+
+    def _repo_resting(self, url: str) -> bool:
+        return time.time() < self._repo_down_until.get(url.rstrip("/"), 0)
 
     # ---- Freshness: read a GitHub-published repository at its newest commit ----
     # raw.githubusercontent.com keeps a branch's files up to 5 minutes. A commit's files never change, so reading
@@ -412,8 +489,8 @@ class Service:
         if re.fullmatch(r"[0-9a-f]{40}", branch):
             return branch
         hit = self._heads.get(url)
-        if hit and time.time() - hit[0] < self.HEAD_CHECK_S:
-            return hit[2]
+        if hit and time.time() - hit[0] < self.HEAD_CHECK_S or self._repo_resting(url):
+            return hit[2] if hit else None
         api = f"https://api.github.com/repos/{owner}/{repo}/commits/{branch}"
         headers = {"Accept": "application/vnd.github.sha", **self.repo_headers(api)}
         if hit and hit[1]:
@@ -426,7 +503,10 @@ class Service:
                 sha, etag = r.text.strip(), r.headers.get("etag")
             elif r.status_code != 304:
                 sha = None  # rate limited or gone: read the branch as before until GitHub answers again
+                if r.status_code >= 500:
+                    self._repo_failed(url)
         except httpx.HTTPError:
+            self._repo_failed(url)  # GitHub didn't answer: reading the repository's files would likely hang too
             sha = None
         if hit and sha and hit[2] and sha != hit[2]:
             self._index.pop(url, None)  # published something new: compare its index now, not in 5 minutes
@@ -458,11 +538,15 @@ class Service:
         hit = self._index.get(url)
         if hit and time.time() - hit[0] < (self.INDEX_CACHE_S if hit[1] is not None else self.MISSING_CACHE_S):
             return hit[1]
+        if self._repo_resting(url):
+            return hit[1] if hit else None  # not asked while it rests; not kept either, so asked again after
         paths = None
         try:
             with httpx.Client(transport=self.http_transport, timeout=20, follow_redirects=True) as c:
                 full = f"{url.rstrip('/')}/index.json"
                 with c.stream("GET", self.read_url(full), headers=self.repo_headers(full)) as r:
+                    if r.status_code >= 500:
+                        self._repo_failed(url)
                     if r.status_code == 200:
                         body = bytearray()
                         for chunk in r.iter_bytes():
@@ -493,7 +577,10 @@ class Service:
                                 self._index_quality[url] = graded
                             else:
                                 self._index_quality.pop(url, None)
-        except (httpx.HTTPError, ValueError, RecursionError):
+        except httpx.HTTPError:
+            self._repo_failed(url)
+            paths = None
+        except (ValueError, RecursionError):
             paths = None
         if paths is None and hit and hit[1] is not None:
             paths = hit[1]  # couldn't read it this time: what it listed before is the better guess
@@ -512,6 +599,8 @@ class Service:
         try:
             with httpx.Client(transport=self.http_transport, timeout=20, follow_redirects=True) as c:
                 with c.stream("GET", self.read_url(full), headers=self.repo_headers(full)) as r:
+                    if r.status_code >= 500:
+                        self._repo_failed(url)
                     if r.status_code == 200:
                         body = bytearray()
                         for chunk in r.iter_bytes():
@@ -572,6 +661,7 @@ class Service:
         for k in [k for k in list(self._community) if k[1] == track_key]:
             self._community.pop(k, None)
         self._index.clear()  # a title published a minute ago is in the newest index only
+        self._repo_down_until.clear()  # a pressed button asks at once, even a repository that was resting
 
     def community_answered(self, track_key: str) -> bool:
         """Did every switched-on repository answer for this title (now, or earlier while this server has been
@@ -1256,8 +1346,10 @@ class Service:
         try:
             if path.is_symlink() or not path.is_file():
                 return False
-            expected = self._receipt(path).read_bytes()
-            return expected == hashlib.sha256(path.read_bytes()).hexdigest().encode()
+            # One digest per line: while a file is being replaced its receipt names the old and the new content, so a
+            # full disk or a crash between the two writes never leaves a file of ours looking like someone else's.
+            expected = self._receipt(path).read_bytes().split()
+            return hashlib.sha256(path.read_bytes()).hexdigest().encode() in expected
         except OSError:
             return False
 
@@ -1266,9 +1358,18 @@ class Service:
             path.lstat()
         except FileNotFoundError:
             return
-        if not self._owned(path):
+        if not self._owned(path) and not (self._empty(path) and not self._receipt(path).exists()):
             raise FileExistsError(f"{path.name} already exists and isn't a Factrack file we can verify, so it was left alone. "
                                   "Pick another subtitle language code in Settings > Display.")
+
+    @staticmethod
+    def _empty(path: Path) -> bool:
+        """An empty file with no receipt (an earlier version's first write, cut short by a full disk) holds nothing to
+        protect. One of ours that someone emptied still has its receipt, and stays protected as their edit."""
+        try:
+            return not path.is_symlink() and path.is_file() and path.stat().st_size == 0
+        except OSError:
+            return False
 
     def _adopt_legacy(self, path: Path, expected: str) -> None:
         # Never infer ownership from a prefix. Preserve a byte-for-byte copy
@@ -1323,14 +1424,30 @@ class Service:
                 self._refuse_to_replace(path)
             self._receipt(dest).parent.mkdir(exist_ok=True)
             for path, content in outputs.items():
+                digest = hashlib.sha256(content.encode()).hexdigest()
                 if path.is_file():
                     self._refuse_to_replace(path)
+                    old_digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                    write_replacing(self._receipt(path), f"{old_digest}\n{digest}")  # either is ours meanwhile
                     write_replacing(path, content)
                 else:
                     # Exclusive creation protects dialogue that appeared after preflight.
-                    with path.open("x", encoding="utf-8", newline="\n") as stream:
-                        stream.write(content)
-                write_replacing(self._receipt(path), hashlib.sha256(content.encode()).hexdigest())
+                    created = False
+                    try:
+                        with path.open("x", encoding="utf-8", newline="\n") as stream:
+                            created = True
+                            stream.write(content)
+                    except OSError:
+                        if created:  # half a file of ours (a full disk): never leave it to look like someone else's
+                            path.unlink(missing_ok=True)
+                        raise
+                    try:
+                        write_replacing(self._receipt(path), digest)
+                    except OSError:
+                        path.unlink(missing_ok=True)  # without its receipt it would be refused for good
+                        raise
+                    continue
+                write_replacing(self._receipt(path), digest)
             if combined not in outputs and self._owned(combined):
                 combined.unlink()
                 self._receipt(combined).unlink(missing_ok=True)
@@ -1341,31 +1458,38 @@ class Service:
         done = 0
         if previous is None:
             previous = vars(self.store.settings).copy()
+        # The title being worked on now was rendered with the settings as they were: the worker renders it again
+        # once it's done (see _run). Without this it kept the old Amount while its status named the new one.
+        self._display_change = (self._display_change[0] + 1, previous)
         for key, item in list(self.items.items()):
-            if self.store.get_state(key).get("status") == "review":
-                continue  # waiting for "Send to Plex" (or Jellyfin, Emby, your player)
-            if not item.track_key or self.store.get_state(key).get("status") not in ("ready", "empty"):
-                continue
-            bundle = self.bundle_for(item.track_key)
-            videos = self.local_videos(item) if bundle else []
-            if not videos:
-                continue
-            try:
-                stats = [self.write_sidecar(v, bundle, rating_key=key, previous=previous)[1] for v in videos][0]
-            except Exception as exc:  # one bad title shouldn't stop the rest
-                message = str(exc) if isinstance(exc, FileExistsError) else "Check subtitle files and storage permissions."
-                self.store.set_state(key, status="error", message="Subtitle update failed. Existing subtitles may be outdated. " + message)
-                log.error("re-rendering %s failed: %s", key, traceback.format_exc())
-                continue
-            s = self.store.settings
-            shown, total = stats["notes"], len(bundle.get("notes", []))
-            # The same status line as Send to Plex: where the notes came from and what this copy leaves out stay.
-            self.store.set_state(key, status="ready" if shown else "empty", notes=shown, available=total, sync=stats,
-                                 unchecked=count_unchecked(bundle),
-                                 message=showing(shown, total, s.notes_level, self.store.get_state(key).get("origin"),
-                                                 len(stats.get("hidden") or [])))
-            done += 1
+            done += self._rerender(key, item, previous)
         return done
+
+    def _rerender(self, key: str, item: PlexItem, previous: dict) -> int:
+        """One title's subtitle files written again with the display settings as they are now. 1 if written."""
+        if self.store.get_state(key).get("status") == "review":
+            return 0  # waiting for "Send to Plex" (or Jellyfin, Emby, your player)
+        if not item.track_key or self.store.get_state(key).get("status") not in ("ready", "empty"):
+            return 0
+        bundle = self.bundle_for(item.track_key)
+        videos = self.local_videos(item) if bundle else []
+        if not videos:
+            return 0
+        try:
+            stats = [self.write_sidecar(v, bundle, rating_key=key, previous=previous)[1] for v in videos][0]
+        except Exception as exc:  # one bad title shouldn't stop the rest
+            message = str(exc) if isinstance(exc, FileExistsError) else "Check subtitle files and storage permissions."
+            self.store.set_state(key, status="error", message="Subtitle update failed. Existing subtitles may be outdated. " + message)
+            log.error("re-rendering %s failed: %s", key, traceback.format_exc())
+            return 0
+        s = self.store.settings
+        shown, total = stats["notes"], len(bundle.get("notes", []))
+        # The same status line as Send to Plex: where the notes came from and what this copy leaves out stay.
+        self.store.set_state(key, status="ready" if shown else "empty", notes=shown, available=total, sync=stats,
+                             unchecked=count_unchecked(bundle),
+                             message=showing(shown, total, s.notes_level, self.store.get_state(key).get("origin"),
+                                             len(stats.get("hidden") or [])))
+        return 1
 
     def _web_pages(self, item: PlexItem, wiki, model, st) -> list:
         """With "Research on the web too" on: up to 5 pages about the title besides Wikipedia (web_sources)."""
@@ -1429,6 +1553,7 @@ class Service:
         while True:
             key = self.queue.get()
             self.current = key
+            changes = self._display_change[0]
             try:
                 trigger = self._triggers.pop(key, None)
                 if trigger is None:  # a stale entry: never treat it as a press of the button (no AI limits)
@@ -1446,9 +1571,14 @@ class Service:
                 else:
                     self.process(key, trigger=trigger)
                     self._maybe_fill(key)
+                if self._display_change[0] != changes and key in self.items:  # a display setting changed meanwhile
+                    self._rerender(key, self.items[key], self._display_change[1] or vars(self.store.settings).copy())
             except Exception as e:  # keep the worker alive, show the error on the item
                 log.error("processing %s failed: %s", key, traceback.format_exc())
                 plain = isinstance(e, (RuntimeError, httpx.HTTPError, OSError)) and str(e)
+                if isinstance(e, OSError) and e.errno in _DISK_TROUBLE:
+                    plain, e = True, RuntimeError(_DISK_TROUBLE[e.errno].format(where=Path(e.filename).parent if e.filename
+                                                                              else "the media or settings folder"))
                 self.store.set_state(key, status="error", message=str(e)[:300] if plain else
                                      f"Something went wrong ({type(e).__name__}: {str(e)[:200]}). Press Get notes to try "
                                      "again. If it keeps happening, Settings › Download diagnostics and send the file.")

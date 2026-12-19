@@ -1,0 +1,6 @@
+<?xml version="1.0"?>
+<CommunityApplications>
+  <Profile>Factrack: trivia pop-ups for your movies and shows, every note with its proof. This repository holds the Factrack server, which writes trivia subtitle tracks for Plex, Jellyfin, Emby and plain media folders and serves notes to player apps. Support and bug reports: GitHub issues at https://github.com/cmgfender/factrack-server/issues. The open note format and community notes live at https://github.com/cmgfender/factrack.</Profile>
+  <Icon>https://raw.githubusercontent.com/cmgfender/factrack-server/main/unraid/icon.png</Icon>
+  <WebPage>https://github.com/cmgfender/factrack-server</WebPage>
+</CommunityApplications>

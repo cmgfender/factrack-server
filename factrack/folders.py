@@ -40,6 +40,7 @@ def videos(roots: list[str]) -> list[Path]:
     """Every video file under the folders, in a stable order. Hidden files and folders, extras and samples are not
     titles (SPEC Appendix D). Doesn't follow links to folders, so a loop can't trap it."""
     out: list[Path] = []
+    bad: list[str] = []
     for root in roots:
         base = Path(root)
         if not base.is_dir():
@@ -51,11 +52,30 @@ def videos(roots: list[str]) -> list[Path]:
                 p = Path(dirpath) / f
                 if f.startswith(".") or p.suffix.lower() not in VIDEO or SAMPLE.search(p.stem):
                     continue
+                if not _text_ok(str(p)):  # bytes that aren't UTF-8 (an old copy tool): every page showing it failed
+                    bad.append(_shown(str(p)))
+                    continue
                 out.append(p)
                 if len(out) >= MAX_FILES:
                     log.warning("Stopped at %d video files; pick narrower media folders", MAX_FILES)
                     return out
+    if bad:
+        log.warning("Left out %d video file%s whose name isn't readable text (often from an old copy tool); rename "
+                    "%s to get notes for %s: %s", len(bad), "" if len(bad) == 1 else "s",
+                    "it" if len(bad) == 1 else "them", "it" if len(bad) == 1 else "them", "; ".join(bad[:5]))
     return out
+
+
+def _text_ok(s: str) -> bool:
+    try:
+        s.encode("utf-8")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+def _shown(s: str) -> str:
+    return s.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
 
 
 def _read_small(p: Path, limit: int = 256 * 1024) -> str | None:

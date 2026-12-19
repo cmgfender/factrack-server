@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -243,6 +244,11 @@ def find_subtitles(video: Path, workdir: Path | None = None, progress=None) -> t
             fresh = dest.exists() and dest.stat().st_size > 0 and dest.stat().st_mtime >= source.stat().st_mtime
         except OSError:
             fresh = False
+        if fresh:
+            try:  # used again: the cache clean-up (Store.prune_cache) goes by when a file was last used
+                os.utime(dest)
+            except OSError:
+                pass
         if not fresh:
             try:
                 # Concurrent title previews and publishing must never share a partial file.

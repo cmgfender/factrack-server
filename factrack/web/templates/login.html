@@ -17,7 +17,7 @@
 $("#f").onsubmit = async e => {
   e.preventDefault();
   try { await api("/api/ui/login", { method: "POST", body: { password: $("#pw").value } });
-    location.href = {{ next | tojson }}; }
+    location.href = {{ (base ~ next) | tojson }}; }
   catch (err) { show($("#msg"), err.message, "bad"); }
 };
 </script>

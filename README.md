@@ -10,8 +10,10 @@ Built on the open [Factrack format](https://github.com/cmgfender/factrack).
 
 ## Run it on Unraid (or any Docker host)
 
-Images are built for amd64 and arm64. `:latest` follows the newest release work; pin a version with
-`:0.3.2` (or `:0.3` to get its fixes).
+Images are built for amd64 and arm64. `:latest` is the newest [release](https://github.com/cmgfender/factrack-server/releases);
+pin one with its version (`:0.4.0`, or `:0.4` to get its fixes). `:main` follows every change as it's merged, for
+trying things out before a release.
+On Unraid, use the template in [`unraid/`](unraid/factrack.xml) (Community Apps listing on its way).
 
 ```bash
 docker run -d --name factrack -p 8642:8642 \
@@ -25,13 +27,18 @@ Open `http://YOUR-SERVER:8642`. The setup wizard starts with **where your media 
 your media folders automatically), choosing where trivia comes from (community tracks only, Claude, Gemini, any
 OpenAI-compatible API, or Ollama), how it shows up, and making a first track. An Unraid template is in [`unraid/`](unraid/factrack.xml).
 
+New titles get notes within minutes: the server asks Plex, Jellyfin or Emby every 10 minutes whether anything
+was added (no Plex Pass needed), and reacts at once to a webhook if you set one up. Media folders are looked at on
+each scheduled check (once a day at 3 AM by default, in the server's time zone: Unraid passes its own as `TZ`).
+
 When setup finishes, the server checks everything a first run depends on (your media server or folders, that it can see and write next to
 your video files, subtitles, note repositories, AI settings) and says what to fix. Run it again any time from
 **Settings > Check setup**.
 
 It runs as user 99, group 100 (Unraid's `nobody:users`), so the files it writes match the rest of your shares. Set
 `PUID` and `PGID` to change that (`-e PUID=1000 -e PGID=1000`), or `PUID=0` to run as root. On first start it takes
-over its settings folder from older versions that ran as root.
+over its settings folder from older versions that ran as root. `UMASK` (such as `-e UMASK=002`) sets the
+permissions of the subtitle files it writes, as in other containers.
 
 **Password.** The last step of setup asks for a password for the pages; without one, anyone on your network can
 open them. Set or change it any time in **Settings > Password**. Plex apps, the Plex webhook and apps using the public API (`/api/v1`) keep working without
@@ -43,6 +50,9 @@ address, a bare machine name (`tower`), or a name ending in `.local`, `.lan`, `.
 a web page from pointing its own domain at your server to read or change settings. Behind a reverse proxy with your
 own domain, set a password, or add `-e FACTRACK_ALLOWED_HOSTS=factrack.example.com`. Ten wrong passwords within
 10 minutes pause sign-in for 10 minutes.
+
+To serve it under a path of a domain (example.com/factrack) instead of its own address or subdomain, add
+`-e FACTRACK_BASE_PATH=/factrack`. It works whether your proxy passes the path on or strips it.
 
 Trying it for the first time? [docs/FIRST-RUN.md](docs/FIRST-RUN.md) walks through it, with what you should see at
 each step.
