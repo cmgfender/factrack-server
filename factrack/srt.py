@@ -9,6 +9,7 @@ from pathlib import Path
 
 _TIME = re.compile(r"(\d+):(\d{1,2}):(\d{1,2})[,.](\d{1,3})")  # loose: real files have 00:00:0,500
 _TAGS = re.compile(r"<[^>]+>|\{\\[^}]*\}")
+_ITALIC = re.compile(r"<\s*(/?)\s*i\s*>|\{\\i([01])\}", re.I)  # <i>, </i>, and the {\i1} {\i0} of converted ASS files
 
 
 @dataclass
@@ -18,6 +19,7 @@ class Cue:
     end_ms: int
     text: str
     lines: tuple[str, ...] = ()  # original line breaks, tags removed
+    styled: tuple[str, ...] = ()  # the same lines keeping only their italics, as <i>...</i> closed on each line
 
 
 def parse_time(value: str) -> int:
@@ -38,6 +40,19 @@ def format_time(ms: int) -> str:
 
 def read_srt(path: str | Path) -> list[Cue]:
     raw = Path(path).read_bytes()
+    # UTF-32 and UTF-16, with a byte-order mark (Windows subtitle tools write these) or without one (zero bytes give
+    # them away). A file cut short or damaged is read as far as it goes, never an error.
+    if raw[:4] in (b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff"):
+        return parse_srt(raw[4:].decode("utf-32-le" if raw[0] == 0xFF else "utf-32-be", errors="replace").rstrip("\ufffd"))
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return parse_srt(raw[2:].decode("utf-16-le" if raw[0] == 0xFF else "utf-16-be", errors="replace").rstrip("\ufffd"))
+    zeros = raw[:4096].count(b"\x00")
+    if len(raw) >= 4 and zeros * 3 > len(raw[:4096]):
+        if raw[:4096].count(b"\x00\x00\x00") * 6 > len(raw[:4096]):
+            enc = "utf-32-le" if raw[1:4] == b"\x00\x00\x00" else "utf-32-be"
+        else:
+            enc = "utf-16-le" if raw[1:2] == b"\x00" else "utf-16-be"
+        return parse_srt(raw.decode(enc, errors="replace").rstrip("\ufffd"))
     for enc in ("utf-8-sig", "cp1252", "latin-1"):
         try:
             text = raw.decode(enc)
@@ -47,16 +62,42 @@ def read_srt(path: str | Path) -> list[Cue]:
     return parse_srt(text)
 
 
+def _timing(line: str) -> bool:
+    if "-->" not in line:
+        return False
+    a, b = line.split("-->", 1)
+    return bool(_TIME.search(a) and _TIME.search(b))
+
+
+def _pieces(text: str) -> list[list[str]]:
+    """Each block's non-empty lines. A block holding a second timing line (a file missing the blank line between two
+    cues, which is common) is cut there, and a cue number on the line before it goes with the new cue (SPEC 6.1)."""
+    out = []
+    for block in re.split(r"\r?\n[ \t\f\v\u00a0\u3000]*\r?\n", text.strip()):
+        cur: list[str] = []
+        seen = False
+        for ln in re.split(r"\r?\n", block):
+            if not ln.strip():
+                continue
+            if seen and _timing(ln):
+                nxt = [cur.pop()] if len(cur) > 1 and cur[-1].strip().isdigit() else []
+                out.append(cur)
+                cur = nxt
+            seen = seen or _timing(ln)
+            cur.append(ln)
+        out.append(cur)
+    return out
+
+
 def parse_srt(text: str) -> list[Cue]:
     cues: list[Cue] = []
-    blocks = re.split(r"\r?\n\s*\r?\n", text.strip())
-    for block in blocks:
-        lines = [ln for ln in block.splitlines() if ln.strip()]
-        timing_i = next((i for i, ln in enumerate(lines) if "-->" in ln), None)
+    text = text[1:] if text.startswith("\ufeff") else text
+    for lines in _pieces(text):
+        timing_i = next((i for i, ln in enumerate(lines) if _timing(ln)), None)
         if timing_i is None:
             continue
         start_s, end_s = lines[timing_i].split("-->", 1)
-        raw = tuple(l for l in (_TAGS.sub("", ln).strip() for ln in lines[timing_i + 1 :]) if l)
+        raw, styled = _lines(lines[timing_i + 1:])
         body = " ".join(raw)
         if not body:
             continue
@@ -64,7 +105,7 @@ def parse_srt(text: str) -> list[Cue]:
             start, end = parse_time(start_s), parse_time(end_s)
         except ValueError:
             continue  # one broken line (often an ad tacked on at the end) never costs the whole file
-        cues.append(Cue(len(cues) + 1, start, end, body, raw))
+        cues.append(Cue(len(cues) + 1, start, end, body, raw, styled))
     # In time order, numbered again: a stray line out of place (an ad at 0:00:00 at the end of the file) must not
     # end up last, where it would pass for the runtime.
     cues.sort(key=lambda c: (c.start_ms, c.index))
@@ -73,9 +114,43 @@ def parse_srt(text: str) -> list[Cue]:
     return cues
 
 
+def _lines(block: list[str]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """A cue's lines with every tag removed, and the same lines with their italics kept. Italics may open on one line
+    and close on a later one; each styled line opens and closes its own."""
+    plain, styled = [], []
+    italic = False
+    for ln in block:
+        text = _TAGS.sub("", ln).strip()
+        if not text:
+            # a line of tags only can still switch italics on or off
+            for m in _ITALIC.finditer(ln):
+                italic = (m.group(1) == "") if m.group(2) is None else m.group(2) == "1"
+            continue
+        out, pos, on = [], 0, italic
+        if on:
+            out.append("<i>")
+        for m in _ITALIC.finditer(ln):
+            out.append(_TAGS.sub("", ln[pos:m.start()]))
+            want = (m.group(1) == "") if m.group(2) is None else m.group(2) == "1"
+            if want != on:
+                out.append("<i>" if want else "</i>")
+                on = want
+            pos = m.end()
+        out.append(_TAGS.sub("", ln[pos:]))
+        italic = on
+        if on:
+            out.append("</i>")
+        line = "".join(out).strip()
+        line = re.sub(r"<i>(\s*)</i>", r"\1", line)
+        plain.append(text)
+        styled.append(line)
+    return tuple(plain), tuple(styled)
+
+
 def write_srt(cues: list[Cue], path: str | Path, width: int = 42) -> None:
     out = []
     for i, cue in enumerate(cues, 1):
-        wrapped = "\n".join(textwrap.wrap(cue.text, width=width)) or cue.text
+        # The cue's own lines (and italics) when it has them: dialogue moved to match the video stays as written
+        wrapped = "\n".join(cue.styled or cue.lines) or "\n".join(textwrap.wrap(cue.text, width=width)) or cue.text
         out.append(f"{i}\n{format_time(cue.start_ms)} --> {format_time(cue.end_ms)}\n{wrapped}\n")
     Path(path).write_text("\n".join(out), encoding="utf-8")

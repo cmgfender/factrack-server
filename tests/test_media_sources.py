@@ -529,3 +529,19 @@ def test_saving_an_old_page_cant_wipe_out_notes_written_since(tmp_path):
         assert c.put(f"/api/ui/items/{key}/track?rev={fresh['track_rev']}", json=t).status_code == 200
         fresh = c.get(f"/api/ui/items/{key}").json()
     assert c.put(f"/api/ui/items/{key}/track", json=fresh["track"]).status_code == 200  # apps that send no rev
+
+
+def test_folders_film_in_parts_is_one_title(tmp_path):
+    media, store, svc, c = folder_app(tmp_path)
+    _video(media, "Movies/Heat (1995) {imdb-tt0113277}/Heat (1995) {imdb-tt0113277} - pt2.mkv")
+    _video(media, "Movies/Heat (1995) {imdb-tt0113277}/Heat (1995) {imdb-tt0113277} - pt1.mkv")
+    # Two films whose titles end in "Part 1" and "Part 2", side by side in one folder, stay two titles
+    _video(media, "Movies/Harry Potter and the Deathly Hallows Part 1.mkv")
+    _video(media, "Movies/Harry Potter and the Deathly Hallows Part 2.mkv")
+    r = c.post("/api/ui/folders", json={"folders": [str(media / "Movies")]})
+    assert r.status_code == 200, r.text
+    wait_lookups(svc)
+    heat = [it for it in svc.items.values() if it.track_key == "movies/tt0113277"]
+    assert len(heat) == 1 and [Path(f).name for f in heat[0].files] == [
+        "Heat (1995) {imdb-tt0113277} - pt1.mkv", "Heat (1995) {imdb-tt0113277} - pt2.mkv"]
+    assert sum(1 for it in svc.items.values() if "Deathly Hallows" in it.label) == 2

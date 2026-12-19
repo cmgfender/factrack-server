@@ -47,15 +47,45 @@ def _belongs_to(video: Path):
     return matches
 
 
-def sidecar_candidates(video: Path, ext: str = "srt") -> list[Path]:
-    """Sidecar subtitle files for this video, best first (English, then untagged; never forced or trivia)."""
+_FLAGS = {"sdh", "cc", "hi", "default", "full", "dialogue", "dialog", "subs", "subtitles", "srt", "text"}
+
+
+def _forced(name: str) -> bool:
+    """Forced subtitles hold only the foreign-language bits, however they're written: Movie.en.forced.srt,
+    Movie.en-forced.srt, English (Forced).srt, 4_English_Forced.srt."""
+    return any(w in ("forced", "foreign") for w in re.split(r"[^a-z]+", name.lower()))
+
+
+def _subtitle_tag(tag: str) -> bool:
+    """A tag a subtitle file has right after its video's name: a language (en, eng, en-US, pt_BR, English), a kind
+    (sdh, cc, hi, default) or a number. Anything else there is another title's name: "Alien.Resurrection.en.srt"
+    isn't a subtitle for "Alien.mkv" (later tags may be anything: Movie.en.Netflix.srt)."""
+    parts = [x for x in re.split(r"[-_ ()]+", tag.lower()) if x]
+    return bool(parts) and all(x in _FLAGS or x.isdigit() or _language([x]) is not None for x in parts)
+
+
+def sidecar_candidates(video: Path, ext: str = "srt", skip=None) -> list[Path]:
+    """Sidecar subtitle files for this video, best first (English, then untagged; never forced or trivia).
+    skip(path): files the caller knows are its own (Factrack's receipts), never the film's dialogue."""
     matches = _belongs_to(video)
     found = []
+    seen_files = set()
+
+    def new(p: Path) -> bool:  # "Subs" and "subs" are one folder on macOS and Windows: each file once
+        try:
+            key = os.path.normcase(str(p.resolve()))
+        except OSError:
+            key = str(p)
+        if key in seen_files or (skip and skip(p)):
+            return False
+        seen_files.add(key)
+        return True
     for p in video.parent.glob(f"{glob_escape(video.stem)}*.{ext}"):
         if not matches(p) or p.name[len(video.stem)] != ".":  # "Aliens.en.srt" is not a subtitle for "Alien.mkv"
             continue
         tags = [t.lower() for t in p.name[len(video.stem):].split(".") if t and t.lower() != ext]
-        if SKIP_TAGS & set(tags) or _written_by_factrack(p):
+        if SKIP_TAGS & set(tags) or _forced(p.name[len(video.stem):]) or (tags and not _subtitle_tag(tags[0])) \
+                or _written_by_factrack(p) or not new(p):
             continue
         rank = 0 if any(_is_english(t) for t in tags) else 1 if not tags or set(tags) <= {"sdh", "cc", "hi"} else 2
         if rank < 2:
@@ -63,15 +93,16 @@ def sidecar_candidates(video: Path, ext: str = "srt") -> list[Path]:
     seen = set()
     for sub in ("subs", "subtitles", "Subs", "Subtitles"):
         d = video.parent / sub
-        for folder in (d / video.stem, d):  # Subs/<episode>/2_English.srt (TV releases), or Subs/2_English.srt
-            if not folder.is_dir() or folder.resolve() in seen:
+        for folder in (d / video.stem, d):
+            if not folder.is_dir() or os.path.normcase(str(folder.resolve())) in seen:
                 continue
-            seen.add(folder.resolve())
+            seen.add(os.path.normcase(str(folder.resolve())))
             for p in folder.glob(f"*.{ext}"):
                 tags = {t.lower() for t in p.stem.split(".")}
-                if matches(p) and any(_is_english(t) for t in tags) and not SKIP_TAGS & tags and not _written_by_factrack(p):
+                if matches(p) and any(_is_english(t) for t in tags) and not SKIP_TAGS & tags and not _forced(p.stem) \
+                        and not _written_by_factrack(p) and new(p):
                     found.append((3 if folder == d else 2.5, bool({"sdh", "cc", "hi"} & tags), p.name, p))
-    return [f[-1] for f in sorted(found)]
+    return [f[-1] for f in sorted(found, key=lambda f: f[:3])]
 
 
 VIEWER_EXTS = ("srt", "ass", "ssa", "vtt")
@@ -175,6 +206,40 @@ IMAGE_CODECS = {"hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"}
 EXTRACT_TIMEOUT_S = 45 * 60  # a 70 GB remux read at a slow array's 50 MB/s takes about 25 minutes
 
 
+_EDITION_TAG = re.compile(r"\{edition-([^}]+)\}", re.I)  # Plex and Jellyfin naming: "Movie (1982) {edition-Final Cut}.mkv"
+# Plex's stacking names: "Movie - pt1", "Movie.cd2", "Movie [disc 1]", always set off from the name before it
+_PART = re.compile(r"(?:[ ._-]+|(?<=[\])]))[\[(]?(?:cd|dvd|part|pt|disc|disk)[ ._-]?([0-9]{1,2})[\])]?$", re.I)
+
+
+def edition_name(video: Path) -> str | None:
+    """The cut a file says it is, from its name or its folder's ({edition-Director's Cut}), else None."""
+    for name in (video.stem, video.parent.name):
+        m = _EDITION_TAG.search(name)
+        if m and m.group(1).strip():
+            return m.group(1).strip()
+    return None
+
+
+def stacked(videos: list[Path]) -> list[list[Path]]:
+    """The videos of one title grouped into films: a film split into parts ("Movie - pt1.mkv", "Movie - pt2.mkv", also
+    cd, part, disc) is one group in part order; every other file is a group of its own (another version). Only a full
+    run of parts from 1 counts: "DVD5" and "DVD9" are two versions, and with cd2 missing, cd3 can't be placed."""
+    groups: dict = {}
+    for v in videos:
+        m = _PART.search(v.stem)
+        key = (str(v.parent), v.stem[:m.start()].lower(), v.suffix.lower()) if m and m.start() > 0 else (str(v),)
+        groups.setdefault(key, []).append((int(m.group(1)) if m and m.start() > 0 else 0, v))
+    out = []
+    for members in groups.values():
+        members.sort(key=lambda x: x[0])
+        numbers = [n for n, _ in members]
+        if len(members) >= 2 and numbers == list(range(1, len(members) + 1)):  # parts 1, 2, ... with none missing
+            out.append([v for _, v in members])
+        else:
+            out.extend([v] for _, v in members)
+    return out
+
+
 def video_duration_ms(video: Path) -> int | None:
     try:
         out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "json", str(video)],
@@ -215,11 +280,11 @@ def extract_stream(video: Path, stream_index: int, dest: Path, progress=None,
     return dest
 
 
-def find_subtitles(video: Path, workdir: Path | None = None, progress=None) -> tuple[Path, str]:
+def find_subtitles(video: Path, workdir: Path | None = None, progress=None, skip=None) -> tuple[Path, str]:
     """Return (path to an .srt with the dialogue, description of where it came from). `progress(message)` hears
     about slow steps, such as reading a subtitle track out of a large video file."""
     from .srt import read_srt
-    side = sidecar_candidates(video)
+    side = sidecar_candidates(video, skip=skip)
     workdir = workdir or Path(tempfile.mkdtemp(prefix="factrack-"))
     workdir.mkdir(parents=True, exist_ok=True)
     # A replacement video may keep its old pathname and have an earlier modification time.
@@ -267,7 +332,7 @@ def find_subtitles(video: Path, workdir: Path | None = None, progress=None) -> t
 
     if shutil.which("ffmpeg"):  # other sidecar formats Plex supports: convert them
         for ext in ("ass", "ssa", "vtt"):
-            for other in sidecar_candidates(video, ext):
+            for other in sidecar_candidates(video, ext, skip=skip):
                 try:
                     dest = cached(workdir / f"converted-{identity(other)}.srt", other,
                               lambda d, src=other: subprocess.run(
@@ -466,7 +531,7 @@ def match_to_video(sub: Path, video: Path, workdir: Path, tag: str, progress=Non
     if ref is None:  # nothing to check against
         return plain
     try:
-        stamp = f"6-{hashlib.sha1(sub.read_bytes()).hexdigest()}-{int(video.stat().st_mtime)}"
+        stamp = f"7-{hashlib.sha1(sub.read_bytes()).hexdigest()}-{int(video.stat().st_mtime)}"  # 7: italics kept
     except OSError:
         return plain
     note = workdir / f"{tag}.timing.json"
@@ -515,7 +580,7 @@ def match_to_video(sub: Path, video: Path, workdir: Path, tag: str, progress=Non
         d = moved_by(fit, c.start_ms)
         if c.end_ms + d > 0:
             blocks.append(f"{len(blocks) + 1}\n{format_time(c.start_ms + d)} --> {format_time(c.end_ms + d)}\n"
-                          + "\n".join(c.lines or (c.text,)) + "\n")
+                          + "\n".join(c.styled or c.lines or (c.text,)) + "\n")  # italics kept
     with tempfile.TemporaryDirectory(dir=workdir) as folder:
         part = Path(folder) / "matched.srt"
         part.write_text("\n".join(blocks), encoding="utf-8")

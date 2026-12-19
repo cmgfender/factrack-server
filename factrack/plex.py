@@ -177,6 +177,12 @@ def _files(meta: dict) -> list[str]:
     return [p["file"] for m in _rows(meta, "Media") for p in _rows(m, "Part") if isinstance(p.get("file"), str) and p["file"]]
 
 
+def _lengths(meta: dict) -> dict:
+    """Each file's running time in ms, as Plex measured it (a film split into parts needs each part's)."""
+    return {p["file"]: p["duration"] for m in _rows(meta, "Media") for p in _rows(m, "Part")
+            if isinstance(p.get("file"), str) and isinstance(p.get("duration"), int) and p["duration"] > 0}
+
+
 PLEX_SUB_CODECS = {"srt": "srt", "subrip": "srt", "ass": "ass", "ssa": "ssa", "vtt": "vtt", "webvtt": "vtt"}
 
 
@@ -243,6 +249,8 @@ class PlexServer:
             items.append(PlexItem(
                 rating_key=str(m["ratingKey"]), title=str(m.get("title") or ""), year=_int(m.get("year")), kind="movie",
                 files=_files(m), imdb=ids.get("imdb"), tmdb=_int(ids.get("tmdb")), thumb=m.get("thumb"),
+                extra={"lengths": _lengths(m),
+                       **({"edition": m["editionTitle"]} if isinstance(m.get("editionTitle"), str) and m["editionTitle"] else {})},
             ))
         return items
 
@@ -264,6 +272,7 @@ class PlexServer:
                 show_title=show_title, show_imdb=show_ids.get("imdb"), show_tmdb=_int(show_ids.get("tmdb")),
                 show_tvdb=_int(show_ids.get("tvdb")),
                 season=_int(e.get("parentIndex")), episode=_int(e.get("index")), thumb=e.get("thumb"),
+                extra={"lengths": _lengths(e)},
             ))
         return items
 

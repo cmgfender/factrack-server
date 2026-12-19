@@ -15,13 +15,21 @@
   <Overview>Rediscover the movies and shows you already own: trivia pops up while you watch, and every note shows its proof (the exact source passage and a link).[br][br][b]Keep your player. If it shows subtitles, it shows Factrack.[/b] Factrack writes a small subtitle file next to each video, and your media server offers it like any other subtitle. So it works in the Plex app, Jellyfin, Emby, Infuse, Plezy, VLC or a smart TV. Pick the trivia track from the subtitles menu (Plex lists it as &quot;No linguistic content&quot;) and notes appear on screen. No new app, nothing to install on your TV.[br][br][b]Why you'll like it[/b][br]- Every note is proved: a word-for-word source quote and a link.[br]- Your whole library, automatically: new titles get notes within minutes, no Plex Pass needed.[br]- Free, private, open source: community notes need no account, no ads, no tracking.[br]- Light, Medium or Heavy amounts, spoilers off for first-time viewers, and Now playing on any phone.[br][br][b]How it works[/b][br]1. Point it at your library: Plex (recommended), or Jellyfin, Emby or plain folders (experimental).[br]2. It gathers the community's checked notes. Optionally, an AI you choose (Claude, Gemini, OpenAI-compatible or Ollama) fills gaps with your own key, within limits you set; notes its source doesn't back up are thrown out.[br]3. It times them to your copy's dialogue, so they land on the right line.[br]4. Press play in your usual player and pick the trivia track.[br][br]Setup: set Media to the same share your media server uses (read/write), apply, open the WebUI, and the wizard takes about five minutes. Set a password in its last step.[br][br]AI disclosure: Factrack is written with the help of AI coding assistants (Anthropic's Claude), directed and reviewed by its maintainer. Every change passes the test suite before an image is published, and the code is open source under the MIT license.[br][br]Not affiliated with Plex, Jellyfin, Emby or Lime Technology.</Overview>
   <Requires>The Media path must be the same share your media server uses, read/write: Factrack writes a small trivia .srt next to each video. Your media server should read local subtitle files (in Plex: the library's "Use local assets" agent setting).</Requires>
   <Category>MediaApp:Video Tools:Utilities</Category>
-  <Changes>### 0.4.0 (2026-12)
+  <Changes>### 0.4.1 (2026-12-19)
+- Subtitle files: other cuts of a film (theatrical, extended) are timed to the cut you have, even without subtitles.
+- Films split into parts (pt1, pt2) and double episodes in one file get the right notes in each.
+- The dialogue + trivia track keeps the trivia in one place under the dialogue, keeps the film's italics, and reads more subtitle files (UTF-16, missing blank lines).
+- Notes never overlap or flash by after a cut scene, and never end on a lone word.
+- Dialogue is never read from forced subtitles or another title's file; files from 0.3 are replaced after updating, not refused.
+
+### 0.4.0 (2026-12)
 - First Community Apps release.
 - Jellyfin, Emby and plain media folders (experimental), next to Plex.
-- New titles get notes within minutes without Plex Pass.
+- New titles get notes within 10 minutes, without Plex Pass.
 - Now playing: trivia on your phone for whatever is playing.
 - Gemini as an AI provider, and optional web research.
-- Protects your own subtitle files; safer with damaged files and big libraries.</Changes>
+- Protects your own subtitle files; safer with damaged files, full disks and big libraries.
+- Works behind a reverse proxy under a sub-path. :latest follows releases only; :main follows every merge.</Changes>
   <MinVer>6.9.0</MinVer>
   <DonateText>Support Factrack on Patreon</DonateText>
   <DonateLink>https://www.patreon.com/cw/charleschuckcharlie</DonateLink>
@@ -31,13 +39,6 @@
   <Screenshot>https://raw.githubusercontent.com/cmgfender/factrack-server/main/unraid/screenshots/3-now-playing-phone.png</Screenshot>
   <Screenshot>https://raw.githubusercontent.com/cmgfender/factrack-server/main/unraid/screenshots/4-setup.png</Screenshot>
   <Screenshot>https://raw.githubusercontent.com/cmgfender/factrack-server/main/unraid/screenshots/5-ai-limits.png</Screenshot>
-  <Changes>
-### 0.4.0
-- New titles get notes within 10 minutes, without Plex Pass.
-- Reliability: damaged or unwritable settings, full disks, flaky media servers and note repositories, clean shutdown, time zones, the weekly schedule.
-- Works behind a reverse proxy under a sub-path (Sub-path setting). Optional UMASK.
-- :latest now follows releases only; :main follows every merge.
-</Changes>
   <WebUI>http://[IP]:[PORT:8642]/</WebUI>
   <Config Name="Web UI port" Target="8642" Default="8642" Mode="tcp" Description="Port for the Factrack web UI and the API player apps use." Type="Port" Display="always" Required="true" Mask="false">8642</Config>
   <Config Name="Media" Target="/media" Default="/mnt/user/media" Mode="rw" Description="Your media share (the same files Plex, Jellyfin or Emby use). Factrack reads subtitles and writes a small trivia .srt next to each video, so it needs read/write." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/media</Config>
