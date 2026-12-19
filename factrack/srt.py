@@ -92,6 +92,9 @@ def _pieces(text: str) -> list[list[str]]:
 def parse_srt(text: str) -> list[Cue]:
     cues: list[Cue] = []
     text = text[1:] if text.startswith("\ufeff") else text
+    # Line ends as Windows (CRLF), doubled by a second conversion (CR CR LF) or as classic Mac OS (CR alone): a file
+    # with CR alone read as one long line, so a title with only that file was marked as having no subtitles.
+    text = re.sub(r"\r+\n", "\n", text).replace("\r", "\n")
     for lines in _pieces(text):
         timing_i = next((i for i, ln in enumerate(lines) if _timing(ln)), None)
         if timing_i is None:

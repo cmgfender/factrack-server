@@ -38,7 +38,10 @@ def _belongs_to(video: Path):
             return True  # Subs/<title>/...
         if stems is None:
             stems = {video.stem}
-            stems.update(p.stem for p in video.parent.iterdir() if p.suffix.lower() in VIDEO_EXTS and p.is_file())
+            # never a hidden file: a Mac copying to a network share or an exFAT drive leaves "._Movie.mkv" beside
+            # each video, which made every title's Subs folder look shared and its subtitles nobody's
+            stems.update(p.stem for p in video.parent.iterdir()
+                         if p.suffix.lower() in VIDEO_EXTS and not p.name.startswith(".") and p.is_file())
         candidate = path.stem
         while candidate:
             if candidate in stems:
@@ -52,11 +55,25 @@ def _belongs_to(video: Path):
 _FLAGS = {"sdh", "cc", "hi", "default", "full", "dialogue", "dialog", "subs", "subtitles", "srt", "text"}
 
 
-def _forced(name: str) -> bool:
-    """Forced subtitles hold only the foreign-language bits, however they're written: Movie.en.forced.srt,
-    Movie.en-forced.srt, English (Forced).srt, 4_English_Forced.srt. A commentary track's text isn't the film's
-    dialogue either (Movie.en.commentary.srt, 5_English Commentary.srt)."""
-    return any(w in ("forced", "foreign", "commentary") for w in re.split(r"[^a-z]+", name.lower()))
+_PARTIAL = {"forced", "foreign", "commentary", "commentaries", "trivia"}
+_SOME_LINES = {"signs", "sign", "songs", "song", "lyrics", "karaoke"}
+_WHOLE = {"full", "dialogue", "dialog"}
+
+
+def partial_track(name: str, own: str = "") -> bool:
+    """A subtitle track (by its file name tail or its title) that isn't the film's dialogue, however it's written.
+    Forced subtitles hold only the foreign-language bits: Movie.en.forced.srt, Movie.en-forced.srt, English (Forced),
+    4_English_Forced.srt, Foreign Parts Only. A commentary track is someone talking over the film. A "Signs & Songs"
+    track (most anime releases carry one beside the full subtitles), lyrics or karaoke holds only the signs on screen
+    and the words sung: notes lined up with it landed in the wrong places, and the dialogue + trivia track showed
+    hardly any dialogue. "Full Subtitles (with Songs)" is the dialogue. Words of `own`, the title's own name or its
+    video's file name, don't count: a downloaded subtitle named after the film Signs, or Foreign Correspondent, is
+    that film's dialogue."""
+    words = set(re.split(r"[^a-z]+", name.lower())) - set(re.split(r"[^a-z]+", own.lower()))
+    return bool(words & _PARTIAL) or bool(words & _SOME_LINES and not words & _WHOLE)
+
+
+_forced = partial_track
 
 
 def _subtitle_tag(tag: str) -> bool:
@@ -104,8 +121,13 @@ def sidecar_candidates(video: Path, ext: str = "srt", skip=None) -> list[Path]:
                 continue
             seen.add(_identity(folder))
             for p in folder.glob(f"*.{_any_case(ext)}"):
+                if p.name.startswith("."):  # "._2_English.srt": a Mac's note about the file, not a subtitle
+                    continue
                 tags = {t.lower() for t in p.stem.split(".")}
-                if matches(p) and any(_is_english(t) for t in tags) and not SKIP_TAGS & tags and not _forced(p.stem) \
+                # what the name says after the film's own name: "Signs.2002.en.srt" is the film Signs' dialogue
+                tail = p.stem[len(video.stem):] if p.stem.startswith(video.stem) else p.stem
+                if matches(p) and any(_is_english(t) for t in tags) and not SKIP_TAGS & tags \
+                        and not partial_track(tail, video.stem) \
                         and not _written_by_factrack(p) and new(p):
                     found.append((3 if folder == d else 2.5, bool({"sdh", "cc", "hi"} & tags), p.name, p))
     return [f[-1] for f in sorted(found, key=lambda f: f[:3])]
@@ -155,7 +177,8 @@ def viewer_subtitles(video: Path) -> list[dict]:
             seen.add(_identity(folder))
             for ext in VIEWER_EXTS:
                 for p in folder.glob(f"*.{_any_case(ext)}"):
-                    found.append({"path": p, "tags": [t for t in p.stem.split(".") if t]})
+                    if not p.name.startswith("."):
+                        found.append({"path": p, "tags": [t for t in p.stem.split(".") if t]})
     out = []
     for f in sorted(found, key=lambda f: str(f["path"])):
         lower = {t.lower() for t in f["tags"]}
@@ -196,6 +219,14 @@ def glob_escape(s: str) -> str:
     return re.sub(r"([\[\]*?])", r"[\1]", s)
 
 
+def dialogue_stream(disposition: dict, title: str, own: str = "") -> bool:
+    """A subtitle track inside a video that can be its dialogue: not marked forced, commentary, lyrics or karaoke,
+    and not titled as one of those or as signs and songs (partial_track; `own`: the video's file name)."""
+    if any(disposition.get(k) for k in ("forced", "comment", "lyrics", "karaoke")):
+        return False
+    return not partial_track(title, own)
+
+
 def embedded_text_streams(video: Path) -> list[dict]:
     if not shutil.which("ffprobe"):
         return []
@@ -215,7 +246,7 @@ def embedded_text_streams(video: Path) -> list[dict]:
             continue
         tags = {k.lower(): str(v).lower() for k, v in (s.get("tags") or {}).items()}
         disp = s.get("disposition") or {}
-        if disp.get("forced") or disp.get("comment") or any(w in tags.get("title", "") for w in ("forced", "trivia", "commentary")):
+        if not dialogue_stream(disp, tags.get("title", ""), video.stem):
             continue
         lang = tags.get("language", "und")
         s["_rank"] = 0 if _is_english(lang) else 1 if lang in ("und", "") else 2
@@ -460,8 +491,7 @@ def reference_stream(video: Path) -> dict | None:
         if s.get("codec_name") not in TEXT_CODECS | IMAGE_CODECS:
             continue
         tags = {k.lower(): str(v).lower() for k, v in (s.get("tags") or {}).items()}
-        if (s.get("disposition") or {}).get("forced") or "forced" in tags.get("title", "") \
-                or "trivia" in tags.get("title", ""):
+        if not dialogue_stream(s.get("disposition") or {}, tags.get("title", ""), video.stem):
             continue
         lang = tags.get("language", "und")
         rank = 0 if _is_english(lang) else 1 if lang in ("und", "") else 2

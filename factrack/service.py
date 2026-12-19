@@ -80,6 +80,8 @@ _DISK_TROUBLE = {
                  "read/write (on Unraid, the template's Media path without :ro), then press Get notes.",
     errno.EACCES: "Factrack isn't allowed to write to {where}. Give its user (PUID/PGID, 99:100 on Unraid) write "
                   "access to your media folders, then press Get notes.",
+    errno.ENAMETOOLONG: "A video's file name in {where} is too long to put a subtitle file beside it (a file name "
+                        "can be at most 255 bytes). Shorten the video's name, then press Get notes.",
 }
 
 
@@ -283,7 +285,7 @@ class Service:
         return len(items)
 
     # Changed whenever an update writes subtitle files differently: titles already sent are written again once.
-    SUBTITLE_FORMAT = "2026-12-19.6"
+    SUBTITLE_FORMAT = "2026-12-19.7"
 
     def _upgrade_subtitles(self) -> None:
         """After an update that changed how subtitle files are written, write every title's files again once, in

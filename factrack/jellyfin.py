@@ -11,6 +11,7 @@ import re
 
 import httpx
 
+from .media import partial_track
 from .plex import MediaItem, PlexBadAnswer
 
 VERSION = "0.3"
@@ -276,7 +277,8 @@ class MediaServer:
                 codec = str(s.get("Codec") or "").lower()
                 lang = str(s.get("Language") or "").lower()
                 title = str(s.get("Title") or s.get("DisplayTitle") or "").lower()
-                if (codec not in SUB_CODECS or s.get("IsForced") or "forced" in title or "trivia" in title or "commentary" in title
+                own = f"{meta.get('Name') or ''} {meta.get('SeriesName') or ''} {src.get('Path') or ''}"
+                if (codec not in SUB_CODECS or s.get("IsForced") or partial_track(title, own)
                         or lang.split("-")[0] not in ("en", "eng") or _int(s.get("Index")) is None):
                     continue
                 out.append({"id": f"{src.get('Id')}-{s['Index']}", "ext": "srt", "lang": lang,
