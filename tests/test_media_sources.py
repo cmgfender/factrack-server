@@ -488,7 +488,14 @@ def test_subtitle_files_beside_a_video_are_offered_to_players(tmp_path):
                    ("2_English.srt", "en", False, False, "srt")]
     assert [s["id"] for s in subs] == [0, 1, 2, 3]
     r = c.get(subs[1]["url"])
-    assert r.status_code == 200 and r.text == SRT
+    assert r.status_code == 200 and r.text == SRT and r.headers["content-type"] == "text/plain; charset=utf-8"
+    # served unchanged, and labelled with the character set it's written in (it said UTF-8 for every file)
+    (d / "Alien (1979).en.srt").write_bytes("1\n00:00:01,000 --> 00:00:02,000\nCaf\u00e9\n".encode("cp1252"))
+    r = c.get(subs[1]["url"])
+    assert r.headers["content-type"] == "text/plain; charset=windows-1252" and r.text.endswith("Caf\u00e9\n")
+    (d / "Alien (1979).en.srt").write_bytes(b"\xff\xfe" + "1\n00:00:01,000 --> 00:00:02,000\nHi\n".encode("utf-16-le"))
+    r = c.get(subs[1]["url"])
+    assert r.headers["content-type"] == "text/plain; charset=utf-16" and r.content[:2] == b"\xff\xfe"
     assert c.get(f"/api/v1/media/files/{fid}/subtitles/9").status_code == 404
     assert c.get(f"/api/v1/media/files/{fid}/subtitles/-1").status_code == 404
     assert c.get("/api/v1/media/files/0000000000000000/subtitles").status_code == 404
@@ -795,7 +802,7 @@ def test_a_copy_saved_over_the_old_one_is_fitted_again(tmp_path):
     queued = _record(svc)
     assert appmod.run_scheduled(store, svc) == [] and queued == []  # nothing changed
     v.write_bytes(b"\1" * 4096)  # the better copy, same name
-    assert appmod.run_scheduled(store, svc) == [key] and queued == [(key, "nightly")]
+    assert appmod.run_scheduled(store, svc) == [key] and queued == [(key, "community")]  # never the AI
     svc.publish(key)
     queued.clear()
     sub = v.with_name(v.stem + ".en.srt")
@@ -808,6 +815,10 @@ def test_a_copy_saved_over_the_old_one_is_fitted_again(tmp_path):
     assert appmod.run_scheduled(store, svc) == []
     store.set_state(key, stamp=None)  # written by an earlier version: what's there now is noted, nothing queued
     assert appmod.run_scheduled(store, svc) == [] and store.get_state(key)["stamp"]
+    from unittest import mock
+    with mock.patch.object(Path, "open", side_effect=AssertionError("read a file")), \
+            mock.patch.object(Path, "read_bytes", side_effect=AssertionError("read a file")):
+        assert svc.copy_stamp(svc.items[key]) == store.get_state(key)["stamp"]  # names and times only, every night
 
 
 def test_a_trailer_beside_the_film_is_not_the_film(tmp_path):

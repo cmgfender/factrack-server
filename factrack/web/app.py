@@ -1919,7 +1919,11 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             raise HTTPException(404, "No such subtitle file")
         p = subs[n]["path"]
         kind = {"vtt": "text/vtt"}.get(subs[n]["format"], "text/plain")
-        return FileResponse(p, filename=p.name, media_type=kind + "; charset=utf-8", content_disposition_type="inline")
+        try:
+            charset = media_mod.text_charset(p)
+        except OSError:
+            raise HTTPException(404, "No such subtitle file")
+        return FileResponse(p, filename=p.name, media_type=f"{kind}; charset={charset}", content_disposition_type="inline")
 
     lookups_seen: dict[tuple, tuple[float, dict | None]] = {}
     lookups_running = threading.BoundedSemaphore(2)
@@ -2690,8 +2694,8 @@ def run_scheduled(store: Store, service: Service) -> list[str]:
             service.enqueue(key, "nightly")
             queued.append(key)
         elif status in ("ready", "empty") and item.track_key and service.copy_changed(key, item):
-            # a better copy saved over the old one, or new or re-synced subtitles: fit again (no AI)
-            service.enqueue(key, "nightly")
+            # a better copy saved over the old one, or new or re-synced subtitles: fit again, never asking the AI
+            service.enqueue(key, "community")
             queued.append(key)
         elif s.community_updates and status in ("ready", "empty") and item.track_key:
             try:  # community notes added, removed, corrected, retimed or checked: refit and rewrite (no AI)
