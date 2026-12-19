@@ -23,18 +23,18 @@ import httpx
 from . import llm as llm_mod
 from .config import Store
 from .generate import generate_notes
-from .media import NoSubtitles, find_subtitles
+from .media import NoSubtitles, edition_name, find_subtitles, stacked, video_duration_ms
 from .plex import PlexItem, PlexServer, _files, _rows, map_path, media_app, plex_subtitle_streams
 from .jellyfin import KINDS as SERVER_KINDS, MediaServer
 from . import folders as folders_mod
 from . import lookup as lookup_mod
 from . import web_sources
 from .sources import fetch_wikipedia, number_sources
-from .srt import read_srt
+from .srt import Cue, read_srt
 from .sync import sync_track
 from .render import to_combined_srt, to_srt
 from .track import build_track, playable, write_replacing
-from .client import SOURCES, TIERS, languages, merge_bundles, quality, unchecked
+from .client import SOURCES, TIERS, languages, merge_bundles, quality, cuts, to_cut, unchecked
 from .client import _number as fk_number, usable as fk_usable
 from . import fill as fill_mod
 
@@ -379,15 +379,18 @@ class Service:
                 found.append(p)
         return found
 
-    def refresh_in_app(self, item: PlexItem) -> None:
-        """Ask the media app to pick up the new subtitle files. Players reading plain folders find them anyway."""
+    def refresh_in_app(self, item: PlexItem) -> bool:
+        """Ask the media app to pick up the new subtitle files. Players reading plain folders find them anyway.
+        False when the app didn't take the request: it shows the new files only after its own next scan."""
         try:
             if item.source == "plex":
                 self.plex().refresh(item.rating_key)
             elif item.source in SERVER_KINDS:
                 self.media_server(item.source).refresh(item.extra.get("id") or item.rating_key.split("-", 1)[-1])
-        except httpx.HTTPError:
-            pass
+        except (httpx.HTTPError, RuntimeError, ValueError) as e:
+            log.warning("%s: couldn't ask %s to refresh: %s", item.label, item.app, e)
+            return False
+        return True
 
     def local_video(self, item: PlexItem) -> Path | None:
         vids = self.local_videos(item)
@@ -1298,13 +1301,11 @@ class Service:
             return self.store.set_state(rating_key, status="error",
                                         message="Can't see the video file. Check folder mappings in Settings.")
         try:
-            srt, sync = self.write_sidecar(videos[0], track, cues if videos[0] == cue_video else None, rating_key=rating_key, previous=vars(s))
-            for other in videos[1:]:  # other versions of the same title (4K, 1080p...) each get their own fit
-                self.write_sidecar(other, track, cues if other == cue_video else None, rating_key=rating_key, previous=vars(s))
+            srt, sync = self.write_sidecars(videos, track, rating_key, vars(s), cues=cues, cue_video=cue_video)
         except FileExistsError as e:
             log.warning("%s: %s", item.label, e)
             return self.store.set_state(rating_key, status="error", message=str(e))
-        self.refresh_in_app(item)
+        refreshed = self.refresh_in_app(item)
         origin = origin or self.store.get_state(rating_key).get("origin") or "saved"
         # Once every note shown is the community's own (ours gave way to their checked copies, or were removed), the
         # status line says so: "written by AI" over 28 checked community notes sent people looking for a problem.
@@ -1318,6 +1319,8 @@ class Service:
         shown = sync["notes"]
         hidden = len(sync["hidden"])
         msg = showing(shown, total, s.notes_level, origin, hidden)
+        if not refreshed:
+            msg += f" {item.app} didn't answer when asked to look for the new subtitles, so they show after its next scan."
         log.info("%s: %s", item.label, msg)
         fields = dict(status="ready" if shown else "empty", origin=origin, notes=shown, available=total,
                       unchecked=count_unchecked(track), community_print=self.community_print(item.track_key),
@@ -1389,24 +1392,84 @@ class Service:
         if backup.read_bytes() == data:
             write_replacing(receipt, hashlib.sha256(data).hexdigest())
 
-    def write_sidecar(self, video: Path, bundle: dict, cues=None, rating_key: str | None = None,
-                      previous: dict | None = None) -> tuple[Path, dict]:
-        """Pick the notes for the chosen level, fit them to this copy using its dialogue, then write the
-        trivia .srt (and the dialogue + trivia .srt) next to the video."""
-        s = self.store.settings
+    def write_sidecars(self, videos: list[Path], bundle: dict, rating_key: str | None, previous: dict | None,
+                       cues=None, cue_video: Path | None = None) -> tuple[Path, dict]:
+        """Every copy of a title gets its own files: each version (4K, 1080p...) its own fit, and a film split into
+        parts (pt1, pt2) one fit over all its parts, cut at the part boundaries. Returns the first copy's file and fit."""
+        first = None
+        for group in stacked(videos):
+            if len(group) > 1:
+                done = self.write_parts(group, bundle, rating_key, previous)
+                if done:
+                    first = first or done
+                    continue
+            for video in group:
+                done = self.write_sidecar(video, bundle, cues if video == cue_video else None, rating_key=rating_key,
+                                          previous=previous)
+                first = first or done
+        return first
+
+    def write_parts(self, parts: list[Path], bundle: dict, rating_key: str | None,
+                    previous: dict | None) -> tuple[Path, dict] | None:
+        """A film in several files: fit the notes once to the whole film (the parts' dialogue end to end), then give
+        each part the notes that fall in it, on its own clock. None when a part's length can't be read."""
+        lengths = [video_duration_ms(p) for p in parts]
+        if any(not n for n in lengths):
+            return None
         track = self.playable(bundle)
+        whole, own, at = [], [], 0
+        for part, length in zip(parts, lengths):
+            try:
+                cues = self.dialogue(part, rating_key)[0]
+            except NoSubtitles:
+                cues = []
+            own.append(cues)
+            whole += [Cue(0, c.start_ms + at, c.end_ms + at, c.text, c.lines, c.styled) for c in cues]
+            at += length
+        if whole:
+            fitted, stats = sync_track(track, whole)
+        else:
+            fitted, stats = to_cut(track, edition_name(parts[0]), at)
+        first, at = None, 0
+        for part, length, cues in zip(parts, lengths, own):
+            piece = dict(fitted, notes=[dict(n, start_ms=n["start_ms"] - at) for n in fitted["notes"]
+                                        if at <= n["start_ms"] < at + length])
+            done = self.write_sidecar(part, bundle, cues, rating_key=rating_key, previous=previous,
+                                      fitted=(piece, stats))
+            first = first or done
+            at += length
+        return first
+
+    def write_sidecar(self, video: Path, bundle: dict, cues=None, rating_key: str | None = None,
+                      previous: dict | None = None, fitted: tuple[dict, dict] | None = None) -> tuple[Path, dict]:
+        """Pick the notes for the chosen level, fit them to this copy using its dialogue, then write the
+        trivia .srt (and the dialogue + trivia .srt) next to the video. `fitted`: (track, stats) already fitted."""
+        s = self.store.settings
         if cues is None:
             try:
                 cues = self.dialogue(video, rating_key)[0]
             except NoSubtitles:
                 cues = []
-        fitted, stats = sync_track(track, cues) if cues else (
-            track, {"notes": len(track["notes"]), "anchored": 0, "hidden": [], "speed": 1})
+        if fitted:
+            fitted, stats = fitted
+        elif cues:
+            fitted, stats = sync_track(self.playable(bundle), cues)
+        else:
+            # No dialogue to fit with: another cut of the film (Theatrical, Extended...) still moves to its own
+            # times, by its edition name or running time (SPEC 6.7). The reference's cut stays as written.
+            track = self.playable(bundle)
+            if cuts(track):
+                item = self.items.get(rating_key) if rating_key else None
+                edition = (item.extra.get("edition") if item else None) or edition_name(video)
+                fitted, stats = to_cut(track, edition, video_duration_ms(video))
+            else:
+                fitted, stats = track, {"notes": len(track["notes"]), "anchored": 0, "hidden": [], "speed": 1}
         dest = video.with_name(f"{video.stem}.{s.sub_lang}.srt")
         outputs = {dest: to_srt(fitted, s.sub_prefix)}
         combined = video.with_name(f"{video.stem}.{s.sub_combined_lang}.srt")
         if s.sub_combined and cues and combined != dest:
-            dialogue = [(c.start_ms, c.end_ms, "\n".join(c.lines) or c.text) for c in cues]
+            # The film's own italics stay (narration, songs, voices off screen); the trivia sits under the dialogue
+            dialogue = [(c.start_ms, c.end_ms, "\n".join(c.styled or c.lines) or c.text) for c in cues]
             outputs[combined] = to_combined_srt(fitted, dialogue, s.sub_prefix)
         with self._sidecar_lock:
             if previous and any(p.is_file() and not self._receipt(p).exists() for p in (dest, combined)):
@@ -1476,7 +1539,7 @@ class Service:
         if not videos:
             return 0
         try:
-            stats = [self.write_sidecar(v, bundle, rating_key=key, previous=previous)[1] for v in videos][0]
+            stats = self.write_sidecars(videos, bundle, key, previous)[1]
         except Exception as exc:  # one bad title shouldn't stop the rest
             message = str(exc) if isinstance(exc, FileExistsError) else "Check subtitle files and storage permissions."
             self.store.set_state(key, status="error", message="Subtitle update failed. Existing subtitles may be outdated. " + message)

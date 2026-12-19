@@ -1,6 +1,76 @@
 {
   "follow": [
     {
+      "name": "half speed, late report must not rewind",
+      "notes": [],
+      "steps": [
+        {
+          "at": 0,
+          "report": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 100000,
+            "rate": 0.5
+          },
+          "did": "start"
+        },
+        {
+          "at": 10000,
+          "report": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 103600,
+            "rate": 0.5
+          },
+          "did": "ease"
+        },
+        {
+          "at": 10000,
+          "expected": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 105000,
+            "current": null,
+            "seen": [],
+            "skipped": []
+          }
+        },
+        {
+          "at": 11000,
+          "expected": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 105000,
+            "current": null,
+            "seen": [],
+            "skipped": []
+          }
+        },
+        {
+          "at": 12000,
+          "expected": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 105000,
+            "current": null,
+            "seen": [],
+            "skipped": []
+          }
+        },
+        {
+          "at": 13000,
+          "expected": {
+            "item": "plex-1/42764",
+            "state": "playing",
+            "position_ms": 105100,
+            "current": null,
+            "seen": [],
+            "skipped": []
+          }
+        }
+      ]
+    },
+    {
       "name": "start partway, then play on",
       "notes": [
         {

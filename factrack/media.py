@@ -175,6 +175,38 @@ IMAGE_CODECS = {"hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle", "xsub"}
 EXTRACT_TIMEOUT_S = 45 * 60  # a 70 GB remux read at a slow array's 50 MB/s takes about 25 minutes
 
 
+_EDITION_TAG = re.compile(r"\{edition-([^}]+)\}", re.I)  # Plex and Jellyfin naming: "Movie (1982) {edition-Final Cut}.mkv"
+_PART = re.compile(r"[ ._-]*[\[(]?(?:cd|dvd|part|pt|disc|disk)[ ._-]*([0-9]{1,2})[\])]?$", re.I)
+
+
+def edition_name(video: Path) -> str | None:
+    """The cut a file says it is, from its name or its folder's ({edition-Director's Cut}), else None."""
+    for name in (video.stem, video.parent.name):
+        m = _EDITION_TAG.search(name)
+        if m and m.group(1).strip():
+            return m.group(1).strip()
+    return None
+
+
+def stacked(videos: list[Path]) -> list[list[Path]]:
+    """The videos of one title grouped into films: a film split into parts ("Movie - pt1.mkv", "Movie - pt2.mkv", also
+    cd, part, disc) is one group in part order; every other file is a group of its own (another version)."""
+    groups: dict = {}
+    for v in videos:
+        m = _PART.search(v.stem)
+        key = (str(v.parent), v.stem[:m.start()].lower(), v.suffix.lower()) if m and m.start() > 0 else (str(v),)
+        groups.setdefault(key, []).append((int(m.group(1)) if m and m.start() > 0 else 0, v))
+    out = []
+    for members in groups.values():
+        members.sort(key=lambda x: x[0])
+        numbers = [n for n, _ in members]
+        if len(members) >= 2 and len(set(numbers)) == len(numbers):
+            out.append([v for _, v in members])
+        else:
+            out.extend([v] for _, v in members)
+    return out
+
+
 def video_duration_ms(video: Path) -> int | None:
     try:
         out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "json", str(video)],

@@ -616,6 +616,7 @@ def sync(track: dict, cues: list[dict]) -> tuple[dict, dict]:
         else:
             shift, method = 0, "scaled"
         n["start_ms"] = max(0, int(n["start_ms"] * speed) + shift)
+        n["duration_ms"] = max(1, int(n["duration_ms"] * speed))
         n["sync"] = {"method": method}
         kept.append(n)
     out["notes"] = kept
@@ -989,6 +990,7 @@ def pages(text: str) -> list[list[str]]:
             break
         if len(cand) > target:
             break
+        best = cand  # no even wrap yet: the narrowest with as many lines balances them, so no lone last word
     return [best[i: i + LINES_PER_PAGE] for i in range(0, len(best), LINES_PER_PAGE)]
 
 
@@ -1006,13 +1008,19 @@ def split_duration(start: int, duration: int, page_list: list[list[str]]) -> lis
 
 def _note_pages(track: dict, prefix: str, label: str = UNCHECKED_LABEL) -> list[tuple[int, int, list[str]]]:
     out = []
-    for note in sorted([n for n in _list((track or {}).get("notes")) if usable(n)], key=lambda n: (n["start_ms"], n["id"])):
+    notes = sorted([n for n in _list((track or {}).get("notes")) if usable(n)], key=lambda n: (n["start_ms"], n["id"]))
+    for k, note in enumerate(notes):
+        # A note ends where the next one starts (a copy that cut a scene can bring two notes closer than they last).
+        duration = note["duration_ms"] if k + 1 == len(notes) else \
+            min(note["duration_ms"], notes[k + 1]["start_ms"] - note["start_ms"])
+        if duration <= 0:
+            continue
         body = plain(clean(note["text"]))
         text = clean(prefix + body) if _trim(prefix) else body
         if unchecked(note) and _trim(label):  # SPEC 8.1 step 2: say it's unchecked AI, in the subtitle itself
             text = clean(text + " (" + plain(clean(label)) + ")")
         pl = pages(text)
-        for (s, e), page in zip(split_duration(note["start_ms"], note["duration_ms"], pl), pl):
+        for (s, e), page in zip(split_duration(note["start_ms"], duration, pl), pl):
             out.append((s, e, page))
     return out
 
@@ -1134,7 +1142,7 @@ def to_combined_srt(track: dict, dialogue: list[dict], prefix: str = DEFAULT_PRE
         d_lines = [x for ev in active if ev[2] == "d" for x in ev[3]]
         if italic:
             t_lines = [f"<i>{x}</i>" for x in t_lines]
-        body = "\n".join(t_lines + d_lines)
+        body = "\n".join(d_lines + t_lines)  # the trivia last, at the bottom: it stays put while dialogue comes and goes
         if slices and slices[-1][1] == a and slices[-1][2] == body:
             slices[-1][1] = b
         else:

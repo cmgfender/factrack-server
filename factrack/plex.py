@@ -243,6 +243,7 @@ class PlexServer:
             items.append(PlexItem(
                 rating_key=str(m["ratingKey"]), title=str(m.get("title") or ""), year=_int(m.get("year")), kind="movie",
                 files=_files(m), imdb=ids.get("imdb"), tmdb=_int(ids.get("tmdb")), thumb=m.get("thumb"),
+                extra={"edition": m["editionTitle"]} if isinstance(m.get("editionTitle"), str) and m["editionTitle"] else {},
             ))
         return items
 

@@ -223,7 +223,7 @@
         {
           "id": "n00",
           "start_ms": 7680,
-          "duration_ms": 8000,
+          "duration_ms": 7672,
           "anchor": {
             "text": "Welcome to Gull Rock, Mr. Hale.",
             "cue_start_ms": 8000,
@@ -251,7 +251,7 @@
         {
           "id": "n03",
           "start_ms": 105600,
-          "duration_ms": 8000,
+          "duration_ms": 7672,
           "anchor": {
             "text": "Light the lamp before the ferry comes in.",
             "cue_start_ms": 110000,
@@ -283,7 +283,7 @@
         {
           "id": "n05",
           "start_ms": 187200,
-          "duration_ms": 8000,
+          "duration_ms": 7672,
           "anchor": {
             "text": "My father built this tower in 1898.",
             "cue_start_ms": 195000,
@@ -315,7 +315,7 @@
         {
           "id": "n-unanchored",
           "start_ms": 206426,
-          "duration_ms": 8000,
+          "duration_ms": 7672,
           "anchor": {
             "text": "zzz qqq xxx www",
             "cue_start_ms": 215000
@@ -337,7 +337,7 @@
         {
           "id": "n07",
           "start_ms": 278400,
-          "duration_ms": 8000,
+          "duration_ms": 7672,
           "anchor": {
             "text": "The storm's coming in from the east.",
             "cue_start_ms": 290000,
@@ -369,7 +369,7 @@
         {
           "id": "n09",
           "start_ms": 379200,
-          "duration_ms": 8000,
+          "duration_ms": 7672,
           "anchor": {
             "text": "Get to the boat. Now!",
             "cue_start_ms": 395000,
@@ -401,7 +401,7 @@
         {
           "id": "n11",
           "start_ms": 499200,
-          "duration_ms": 8000,
+          "duration_ms": 7672,
           "anchor": {
             "text": "Some say he's still out there, keeping watch.",
             "cue_start_ms": 520000,
