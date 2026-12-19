@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -363,7 +364,22 @@ def _windows(path: str) -> bool:
 def map_path(plex_file: str, mappings: dict[str, str]) -> Path:
     """Where a file the media app names is in this container. A media server on Windows names files like
     D:\\Movies\\Heat.mkv: its folder is matched whatever the slashes and letter case, and the rest of the path is
-    joined with forward slashes."""
+    joined with forward slashes. A media server on a Mac names "Amélie" with the accent as a separate character
+    (decomposed), while a NAS share usually keeps it composed: the file is found under whichever form is there."""
+    p = _map(plex_file, mappings)
+    if not str(p).isascii():
+        try:
+            if not p.exists():
+                for form in ("NFC", "NFD"):
+                    other = Path(unicodedata.normalize(form, str(p)))
+                    if other != p and other.exists():
+                        return other
+        except (OSError, ValueError):
+            pass
+    return p
+
+
+def _map(plex_file: str, mappings: dict[str, str]) -> Path:
     win = _windows(plex_file)
     for src in sorted(mappings, key=len, reverse=True):
         if win:

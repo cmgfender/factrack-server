@@ -920,3 +920,20 @@ def test_fix_match_follows_a_renamed_folder(tmp_path):
     assert c.post(f"/api/ui/items/{folders_key(moved)}/match", json={"clear": True}).status_code == 200
     svc.scan()
     assert store.settings.file_matches == {} and svc.items[folders_key(moved)].track_key is None
+
+
+def test_a_media_server_on_a_mac_finds_accented_names(tmp_path):
+    """A Mac writes "Amélie" with the accent as its own character; a NAS share usually keeps "é" as one. Plex on a
+    Mac named the file one way and this container saw it the other, so every title with an accent said it couldn't
+    see the video file."""
+    import unicodedata
+    from factrack.plex import map_path
+    movies = tmp_path / "media" / "Movies"
+    film = movies / "Amélie (2001)" / "Amélie (2001).mkv"
+    film.parent.mkdir(parents=True)
+    film.write_bytes(b"\0")
+    maps = {"/Volumes/Movies": str(movies)}
+    decomposed = unicodedata.normalize("NFD", "/Volumes/Movies/Amélie (2001)/Amélie (2001).mkv")
+    assert map_path(decomposed, maps) == film and map_path(decomposed, maps).is_file()
+    assert map_path("/Volumes/Movies/Amélie (2001)/Amélie (2001).mkv", maps) == film
+    assert map_path("/Volumes/Movies/Gone (2001).mkv", maps) == movies / "Gone (2001).mkv"  # not there: as before
