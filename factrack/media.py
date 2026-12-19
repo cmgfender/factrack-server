@@ -190,6 +190,28 @@ def viewer_subtitles(video: Path) -> list[dict]:
     return out
 
 
+def text_charset(p: Path) -> str:
+    """The character set a subtitle file is written in, for serving it unchanged: a byte-order mark's, UTF-8 when it
+    reads as UTF-8, else Windows-1252 (what most subtitle tools on Windows write). Served as UTF-8 regardless, an
+    accented line of a Windows-1252 or UTF-16 file came out garbled in any player that goes by the header."""
+    with p.open("rb") as f:
+        raw = f.read()
+    if raw[:4] in (b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff"):
+        return "utf-32"
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return "utf-16"
+    head = raw[:4096]
+    if len(raw) >= 4 and head.count(b"\x00") * 3 > len(head):  # UTF-16 or UTF-32 with no mark (as srt.read_srt)
+        if head.count(b"\x00\x00\x00") * 6 > len(head):
+            return "utf-32le" if raw[1:4] == b"\x00\x00\x00" else "utf-32be"
+        return "utf-16le" if raw[1:2] == b"\x00" else "utf-16be"
+    try:
+        raw.decode("utf-8")
+        return "utf-8"
+    except UnicodeDecodeError:
+        return "windows-1252"
+
+
 def _identity(p: Path):
     """What makes two paths one file or folder: on macOS and Windows "Subs" and "subs" name the same folder, and
     the names alone can't tell (resolve() keeps the case it was given). The device and inode can, where the file

@@ -23,7 +23,7 @@ import httpx
 from . import llm as llm_mod
 from .config import Store
 from .generate import generate_notes
-from .media import (NoSubtitles, edition_name, find_subtitles, sidecar_candidates, stacked, unplaced_parts,
+from .media import (NoSubtitles, edition_name, find_subtitles, glob_escape, stacked, unplaced_parts,
                     video_duration_ms)
 from .plex import PlexItem, PlexServer, _files, _rows, map_path, media_app, optimized_copy, plex_subtitle_streams
 from .jellyfin import KINDS as SERVER_KINDS, MediaServer
@@ -556,7 +556,8 @@ class Service:
 
     def copy_stamp(self, item: PlexItem) -> str | None:
         """What a title's notes were fitted to: each video file (its size and time) and the subtitle files beside it
-        that could be its dialogue. None while a video can't be seen (a sleeping share): nothing to compare then."""
+        and in its Subs folder, other than ours. None while a video can't be seen (a sleeping share): nothing to
+        compare then."""
         seen = []
         for video in self._mapped(item):
             try:
@@ -566,13 +567,21 @@ class Service:
             if not video.is_file():  # a DVD or Blu-ray folder gets no notes
                 continue
             seen.append((str(video), st.st_size, st.st_mtime_ns))
-            for ext in ("srt", "ass", "ssa", "vtt"):
-                for sub in sidecar_candidates(video, ext, skip=self._ours):
-                    try:
-                        st = sub.stat()
-                    except OSError:
-                        continue
-                    seen.append((str(sub), st.st_size, st.st_mtime_ns))
+            # Only names and file times, never contents: this runs over a whole library on each scheduled check
+            subs = list(video.parent.glob(f"{glob_escape(video.stem)}.*"))
+            for name in ("subs", "subtitles", "Subs", "Subtitles"):
+                for folder in (video.parent / name / video.stem, video.parent / name):
+                    if folder.is_dir():
+                        subs += folder.iterdir()
+            for sub in subs:
+                if sub.suffix.lower() not in (".srt", ".ass", ".ssa", ".vtt") or sub.name.startswith(".") \
+                        or self._receipt(sub).exists():  # our own files change when we write them
+                    continue
+                try:
+                    st = sub.stat()
+                except OSError:
+                    continue
+                seen.append((str(sub), st.st_size, st.st_mtime_ns))
         if not seen:
             return None
         return hashlib.sha256(repr(sorted(seen)).encode("utf-8", "surrogateescape")).hexdigest()[:20]
