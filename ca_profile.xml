@@ -1,6 +1,12 @@
 <?xml version="1.0"?>
 <CommunityApplications>
-  <Profile>Factrack: trivia pop-ups for your movies and shows, every note with its proof. This repository holds the Factrack server, which writes trivia subtitle tracks for Plex, Jellyfin, Emby and plain media folders and serves notes to player apps. Support and bug reports: GitHub issues at https://github.com/cmgfender/factrack-server/issues. The open note format and community notes live at https://github.com/cmgfender/factrack.</Profile>
+  <Profile>Factrack: trivia pop-ups for your movies and shows, every note with its proof. This repository holds the Factrack server, which writes trivia subtitle tracks for Plex, Jellyfin, Emby and plain media folders and serves notes to player apps. Official site: https://charleschuckcharlie.com/factrack/server. Source code: https://github.com/cmgfender/factrack-server. The open note format and community notes live at https://github.com/cmgfender/factrack, and anyone can rate, add or fix notes at https://charleschuckcharlie.com/factrack/community.
+
+Help: open a GitHub issue at https://github.com/cmgfender/factrack-server/issues (attach the file from Settings &gt; Check setup &gt; Download diagnostics) or write to help@charleschuckcharlie.com.
+
+AI disclosure: Factrack is written with the help of AI coding assistants (Anthropic's Claude), directed and reviewed by its maintainer. Every change passes the test suite before an image is published, and the code is open source under the MIT license.</Profile>
   <Icon>https://raw.githubusercontent.com/cmgfender/factrack-server/main/unraid/icon.png</Icon>
-  <WebPage>https://github.com/cmgfender/factrack-server</WebPage>
+  <DonateText>Support Factrack on Patreon</DonateText>
+  <DonateLink>https://www.patreon.com/cw/charleschuckcharlie</DonateLink>
+  <WebPage>https://charleschuckcharlie.com/factrack/server</WebPage>
 </CommunityApplications>

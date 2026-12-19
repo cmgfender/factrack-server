@@ -7,14 +7,24 @@
   <Shell>bash</Shell>
   <Privileged>false</Privileged>
   <Support>https://github.com/cmgfender/factrack-server/issues</Support>
-  <Project>https://github.com/cmgfender/factrack-server</Project>
+  <Project>https://charleschuckcharlie.com/factrack/server</Project>
   <ReadMe>https://github.com/cmgfender/factrack-server#readme</ReadMe>
   <TemplateURL>https://raw.githubusercontent.com/cmgfender/factrack-server/main/unraid/factrack.xml</TemplateURL>
   <Icon>https://raw.githubusercontent.com/cmgfender/factrack-server/main/unraid/icon.png</Icon>
   <License>MIT</License>
-  <Overview>Trivia pop-ups for your movies and shows, like the story notes some TV channels show. Every note comes with its proof: the exact source passage and a link. Notes appear as an extra subtitle track in any Plex, Jellyfin or Emby app, Plezy, Infuse or VLC, and player apps can ask the server for notes timed to the exact file that's playing.[br][br]Works with Plex (recommended), Jellyfin, Emby or plain folders of video files (the last three are experimental). Community notes are free; an AI (Claude, Gemini, any OpenAI-compatible API or Ollama) can write notes for titles the community hasn't covered, within daily and monthly limits you set.[br][br]Open the web UI and the setup wizard walks you through the rest. Set a password in its last step. Not affiliated with Plex, Jellyfin, Emby or Lime Technology.</Overview>
+  <Overview>Trivia pop-ups for your movies and shows, like the story notes some TV channels show. Every note comes with its proof: the exact source passage and a link. Notes appear as an extra subtitle track in any Plex, Jellyfin or Emby app, Plezy, Infuse or VLC, and player apps can ask the server for notes timed to the exact file that's playing.[br][br]Works with Plex (recommended), Jellyfin, Emby or plain folders of video files (the last three are experimental). Community notes are free; an AI (Claude, Gemini, any OpenAI-compatible API or Ollama) can write notes for titles the community hasn't covered, within daily and monthly limits you set.[br][br]Open the web UI and the setup wizard walks you through the rest. Set a password in its last step.[br][br]AI disclosure: Factrack is written with the help of AI coding assistants (Anthropic's Claude), directed and reviewed by its maintainer. Every change passes the test suite before an image is published, and the code is open source under the MIT license.[br][br]Not affiliated with Plex, Jellyfin, Emby or Lime Technology.</Overview>
   <Requires>The Media path must be the same share your media server uses, read/write: Factrack writes a small trivia .srt next to each video. Your media server should read local subtitle files (in Plex: the library's "Use local assets" agent setting).</Requires>
   <Category>MediaApp:Video Tools:Utilities</Category>
+  <Changes>### 0.4.0 (2026-12)
+- First Community Apps release.
+- Jellyfin, Emby and plain media folders (experimental), next to Plex.
+- New titles get notes within minutes without Plex Pass.
+- Now playing: trivia on your phone for whatever is playing.
+- Gemini as an AI provider, and optional web research.
+- Protects your own subtitle files; safer with damaged files and big libraries.</Changes>
+  <MinVer>6.9.0</MinVer>
+  <DonateText>Support Factrack on Patreon</DonateText>
+  <DonateLink>https://www.patreon.com/cw/charleschuckcharlie</DonateLink>
   <ExtraSearchTerms>trivia subtitles plex jellyfin emby pop-up facts notes story-notes</ExtraSearchTerms>
   <WebUI>http://[IP]:[PORT:8642]/</WebUI>
   <Config Name="Web UI port" Target="8642" Default="8642" Mode="tcp" Description="Port for the Factrack web UI and the API player apps use." Type="Port" Display="always" Required="true" Mask="false">8642</Config>
@@ -25,4 +35,8 @@
   <Config Name="UMASK" Target="UMASK" Default="" Mode="" Description="Optional. Permissions for the subtitle files it writes next to your videos, as in other containers: 000 lets anyone on your shares change or delete them, 022 (the default when empty) only the owner." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
   <Config Name="Allowed web addresses" Target="FACTRACK_ALLOWED_HOSTS" Default="" Mode="" Description="Only needed behind a reverse proxy with your own domain and no password: the domain, e.g. factrack.example.com. Home-network addresses always work." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
   <Config Name="Sub-path" Target="FACTRACK_BASE_PATH" Default="" Mode="" Description="Only needed behind a reverse proxy that serves Factrack under a path of your domain, like example.com/factrack: put /factrack here. Leave empty for its own address or subdomain." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Screenshot>https://raw.githubusercontent.com/cmgfender/factrack-server/main/docs/screenshots/library.png</Screenshot>
+  <Screenshot>https://raw.githubusercontent.com/cmgfender/factrack-server/main/docs/screenshots/title.png</Screenshot>
+  <Screenshot>https://raw.githubusercontent.com/cmgfender/factrack-server/main/docs/screenshots/now-playing.png</Screenshot>
+  <Screenshot>https://raw.githubusercontent.com/cmgfender/factrack-server/main/docs/screenshots/setup.png</Screenshot>
 </Container>
