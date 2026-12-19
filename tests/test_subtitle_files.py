@@ -421,6 +421,17 @@ class DialogueFiles(unittest.TestCase):
         self.assertEqual(self.names(video), ["Film.en.SRT", "English.Srt"])
         self.assertEqual([v["format"] for v in viewer_subtitles(video)], ["srt", "srt"])
 
+    def test_a_commentary_track_is_never_the_dialogue(self):
+        """Its text is someone talking over the film, not the film: notes anchored to it land in the wrong places."""
+        video = self.root / "Film.mkv"
+        video.touch()
+        (self.root / "Film.en.commentary.srt").write_text(srt([(1000, 2000, "We shot this in Malta.")]), encoding="utf-8")
+        (self.root / "Subs").mkdir()
+        (self.root / "Subs" / "5_English Commentary.srt").write_text(srt([(1000, 2000, "Malta.")]), encoding="utf-8")
+        self.assertEqual(self.names(video), [])
+        (self.root / "Film.en.srt").write_text(srt([(1000, 2000, "Hello")]), encoding="utf-8")
+        self.assertEqual(self.names(video), ["Film.en.srt"])
+
     def test_another_title_with_the_same_start_is_not_this_ones(self):
         video = self.root / "Alien.mkv"
         video.touch()

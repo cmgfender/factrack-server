@@ -54,8 +54,9 @@ _FLAGS = {"sdh", "cc", "hi", "default", "full", "dialogue", "dialog", "subs", "s
 
 def _forced(name: str) -> bool:
     """Forced subtitles hold only the foreign-language bits, however they're written: Movie.en.forced.srt,
-    Movie.en-forced.srt, English (Forced).srt, 4_English_Forced.srt."""
-    return any(w in ("forced", "foreign") for w in re.split(r"[^a-z]+", name.lower()))
+    Movie.en-forced.srt, English (Forced).srt, 4_English_Forced.srt. A commentary track's text isn't the film's
+    dialogue either (Movie.en.commentary.srt, 5_English Commentary.srt)."""
+    return any(w in ("forced", "foreign", "commentary") for w in re.split(r"[^a-z]+", name.lower()))
 
 
 def _subtitle_tag(tag: str) -> bool:
@@ -214,7 +215,7 @@ def embedded_text_streams(video: Path) -> list[dict]:
             continue
         tags = {k.lower(): str(v).lower() for k, v in (s.get("tags") or {}).items()}
         disp = s.get("disposition") or {}
-        if disp.get("forced") or "forced" in tags.get("title", "") or "trivia" in tags.get("title", ""):
+        if disp.get("forced") or disp.get("comment") or any(w in tags.get("title", "") for w in ("forced", "trivia", "commentary")):
             continue
         lang = tags.get("language", "und")
         s["_rank"] = 0 if _is_english(lang) else 1 if lang in ("und", "") else 2
