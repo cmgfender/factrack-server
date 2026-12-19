@@ -912,6 +912,7 @@ def unchecked(note: dict) -> bool:
     return (origin if isinstance(origin, str) else "ai") != "human" and note.get("reviewed") is not True
 LINE_WIDTH = 42
 LINES_PER_PAGE = 2
+CUT_SHORT_MS = 2000  # a note the next one cuts shorter than this is left out of subtitles (SPEC 8.1 step 5)
 
 
 def fmt(ms: int) -> str:
@@ -1013,7 +1014,7 @@ def _note_pages(track: dict, prefix: str, label: str = UNCHECKED_LABEL) -> list[
         # A note ends where the next one starts (a copy that cut a scene can bring two notes closer than they last).
         duration = note["duration_ms"] if k + 1 == len(notes) else \
             min(note["duration_ms"], notes[k + 1]["start_ms"] - note["start_ms"])
-        if duration <= 0:
+        if duration < min(note["duration_ms"], CUT_SHORT_MS):  # cut too short to read: the next note takes over
             continue
         body = plain(clean(note["text"]))
         text = clean(prefix + body) if _trim(prefix) else body
@@ -1021,7 +1022,8 @@ def _note_pages(track: dict, prefix: str, label: str = UNCHECKED_LABEL) -> list[
             text = clean(text + " (" + plain(clean(label)) + ")")
         pl = pages(text)
         for (s, e), page in zip(split_duration(note["start_ms"], duration, pl), pl):
-            out.append((s, e, page))
+            if e > s:  # a page with no time on screen (a note only a few milliseconds long) is left out
+                out.append((s, e, page))
     return out
 
 

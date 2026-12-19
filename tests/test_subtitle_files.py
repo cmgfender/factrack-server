@@ -131,3 +131,86 @@ class SubtitleFiles(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DoubleEpisode(unittest.TestCase):
+    """Plex lists a file holding two episodes (S01E01-E02) as two episodes of the same file: its subtitle files must
+    hold both episodes' notes, each at its own time, whichever episode was sent last."""
+
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.store = Store(self.root / "config")
+        self.addCleanup(self.store.flush_state)
+        self.store.update_settings(community_enabled=False, sub_combined=True, notes_level="heavy")
+        self.service = Service(self.store)
+        self.video = self.root / "Show - S01E01-E02.mkv"
+        self.video.touch()
+        for n in (1, 2):
+            item = PlexItem(f"e{n}", f"Part {n}", 2026, "episode", [str(self.video)], show_imdb="tt7654321", season=1,
+                            episode=n, source="files")
+            self.service.items[f"e{n}"] = item
+            self.store.save_track(item.track_key, {
+                "format": "factrack-bundle/0.2", "title": f"Part {n}", "reference": {"runtime_ms": 1_300_000},
+                "official": ["a", "b"],
+                "notes": [note("a", 100, LINES[2 * n - 2]), note("b", 700, LINES[2 * n - 1])]})
+
+    def times(self):
+        return [c.start_ms for c in read_srt(self.root / "Show - S01E01-E02.zxx.srt")]
+
+    def test_without_dialogue_episodes_follow_each_other(self):
+        self.store.set_state("e1", status="ready")
+        self.service.publish("e2")
+        self.assertEqual(self.times(), [100_000, 700_000, 1_400_000, 2_000_000])
+        self.service.publish("e1")
+        self.assertEqual(self.times(), [100_000, 700_000, 1_400_000, 2_000_000])
+
+    def test_with_dialogue_each_episode_is_fitted(self):
+        (self.root / "Show - S01E01-E02.en.srt").write_text(srt(
+            [(102_000, 104_000, LINES[0]), (702_000, 704_000, LINES[1]),
+             (1_405_000, 1_407_000, LINES[2]), (2_005_000, 2_007_000, LINES[3])]), encoding="utf-8")
+        self.store.set_state("e2", status="ready")
+        self.service.publish("e1")
+        self.assertEqual(self.times(), [102_000, 702_000, 1_405_000, 2_005_000])
+
+    def test_episode_waiting_for_review_is_left_out(self):
+        self.store.set_state("e2", status="review")
+        self.service.publish("e1")
+        self.assertEqual(self.times(), [100_000, 700_000])
+
+
+class Upgrade(unittest.TestCase):
+    def test_files_written_again_once_after_an_update(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            store = Store(root / "config")
+            store.update_settings(community_enabled=False)
+            svc = Service(store)
+            calls = []
+            svc.rerender_all = lambda: calls.append(1) or 3
+            (store.root / "sidecars").mkdir()
+            started = []
+            with mock.patch.object(service_mod.threading, "Thread",
+                                   side_effect=lambda target, **kw: started.append(target) or mock.Mock()):
+                svc._upgrade_subtitles()
+                svc._upgrade_subtitles()  # once per start
+            self.assertEqual(len(started), 1)
+            started[0]()
+            self.assertEqual(calls, [1])
+            self.assertEqual((store.root / "subtitle-format").read_text().strip(), Service.SUBTITLE_FORMAT)
+            again = Service(store)
+            with mock.patch.object(service_mod.threading, "Thread") as thread:
+                again._upgrade_subtitles()
+            thread.assert_not_called()
+            store.flush_state()
+
+    def test_fresh_install_just_notes_the_format(self):
+        with TemporaryDirectory() as folder:
+            store = Store(Path(folder) / "config")
+            svc = Service(store)
+            with mock.patch.object(service_mod.threading, "Thread") as thread:
+                svc._upgrade_subtitles()
+            thread.assert_not_called()
+            self.assertEqual((store.root / "subtitle-format").read_text().strip(), Service.SUBTITLE_FORMAT)
+            store.flush_state()

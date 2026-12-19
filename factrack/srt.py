@@ -53,12 +53,38 @@ def read_srt(path: str | Path) -> list[Cue]:
     return parse_srt(text)
 
 
+def _timing(line: str) -> bool:
+    if "-->" not in line:
+        return False
+    a, b = line.split("-->", 1)
+    return bool(_TIME.search(a) and _TIME.search(b))
+
+
+def _pieces(text: str) -> list[list[str]]:
+    """Each block's non-empty lines. A block holding a second timing line (a file missing the blank line between two
+    cues, which is common) is cut there, and a cue number on the line before it goes with the new cue (SPEC 6.1)."""
+    out = []
+    for block in re.split(r"\r?\n[ \t\f\v\u00a0\u3000]*\r?\n", text.strip()):
+        cur: list[str] = []
+        seen = False
+        for ln in re.split(r"\r?\n", block):
+            if not ln.strip():
+                continue
+            if seen and _timing(ln):
+                nxt = [cur.pop()] if len(cur) > 1 and cur[-1].strip().isdigit() else []
+                out.append(cur)
+                cur = nxt
+            seen = seen or _timing(ln)
+            cur.append(ln)
+        out.append(cur)
+    return out
+
+
 def parse_srt(text: str) -> list[Cue]:
     cues: list[Cue] = []
-    blocks = re.split(r"\r?\n\s*\r?\n", text.strip())
-    for block in blocks:
-        lines = [ln for ln in block.splitlines() if ln.strip()]
-        timing_i = next((i for i, ln in enumerate(lines) if "-->" in ln), None)
+    text = text[1:] if text.startswith("\ufeff") else text
+    for lines in _pieces(text):
+        timing_i = next((i for i, ln in enumerate(lines) if _timing(ln)), None)
         if timing_i is None:
             continue
         start_s, end_s = lines[timing_i].split("-->", 1)

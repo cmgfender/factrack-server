@@ -262,7 +262,43 @@ class Service:
                 self.store.set_state(key, status="ready", message="Track on disk")
         log.info("Scanned %s: %d titles", ", ".join(media_app(x) if x != "files" else "media folders" for x in sources)
                  or "nothing (no media set up yet)", len(items))
+        if items:
+            self._upgrade_subtitles()
         return len(items)
+
+    # Changed whenever an update writes subtitle files differently: titles already sent are written again once.
+    SUBTITLE_FORMAT = "2026-12-19"
+
+    def _upgrade_subtitles(self) -> None:
+        """After an update that changed how subtitle files are written, write every title's files again once, in
+        the background (no AI, no network): until then they'd keep the old version's problems."""
+        if getattr(self, "_subtitles_checked", False):
+            return
+        self._subtitles_checked = True
+        marker = self.store.root / "subtitle-format"
+        try:
+            if marker.read_text(encoding="utf-8").strip() == self.SUBTITLE_FORMAT:
+                return
+        except OSError:
+            pass
+
+        def done():
+            try:
+                write_replacing(marker, self.SUBTITLE_FORMAT + "\n")
+            except OSError as e:
+                log.warning("Couldn't note the subtitle format: %s", e)
+        if not (self.store.root / "sidecars").is_dir():  # nothing written yet: nothing to bring up to date
+            return done()
+
+        def run():
+            try:
+                n = self.rerender_all()
+            except Exception:  # noqa: BLE001 - try again after the next start
+                log.error("Updating subtitle files failed: %s", traceback.format_exc())
+                return
+            log.info("Subtitle files written again for this version: %d titles", n)
+            done()
+        threading.Thread(target=run, daemon=True, name="subtitle-upgrade").start()
 
     # ---- files the name couldn't settle: look them up in the background ----
     LOOKUP_RETRY_S = 7 * 86400  # a title not found is tried again a week later (catalogues grow)
@@ -1404,10 +1440,68 @@ class Service:
                     first = first or done
                     continue
             for video in group:
-                done = self.write_sidecar(video, bundle, cues if video == cue_video else None, rating_key=rating_key,
-                                          previous=previous)
+                together = self._episodes_in(video, rating_key)
+                if len(together) > 1:  # one file holding two episodes (S01E01-E02): both episodes' notes, in order
+                    done = self.write_episodes(video, together, bundle, rating_key, previous,
+                                               cues if video == cue_video else None)
+                else:
+                    done = self.write_sidecar(video, bundle, cues if video == cue_video else None,
+                                              rating_key=rating_key, previous=previous)
                 first = first or done
         return first
+
+    def _episodes_in(self, video: Path, rating_key: str | None) -> list[tuple[str, PlexItem]]:
+        """The episodes whose notes go in this file, in order, when the file holds more than one (Plex, Jellyfin and
+        Emby list a double episode as two episodes of the same file). Another episode counts once its notes are shown
+        (Ready or Empty); one waiting for review doesn't."""
+        item = self.items.get(rating_key) if rating_key else None
+        if not item or item.kind != "episode":
+            return []
+        mine = next((f for f in item.files if (Path(f) if item.source == "files"
+                                                else map_path(f, self.store.settings.path_mappings)) == video), None)
+        if mine is None:
+            return []
+        found = []
+        for key, other in list(self.items.items()):
+            if other.kind != "episode" or other.source != item.source or mine not in other.files or not other.track_key:
+                continue
+            if key != rating_key and self.store.get_state(key).get("status") not in ("ready", "empty"):
+                continue
+            found.append((other.season or 0, other.episode or 0, key, other))
+        return [(key, other) for _, _, key, other in sorted(found, key=lambda x: (x[0], x[1], x[2]))]
+
+    def write_episodes(self, video: Path, together: list[tuple[str, PlexItem]], bundle: dict, rating_key: str | None,
+                       previous: dict | None, cues=None) -> tuple[Path, dict]:
+        """One file, several episodes: each episode's notes start after the episodes before it (their reference
+        running times) and are then fitted to the file's own dialogue. Without a running time for an episode, the
+        episodes after it are left out when there's no dialogue to place them with."""
+        if cues is None:
+            try:
+                cues = self.dialogue(video, rating_key)[0]
+            except NoSubtitles:
+                cues = []
+        notes, mine, at, base = [], None, 0, None
+        for key, episode in together:
+            if at is None:
+                break
+            b = bundle if key == rating_key else self.bundle_for(episode.track_key)
+            if b:
+                track = self.playable(b)
+                base = base or track
+                moved = dict(track, notes=[_later(n, at) for n in track["notes"]])
+                moved.pop("editions", None)
+                fitted, stats = sync_track(moved, cues) if cues else (
+                    moved, {"notes": len(moved["notes"]), "anchored": 0, "hidden": [], "speed": 1})
+                tag = f"s{episode.season or 0:02}e{episode.episode or 0:02}/"
+                notes += [dict(n, id=tag + n["id"]) for n in fitted["notes"]]
+                if key == rating_key:
+                    mine = stats
+            runtime = (b or {}).get("reference", {}).get("runtime_ms") if isinstance((b or {}).get("reference"), dict) else None
+            at = at + runtime if isinstance(runtime, int) and runtime > 0 else (at if cues else None)
+        if mine is None:
+            return self.write_sidecar(video, bundle, cues, rating_key=rating_key, previous=previous)
+        merged = dict(base, notes=sorted(notes, key=lambda n: (n["start_ms"], n["id"])))
+        return self.write_sidecar(video, bundle, cues, rating_key=rating_key, previous=previous, fitted=(merged, mine))
 
     def write_parts(self, parts: list[Path], bundle: dict, rating_key: str | None,
                     previous: dict | None) -> tuple[Path, dict] | None:
@@ -1469,7 +1563,9 @@ class Service:
         combined = video.with_name(f"{video.stem}.{s.sub_combined_lang}.srt")
         if s.sub_combined and cues and combined != dest:
             # The film's own italics stay (narration, songs, voices off screen); the trivia sits under the dialogue
-            dialogue = [(c.start_ms, c.end_ms, "\n".join(c.styled or c.lines) or c.text) for c in cues]
+            # (an arrow in a line of dialogue could pass for a timing line in some players' readers)
+            dialogue = [(c.start_ms, c.end_ms, ("\n".join(c.styled or c.lines) or c.text).replace("-->", "--\u203a"))
+                        for c in cues]
             outputs[combined] = to_combined_srt(fitted, dialogue, s.sub_prefix)
         with self._sidecar_lock:
             if previous and any(p.is_file() and not self._receipt(p).exists() for p in (dest, combined)):
@@ -1835,6 +1931,22 @@ class _Metered:
             self.chars += sum(len(u) for u in urls)
             return urls
         return counted
+
+
+def _later(note: dict, by: int) -> dict:
+    """A note, and the lines it is fitted by, moved later by `by` ms (the next episode in a double-episode file)."""
+    out = dict(note, start_ms=note["start_ms"] + by)
+    anchor = note.get("anchor")
+    if isinstance(anchor, dict):
+        anchor = dict(anchor)
+        if isinstance(anchor.get("cue_start_ms"), int) and not isinstance(anchor["cue_start_ms"], bool):
+            anchor["cue_start_ms"] += by
+        if isinstance(anchor.get("near"), list):
+            anchor["near"] = [dict(x, cue_start_ms=x["cue_start_ms"] + by)
+                              if isinstance(x, dict) and isinstance(x.get("cue_start_ms"), int)
+                              and not isinstance(x["cue_start_ms"], bool) else x for x in anchor["near"]]
+        out["anchor"] = anchor
+    return out
 
 
 def send_label(item: PlexItem) -> str:
