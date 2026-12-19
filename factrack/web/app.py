@@ -496,16 +496,31 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     def plex_pin():
         try:
             return plexmod.create_pin(store.settings.client_id, transport=service.plex_transport)
-        except httpx.HTTPError as e:
-            raise HTTPException(502, f"Couldn't reach plex.tv: {e}")
+        except (httpx.HTTPError, KeyError, TypeError, ValueError) as e:
+            raise HTTPException(502, f"Couldn't reach plex.tv just now ({type(e).__name__}). Try again in a minute.")
 
     @app.get("/api/ui/plex/pin/{pin_id}")
     def plex_pin_check(pin_id: int):
-        token = plexmod.check_pin(store.settings.client_id, pin_id, transport=service.plex_transport)
+        """Polled every 2 s while the person signs in on plex.tv. A blip on the way keeps it waiting instead of
+        ending the sign-in; only a code plex.tv no longer knows ends it."""
+        try:
+            token = plexmod.check_pin(store.settings.client_id, pin_id, transport=service.plex_transport)
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code == 404:
+                raise HTTPException(410, "That sign-in code ran out. Press Sign in with Plex again.")
+            log.warning("plex.tv answered %s while waiting for sign-in", e.response.status_code)
+            return {"done": False}
+        except httpx.HTTPError as e:
+            log.warning("Couldn't reach plex.tv while waiting for sign-in: %s", type(e).__name__)
+            return {"done": False}
         if not token:
             return {"done": False}
         store.update_settings(plex_token=token)
-        return {"done": True, "servers": _servers(token)}
+        try:
+            return {"done": True, "servers": _servers(token)}
+        except httpx.HTTPError as e:
+            raise HTTPException(502, f"Signed in, but plex.tv didn't list your servers ({type(e).__name__}). "
+                                     "Press Sign in with Plex again, or type the server's address instead.")
 
     def _servers(token: str) -> list[dict]:
         servers = plexmod.list_servers(store.settings.client_id, token, transport=service.plex_transport)

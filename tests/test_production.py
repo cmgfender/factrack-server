@@ -506,3 +506,43 @@ def test_no_base_path_leaves_every_address_as_it_was(tmp_path, monkeypatch):
     c = TestClient(appmod.create_app(store, Service(store), background=False), client=("192.168.1.20", 50000))
     html = c.get("/settings").text
     assert 'window.BASE = ""' in html and 'src="/static/app.js' in html and 'href="/settings"' in html
+
+
+def test_a_plex_tv_blip_while_waiting_for_sign_in_keeps_waiting(tmp_path):
+    """The page asks every 2 s while the person signs in on plex.tv. One failed ask used to end the sign-in with
+    "Internal Server Error"; now it keeps waiting, and only a code plex.tv forgot ends it, saying so."""
+    from fastapi.testclient import TestClient
+    from factrack.web import app as appmod
+    answers = iter([httpx.ConnectError("down"), httpx.Response(503), httpx.Response(200, json={"authToken": None}),
+                    httpx.Response(404)])
+
+    def handler(request):
+        a = next(answers)
+        if isinstance(a, Exception):
+            raise a
+        return a
+    store = Store(tmp_path / "config")
+    svc = Service(store, plex_transport=httpx.MockTransport(handler))
+    c = TestClient(appmod.create_app(store, svc, background=False), client=("192.168.1.20", 50000))
+    assert [c.get("/api/ui/plex/pin/7").json() for _ in range(3)] == [{"done": False}] * 3
+    gone = c.get("/api/ui/plex/pin/7")
+    assert gone.status_code == 410 and "ran out" in gone.json()["detail"]
+
+
+def test_an_odd_answer_from_plex_tv_when_starting_sign_in_says_so(tmp_path):
+    from fastapi.testclient import TestClient
+    from factrack.web import app as appmod
+    store = Store(tmp_path / "config")
+    svc = Service(store, plex_transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"oops": 1})))
+    c = TestClient(appmod.create_app(store, svc, background=False), client=("192.168.1.20", 50000))
+    r = c.post("/api/ui/plex/pin", headers={"Origin": "http://testserver"})
+    assert r.status_code == 502 and "plex.tv" in r.json()["detail"]
+
+
+@pytest.mark.parametrize("bad", [[1], [{"time": "x"}], [{}], [{"time": 1e30}], [{"time": True, "calls": "3"}]])
+def test_a_hand_edited_usage_row_doesnt_stop_the_ai(tmp_path, bad):
+    """The daily and monthly limits read usage.json before every AI run; one odd row used to crash each of them."""
+    store = Store(tmp_path / "config")
+    (tmp_path / "config" / "usage.json").write_text(json.dumps(bad + [{"time": time.time(), "calls": 2}]))
+    u = store.usage()
+    assert u["today"]["titles"] == 1 and u["today"]["calls"] == 2

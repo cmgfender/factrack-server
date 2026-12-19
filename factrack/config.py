@@ -232,12 +232,15 @@ class Store:
     def usage(self, now: float | None = None) -> dict:
         import time as _t
         now = now or _t.time()
-        log = self._read_json(self.root / "usage.json", [])
+        # A hand-edited row without a proper time is left out, rather than stopping every AI run and the panel.
+        log = [r for r in self._read_json(self.root / "usage.json", [])
+               if isinstance(r, dict) and type(r.get("time")) in (int, float) and 0 <= r["time"] < 1e11]
         day = _t.strftime("%Y-%m-%d", _t.localtime(now))
         month = day[:7]
         def total(rows):
-            return {"titles": len(rows), "calls": sum(r.get("calls", 0) for r in rows),
-                    "tokens": sum(r.get("chars", 0) for r in rows) // 4}  # about 4 characters a token
+            num = lambda v: v if isinstance(v, (int, float)) and not isinstance(v, bool) else 0  # noqa: E731
+            return {"titles": len(rows), "calls": sum(num(r.get("calls")) for r in rows),
+                    "tokens": int(sum(num(r.get("chars")) for r in rows)) // 4}  # about 4 characters a token
         today = [r for r in log if _t.strftime("%Y-%m-%d", _t.localtime(r["time"])) == day]
         this_month = [r for r in log if _t.strftime("%Y-%m", _t.localtime(r["time"])) == month]
         auto = lambda rows: sum(1 for r in rows if not r.get("manual"))  # noqa: E731
