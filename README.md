@@ -13,7 +13,7 @@ as "No linguistic content"), and notes appear on screen. No new app, nothing to 
 - **Your whole library, automatically:** new titles get notes within minutes.
 - **Free, private, open source:** no account, no ads, no tracking.
 
-**[Install on Unraid or Docker](https://github.com/cmgfender/factrack-server#run-it-on-unraid-or-any-docker-host)** ·
+**[Install on Unraid](https://ca.unraid.net/apps/factrack-1cw3r1v1aerls7)** · [Docker](https://github.com/cmgfender/factrack-server#run-it-on-unraid-or-any-docker-host) ·
 [Official site](https://charleschuckcharlie.com/factrack/server) ·
 [Community](https://charleschuckcharlie.com/factrack/community)
 
@@ -40,7 +40,8 @@ Built on the open [Factrack standard](https://charleschuckcharlie.com/factrack/s
 Images are built for amd64 and arm64. `:latest` is the newest [release](https://github.com/cmgfender/factrack-server/releases);
 pin one with its version (`:0.4.12`, or `:0.4` to get its fixes). `:main` follows every change as it's merged, for
 trying things out before a release.
-On Unraid, open **Apps**, search for **Factrack** and click **Install**: it's in Community Apps (the template is
+On Unraid, open **Apps**, search for **Factrack** and click **Install**: it's in Community Apps
+([its listing](https://ca.unraid.net/apps/factrack-1cw3r1v1aerls7); the template is
 [`unraid/factrack.xml`](https://github.com/cmgfender/factrack-server/blob/main/unraid/factrack.xml)). Set **Media** to the same share your media server uses, read/write, then
 **Apply**.
 
@@ -298,7 +299,7 @@ A free, open-source, self-hosted server that adds trivia notes to the movies and
 carries its proof (the exact source passage and a link), and notes reach any player as an extra subtitle track.
 
 **How do I install it on Unraid?**
-Open **Apps** in the Unraid web UI, search for **Factrack** and click **Install**. Point **Media** at the share your
+Open **Apps** in the Unraid web UI, search for **Factrack** and click **Install** ([its Community Apps page](https://ca.unraid.net/apps/factrack-1cw3r1v1aerls7)). Point **Media** at the share your
 media server uses (read/write), apply, and open the WebUI on port 8642. The setup wizard does the rest.
 
 **Can I run it without Unraid?**
@@ -353,7 +354,7 @@ source, so all of it can be read and checked.
   use [Report a wrong note](https://github.com/cmgfender/factrack/issues/new?template=wrong-note.yml).
 - **A security problem?** Please report it privately: see [SECURITY.md](https://github.com/cmgfender/factrack-server/blob/main/SECURITY.md).
 - **Anything else:** help@charleschuckcharlie.com for help, info@charleschuckcharlie.com for everything else.
-- **Unraid:** the Community Apps listing links here; the template is [`unraid/factrack.xml`](https://github.com/cmgfender/factrack-server/blob/main/unraid/factrack.xml) and
+- **Unraid:** [the Community Apps listing](https://ca.unraid.net/apps/factrack-1cw3r1v1aerls7) links here; the template is [`unraid/factrack.xml`](https://github.com/cmgfender/factrack-server/blob/main/unraid/factrack.xml) and
   the repository profile is [`ca_profile.xml`](https://github.com/cmgfender/factrack-server/blob/main/ca_profile.xml).
 
 ## License
