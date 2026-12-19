@@ -912,6 +912,7 @@ def unchecked(note: dict) -> bool:
     return (origin if isinstance(origin, str) else "ai") != "human" and note.get("reviewed") is not True
 LINE_WIDTH = 42
 LINES_PER_PAGE = 2
+NBSP = "\u00a0"  # the unchecked label's spaces, so a line never breaks inside it (SPEC 8.1 step 2)
 CUT_SHORT_MS = 2000  # a note the next one cuts shorter than this is left out of subtitles (SPEC 8.1 step 5)
 
 
@@ -1019,7 +1020,7 @@ def _note_pages(track: dict, prefix: str, label: str = UNCHECKED_LABEL) -> list[
         body = plain(clean(note["text"]))
         text = clean(prefix + body) if _trim(prefix) else body
         if unchecked(note) and _trim(label):  # SPEC 8.1 step 2: say it's unchecked AI, in the subtitle itself
-            text = clean(text + " (" + plain(clean(label)) + ")")
+            text = _trim(text + " (" + plain(clean(label)).replace(" ", NBSP) + ")")  # never split across two lines
         pl = pages(text)
         for (s, e), page in zip(split_duration(note["start_ms"], duration, pl), pl):
             if e > s:  # a page with no time on screen (a note only a few milliseconds long) is left out

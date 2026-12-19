@@ -72,10 +72,7 @@ def sidecar_candidates(video: Path, ext: str = "srt", skip=None) -> list[Path]:
     seen_files = set()
 
     def new(p: Path) -> bool:  # "Subs" and "subs" are one folder on macOS and Windows: each file once
-        try:
-            key = os.path.normcase(str(p.resolve()))
-        except OSError:
-            key = str(p)
+        key = _identity(p)
         if key in seen_files or (skip and skip(p)):
             return False
         seen_files.add(key)
@@ -94,9 +91,9 @@ def sidecar_candidates(video: Path, ext: str = "srt", skip=None) -> list[Path]:
     for sub in ("subs", "subtitles", "Subs", "Subtitles"):
         d = video.parent / sub
         for folder in (d / video.stem, d):
-            if not folder.is_dir() or os.path.normcase(str(folder.resolve())) in seen:
+            if not folder.is_dir() or _identity(folder) in seen:
                 continue
-            seen.add(os.path.normcase(str(folder.resolve())))
+            seen.add(_identity(folder))
             for p in folder.glob(f"*.{ext}"):
                 tags = {t.lower() for t in p.stem.split(".")}
                 if matches(p) and any(_is_english(t) for t in tags) and not SKIP_TAGS & tags and not _forced(p.stem) \
@@ -144,9 +141,9 @@ def viewer_subtitles(video: Path) -> list[dict]:
     for sub in ("subs", "subtitles", "Subs", "Subtitles"):
         d = video.parent / sub
         for folder in (d / video.stem, d):
-            if not folder.is_dir() or folder.resolve() in seen:
+            if not folder.is_dir() or _identity(folder) in seen:
                 continue
-            seen.add(folder.resolve())
+            seen.add(_identity(folder))
             for ext in VIEWER_EXTS:
                 for p in folder.glob(f"*.{ext}"):
                     found.append({"path": p, "tags": [t for t in p.stem.split(".") if t]})
@@ -159,6 +156,22 @@ def viewer_subtitles(video: Path) -> list[dict]:
         out.append({"path": f["path"], "language": _language(f["tags"]), "forced": "forced" in words,
                     "sdh": bool({"sdh", "cc", "hi"} & words), "format": f["path"].suffix.lower().lstrip(".")})
     return out
+
+
+def _identity(p: Path):
+    """What makes two paths one file or folder: on macOS and Windows "Subs" and "subs" name the same folder, and
+    the names alone can't tell (resolve() keeps the case it was given). The device and inode can, where the file
+    system has them; otherwise the case-folded full path."""
+    try:
+        st = p.stat()
+        if st.st_ino:
+            return (st.st_dev, st.st_ino)
+    except OSError:
+        pass
+    try:
+        return os.path.normcase(str(p.resolve())).casefold()
+    except OSError:
+        return str(p).casefold()
 
 
 def _written_by_factrack(p: Path) -> bool:
@@ -220,24 +233,43 @@ def edition_name(video: Path) -> str | None:
     return None
 
 
-def stacked(videos: list[Path]) -> list[list[Path]]:
-    """The videos of one title grouped into films: a film split into parts ("Movie - pt1.mkv", "Movie - pt2.mkv", also
-    cd, part, disc) is one group in part order; every other file is a group of its own (another version). Only a full
-    run of parts from 1 counts: "DVD5" and "DVD9" are two versions, and with cd2 missing, cd3 can't be placed."""
+def _runs(videos: list[Path]) -> tuple[list[list[Path]], list[Path]]:
+    """(groups, later parts that can't be placed). Parts count from 1 with none missing: "Movie - cd1", "cd2" are one
+    film; with cd2 missing, cd3 comes after a gap of unknown length, so it can't be placed. A set with no part 1
+    ("DVD5" and "DVD9", or "Deathly Hallows Part 2" alone) is versions of the title, not parts."""
     groups: dict = {}
     for v in videos:
         m = _PART.search(v.stem)
         key = (str(v.parent), v.stem[:m.start()].lower(), v.suffix.lower()) if m and m.start() > 0 else (str(v),)
         groups.setdefault(key, []).append((int(m.group(1)) if m and m.start() > 0 else 0, v))
-    out = []
+    out, unplaced = [], []
     for members in groups.values():
         members.sort(key=lambda x: x[0])
         numbers = [n for n, _ in members]
-        if len(members) >= 2 and numbers == list(range(1, len(members) + 1)):  # parts 1, 2, ... with none missing
-            out.append([v for _, v in members])
-        else:
+        if len(members) < 2 or numbers[0] != 1:
             out.extend([v] for _, v in members)
-    return out
+            continue
+        k = 1
+        while k < len(numbers) and numbers[k] == k + 1:
+            k += 1
+        out.append([v for _, v in members[:k]])
+        for _, v in members[k:]:
+            out.append([v])
+            unplaced.append(v)
+    return out, unplaced
+
+
+def stacked(videos: list[Path]) -> list[list[Path]]:
+    """The videos of one title grouped into films: a film split into parts ("Movie - pt1.mkv", "Movie - pt2.mkv", also
+    cd, part, disc) is one group in part order; every other file is a group of its own (another version, or a part
+    after a missing one: see unplaced_parts)."""
+    return _runs(videos)[0]
+
+
+def unplaced_parts(videos: list[Path]) -> set[Path]:
+    """Later parts of a film whose earlier part is missing (cd1 and cd3 with no cd2): where they start in the film is
+    unknown, so no note can be placed in them."""
+    return set(_runs(videos)[1])
 
 
 def video_duration_ms(video: Path) -> int | None:

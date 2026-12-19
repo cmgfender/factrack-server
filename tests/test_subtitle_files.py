@@ -9,7 +9,7 @@ import httpx
 
 from factrack import service as service_mod
 from factrack.config import Store
-from factrack.media import edition_name, sidecar_candidates, stacked
+from factrack.media import edition_name, sidecar_candidates, stacked, unplaced_parts, viewer_subtitles
 from factrack.plex import PlexItem
 from factrack.service import Service
 from factrack.srt import parse_srt, read_srt
@@ -344,6 +344,22 @@ class FilmParts(_Sample):
         self.assertEqual(stats["edition"], "Theatrical")
         self.assertEqual(stats["hidden"], ["n1"])
 
+    def test_a_part_after_a_missing_part_gets_no_notes(self):
+        cd1, cd3 = self.root / "S - cd1.mkv", self.root / "S - cd3.mkv"
+        cd1.touch(), cd3.touch()
+        with mock.patch.object(service_mod, "video_duration_ms", return_value=1_000_000):
+            self.service.write_sidecars([cd1, cd3], self.bundle, None, None)
+        self.assertEqual(self.times(self.root / "S - cd3.zxx.srt"), [])  # where cd3 starts in the film is unknown
+        self.assertEqual(len(self.times(self.root / "S - cd1.zxx.srt")), 5)
+
+    def test_parts_run_from_one_without_gaps(self):
+        p = Path("/m")
+        self.assertEqual(stacked([p / "A cd1.mkv", p / "A cd2.mkv", p / "A cd4.mkv"]),
+                         [[p / "A cd1.mkv", p / "A cd2.mkv"], [p / "A cd4.mkv"]])
+        self.assertEqual(unplaced_parts([p / "A cd1.mkv", p / "A cd2.mkv", p / "A cd4.mkv"]), {p / "A cd4.mkv"})
+        self.assertEqual(unplaced_parts([p / "A DVD5.mkv", p / "A DVD9.mkv"]), set())  # versions, not parts
+        self.assertEqual(unplaced_parts([p / "Deathly Hallows Part 2.mkv"]), set())
+
 
 class DialogueFiles(unittest.TestCase):
     """Which files count as the film's dialogue, and reading them whatever their encoding."""
@@ -388,6 +404,20 @@ class DialogueFiles(unittest.TestCase):
         own.write_text(srt([(1000, 2000, "Hello")]), encoding="utf-8")
         self.assertEqual(self.names(video), ["Film.eng.srt"])
         self.assertEqual(self.names(video, skip=lambda p: p.name == own.name), [])
+
+    def test_one_folder_named_two_ways_is_read_once(self):
+        # On macOS and Windows "Subs" and "subs" are one folder; a link stands in for that here
+        import os
+        video = self.root / "Film.mkv"
+        video.touch()
+        (self.root / "Subs").mkdir()
+        (self.root / "Subs" / "English.srt").write_text(srt([(1000, 2000, "Hello")]), encoding="utf-8")
+        if not (self.root / "subs").exists():  # a case-insensitive disk already answers to both names
+            os.symlink(self.root / "Subs", self.root / "subs")
+        # as on macOS, the path keeps the name it was given ("subs"), so only the file system knows it's "Subs"
+        with mock.patch.object(Path, "resolve", lambda self, strict=False: self.absolute()):
+            self.assertEqual(self.names(video), ["English.srt"])
+            self.assertEqual([f["path"].name for f in viewer_subtitles(video)], ["English.srt"])
 
     def test_bad_port_in_an_address_is_refused(self):
         from fastapi import HTTPException

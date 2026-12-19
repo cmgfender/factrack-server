@@ -23,7 +23,7 @@ import httpx
 from . import llm as llm_mod
 from .config import Store
 from .generate import generate_notes
-from .media import NoSubtitles, edition_name, find_subtitles, stacked, video_duration_ms
+from .media import NoSubtitles, edition_name, find_subtitles, stacked, unplaced_parts, video_duration_ms
 from .plex import PlexItem, PlexServer, _files, _rows, map_path, media_app, plex_subtitle_streams
 from .jellyfin import KINDS as SERVER_KINDS, MediaServer
 from . import folders as folders_mod
@@ -268,7 +268,7 @@ class Service:
         return len(items)
 
     # Changed whenever an update writes subtitle files differently: titles already sent are written again once.
-    SUBTITLE_FORMAT = "2026-12-19"
+    SUBTITLE_FORMAT = "2026-12-19.2"
 
     def _upgrade_subtitles(self) -> None:
         """After an update that changed how subtitle files are written, write every title's files again once, in
@@ -1497,12 +1497,17 @@ class Service:
                        cues=None, cue_video: Path | None = None) -> tuple[Path, dict]:
         """Every copy of a title gets its own files: each version (4K, 1080p...) its own fit, and a film split into
         parts (pt1, pt2) one fit over all its parts, cut at the part boundaries. Returns the first copy's file and fit."""
-        first = None
+        first, unplaced = None, unplaced_parts(videos)
         for group in stacked(videos):
             if len(group) > 1:
                 first = first or self.write_parts(group, bundle, rating_key, previous)
                 continue
             for video in group:
+                if video in unplaced:  # cd3 with no cd2: not the whole film's notes at the whole film's times
+                    track = self.playable(bundle)
+                    self.write_sidecar(video, bundle, rating_key=rating_key, previous=previous,
+                                       fitted=(dict(track, notes=[]), {"notes": 0, "anchored": 0, "hidden": [], "speed": 1}))
+                    continue
                 together = self._episodes_in(video, rating_key)
                 if len(together) > 1:  # one file holding two episodes (S01E01-E02): both episodes' notes, in order
                     done = self.write_episodes(video, together, bundle, rating_key, previous,
