@@ -16,7 +16,7 @@
     <div class="hint">Checks your media server or folders, subtitles, note repositories and AI settings. Takes a few seconds; uses no AI.</div></div>
     <button class="btn" id="docrun">Check now</button></div>
     <div id="docout" hidden></div>
-    <div class="hint">Something not working? <a href="/api/ui/diagnostics" id="diag" download>Download diagnostics</a>
+    <div class="hint">Something not working? <a href="{{ base }}/api/ui/diagnostics" id="diag" download>Download diagnostics</a>
       and send the file. It holds the logs, your settings without any tokens or keys, this check and each title's status.</div>
   </section>
   <section class="card stack"><h2>How many notes</h2>
@@ -91,7 +91,7 @@
     <div id="hooks" class="stack"></div>
   </section>
   <section class="card stack" id="phones"><h2>Phones and tablets</h2>
-    <p class="hint" style="margin:0">See the facts on your phone while you watch in any app that plays from your library. Open <a href="/now">Now playing</a> on any phone's browser, or pair the Factrack app: scan a code with the iPhone's camera, or type this server's address in the app and approve its code here.</p>
+    <p class="hint" style="margin:0">See the facts on your phone while you watch in any app that plays from your library. Open <a href="{{ base }}/now">Now playing</a> on any phone's browser, or pair the Factrack app: scan a code with the iPhone's camera, or type this server's address in the app and approve its code here.</p>
     <div class="row"><button class="btn primary small" id="pair-qr-show">Show a code to scan</button></div>
     <div id="pair-qr" class="stack" hidden></div>
     <div id="pair-waiting" class="stack"></div>
@@ -223,7 +223,7 @@
     catch (e) { show($("#pw-msg"), e.message, "bad"); } };
   $("#pw-save").onclick = () => pwSend($("#pw-new").value);
   $("#pw-remove").onclick = () => pwSend("");
-  $("#pw-out").onclick = async () => { await api("/api/ui/logout", { method: "POST" }); location.href = "/login"; };
+  $("#pw-out").onclick = async () => { await api("/api/ui/logout", { method: "POST" }); location.href = "{{ base }}/login"; };
   try { if (localStorage.getItem("factrack-wn") !== "0.4.0") $("#whatsnew").hidden = false; } catch (e) { $("#whatsnew").hidden = false; }
   $("#wn-hide").onclick = () => { $("#whatsnew").hidden = true; try { localStorage.setItem("factrack-wn", "0.4.0"); } catch (e) {} };
   // Show only what applies: the fill length with Maximalist, the base URL for providers that need one,
@@ -273,7 +273,7 @@
         $("#add-connect").innerHTML = ""; $("#add-media").open = false; await showSources();
         if (got.kind !== "files") $(`[data-change=${got.kind}]`).click();  // next: which of its libraries
       } }) });
-    const kinds = M.map(m => m.kind), hook = location.origin + S.webhook_path;
+    const kinds = M.map(m => m.kind), hook = location.origin + BASE + S.webhook_path;
     $("#hooks").innerHTML = (kinds.includes("plex") ? `<div><label>Plex webhook (optional, needs Plex Pass)</label>
         <input type="text" readonly value="${esc(hook)}">
         <div class="hint">Add this in Plex under Settings › Webhooks so new titles get notes right away, not just at the scheduled check.</div></div>` : "")

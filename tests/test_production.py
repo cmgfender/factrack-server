@@ -462,3 +462,47 @@ def test_a_revoked_plex_sign_in_is_shown_on_the_library_in_words(tmp_path):
     plex.handler = real
     library_watch(store, svc, {})  # it answers again: the message goes
     assert c.get("/api/ui/items").json()["media_errors"] == []
+
+
+@pytest.mark.parametrize("raw,want", [("", ""), ("/factrack", "/factrack"), ("factrack/", "/factrack"),
+                                      ("/apps/factrack", "/apps/factrack"), ("/fact rack", ""), ('/"><x', "")])
+def test_the_base_path_setting_takes_only_a_plain_path(raw, want):
+    from factrack.web.app import base_path
+    assert base_path(raw) == want
+
+
+@pytest.mark.parametrize("strips", [False, True])
+def test_pages_work_behind_a_proxy_under_a_sub_path(tmp_path, monkeypatch, strips):
+    """example.com/factrack: every link, script, redirect, the API docs and the pairing address carry the sub-path,
+    whether the proxy passes it on (Traefik, Caddy handle_path off) or strips it (nginx proxy_pass with a slash)."""
+    from fastapi.testclient import TestClient
+    from factrack.web import app as appmod
+    monkeypatch.setenv("FACTRACK_BASE_PATH", "/factrack")
+    store = Store(tmp_path / "config")
+    c = TestClient(appmod.create_app(store, Service(store), background=False), client=("192.168.1.20", 50000))
+    p = "" if strips else "/factrack"
+    r = c.get(p + "/", follow_redirects=False)  # setup isn't finished yet
+    assert r.status_code in (302, 303, 307) and r.headers["location"] == "/factrack/setup"
+    store.update_settings(setup_complete=True, community_enabled=False)
+    html = c.get(p + "/settings").text
+    assert 'window.BASE = "/factrack"' in html and 'src="/factrack/static/app.js' in html
+    assert 'href="/' not in html.replace('href="/factrack/', "")  # no link escapes the sub-path
+    assert c.get(p + "/static/app.js").status_code == 200
+    assert c.get(p + "/api/ui/settings").status_code == 200
+    assert "/factrack/openapi.json" in c.get(p + "/api/docs").text and c.get(p + "/openapi.json").status_code == 200
+    inv = c.post(p + "/api/ui/devices/invite", json={}, headers={"Host": "192.168.1.10:8642"}).json()
+    assert inv["server"] == "http://192.168.1.10:8642/factrack"
+    store.update_settings(ui_password_hash=__import__("factrack.web.auth", fromlist=["x"]).hash_password("pw12345678"))
+    r = c.get(p + "/settings", follow_redirects=False)
+    assert r.headers["location"] == "/factrack/login?next=/settings"
+
+
+def test_no_base_path_leaves_every_address_as_it_was(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from factrack.web import app as appmod
+    monkeypatch.delenv("FACTRACK_BASE_PATH", raising=False)
+    store = Store(tmp_path / "config")
+    store.update_settings(setup_complete=True, community_enabled=False)
+    c = TestClient(appmod.create_app(store, Service(store), background=False), client=("192.168.1.20", 50000))
+    html = c.get("/settings").text
+    assert 'window.BASE = ""' in html and 'src="/static/app.js' in html and 'href="/settings"' in html

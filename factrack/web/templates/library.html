@@ -53,7 +53,7 @@ function noteCell(it) {
   return (n ?? "") + (u ? ` <span class="badge warn" title="Written by AI and not yet checked by a person. Open the title to check them.">${u} AI, not checked</span>` : "");
 }
 function action(it) {
-  if (!it.track_key) return `<a class="btn small ghost" href="/title/${it.rating_key}" title="${it.source === "files" ? "Factrack couldn't tell which title this file is" : esc(it.app) + " hasn't matched this title"}, so there are no notes to get. Open it to see how to fix that.">${it.source === "files" ? "Fix match" : "How to fix"}</a>`;
+  if (!it.track_key) return `<a class="btn small ghost" href="{{ base }}/title/${it.rating_key}" title="${it.source === "files" ? "Factrack couldn't tell which title this file is" : esc(it.app) + " hasn't matched this title"}, so there are no notes to get. Open it to see how to fix that.">${it.source === "files" ? "Fix match" : "How to fix"}</a>`;
   const s = status(it);
   return `<button class="btn small" title="${s === "ready" ? "Look again for new community notes (and AI notes, if allowed)" : "Find notes for this title"}" data-run="${it.rating_key}" ${["queued", "working"].includes(s) ? "disabled" : ""}>${s === "ready" ? "Update" : "Get notes"}</button>`;
 }
@@ -67,7 +67,7 @@ function why(it) {
 }
 function row(it, name) {
   const w = why(it);
-  return `<tr><td class="t"><a href="/title/${it.rating_key}">${esc(name)}${medal(it.quality)}</a>${w ? `<div class="m">${esc(w)}</div>` : ""}</td>
+  return `<tr><td class="t"><a href="{{ base }}/title/${it.rating_key}">${esc(name)}${medal(it.quality)}</a>${w ? `<div class="m">${esc(w)}</div>` : ""}</td>
     <td>${pill(status(it))}<div class="m clip" title="${esc(it.state.message || "")}">${esc(it.state.message || "")}</div></td>
     <td>${noteCell(it)}</td><td style="text-align:right">${action(it)}</td></tr>`;
 }
@@ -150,7 +150,7 @@ function render() {
       (eps.length ? showsHTML(eps, ITEMS, narrowed && shows <= 5) : "");
   }).join("");
   $("#groups").innerHTML = html || `<p class="empty">${ITEMS.length ? (q ? "Nothing matches that search." : "No titles match this filter.")
-    : `No titles yet. Press <b>Find new titles</b>. If none show up, <a href="/settings#media">check where your media is</a>.`}</p>`;
+    : `No titles yet. Press <b>Find new titles</b>. If none show up, <a href="{{ base }}/settings#media">check where your media is</a>.`}</p>`;
   bind(list);
 }
 function bind(list) {
@@ -176,7 +176,7 @@ async function load() {
   ITEMS = r.items;
   const errs = r.media_errors || [];
   $("#mediaerr").hidden = !errs.length;
-  $("#mediaerr").innerHTML = errs.map(e => `${esc(e)} <a href="/settings#media">Settings</a>`).join("<br>");
+  $("#mediaerr").innerHTML = errs.map(e => `${esc(e)} <a href="{{ base }}/settings#media">Settings</a>`).join("<br>");
   const has = ITEMS.filter(it => BUCKET[status(it)] === "has").length;
   $("#summary").textContent = `${ITEMS.length} title${ITEMS.length === 1 ? "" : "s"} · ${has} with trivia` + (r.queue || r.current ? ` · ${r.queue + (r.current ? 1 : 0)} in progress` : "");
   render();
@@ -205,8 +205,8 @@ async function confirmBulk(query, what) {
         : `Your limits let it write notes for <b>at most ${p.ai_most} title${p.ai_most === 1 ? "" : "s"}</b> right now; the rest get community notes only.`}</p>
       ${tok ? `<p>So far this month a title has used about ${tok >= 1000 ? Math.round(tok / 1000) + "k" : tok} tokens of AI.${noLimit ? ` For ${p.titles} titles that's about ${Math.round(tok * p.titles / 1e6 * 10) / 10} million tokens.` : ""}</p>` : ""}
       ${p.research_web ? `<p>Research on the web is on, which makes each title cost more.</p>` : ""}
-      <p class="hint" style="margin:0">${noLimit ? `<a href="/settings#ai">Set limits in Settings</a> to cap how many titles the AI writes a day or a month.`
-        : `Your limits: ${p.daily_limit ? p.daily_limit + " a day" : "none a day"}, ${p.monthly_limit ? p.monthly_limit + " a month" : "none a month"}. <a href="/settings#ai">Change them in Settings</a>.`}</p></div>`;
+      <p class="hint" style="margin:0">${noLimit ? `<a href="{{ base }}/settings#ai">Set limits in Settings</a> to cap how many titles the AI writes a day or a month.`
+        : `Your limits: ${p.daily_limit ? p.daily_limit + " a day" : "none a day"}, ${p.monthly_limit ? p.monthly_limit + " a month" : "none a month"}. <a href="{{ base }}/settings#ai">Change them in Settings</a>.`}</p></div>`;
   }
   $("#cw-body").innerHTML = body;
   $("#cw-go").textContent = !p.ai_on ? "Get community notes" : noLimit ? `Yes, use AI for up to ${p.titles} titles` : "Get notes";
@@ -235,8 +235,8 @@ if (location.hash === "#check") (async () => {  // straight after setup: say pla
     box.innerHTML = `<div><b>${esc(r.summary)}</b></div>` + (bad.length ? `<ul class="checks">` + bad.map(c =>
       `<li class="${esc(c.status)}"><span class="mk">${c.status === "fail" ? "✕" : "!"}</span><div><b>${esc(c.name)}</b> ${esc(c.detail)}` +
       (c.fix ? `<div class="hint">${esc(c.fix)}</div>` : "") + `</div></li>`).join("") + "</ul>" : "") +
-      `<div class="hint"><a href="/settings#check">See every check</a> (also under Settings) · ` +
-      `<a href="/api/ui/diagnostics" download>Download diagnostics</a> to send if something's wrong</div>`;
+      `<div class="hint"><a href="{{ base }}/settings#check">See every check</a> (also under Settings) · ` +
+      `<a href="{{ base }}/api/ui/diagnostics" download>Download diagnostics</a> to send if something's wrong</div>`;
   } catch (e) { box.innerHTML = `<b>Couldn't run the setup check:</b> ${esc(e.message || e)}`; }
 })();
 </script>

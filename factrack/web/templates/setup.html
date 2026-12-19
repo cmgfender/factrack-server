@@ -238,7 +238,7 @@ async function tryOne(key) {
     if (!["queued", "working"].includes(st)) {
       if (d.track) $("#try-notes").innerHTML = `<div class="card stack"><b>${d.track.notes.length} notes</b>` +
         d.track.notes.slice(0, 5).map(n => `<div><span class="pill">${fmt(n.start_ms)}</span> ${esc(n.text)}</div>`).join("") +
-        `<a class="btn small" href="/title/${key}">Review all notes</a></div>`;
+        `<a class="btn small" href="{{ base }}/title/${key}">Review all notes</a></div>`;
       return;
     }
     await new Promise(r => setTimeout(r, 1500));
@@ -250,7 +250,7 @@ $("#finish").onclick = async () => {
     try { await api("/api/ui/password", { method: "POST", body: { new: pw } }); }
     catch (e) { return show($("#finish-msg"), e.message, "bad"); }
   }
-  await api("/api/ui/setup/finish", { method: "POST" }); location = "/#check";
+  await api("/api/ui/setup/finish", { method: "POST" }); location = "{{ base }}/#check";
 };
 init();
 </script>

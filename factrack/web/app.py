@@ -70,6 +70,38 @@ class _CachedStatic(StaticFiles):
         return r
 
 
+_BASE_RE = re.compile(r"^(/[A-Za-z0-9._~-]+)+$")
+
+
+def base_path(raw: str | None = None) -> str:
+    """The sub-path the pages are served under behind a reverse proxy (FACTRACK_BASE_PATH, such as /factrack), or ""
+    for a server at the root of its address. Anything that isn't a plain path is left out, with a warning."""
+    raw = (os.environ.get("FACTRACK_BASE_PATH", "") if raw is None else raw).strip().rstrip("/")
+    if raw and not raw.startswith("/"):
+        raw = "/" + raw
+    if raw and not _BASE_RE.match(raw):
+        log.warning("FACTRACK_BASE_PATH %r isn't a plain path like /factrack, so it's ignored", raw)
+        return ""
+    return raw
+
+
+class _BasePath:
+    """Serves the app under a sub-path (example.com/factrack). Works whether the proxy passes the sub-path on or
+    strips it: a request that still carries it has it taken off, so the app inside always sees its own paths. Links,
+    redirects, the API docs and the pairing address add the sub-path back (BASE in create_app)."""
+
+    def __init__(self, app, base: str):
+        self.app, self.base = app, base
+
+    async def __call__(self, scope, receive, send):
+        if self.base and scope["type"] in ("http", "websocket"):
+            path = scope.get("path", "")
+            if path == self.base or path.startswith(self.base + "/"):
+                rest = path[len(self.base):] or "/"
+                scope = {**scope, "path": rest, "raw_path": rest.encode()}
+        return await self.app(scope, receive, send)
+
+
 class _BodyLimit:
     """Refuses a request body over its limit before anything reads it into memory: at once when Content-Length says
     so, otherwise as soon as more than that has arrived. The body is read here, up to the limit, and handed on."""
@@ -132,7 +164,16 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     from .. import logs
     logs.setup(store)
-    app = FastAPI(title="Factrack", version=_version(), docs_url="/api/docs", redoc_url=None)
+    BASE = base_path()
+    # Under a sub-path the docs page must fetch BASE/openapi.json, so it's served below instead of by FastAPI.
+    app = FastAPI(title="Factrack", version=_version(), docs_url=None if BASE else "/api/docs", redoc_url=None)
+    if BASE:
+        from fastapi.openapi.docs import get_swagger_ui_html
+
+        @app.get("/api/docs", include_in_schema=False)
+        def api_docs():
+            return get_swagger_ui_html(openapi_url=BASE + app.openapi_url, title="Factrack - API")
+
     app.state.store, app.state.service = store, service
 
     @app.exception_handler(OSError)
@@ -159,7 +200,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             if not auth.session_ok(got, s.ui_password_hash, s.session_secret):
                 if request.method == "GET" and not request.url.path.startswith("/api/"):
                     from urllib.parse import quote
-                    return RedirectResponse("/login?next=" + quote(request.url.path), 303)
+                    return RedirectResponse(BASE + "/login?next=" + quote(request.url.path), 303)
                 return JSONResponse({"detail": "Sign in first."}, 401)
         return await call_next(request)
 
@@ -252,9 +293,11 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     app.add_middleware(_AppsOnlyCORS, allow_origins=["*"], allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
     # Big lists (a Library of thousands of titles) go out compressed; a phone on Wi-Fi notices.
     app.add_middleware(GZipMiddleware, minimum_size=1024)
-    app.add_middleware(_BodyLimit)  # outermost: a body that's too big is refused before anything reads it
+    app.add_middleware(_BodyLimit)  # a body that's too big is refused before anything reads it
+    app.add_middleware(_BasePath, base=BASE)  # outermost: takes a reverse proxy's sub-path off first
     app.mount("/static", _CachedStatic(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
+    templates.env.globals["base"] = BASE  # every page, including ones rendered without page()
 
     def page(request: Request, name: str, **ctx):
         return templates.TemplateResponse(request, name, {"settings": store.settings.public(), "version": _version(),
@@ -304,7 +347,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     @app.get("/", response_class=HTMLResponse)
     def home(request: Request):
         if not store.settings.setup_complete:
-            return RedirectResponse("/setup")
+            return RedirectResponse(BASE + "/setup")
         ensure_scanned()
         return page(request, "library.html")
 
@@ -2271,7 +2314,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         """A QR code that pairs the phone that scans it (one use, 10 minutes). It holds this page's own address,
         which the phone must be able to reach too: a page opened as localhost says so instead."""
         import segno
-        base = str(request.base_url).rstrip("/")
+        base = str(request.base_url).rstrip("/") + BASE
         host = request.url.hostname or ""
         inv = devices.invite()
         link = "factrack://pair?" + urlencode({"server": base, "invite": inv["invite"]})

@@ -50,6 +50,9 @@ a web page from pointing its own domain at your server to read or change setting
 own domain, set a password, or add `-e FACTRACK_ALLOWED_HOSTS=factrack.example.com`. Ten wrong passwords within
 10 minutes pause sign-in for 10 minutes.
 
+To serve it under a path of a domain (example.com/factrack) instead of its own address or subdomain, add
+`-e FACTRACK_BASE_PATH=/factrack`. It works whether your proxy passes the path on or strips it.
+
 Trying it for the first time? [docs/FIRST-RUN.md](docs/FIRST-RUN.md) walks through it, with what you should see at
 each step.
 
