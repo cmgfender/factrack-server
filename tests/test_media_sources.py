@@ -782,6 +782,34 @@ def test_an_upgraded_video_file_gets_the_notes_again(tmp_path):
     assert store.get_state(key)["files"] == svc.items[key].files
 
 
+def test_a_copy_saved_over_the_old_one_is_fitted_again(tmp_path):
+    """Radarr or Sonarr keeping the file name ("Fargo (1996).mkv"), or Bazarr replacing or re-syncing the subtitles:
+    the names stayed the same, so the title stayed Ready with notes timed to the copy that was there before."""
+    import os
+    media, store, svc, c = folder_app(tmp_path)
+    v = _video(media, "Movies/Fargo (1996) tt0116282.mkv")
+    c.post("/api/ui/folders", json={"folders": [str(media / "Movies")]})
+    key = next(iter(svc.items))
+    store.save_track("movies/tt0116282", _bundle())
+    assert svc.publish(key)["stamp"]
+    queued = _record(svc)
+    assert appmod.run_scheduled(store, svc) == [] and queued == []  # nothing changed
+    v.write_bytes(b"\1" * 4096)  # the better copy, same name
+    assert appmod.run_scheduled(store, svc) == [key] and queued == [(key, "nightly")]
+    svc.publish(key)
+    queued.clear()
+    sub = v.with_name(v.stem + ".en.srt")
+    sub.write_text(sub.read_text(encoding="utf-8") + "\n", encoding="utf-8")  # Bazarr re-synced it
+    os.utime(sub, ns=(1, 1))
+    assert appmod.run_scheduled(store, svc) == [key]
+    svc.publish(key)
+    queued.clear()
+    v.with_name(v.stem + ".zxx.srt").write_text("ours, rewritten", encoding="utf-8")  # our own files don't count
+    assert appmod.run_scheduled(store, svc) == []
+    store.set_state(key, stamp=None)  # written by an earlier version: what's there now is noted, nothing queued
+    assert appmod.run_scheduled(store, svc) == [] and store.get_state(key)["stamp"]
+
+
 def test_a_trailer_beside_the_film_is_not_the_film(tmp_path):
     """Plex, Jellyfin, Emby and Kodi read "Heat (1995)-trailer.mkv" (and -deleted2, " trailer", trailer.mkv) beside
     the film as its extras. The folder scan took each for another copy of the film and wrote the film's notes beside

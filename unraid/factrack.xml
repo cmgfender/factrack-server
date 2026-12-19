@@ -19,6 +19,7 @@
 - "Signs &amp; Songs", lyrics and foreign-parts subtitle tracks are no longer used as the dialogue.
 - Libraries copied from a Mac (hidden ._ files) keep their Subs folder subtitles.
 - Subtitle files with old Mac line ends are read; a video name too long for a subtitle file says so.
+- A better copy saved under the same name (or re-synced subtitles) gets its notes fitted again.
 
 ### 0.4.10 (2026-12-19)
 - Plex, Jellyfin or Emby on a Mac: titles with accented names (Amélie) get their trivia track.
