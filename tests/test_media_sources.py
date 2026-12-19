@@ -867,3 +867,56 @@ def test_an_app_asking_by_a_shared_file_name_gets_its_own_title(tmp_path):
         got = c.get("/api/v1/match", params={"name": f"/Volumes/TV/{show}/S01E01.mkv"}).json()
         assert got["key"] == key
     assert c.get("/api/v1/match", params={"name": "S01E01.mkv"}).status_code == 404  # which one? it can't tell
+
+
+def test_plexs_own_optimized_copies_get_no_trivia_file(tmp_path):
+    """Plex's Optimize keeps its copies in a "Plex Versions" folder beside the film, and lists them as versions of
+    it. A trivia file was written beside each (where Plex never shows it, and deletes it with the folder), and a
+    folder scan took the copy for a second film."""
+    from factrack.plex import _files, _lengths
+    meta = {"Media": [
+        {"Part": [{"file": "/data/Movies/Heat (1995)/Heat (1995).mkv", "duration": 10_200_000}]},
+        {"proxyType": 42, "target": "Optimized for TV", "Part": [
+            {"file": "/data/Movies/Heat (1995)/Plex Versions/Optimized for TV/Heat (1995).mp4", "duration": 10_200_000}]},
+        {"Part": [{"file": "D:\\Movies\\Heat (1995)\\Plex Versions\\Optimized for Mobile\\Heat (1995).mp4"}]}]}
+    assert _files(meta) == ["/data/Movies/Heat (1995)/Heat (1995).mkv"]
+    assert list(_lengths(meta)) == ["/data/Movies/Heat (1995)/Heat (1995).mkv"]
+    media, store, svc, c = folder_app(tmp_path)
+    _video(media, "Movies/Fargo (1996) tt0116282/Fargo (1996) tt0116282.mkv")
+    _video(media, "Movies/Fargo (1996) tt0116282/Plex Versions/Optimized for TV/Fargo (1996) tt0116282.mp4", srt=False)
+    c.post("/api/ui/folders", json={"folders": [str(media / "Movies")]})
+    assert [[Path(f).name for f in it.files] for it in svc.items.values()] == [["Fargo (1996) tt0116282.mkv"]]
+    # A trivia file an earlier version wrote beside the copy goes once the title's files are next looked at.
+    key = next(iter(svc.items))
+    store.save_track("movies/tt0116282", _bundle())
+    svc.publish(key)
+    copy = media / "Movies/Fargo (1996) tt0116282/Plex Versions/Optimized for TV/Fargo (1996) tt0116282.mp4"
+    svc.write_sidecar(copy, store.load_track("movies/tt0116282"), [])
+    left = copy.with_name(copy.stem + ".zxx.srt")
+    store.set_state(key, files=svc.items[key].files + [str(copy)])
+    queued = _record(svc)
+    svc.scan()
+    assert not left.exists() and copy.is_file() and queued == [(key, "community")]
+
+
+def test_fix_match_follows_a_renamed_folder(tmp_path):
+    """The owner's pick was kept by the file's path: renaming or moving the folder (Radarr moving the film, a tidy-up)
+    lost it, and the film went back to a guess with no notes."""
+    media, store, svc, c = folder_app(tmp_path, transport=wikidata({}))
+    v = _video(media, "Movies/Home video/Home video.mkv")
+    other = _video(media, "Movies/Elsewhere/Home video.mkv")  # same name, another size: not the same file
+    other.write_bytes(b"\0" * 4096)
+    c.post("/api/ui/folders", json={"folders": [str(media / "Movies")]})
+    wait_lookups(svc)
+    key = folders_key(v)
+    c.post(f"/api/ui/items/{key}/match", json={"imdb": "tt0099785", "title": "Home Alone", "year": 1990})
+    (media / "Movies/Home video").rename(media / "Movies/Home Alone (1990)")
+    moved = media / "Movies/Home Alone (1990)/Home video.mkv"
+    svc.scan()
+    assert svc.items[folders_key(moved)].track_key == "movies/tt0099785"
+    assert svc.items[folders_key(other)].track_key is None
+    assert list(store.settings.file_matches) == [str(moved)]
+    # going back to a guess still works after the move
+    assert c.post(f"/api/ui/items/{folders_key(moved)}/match", json={"clear": True}).status_code == 200
+    svc.scan()
+    assert store.settings.file_matches == {} and svc.items[folders_key(moved)].track_key is None

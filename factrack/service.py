@@ -24,7 +24,7 @@ from . import llm as llm_mod
 from .config import Store
 from .generate import generate_notes
 from .media import NoSubtitles, edition_name, find_subtitles, stacked, unplaced_parts, video_duration_ms
-from .plex import PlexItem, PlexServer, _files, _rows, map_path, media_app, plex_subtitle_streams
+from .plex import PlexItem, PlexServer, _files, _rows, map_path, media_app, optimized_copy, plex_subtitle_streams
 from .jellyfin import KINDS as SERVER_KINDS, MediaServer
 from . import folders as folders_mod
 from . import lookup as lookup_mod
@@ -232,9 +232,14 @@ class Service:
             try:
                 if source == "files":
                     extras: list[Path] = []
+                    moved: dict[str, str] = {}
                     found, todo = folders_mod.scan(self.store.settings.media_folders, self.store.settings.file_matches,
-                                                   self.store.lookups(), extras)
+                                                   self.store.lookups(), extras, moved)
                     self._clear_extras(extras)
+                    if moved:  # the owner's picks go with their files, so going back to a guess still works
+                        picks = {moved.get(k, k): v for k, v in self.store.settings.file_matches.items()}
+                        self.store.update_settings(file_matches=picks)
+                        log.info("Kept your Fix match for %d moved file%s", len(moved), "" if len(moved) == 1 else "s")
                     got = {it.rating_key: it for it in found}
                     for it in got.values():
                         it.extra["library"] = Path(it.extra.get("root") or "Folders").name
@@ -476,7 +481,8 @@ class Service:
         s = self.store.settings
         old = PlexItem(key, item.title, item.year, item.kind, [f for f in before if f not in item.files],
                        source=item.source)
-        gone = [p for p in self._mapped(old) if not p.exists()]
+        # (and Plex's own optimized copies, which a trivia file was written beside before 0.4.9)
+        gone = [p for p in self._mapped(old) if not p.exists() or optimized_copy(str(p))]
         with self._sidecar_lock:
             for video in gone:
                 for code in dict.fromkeys((s.sub_lang, s.sub_combined_lang)):
@@ -508,6 +514,10 @@ class Service:
         for f in item.files:
             if track_key:
                 matches[f] = {"key": track_key, "title": title or "", "year": year}
+                try:  # so the pick follows the file when its folder is renamed or moved (folders.follow_moves)
+                    matches[f]["size"] = Path(f).stat().st_size
+                except OSError:
+                    pass
             else:
                 matches.pop(f, None)
         self.store.update_settings(file_matches=matches)
@@ -990,7 +1000,7 @@ class Service:
         try:
             # never a file this server wrote, whatever it's called (a combined track coded "eng" is still ours)
             subs, where = find_subtitles(video, self.store.root / "cache", progress,
-                                         skip=lambda p: self._receipt(p).exists())
+                                         skip=lambda p: self._receipt(p).exists() or self._owned(p))
             return read_srt(subs), where
         except NoSubtitles as first:
             item = self.items.get(rating_key) if rating_key else None
@@ -1603,12 +1613,41 @@ class Service:
         try:
             if path.is_symlink() or not path.is_file():
                 return False
-            # One digest per line: while a file is being replaced its receipt names the old and the new content, so a
-            # full disk or a crash between the two writes never leaves a file of ours looking like someone else's.
-            expected = self._receipt(path).read_bytes().split()
-            return hashlib.sha256(path.read_bytes()).hexdigest().encode() in expected
+            digest = hashlib.sha256(path.read_bytes()).hexdigest().encode()
+            try:
+                # One digest per line: while a file is being replaced its receipt names the old and the new content,
+                # so a full disk or a crash between the two writes never leaves a file of ours looking like someone
+                # else's.
+                return digest in self._receipt(path).read_bytes().split()
+            except FileNotFoundError:
+                # No receipt for this place, but these exact bytes are ours: the file moved here with its video (a
+                # renamed or moved folder, Radarr or Sonarr moving a title, a new media path or folder mapping).
+                # Without this, its title showed an error and kept its old notes once they changed.
+                return digest in self._known_digests()
         except OSError:
             return False
+
+    def _known_digests(self) -> set[bytes]:
+        """Every digest in a receipt: the content of every subtitle file this server wrote and still stands by. Read
+        once, the first time a file has no receipt where it is, then kept up to date as receipts are written."""
+        if getattr(self, "_digests", None) is None:
+            got: set[bytes] = set()
+            try:
+                for f in (self.store.root / "sidecars").iterdir():
+                    if not f.suffix:  # not the .legacy copies kept beside some receipts
+                        try:
+                            got.update(f.read_bytes().split())
+                        except OSError:
+                            pass
+            except OSError:
+                pass
+            self._digests = got
+        return self._digests
+
+    def _write_receipt(self, path: Path, text: str) -> None:
+        write_replacing(self._receipt(path), text)
+        if getattr(self, "_digests", None) is not None:
+            self._digests.update(text.encode().split())
 
     def _refuse_to_replace(self, path: Path) -> None:
         try:
@@ -1617,7 +1656,7 @@ class Service:
             return
         if not self._owned(path) and not (self._empty(path) and not self._receipt(path).exists()):
             raise FileExistsError(f"{path.name} already exists and isn't a Factrack file we can verify, so it was left alone. "
-                                  "Pick another subtitle language code in Settings > Display.")
+                                  "If it isn't yours, delete it; to keep it, pick another subtitle code in Settings > Display.")
 
     @staticmethod
     def _empty(path: Path) -> bool:
@@ -1644,7 +1683,7 @@ class Service:
             with backup.open("xb") as stream:
                 stream.write(data)
         if backup.read_bytes() == data:
-            write_replacing(receipt, hashlib.sha256(data).hexdigest())
+            self._write_receipt(path, hashlib.sha256(data).hexdigest())
 
     def write_sidecars(self, videos: list[Path], bundle: dict, rating_key: str | None, previous: dict | None,
                        cues=None, cue_video: Path | None = None) -> tuple[Path, dict]:
@@ -1832,7 +1871,7 @@ class Service:
                 if path.is_file():
                     self._refuse_to_replace(path)
                     old_digest = hashlib.sha256(path.read_bytes()).hexdigest()
-                    write_replacing(self._receipt(path), f"{old_digest}\n{digest}")  # either is ours meanwhile
+                    self._write_receipt(path, f"{old_digest}\n{digest}")  # either is ours meanwhile
                     write_replacing(path, content)
                 else:
                     # Exclusive creation protects dialogue that appeared after preflight.
@@ -1846,12 +1885,12 @@ class Service:
                             path.unlink(missing_ok=True)
                         raise
                     try:
-                        write_replacing(self._receipt(path), digest)
+                        self._write_receipt(path, digest)
                     except OSError:
                         path.unlink(missing_ok=True)  # without its receipt it would be refused for good
                         raise
                     continue
-                write_replacing(self._receipt(path), digest)
+                self._write_receipt(path, digest)
             if combined not in outputs and self._owned(combined):
                 combined.unlink()
                 self._receipt(combined).unlink(missing_ok=True)

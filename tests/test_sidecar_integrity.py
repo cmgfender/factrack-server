@@ -104,6 +104,29 @@ class Sidecars(unittest.TestCase):
             self.assertNotIn("Clouds are very high today", first_output.read_text())
 
 
+    def test_our_files_moved_with_their_video_are_still_ours(self):
+        """A renamed or moved folder (Radarr or Sonarr moving a title, a new media path or folder mapping) takes the
+        trivia files with it, but their receipts name the old place. Once the notes changed, the title showed "isn't a
+        Factrack file we can verify" and kept its old notes for good."""
+        bundle = self.store.load_track(self.item.track_key)
+        path, _ = self.service.write_sidecar(self.video, bundle, [])
+        moved = self.root / "Sample (2026)"
+        moved.mkdir()
+        video = moved / self.video.name
+        self.video.rename(video)
+        path.rename(moved / path.name)
+        self.service = Service(self.store)  # after a restart too
+        bundle["notes"][0]["text"] = "A production fact, corrected"
+        out, _ = self.service.write_sidecar(video, bundle, [])
+        self.assertIn("A production fact, corrected", out.read_text())
+        # Someone's own file there is still left alone, and so is one of ours they edited.
+        mine = moved / "first.mis.srt"
+        mine.write_text("1\n00:00:01,000 --> 00:00:02,000\nMy own words.\n", encoding="utf-8")
+        with self.assertRaises(FileExistsError):
+            self.service._refuse_to_replace(mine)
+        out.write_text(out.read_text() + "\n", encoding="utf-8")
+        self.assertFalse(self.service._owned(out))
+
     def test_receipts_survive_restart_and_protect_edits(self):
         track = self.store.load_track(self.item.track_key)
         self.store.update_settings(sub_prefix="!", sub_combined=False)

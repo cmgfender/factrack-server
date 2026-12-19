@@ -23,8 +23,9 @@ log = logging.getLogger("factrack")
 
 VIDEO = {"." + e for e in fk.VIDEO_EXTENSIONS}
 SKIP_DIRS = {"extras", "featurettes", "behind the scenes", "deleted scenes", "trailers", "samples", "sample",
-             "interviews", "scenes", "shorts", "other", "clips", "backdrops", "theme-music", "@eadir", "#recycle",
-             "#snapshot", "$recycle.bin", "lost+found", ".trash", ".trashes"}
+             "interviews", "scenes", "shorts", "other", "clips", "backdrops", "theme-music",
+             "plex versions",  # Plex's own optimized copies
+             "@eadir", "#recycle", "#snapshot", "$recycle.bin", "lost+found", ".trash", ".trashes"}
 DISC_DIRS = {"video_ts", "bdmv"}  # the pieces of a DVD or Blu-ray, not titles (SPEC Appendix D)
 SAMPLE = re.compile(r"(^|[ ._-])sample\d*$", re.I)
 # An extra kept beside its film or episode, named as Plex, Jellyfin, Emby and Kodi read them: "Heat (1995)-trailer.mkv",
@@ -200,12 +201,42 @@ def identify(video: Path, root: str = "", matches: dict | None = None, looked_up
     return found
 
 
+def follow_moves(found_videos: list[Path], matches: dict) -> dict:
+    """The owner's picks (Fix match) whose file has moved: {old path: new path}. A pick is kept by the file's path, so
+    a renamed or moved folder lost it and the title went back to a guess. A file is the same one when nothing is at
+    the old path any more and the new one has the old one's name and exact size (kept with each pick since 0.4.9)."""
+    gone: dict[str, list[str]] = {}
+    for old, pick in matches.items():
+        if isinstance(pick, dict) and isinstance(pick.get("size"), int) and not os.path.lexists(old):
+            gone.setdefault(Path(old).name, []).append(old)
+    moved: dict[str, str] = {}
+    for video in found_videos:
+        olds = gone.get(video.name)
+        if not olds or str(video) in matches:
+            continue
+        try:
+            size = video.stat().st_size
+        except OSError:
+            continue
+        same = [old for old in olds if matches[old]["size"] == size]
+        if len(same) == 1:
+            moved[same[0]] = str(video)
+            olds.remove(same[0])
+    return moved
+
+
 def scan(roots: list[str], matches: dict | None = None, looked_up: dict | None = None,
-         extras: list[Path] | None = None) -> tuple[list[MediaItem], list[dict]]:
+         extras: list[Path] | None = None, moved: dict | None = None) -> tuple[list[MediaItem], list[dict]]:
     """Every title in the folders, and what still needs a lookup: [{"path", "title", "year", "kind"}]. The extras
-    beside titles go in `extras`, if given."""
+    beside titles go in `extras`, and the owner's picks that followed their file to a new place in `moved` ({old
+    path: new path}), if given."""
     items, todo, seen = [], [], {}
     found_videos = list(videos(roots, extras))
+    matches = dict(matches or {})
+    for old, new in follow_moves(found_videos, matches).items():
+        matches[new] = matches.pop(old)
+        if moved is not None:
+            moved[old] = new
     root_of = {v: next((r for r in roots if str(v).startswith(str(Path(r)) + os.sep)), "") for v in found_videos}
     ids = {v: identify(v, root_of[v], matches, looked_up) for v in found_videos}
 
