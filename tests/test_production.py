@@ -495,6 +495,8 @@ def test_pages_work_behind_a_proxy_under_a_sub_path(tmp_path, monkeypatch, strip
     store.update_settings(ui_password_hash=__import__("factrack.web.auth", fromlist=["x"]).hash_password("pw12345678"))
     r = c.get(p + "/settings", follow_redirects=False)
     assert r.headers["location"] == "/factrack/login?next=/settings"
+    signed = c.post(p + "/api/ui/login", json={"password": "pw12345678"}, headers={"Origin": "http://testserver"})
+    assert signed.status_code == 200 and "Path=/factrack" in signed.headers["set-cookie"]
 
 
 def test_no_base_path_leaves_every_address_as_it_was(tmp_path, monkeypatch):

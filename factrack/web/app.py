@@ -2108,7 +2108,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         https = request.url.scheme == "https" or \
             request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower() == "https"
         resp.set_cookie(auth.COOKIE, auth.session_token(s.ui_password_hash, s.session_secret), max_age=auth.SESSION_DAYS * 86400,
-                        httponly=True, samesite="lax", secure=https)  # secure: never sent over plain http once on https
+                        httponly=True, samesite="lax", secure=https,  # secure: never sent over plain http once on https
+                        path=BASE or "/")  # under a sub-path, other apps on the same domain never see it
         return resp
 
     # Wrong passwords per address: 10 in 10 minutes locks sign-in for that address only, so someone guessing can't
@@ -2139,7 +2140,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     @app.post("/api/ui/logout")
     def logout():
         resp = JSONResponse({"ok": True})
-        resp.delete_cookie(auth.COOKIE)
+        resp.delete_cookie(auth.COOKIE, path=BASE or "/")
         return resp
 
     @app.post("/api/ui/password")
