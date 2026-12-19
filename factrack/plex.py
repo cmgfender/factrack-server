@@ -173,14 +173,22 @@ def parse_guids(meta: dict) -> dict:
     return ids
 
 
+def optimized_copy(file: str) -> bool:
+    """A copy Plex made itself (Optimize), kept in its own "Plex Versions" folder beside the film: not a copy the
+    owner keeps, and no place for our files."""
+    return "/plex versions/" in file.replace("\\", "/").lower()
+
+
 def _files(meta: dict) -> list[str]:
-    return [p["file"] for m in _rows(meta, "Media") for p in _rows(m, "Part") if isinstance(p.get("file"), str) and p["file"]]
+    return [p["file"] for m in _rows(meta, "Media") for p in _rows(m, "Part")
+            if isinstance(p.get("file"), str) and p["file"] and not optimized_copy(p["file"])]
 
 
 def _lengths(meta: dict) -> dict:
     """Each file's running time in ms, as Plex measured it (a film split into parts needs each part's)."""
     return {p["file"]: p["duration"] for m in _rows(meta, "Media") for p in _rows(m, "Part")
-            if isinstance(p.get("file"), str) and isinstance(p.get("duration"), int) and p["duration"] > 0}
+            if isinstance(p.get("file"), str) and isinstance(p.get("duration"), int) and p["duration"] > 0
+            and not optimized_copy(p["file"])}
 
 
 PLEX_SUB_CODECS = {"srt": "srt", "subrip": "srt", "ass": "ass", "ssa": "ssa", "vtt": "vtt", "webvtt": "vtt"}
