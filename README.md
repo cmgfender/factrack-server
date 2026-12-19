@@ -13,13 +13,13 @@ as "No linguistic content"), and notes appear on screen. No new app, nothing to 
 - **Your whole library, automatically:** new titles get notes within minutes.
 - **Free, private, open source:** no account, no ads, no tracking.
 
-**[Install on Unraid](https://ca.unraid.net/apps/factrack-1cw3r1v1aerls7)** · [Docker](#run-it-on-unraid-or-any-docker-host) ·
+**[Install on Unraid](https://ca.unraid.net/apps/factrack-1cw3r1v1aerls7)** · [Docker](https://github.com/cmgfender/factrack-server#run-it-on-unraid-or-any-docker-host) ·
 [Official site](https://charleschuckcharlie.com/factrack/server) ·
 [Community](https://charleschuckcharlie.com/factrack/community)
 
 | The Library on your server | A title's notes, each with its proof | Optional: notes on your phone too |
 |---|---|---|
-| ![Library](unraid/screenshots/1-library.png) | ![Notes with proof](unraid/screenshots/2-notes-with-proof.png) | ![Now playing](unraid/screenshots/3-now-playing-phone.png) |
+| ![Library](https://raw.githubusercontent.com/cmgfender/factrack-server/main/unraid/screenshots/1-library.png) | ![Notes with proof](https://raw.githubusercontent.com/cmgfender/factrack-server/main/unraid/screenshots/2-notes-with-proof.png) | ![Now playing](https://raw.githubusercontent.com/cmgfender/factrack-server/main/unraid/screenshots/3-now-playing-phone.png) |
 
 <sub>Screenshots from the end-to-end test, with made-up films.</sub>
 
@@ -42,7 +42,7 @@ pin one with its version (`:0.4.12`, or `:0.4` to get its fixes). `:main` follow
 trying things out before a release.
 On Unraid, open **Apps**, search for **Factrack** and click **Install**: it's in Community Apps
 ([its listing](https://ca.unraid.net/apps/factrack-1cw3r1v1aerls7); the template is
-[`unraid/factrack.xml`](unraid/factrack.xml)). Set **Media** to the same share your media server uses, read/write, then
+[`unraid/factrack.xml`](https://github.com/cmgfender/factrack-server/blob/main/unraid/factrack.xml)). Set **Media** to the same share your media server uses, read/write, then
 **Apply**.
 
 ```bash
@@ -55,7 +55,7 @@ docker run -d --name factrack -p 8642:8642 \
 Open `http://YOUR-SERVER:8642`. The setup wizard starts with **where your media is**: sign in to Plex, Jellyfin
 (with a Quick Connect code) or Emby, or pick folders of video files. Then it walks through picking libraries (it finds
 your media folders automatically), choosing where trivia comes from (community tracks only, Claude, Gemini, any
-OpenAI-compatible API, or Ollama), how it shows up, and making a first track. An Unraid template is in [`unraid/`](unraid/factrack.xml).
+OpenAI-compatible API, or Ollama), how it shows up, and making a first track. An Unraid template is in [`unraid/`](https://github.com/cmgfender/factrack-server/blob/main/unraid/factrack.xml).
 
 New titles get notes within minutes: the server asks Plex, Jellyfin or Emby every 10 minutes whether anything
 was added (no Plex Pass needed), and reacts at once to a webhook if you set one up. Media folders are looked at on
@@ -84,7 +84,7 @@ own domain, set a password, or add `-e FACTRACK_ALLOWED_HOSTS=factrack.example.c
 To serve it under a path of a domain (example.com/factrack) instead of its own address or subdomain, add
 `-e FACTRACK_BASE_PATH=/factrack`. It works whether your proxy passes the path on or strips it.
 
-Trying it for the first time? [docs/FIRST-RUN.md](docs/FIRST-RUN.md) walks through it, with what you should see at
+Trying it for the first time? [docs/FIRST-RUN.md](https://github.com/cmgfender/factrack-server/blob/main/docs/FIRST-RUN.md) walks through it, with what you should see at
 each step.
 
 What it writes next to each video file (every version Plex has, each fitted to its own subtitles):
@@ -303,7 +303,7 @@ Open **Apps** in the Unraid web UI, search for **Factrack** and click **Install*
 media server uses (read/write), apply, and open the WebUI on port 8642. The setup wizard does the rest.
 
 **Can I run it without Unraid?**
-Yes. Any machine with Docker works, amd64 or arm64: see [Run it](#run-it-on-unraid-or-any-docker-host). It's one
+Yes. Any machine with Docker works, amd64 or arm64: see [Run it](https://github.com/cmgfender/factrack-server#run-it-on-unraid-or-any-docker-host). It's one
 container with no database server.
 
 **Does it need Plex Pass?**
@@ -352,10 +352,10 @@ source, so all of it can be read and checked.
   is `logs/factrack.log` in the settings folder.
 - **A note is wrong?** Edit or delete it on the title's page (that changes only your server). To fix it for everyone,
   use [Report a wrong note](https://github.com/cmgfender/factrack/issues/new?template=wrong-note.yml).
-- **A security problem?** Please report it privately: see [SECURITY.md](SECURITY.md).
+- **A security problem?** Please report it privately: see [SECURITY.md](https://github.com/cmgfender/factrack-server/blob/main/SECURITY.md).
 - **Anything else:** help@charleschuckcharlie.com for help, info@charleschuckcharlie.com for everything else.
-- **Unraid:** [the Community Apps listing](https://ca.unraid.net/apps/factrack-1cw3r1v1aerls7) links here; the template is [`unraid/factrack.xml`](unraid/factrack.xml) and
-  the repository profile is [`ca_profile.xml`](ca_profile.xml).
+- **Unraid:** [the Community Apps listing](https://ca.unraid.net/apps/factrack-1cw3r1v1aerls7) links here; the template is [`unraid/factrack.xml`](https://github.com/cmgfender/factrack-server/blob/main/unraid/factrack.xml) and
+  the repository profile is [`ca_profile.xml`](https://github.com/cmgfender/factrack-server/blob/main/ca_profile.xml).
 
 ## License
 
