@@ -16,6 +16,13 @@ OPENSUBTITLES = "https://api.opensubtitles.com/api/v1"
 AGENT = "Factrack-server/0.3 (https://github.com/cmgfender/factrack-server)"
 FILM_WORDS = ("film", "movie")
 TV_WORDS = ("series", "television", "tv show", "sitcom", "anime", "miniseries", "web series", "soap opera")
+# Things whose description says "series" or "television" without being a show: "2003 video game based on the original
+# 1978 series" (Battlestar Galactica), "television film", "film series", "episode of …", "first season of …".
+NOT_A_SHOW = ("video game", "television film", "tv film", "film series", "book series", "novel series", "episode of",
+              "season of")
+# Bumped when the rules below change in a way that can undo an earlier match: lookups made by name under older rules
+# are made again (service._queue_lookups).
+VERSION = 2
 
 
 def norm(title: str) -> str:
@@ -85,6 +92,8 @@ def search(title: str, year: int | None = None, kind: str = "movie", client: htt
             continue
         if kind != "episode" and any(w in desc.lower() for w in ("series", "episode", "season")):
             continue
+        if kind == "episode" and any(w in desc.lower() for w in NOT_A_SHOW):
+            continue
         ids: dict = {}
         imdb = next((v for v in _claim(e, "P345") if isinstance(v, str) and re.fullmatch(r"tt\d{7,9}", v)), None)
         if imdb:
@@ -106,16 +115,25 @@ def search(title: str, year: int | None = None, kind: str = "movie", client: htt
 
 
 def best(candidates: list[dict], title: str, year: int | None, kind: str) -> dict | None:
-    """The one candidate that is surely this title: same name, and for a movie with a year, that year (give or take
-    one, for festival and release dates). None when that isn't certain: the owner picks on the title page."""
+    """The one candidate that is surely this title: the only one with this name, and with a year, the only one from
+    that year (a movie may be a year off, for festival and release dates, when no film of that name is from the year
+    itself). None when that isn't certain, whether movie or show ("The Office" is a British and an American sitcom,
+    "The Twilight Zone" four shows): the owner picks on the title page, never a guess that writes another title's
+    notes into the subtitles."""
     want = norm(title)
     same = [c for c in candidates if norm(c["title"]) == want]
     if year:
-        tol = 1 if kind == "movie" else 0
-        same = [c for c in same if c["year"] and abs(c["year"] - year) <= tol]
-    elif kind == "movie" and len(same) > 1:
-        return None  # two films with this name and no year to tell them apart
-    return same[0] if same else None
+        exact = [c for c in same if c["year"] == year]
+        near = [c for c in same if c["year"] and abs(c["year"] - year) == 1] if kind == "movie" else []
+        same = exact or near
+    return same[0] if len(same) == 1 else None
+
+
+def outdated(hit) -> bool:
+    """A match by name made under older, looser rules (before 0.4.8 a show sharing its name with another, or with a
+    video game, was taken anyway): it is made again."""
+    return (isinstance(hit, dict) and hit.get("by") == "name" and bool(hit.get("ids"))
+            and (hit.get("v") or 1) < VERSION)
 
 
 def by_hash(file_hash: str, size: int, api_key: str, client: httpx.Client | None = None) -> dict | None:

@@ -15,6 +15,7 @@ import re
 from pathlib import Path
 
 from . import client as fk
+from . import lookup as lookup_mod
 from .media import _PART, stacked
 from .plex import MediaItem
 
@@ -22,10 +23,15 @@ log = logging.getLogger("factrack")
 
 VIDEO = {"." + e for e in fk.VIDEO_EXTENSIONS}
 SKIP_DIRS = {"extras", "featurettes", "behind the scenes", "deleted scenes", "trailers", "samples", "sample",
-             "interviews", "scenes", "shorts", "other", "@eadir", "#recycle", "#snapshot", "$recycle.bin",
-             "lost+found", ".trash", ".trashes"}
+             "interviews", "scenes", "shorts", "other", "clips", "backdrops", "theme-music", "@eadir", "#recycle",
+             "#snapshot", "$recycle.bin", "lost+found", ".trash", ".trashes"}
 DISC_DIRS = {"video_ts", "bdmv"}  # the pieces of a DVD or Blu-ray, not titles (SPEC Appendix D)
-SAMPLE = re.compile(r"(^|[ ._-])sample$", re.I)
+SAMPLE = re.compile(r"(^|[ ._-])sample\d*$", re.I)
+# An extra kept beside its film or episode, named as Plex, Jellyfin, Emby and Kodi read them: "Heat (1995)-trailer.mkv",
+# "-deleted2", "Heat (1995) trailer.mkv", or "trailer.mkv" alone in the film's folder (SPEC Appendix D). Not a title:
+# taken for another copy of the film, it got the film's notes in a subtitle file beside the trailer.
+EXTRA = re.compile(r"(?:-(?:behindthescenes|deleted|deletedscene|featurette|interview|scene|short|trailer|other|clip|"
+                   r"extra)|(?:^|[ ._])trailer)\d*$", re.I)
 MAX_FILES = 100_000  # a mount of a whole disk shouldn't freeze the server
 
 
@@ -38,9 +44,10 @@ def item_key(fid: str) -> str:
     return f"file-{fid}"
 
 
-def videos(roots: list[str]) -> list[Path]:
+def videos(roots: list[str], extras: list[Path] | None = None) -> list[Path]:
     """Every video file under the folders, in a stable order. Hidden files and folders, extras and samples are not
-    titles (SPEC Appendix D). Doesn't follow links to folders, so a loop can't trap it."""
+    titles (SPEC Appendix D); the extras beside a title (Heat (1995)-trailer.mkv) go in `extras`, if given. Doesn't
+    follow links to folders, so a loop can't trap it."""
     out: list[Path] = []
     bad: list[str] = []
     discs: list[str] = []
@@ -56,6 +63,10 @@ def videos(roots: list[str]) -> list[Path]:
             for f in sorted(filenames):
                 p = Path(dirpath) / f
                 if f.startswith(".") or p.suffix.lower() not in VIDEO or SAMPLE.search(p.stem):
+                    continue
+                if EXTRA.search(p.stem):
+                    if extras is not None:
+                        extras.append(p)
                     continue
                 if not _text_ok(str(p)):  # bytes that aren't UTF-8 (an old copy tool): every page showing it failed
                     bad.append(_shown(str(p)))
@@ -189,10 +200,12 @@ def identify(video: Path, root: str = "", matches: dict | None = None, looked_up
     return found
 
 
-def scan(roots: list[str], matches: dict | None = None, looked_up: dict | None = None) -> tuple[list[MediaItem], list[dict]]:
-    """Every title in the folders, and what still needs a lookup: [{"path", "title", "year", "kind"}]."""
+def scan(roots: list[str], matches: dict | None = None, looked_up: dict | None = None,
+         extras: list[Path] | None = None) -> tuple[list[MediaItem], list[dict]]:
+    """Every title in the folders, and what still needs a lookup: [{"path", "title", "year", "kind"}]. The extras
+    beside titles go in `extras`, if given."""
     items, todo, seen = [], [], {}
-    found_videos = list(videos(roots))
+    found_videos = list(videos(roots, extras))
     root_of = {v: next((r for r in roots if str(v).startswith(str(Path(r)) + os.sep)), "") for v in found_videos}
     ids = {v: identify(v, root_of[v], matches, looked_up) for v in found_videos}
 
@@ -229,6 +242,10 @@ def scan(roots: list[str], matches: dict | None = None, looked_up: dict | None =
             items += [to_item(video, found, root, n) for n in range(first + 1, last_episode(video.stem, first) + 1)]
         if found["key"] is None and found.get("title") and found.get("by") != "viewer":
             todo.append({"path": str(video), "title": found["title"], "year": found.get("year"), "kind": found["kind"]})
+        elif found.get("by") == "name" and lookup_mod.outdated((looked_up or {}).get(str(video))):
+            own = identify(video, root)  # looked up again by what its own name says
+            if own["key"] is None and own.get("title"):
+                todo.append({"path": str(video), "title": own["title"], "year": own.get("year"), "kind": own["kind"]})
     for part, first in later.items():
         if first in firsts:
             firsts[first].files.append(str(part))

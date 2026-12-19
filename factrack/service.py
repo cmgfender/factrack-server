@@ -231,8 +231,10 @@ class Service:
         for source in sources:
             try:
                 if source == "files":
+                    extras: list[Path] = []
                     found, todo = folders_mod.scan(self.store.settings.media_folders, self.store.settings.file_matches,
-                                                   self.store.lookups())
+                                                   self.store.lookups(), extras)
+                    self._clear_extras(extras)
                     got = {it.rating_key: it for it in found}
                     for it in got.values():
                         it.extra["library"] = Path(it.extra.get("root") or "Folders").name
@@ -314,7 +316,8 @@ class Service:
         done = self.store.lookups()
         now = time.time()
         fresh = [t for t in todo if t["path"] not in done or (not done[t["path"]].get("ids")
-                                                                and now - done[t["path"]].get("at", 0) > self.LOOKUP_RETRY_S)]
+                                                                and now - done[t["path"]].get("at", 0) > self.LOOKUP_RETRY_S)
+                 or lookup_mod.outdated(done[t["path"]])]
         if not fresh:
             return
         with self._lookup_lock:
@@ -325,22 +328,45 @@ class Service:
                 self._lookup_thread.start()
 
     def _run_lookups(self) -> None:
+        searched: dict = {}  # every episode of a show has the same name to look up: once per run is enough
         while True:
             with self._lookup_lock:
                 if not self._lookup_todo:
                     return
                 t = self._lookup_todo.pop(0)
+            before = self.store.lookups().get(t["path"])
             try:
-                found = self.look_up(t)
+                found = self.look_up(t, searched)
             except Exception as e:  # offline, rate-limited: try again at the next scan
                 log.info("Couldn't look up %s just now: %s", t["path"], e)
                 continue
+            cached = found.pop("cached", False)
             self.store.save_lookup(t["path"], found)
             if found.get("ids"):
                 self._refresh_file(t["path"])
-            time.sleep(0.5)  # be gentle with Wikidata
+            elif lookup_mod.outdated(before):  # a title it got wrong loses that title's notes
+                self._unmatched(t["path"], before)
+            if not cached:
+                time.sleep(0.5)  # be gentle with Wikidata
 
-    def look_up(self, t: dict) -> dict:
+    def _unmatched(self, path: str, before: dict) -> None:
+        """An earlier lookup matched this file by name to a title it can't surely be (more than one has the name): the
+        subtitle files beside it hold that title's notes. They go, and the owner picks the title on its page."""
+        owners = [k for k, it in self.items.items() if path in it.files]  # with S01E01-E02, each episode's title
+        if any(self.store.get_state(k).get("status") in ("queued", "working") for k in owners):
+            return  # being written right now: the next scan's lookup decides
+        for k in owners:
+            self.drop_sidecars(self.items[k])
+        if folders_mod.item_key(folders_mod.file_id(path)) in self.items:
+            self._refresh_file(path)
+        log.info("%s: more than one title is called %s, so it was unmatched; pick the right one on its page",
+                 path, before.get("title") or "this")
+        for k in owners:
+            self.store.set_state(k, status="new", message="More than one title has this name. Pick the right one "
+                                 "with Fix match.", track_key=None, notes=0, origin=None, sidecar=None,
+                                 community_ids=[], community_print="")
+
+    def look_up(self, t: dict, searched: dict | None = None) -> dict:
         """The file's hash at OpenSubtitles (with an API key), then its name and year at Wikidata."""
         s = self.store.settings
         with httpx.Client(transport=self.lookup_transport, timeout=20) as c:
@@ -350,15 +376,23 @@ class Service:
                     hit = lookup_mod.by_hash(h, size, s.opensubtitles_api_key, client=c)
                     if hit and hit["kind"] == t["kind"]:
                         return {"ids": hit["ids"], "title": hit.get("title"), "year": hit.get("year"), "by": "hash",
-                                "at": time.time()}
+                                "at": time.time(), "v": lookup_mod.VERSION}
                 except (OSError, httpx.HTTPError, ValueError) as e:
                     log.info("OpenSubtitles didn't answer for %s: %s", t["path"], e)
-            hit = lookup_mod.best(lookup_mod.search(t["title"], t.get("year"), t["kind"], client=c), t["title"],
-                                  t.get("year"), t["kind"])
+            sig = (lookup_mod.norm(t["title"]), t.get("year"), t["kind"])
+            cached = searched is not None and sig in searched
+            if not cached:
+                hit = lookup_mod.best(lookup_mod.search(t["title"], t.get("year"), t["kind"], client=c), t["title"],
+                                      t.get("year"), t["kind"])
+                if searched is not None:
+                    searched[sig] = hit
+            hit = searched[sig] if cached else hit
+        extra = {"cached": True} if cached else {}
         if hit:
             log.info("Matched %s to %s (%s) by its name", t["path"], hit["title"], hit.get("year"))
-            return {"ids": hit["ids"], "title": hit["title"], "year": hit.get("year"), "by": "name", "at": time.time()}
-        return {"ids": {}, "at": time.time()}
+            return {"ids": hit["ids"], "title": hit["title"], "year": hit.get("year"), "by": "name", "at": time.time(),
+                    "v": lookup_mod.VERSION, **extra}
+        return {"ids": {}, "at": time.time(), "v": lookup_mod.VERSION, **extra}
 
     def _refresh_file(self, path: str) -> None:
         """A file's match changed (a lookup found it, or the owner picked): rebuild its title in place."""
@@ -416,6 +450,25 @@ class Service:
         self.store.set_state(key, status="new", message=f"Matched to another title in {item.app}; getting its notes.",
                              track_key=None, notes=0, origin=None, sidecar=None, community_ids=[], community_print="")
         self.enqueue(key, "new")
+
+    def _clear_extras(self, extras: list[Path]) -> None:
+        """Before 0.4.8 a trailer or other extra beside a film (Heat (1995)-trailer.mkv) was taken for another copy of
+        the film, and got the film's notes in a subtitle file beside it. Ours go; anyone else's stay."""
+        s = self.store.settings
+        removed = 0
+        with self._sidecar_lock:
+            for video in extras:
+                for code in [c for c in dict.fromkeys((s.sub_lang, s.sub_combined_lang)) if c]:
+                    p = video.with_name(f"{video.stem}.{code}.srt")
+                    try:
+                        if p.exists() and self._owned(p):
+                            self._remove_own(p)
+                            removed += 1
+                    except OSError as e:  # a read-only folder: never a reason to fail the scan
+                        log.warning("Couldn't remove %s: %s", p, e)
+        if removed:
+            log.info("Removed %d subtitle file%s beside trailers and other extras (they aren't the film)", removed,
+                     "" if removed == 1 else "s")
 
     def _files_changed(self, key: str, item: PlexItem, before: list[str]) -> None:
         """The title's video file changed (Radarr or Sonarr upgraded it to a new file name): the new file has no notes
