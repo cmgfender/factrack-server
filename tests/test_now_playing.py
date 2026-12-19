@@ -553,3 +553,31 @@ def test_failed_stop_retries_after_backoff_and_new_play_supersedes_failure(monke
     clock.t += 65
     tick()
     assert deliveries == [1, 0, 0, 1, 0]
+
+
+def test_head_on_the_live_feed_answers_at_once_on_a_real_server(tmp_path):
+    """HEAD answers like GET without the body; on the endless now-playing feed it must not wait forever."""
+    import socket
+    import threading as th
+    import uvicorn
+    store, svc, c = plex_app(tmp_path, [plex_row()])
+    auth = {"Authorization": "Bearer " + pair(c)}
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    server = uvicorn.Server(uvicorn.Config(c.app, host="127.0.0.1", port=port, log_level="error"))
+    t = th.Thread(target=server.run, daemon=True)
+    t.start()
+    try:
+        for _ in range(100):
+            if server.started:
+                break
+            time.sleep(0.05)
+        t0 = time.time()
+        r = httpx.head(f"http://127.0.0.1:{port}/api/v1/now-playing/events", headers=auth, timeout=5)
+        assert r.status_code == 200 and r.headers["content-type"].startswith("text/event-stream") and time.time() - t0 < 3
+        assert httpx.get(f"http://127.0.0.1:{port}/healthz", timeout=5).status_code == 200  # the server carries on
+    finally:
+        server.should_exit = True
+        t.join(5)

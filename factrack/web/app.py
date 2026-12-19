@@ -102,6 +102,42 @@ class _BasePath:
         return await self.app(scope, receive, send)
 
 
+class _HeadAsGet:
+    """HEAD answers like GET without the body, as HTTP expects: uptime monitors and some proxies check a server with
+    HEAD /healthz, which FastAPI otherwise refuses (405) on every route but the static files."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope.get("method") != "HEAD":
+            return await self.app(scope, receive, send)
+
+        done = False
+
+        async def headers_only(message):
+            nonlocal done
+            if message["type"] != "http.response.body":
+                return await send(message)
+            if not done:
+                done = True
+                await send({"type": "http.response.body", "body": b"", "more_body": False})
+            if message.get("more_body"):  # a video or a live feed: stop it now rather than read it all for nothing
+                raise _HeadDone
+        try:
+            await self.app({**scope, "method": "GET"}, receive, headers_only)
+        except _HeadDone:
+            pass
+        except BaseExceptionGroup as e:  # raised from inside a task group (the http middlewares)
+            _, rest = e.split(_HeadDone)
+            if rest is not None:
+                raise
+
+
+class _HeadDone(Exception):
+    pass
+
+
 class _BodyLimit:
     """Refuses a request body over its limit before anything reads it into memory: at once when Content-Length says
     so, otherwise as soon as more than that has arrived. The body is read here, up to the limit, and handed on."""
@@ -294,6 +330,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     # Big lists (a Library of thousands of titles) go out compressed; a phone on Wi-Fi notices.
     app.add_middleware(GZipMiddleware, minimum_size=1024)
     app.add_middleware(_BodyLimit)  # a body that's too big is refused before anything reads it
+    app.add_middleware(_HeadAsGet)
     app.add_middleware(_BasePath, base=BASE)  # outermost: takes a reverse proxy's sub-path off first
     app.mount("/static", _CachedStatic(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")

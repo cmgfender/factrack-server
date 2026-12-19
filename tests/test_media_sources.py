@@ -149,6 +149,8 @@ def test_apps_get_notes_and_the_video_for_a_file(tmp_path):
     notes = c.get(f"/api/v1/media/files/{fid}/notes").json()
     assert notes["key"] == "movies/tt0111161" and notes["fitted_to_file"] and [n["id"] for n in notes["notes"]] == ["n1"]
     # Plays with seeking on your network...
+    h = c.head(f"/api/v1/media/files/{fid}/stream")  # players check the size first
+    assert h.status_code == 200 and h.headers["content-length"] == str(v.stat().st_size) and h.content == b""
     r = c.get(f"/api/v1/media/files/{fid}/stream", headers={"Range": "bytes=0-99"})
     assert r.status_code == 206 and len(r.content) == 100
     # ...but never across the internet, even behind a proxy on your network.

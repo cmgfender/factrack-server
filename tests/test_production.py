@@ -574,3 +574,17 @@ def test_a_slow_scan_cant_put_back_libraries_a_newer_scan_dropped(tmp_path):
     fast = threading.Thread(target=svc.scan); fast.start()
     time.sleep(0.2); release.set(); slow.join(5); fast.join(5)
     assert "11" not in svc.items
+
+
+def test_head_answers_like_get_without_a_body(tmp_path):
+    """Uptime monitors and some proxies check a server with HEAD /healthz; it used to be refused (405)."""
+    from fastapi.testclient import TestClient
+    from factrack.web import app as appmod
+    store = Store(tmp_path / "config")
+    store.update_settings(setup_complete=True, community_enabled=False)
+    c = TestClient(appmod.create_app(store, Service(store), background=False), client=("192.168.1.20", 50000))
+    for p in ("/healthz", "/", "/.well-known/factrack", "/static/app.js"):
+        h, g = c.head(p), c.get(p)
+        assert h.status_code == g.status_code == 200 and h.content == b"", p
+        assert h.headers.get("content-type") == g.headers.get("content-type"), p
+    assert c.head("/nothing-here").status_code == 404
