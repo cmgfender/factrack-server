@@ -674,3 +674,59 @@ def test_jellyfin_disc_folder_gets_a_clear_message_and_no_stray_file(tmp_path):
     gone = MediaItem(rating_key="jf-2", title="Alien", year=1979, kind="movie", files=[str(tmp_path / "nope.mkv")],
                      imdb="tt0078748", source="jellyfin")
     assert not svc.disc_folder(gone) and "folder mappings" in svc.no_video_message(gone)
+
+
+# ---------- titles looked at again ----------
+
+def _record(svc):
+    queued = []
+    svc.enqueue = lambda key, trigger="manual", from_ms=None: queued.append((key, trigger))
+    return queued
+
+
+def test_a_title_without_subtitles_is_looked_at_again(tmp_path):
+    """Subtitles often arrive after the film (Bazarr, or the subtitle search the title's page suggests). A title once
+    marked No subtitles was never looked at again, even after they arrived."""
+    media, store, svc, c = folder_app(tmp_path)
+    v = _video(media, "Movies/Fargo (1996) tt0116282.mkv", srt=False)
+    c.post("/api/ui/folders", json={"folders": [str(media / "Movies")]})
+    key = next(iter(svc.items))
+    store.save_track("movies/tt0116282", _bundle())
+    assert svc.process(key)["status"] == "no-subs"
+    queued = _record(svc)
+    assert appmod.run_scheduled(store, svc) == [key] and queued == [(key, "nightly")]
+    v.with_name(v.stem + ".en.srt").write_text(SRT, encoding="utf-8")
+    assert svc.process(key, trigger="nightly")["status"] == "ready"
+    assert v.with_name(v.stem + ".zxx.srt").is_file()
+
+
+def test_a_title_matched_again_loses_the_other_titles_notes(tmp_path):
+    """Fix Match in Plex (Identify in Jellyfin and Emby) keeps the item and changes the title it is. Its subtitle
+    files kept the notes of the title it had been taken for, and it still showed as ready."""
+    media, store, svc, c = folder_app(tmp_path)
+    v = _video(media, "Movies/Fargo (1996) tt0116282.mkv")
+    c.post("/api/ui/folders", json={"folders": [str(media / "Movies")]})
+    key = next(iter(svc.items))
+    store.save_track("movies/tt0116282", _bundle())
+    assert svc.publish(key)["track_key"] == "movies/tt0116282"
+    trivia = v.with_name(v.stem + ".zxx.srt")
+    assert trivia.is_file()
+    svc.scan()  # the same title: nothing happens
+    assert trivia.is_file() and store.get_state(key)["status"] == "ready"
+    store.set_state(key, track_key="movies/tt0099785")  # as if written while the app took it for Home Alone
+    queued = _record(svc)
+    svc.scan()
+    assert not trivia.exists() and queued == [(key, "new")] and store.get_state(key)["status"] == "new"
+    assert v.with_name(v.stem + ".en.srt").is_file()  # the viewer's own dialogue is never touched
+
+
+def test_fix_match_by_hand_takes_the_wrong_titles_notes_away(tmp_path):
+    media, store, svc, c = folder_app(tmp_path)
+    v = _video(media, "Movies/Fargo (1996) tt0116282.mkv")
+    c.post("/api/ui/folders", json={"folders": [str(media / "Movies")]})
+    key = next(iter(svc.items))
+    store.save_track("movies/tt0116282", _bundle())
+    svc.publish(key)
+    assert v.with_name(v.stem + ".zxx.srt").is_file()
+    assert c.post(f"/api/ui/items/{key}/match", json={"imdb": "tt0099785", "title": "Home Alone"}).status_code == 200
+    assert not v.with_name(v.stem + ".zxx.srt").exists() and v.with_name(v.stem + ".en.srt").is_file()
