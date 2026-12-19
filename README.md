@@ -6,7 +6,22 @@ in **folders of video files** (Jellyfin, Emby and plain folders are experimental
 Jellyfin and Emby apps, Plezy, Infuse, VLC) as subtitle tracks, and player apps can ask the server for notes timed to
 the exact file that's playing.
 
-Built on the open [Factrack format](https://github.com/cmgfender/factrack).
+Built on the open [Factrack format](https://github.com/cmgfender/factrack). On Apple TV, the [Factrack app](https://charleschuckcharlie.com/factrack) shows these notes over your Plex library.
+
+**Official site:** [charleschuckcharlie.com/factrack/server](https://charleschuckcharlie.com/factrack/server) ·
+**Community:** [rate, add and fix notes](https://charleschuckcharlie.com/factrack/community)
+
+<p align="center">
+  <img src="docs/screenshots/library.png" alt="Factrack Library page: each title's status and how many trivia notes it has, with a setup check at the top" width="100%">
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/title.png" alt="A title page: each note with the line it pops up on and its proof quoted from Wikipedia" width="64%">
+  &nbsp;
+  <img src="docs/screenshots/now-playing.png" alt="Now playing on a phone: the trivia note for the moment being watched" width="30%">
+</p>
+
+<sub>Screenshots from the end-to-end test, with made-up films.</sub>
 
 | The Library | A title's notes, each with its proof | On a phone while you watch |
 |---|---|---|
@@ -17,7 +32,9 @@ Built on the open [Factrack format](https://github.com/cmgfender/factrack).
 Images are built for amd64 and arm64. `:latest` is the newest [release](https://github.com/cmgfender/factrack-server/releases);
 pin one with its version (`:0.4.0`, or `:0.4` to get its fixes). `:main` follows every change as it's merged, for
 trying things out before a release.
-On Unraid, use the template in [`unraid/`](unraid/factrack.xml) (Community Apps listing on its way).
+On Unraid, open **Apps**, search for **Factrack** and click **Install** (the Community Apps listing is on its way;
+until it appears, the template is [`unraid/factrack.xml`](unraid/factrack.xml)). Set **Media** to the same share your
+media server uses, read/write, then **Apply**.
 
 ```bash
 docker run -d --name factrack -p 8642:8642 \
@@ -266,6 +283,59 @@ factrack serve                              # web UI on :8642 with settings in .
 
 The end-to-end test uses real video files (made with ffmpeg) and a simulated Plex, Wikipedia, community repo and AI.
 
+## FAQ
+
+**What is the Factrack server?**
+A free, open-source, self-hosted server that adds trivia notes to the movies and shows in your library. Every note
+carries its proof (the exact source passage and a link), and notes reach any player as an extra subtitle track.
+
+**How do I install it on Unraid?**
+Open **Apps** in the Unraid web UI, search for **Factrack** and click **Install**. Point **Media** at the share your
+media server uses (read/write), apply, and open the WebUI on port 8642. The setup wizard does the rest.
+
+**Can I run it without Unraid?**
+Yes. Any machine with Docker works, amd64 or arm64: see [Run it](#run-it-on-unraid-or-any-docker-host). It's one
+container with no database server.
+
+**Does it need Plex Pass?**
+No. New titles are found by asking your media server every 10 minutes. A Plex webhook (a Plex Pass feature) only
+makes it faster.
+
+**Do I need an AI key?**
+No. Community notes are free and need no key. An AI key (Claude, Gemini, any OpenAI-compatible API or Ollama) only
+lets the server write notes for titles the community hasn't covered, within daily and monthly limits you set.
+
+**Why can't I find the trivia subtitle track?**
+Check that the server's media folder is the same share your media server uses, with read/write access, and that the
+Plex library uses local media assets. Then refresh the title's metadata. Plex can't name a subtitle file, so apps
+show it by its code: "No linguistic content" (ZXX) is trivia only, "Uncoded language" (MIS) is dialogue and trivia.
+**Settings > Check setup** says what to fix.
+
+**Which subtitles does it need?**
+Text English subtitles for each title: a `.srt` next to the video, a text track inside it, or ones Plex downloaded.
+Picture-based (PGS) subtitles from Blu-ray rips can't be read.
+
+**Is there an Apple TV app?**
+Yes. [Factrack for Apple TV](https://charleschuckcharlie.com/factrack) shows notes as pop-ups over your Plex library.
+It's a separate app with a subscription, also when you use your own server. The server itself works with any player.
+
+**Is it free?**
+Yes. The server is MIT-licensed, with no accounts, ads or tracking, and everything stays in your settings folder.
+
+## Support the project
+
+The Factrack server is free and open source. If it's useful to you, you can support it on
+**[Patreon](https://www.patreon.com/cw/charleschuckcharlie)**. Support pays for development time and the tools behind
+it, so the server stays free and independent. Not able to give? A GitHub star, a bug report, or a note added or fixed
+in the [community](https://charleschuckcharlie.com/factrack/community) helps too.
+
+## How Factrack is made (AI disclosure)
+
+Factrack is written with the help of AI coding assistants (Anthropic's Claude), directed and reviewed by its
+maintainer, who decides what ships. Commits made with an assistant say so in their `Co-Authored-By` line. Every change
+passes the test suite and an end-to-end run in a real browser before an image is published, and the code is open
+source, so all of it can be read and checked.
+
 ## Help and problems
 
 - **Something broke?** Open **Settings > Check setup**, press **Download diagnostics** (it leaves out your tokens and
@@ -274,6 +344,9 @@ The end-to-end test uses real video files (made with ffmpeg) and a simulated Ple
 - **A note is wrong?** Edit or delete it on the title's page (that changes only your server). To fix it for everyone,
   use [Report a wrong note](https://github.com/cmgfender/factrack/issues/new?template=wrong-note.yml).
 - **A security problem?** Please report it privately: see [SECURITY.md](SECURITY.md).
+- **Anything else:** help@charleschuckcharlie.com for help, info@charleschuckcharlie.com for everything else.
+- **Unraid:** the Community Apps listing links here; the template is [`unraid/factrack.xml`](unraid/factrack.xml) and
+  the repository profile is [`ca_profile.xml`](ca_profile.xml).
 
 ## License
 
