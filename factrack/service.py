@@ -268,7 +268,7 @@ class Service:
         return len(items)
 
     # Changed whenever an update writes subtitle files differently: titles already sent are written again once.
-    SUBTITLE_FORMAT = "2026-12-19.3"
+    SUBTITLE_FORMAT = "2026-12-19.4"
 
     def _upgrade_subtitles(self) -> None:
         """After an update that changed how subtitle files are written, write every title's files again once, in
@@ -364,6 +364,15 @@ class Service:
         if old:
             new.files = old.files
         self.items[key] = new
+        # and the other episodes a file holding several has (S01E01-E02), each a title of its own
+        for k in [k for k in self.items if k.startswith(key + "-e")]:
+            del self.items[k]
+        first = found.get("episode")
+        if found.get("kind") == "episode" and isinstance(first, int):
+            for n in range(first + 1, folders_mod.last_episode(Path(path).stem, first) + 1):
+                more = folders_mod.to_item(Path(path), found, root, n)
+                more.extra["library"] = new.extra["library"]
+                self.items[more.rating_key] = more
 
     def lookup_state(self, item: PlexItem) -> str | None:
         """For a file with no title yet: "searching" while its name is being looked up, "not-found" after."""
@@ -405,14 +414,25 @@ class Service:
             cache[sig] = folders_mod.fk.file_hash(path)[0]
         return cache[sig]
 
+    def _mapped(self, item: PlexItem) -> list[Path]:
+        return [Path(f) if item.source == "files" else map_path(f, self.store.settings.path_mappings)
+                for f in item.files]
+
     def local_videos(self, item: PlexItem) -> list[Path]:
-        """Every version of the title (e.g. a 4K and a 1080p file) that this container can see."""
-        found = []
-        for f in item.files:
-            p = Path(f) if item.source == "files" else map_path(f, self.store.settings.path_mappings)
-            if p.exists():
-                found.append(p)
-        return found
+        """Every version of the title (e.g. a 4K and a 1080p file) that this container can see. A DVD or Blu-ray
+        folder (Jellyfin and Emby list one as a title) is left out: no player reads a subtitle file beside it."""
+        return [p for p in self._mapped(item) if p.is_file()]
+
+    def disc_folder(self, item: PlexItem) -> bool:
+        """The title is a DVD or Blu-ray folder this container can see, and no single video file."""
+        return not self.local_videos(item) and any(p.is_dir() for p in self._mapped(item))
+
+    def no_video_message(self, item: PlexItem) -> str:
+        """Why a title has no video file this container can use."""
+        if self.disc_folder(item):
+            return ("This copy is a DVD or Blu-ray folder (VIDEO_TS or BDMV). Players can't show subtitle files "
+                    "with a disc folder; a single video file such as an MKV gets notes.")
+        return "Can't see the video file. Check folder mappings in Settings."
 
     def refresh_in_app(self, item: PlexItem) -> bool:
         """Ask the media app to pick up the new subtitle files. Players reading plain folders find them anyway.
@@ -800,10 +820,22 @@ class Service:
         item = self.items.get(rating_key) if rating_key else None
         if item is None:
             return [video]
-        for group in stacked(self.local_videos(item)):
+        for group in stacked(self.local_videos(item), self._known_parts(rating_key)):
             if group[0] == video:
                 return group
         return [video]
+
+    def _known_parts(self, rating_key: str | None) -> list[list[Path]]:
+        """The parts the media app itself says a film is split into (Jellyfin and Emby: each split version's files),
+        as local paths in order."""
+        item = self.items.get(rating_key) if rating_key else None
+        stacks = item.extra.get("parts") if item is not None else None
+        out = []
+        for stack in stacks if isinstance(stacks, list) else []:
+            if isinstance(stack, list) and len(stack) > 1 and all(isinstance(f, str) for f in stack):
+                out.append([Path(f) if item.source == "files" else map_path(f, self.store.settings.path_mappings)
+                            for f in stack])
+        return out
 
     def part_lengths(self, parts: list[Path], rating_key: str | None, own: list[list]) -> list[int] | None:
         """Each part's running time in ms: measured from the file, else as the media app measured it, else (only to
@@ -860,11 +892,13 @@ class Service:
     def server_dialogue(self, video: Path, item: PlexItem) -> tuple[list, str]:
         """Subtitles Jellyfin or Emby keeps for the file (downloaded by its plugins), as text."""
         srv = self.media_server(item.source)
-        meta = srv.item(item.extra.get("id") or item.rating_key.split("-", 1)[-1])
         mappings = self.store.settings.path_mappings
         file = next((f for f in item.files if map_path(f, mappings) == video), None)
         if file is None:
             raise NoSubtitles("No matching video path for this edition")
+        # A later part of a film in several files is an item of its own there, with its own subtitles
+        part_id = (item.extra.get("part_ids") or {}).get(file)
+        meta = srv.item(part_id or item.extra.get("id") or item.rating_key.split("-", 1)[-1])
         for st in srv.subtitle_streams(meta, file):
             cues = self._download_dialogue(srv, item.rating_key, file, st)
             if cues:
@@ -1236,8 +1270,7 @@ class Service:
         videos = self.local_videos(item)
         video = videos[0] if videos else None
         if video is None:
-            return st(rating_key, status="error",
-                      message="Can't see the video file. Check folder mappings in Settings.")
+            return st(rating_key, status="error", message=self.no_video_message(item))
         st(rating_key, status="working", message="Finding subtitles", started=time.time(), progress=0.05, live=None,
            trigger=trigger)
         cues = None
@@ -1399,8 +1432,7 @@ class Service:
             return self.store.set_state(rating_key, status="missing", message="No notes to show yet.")
         videos = self.local_videos(item)
         if not videos:
-            return self.store.set_state(rating_key, status="error",
-                                        message="Can't see the video file. Check folder mappings in Settings.")
+            return self.store.set_state(rating_key, status="error", message=self.no_video_message(item))
         try:
             srt, sync = self.write_sidecars(videos, track, rating_key, vars(s), cues=cues, cue_video=cue_video)
         except FileExistsError as e:
@@ -1497,8 +1529,9 @@ class Service:
                        cues=None, cue_video: Path | None = None) -> tuple[Path, dict]:
         """Every copy of a title gets its own files: each version (4K, 1080p...) its own fit, and a film split into
         parts (pt1, pt2) one fit over all its parts, cut at the part boundaries. Returns the first copy's file and fit."""
-        first, unplaced = None, unplaced_parts(videos)
-        for group in stacked(videos):
+        known = self._known_parts(rating_key)
+        first, unplaced = None, unplaced_parts(videos, known)
+        for group in stacked(videos, known):
             if len(group) > 1:
                 first = first or self.write_parts(group, bundle, rating_key, previous)
                 continue
@@ -1519,9 +1552,9 @@ class Service:
         return first
 
     def _episodes_in(self, video: Path, rating_key: str | None) -> list[tuple[str, PlexItem]]:
-        """The episodes whose notes go in this file, in order, when the file holds more than one (Plex, Jellyfin and
-        Emby list a double episode as two episodes of the same file). Another episode counts once its notes are shown
-        (Ready or Empty); one waiting for review doesn't."""
+        """The episodes whose notes go in this file, in order, when the file holds more than one (Plex lists a double
+        episode as two episodes of the same file; for Jellyfin, Emby and media folders the scan does the same). Another
+        episode counts once its notes are shown (Ready or Empty); one waiting for review doesn't."""
         item = self.items.get(rating_key) if rating_key else None
         if not item or item.kind != "episode":
             return []

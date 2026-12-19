@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 
@@ -79,6 +80,29 @@ def test_validation_messages_are_readable():
     t["notes"][0]["text"] = "see https://example.com"
     problems = " | ".join(validate_track(t))
     assert "sources" in problems and "links in sources" in problems
+
+
+def test_bundles_with_other_cuts_and_quality_checks_are_valid():
+    """The community's own tracks carry `editions` and `checks`: an editor save or an import of one was refused."""
+    shared = Path(__file__).parent / "vectors" / "shared"
+    cuts = json.loads((shared / "compile" / "04-editions.json").read_text())["bundle"]
+    assert validate_track(cuts) == []
+    checked = next(c["bundle"] for c in json.loads((shared / "quality.json").read_text()) if "checks" in c["bundle"])
+    assert not [p for p in validate_track(checked) if not p.startswith("note ")]  # the schema takes it
+
+
+def test_reading_speed_counts_wide_characters_twice():
+    """SPEC 3.4: 50 ms per column, and a Chinese, Japanese or Korean character takes two."""
+    from factrack.validate import note_problems
+    note = {"id": "k1", "duration_ms": 1500, "lang": "ja", "text": "この映画は一九七九年に撮影された作品です。"}  # 21 wide
+    assert any("too fast" in p for p in note_problems(note))
+    assert not note_problems({**note, "duration_ms": 2200})
+
+
+def test_control_characters_in_note_text_are_refused():
+    t = make_track()
+    t["notes"][0]["text"] = "A stray\x00 NUL turns a whole subtitle file into another encoding."
+    assert any("text" in p for p in validate_track(t))
 
 
 def test_overlap_is_fine_in_a_bundle_but_not_in_a_playable_track():

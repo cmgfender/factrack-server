@@ -233,16 +233,33 @@ def edition_name(video: Path) -> str | None:
     return None
 
 
-def _runs(videos: list[Path]) -> tuple[list[list[Path]], list[Path]]:
+def _runs(videos: list[Path], known: list[list[Path]] = ()) -> tuple[list[list[Path]], list[Path]]:
     """(groups, later parts that can't be placed). Parts count from 1 with none missing: "Movie - cd1", "cd2" are one
     film; with cd2 missing, cd3 comes after a gap of unknown length, so it can't be placed. A set with no part 1
-    ("DVD5" and "DVD9", or "Deathly Hallows Part 2" alone) is versions of the title, not parts."""
+    ("DVD5" and "DVD9", or "Deathly Hallows Part 2" alone) is versions of the title, not parts. `known`: parts the
+    media app itself stacked, in its order (Jellyfin and Emby name them in ways the names here may not)."""
+    out, unplaced, taken = [], [], set()
+    for stack in known:
+        present = [p for p in stack if p in videos and p not in taken]
+        if not present:
+            continue
+        run = []
+        for p in stack:
+            if p not in present:
+                break
+            run.append(p)
+        if run:
+            out.append(run)
+        out.extend([p] for p in present if p not in run)
+        unplaced += [p for p in present if p not in run]
+        taken.update(present)
     groups: dict = {}
     for v in videos:
+        if v in taken:
+            continue
         m = _PART.search(v.stem)
         key = (str(v.parent), v.stem[:m.start()].lower(), v.suffix.lower()) if m and m.start() > 0 else (str(v),)
         groups.setdefault(key, []).append((int(m.group(1)) if m and m.start() > 0 else 0, v))
-    out, unplaced = [], []
     for members in groups.values():
         members.sort(key=lambda x: x[0])
         numbers = [n for n, _ in members]
@@ -259,17 +276,17 @@ def _runs(videos: list[Path]) -> tuple[list[list[Path]], list[Path]]:
     return out, unplaced
 
 
-def stacked(videos: list[Path]) -> list[list[Path]]:
+def stacked(videos: list[Path], known: list[list[Path]] = ()) -> list[list[Path]]:
     """The videos of one title grouped into films: a film split into parts ("Movie - pt1.mkv", "Movie - pt2.mkv", also
-    cd, part, disc) is one group in part order; every other file is a group of its own (another version, or a part
-    after a missing one: see unplaced_parts)."""
-    return _runs(videos)[0]
+    cd, part, disc, or as the media app stacked them) is one group in part order; every other file is a group of its
+    own (another version, or a part after a missing one: see unplaced_parts)."""
+    return _runs(videos, known)[0]
 
 
-def unplaced_parts(videos: list[Path]) -> set[Path]:
+def unplaced_parts(videos: list[Path], known: list[list[Path]] = ()) -> set[Path]:
     """Later parts of a film whose earlier part is missing (cd1 and cd3 with no cd2): where they start in the film is
     unknown, so no note can be placed in them."""
-    return set(_runs(videos)[1])
+    return set(_runs(videos, known)[1])
 
 
 def video_duration_ms(video: Path) -> int | None:

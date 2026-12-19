@@ -1210,7 +1210,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         from ..media import NoSubtitles
         video = service.local_video(it)
         if video is None:
-            raise HTTPException(400, "Can't see the video file. Check folder mappings in Settings.")
+            raise HTTPException(400, service.no_video_message(it))
         try:
             cues, where = service.dialogue(video, key)
         except NoSubtitles as e:
@@ -2086,7 +2086,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     def _webhook_new(key: str, meta: dict | None = None):
         meta = meta or {}
         if key in service.items:
-            keys = [key]
+            # and the other episodes of a file holding several (Jellyfin and Emby send one item for S01E01-E02)
+            keys = [key] + [k for k in service.items if k.startswith(key + "-e")]
         else:  # several episodes at once: Plex sends one event for the show (or season), not one per episode
             show = meta.get("title") if meta.get("type") == "show" else meta.get("parentTitle") \
                 if meta.get("type") == "season" else None

@@ -75,6 +75,55 @@
       },
       "additionalProperties": false
     },
+    "editions": {
+      "type": "array",
+      "description": "Other cuts the notes can be moved to without dialogue (SPEC 3.1, 6.7)",
+      "items": {
+        "type": "object",
+        "required": [
+          "edition",
+          "runtime_ms",
+          "map"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "edition": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The cut's name, e.g. 'Theatrical Cut'"
+          },
+          "runtime_ms": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "End of that cut's last subtitle"
+          },
+          "map": {
+            "type": "array",
+            "minItems": 1,
+            "description": "[from_ms, to_ms, shift_ms]: reference times from_ms <= t < to_ms are at t + shift_ms in this cut; ranges sorted and not overlapping; times in none aren't in this cut",
+            "items": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 3,
+              "prefixItems": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "integer"
+                }
+              ],
+              "items": false
+            }
+          }
+        }
+      }
+    },
     "license": {
       "type": "string"
     },
@@ -200,8 +249,8 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 200,
-            "pattern": "^[^<>{}\\n\\r\\t]+$",
-            "description": "One line of plain text in the author's own words. No markup, braces or line breaks."
+            "pattern": "^[^<>{}\\u0000-\\u001f\\u007f-\\u009f]+$",
+            "description": "One line of plain text in the author's own words. No markup, braces, line breaks or control characters."
           },
           "category": {
             "enum": [

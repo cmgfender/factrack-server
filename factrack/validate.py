@@ -13,6 +13,7 @@ from pathlib import Path
 
 import jsonschema
 
+from .client import columns
 from .generate import copied_from
 
 KINDS = {
@@ -36,9 +37,10 @@ def note_problems(n: dict, runtime: int | None = None) -> list[str]:
     for lang, text in texts:
         if re.search(r"https?://", text):
             out.append(f"note {nid} ({lang}): put links in sources, not in the note text")
-        if dur and len(text) * 1000 / dur > MAX_CPS:
-            out.append(f"note {nid} ({lang}): too fast to read ({len(text)} characters in {dur / 1000:g} s; "
-                       f"allow at least {-(-len(text) * 1000 // MAX_CPS) / 1000:g} s)")
+        width = columns(text)  # SPEC 3.4: 50 ms per column, so Chinese, Japanese and Korean characters count two
+        if dur and width * 1000 / dur > MAX_CPS:
+            out.append(f"note {nid} ({lang}): too fast to read ({width} characters in {dur / 1000:g} s; "
+                       f"allow at least {-(-width * 1000 // MAX_CPS) / 1000:g} s)")
     for src in n.get("sources") or []:
         if isinstance(src, dict) and copied_from(texts[0][1], str(src.get("quote", ""))):
             out.append(f"note {nid}: reword it; it copies the source sentence")

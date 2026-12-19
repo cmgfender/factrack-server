@@ -948,6 +948,15 @@ def plain(text: str) -> str:
     return text.translate(_PLAIN)
 
 
+# Control characters that aren't whitespace: a stray NUL can make a player read the whole file as another encoding
+_CONTROLS = re.compile("[\x00-\x08\x0e-\x1f\x7f-\x9f]")
+
+
+def no_controls(text: str) -> str:
+    """The text without control characters other than whitespace (SPEC 8.1 step 2)."""
+    return _CONTROLS.sub("", text)
+
+
 # A line may not start with closing punctuation, or end with opening punctuation (kinsoku shori).
 NO_START = set("、。，．・：；？！ー）」』】〕〉》〙〗｝］〟’”ゝゞヽヾぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ")
 NO_END = set("（「『【〔〈《〘〖｛［〝‘“")
@@ -1040,14 +1049,15 @@ def _note_pages(track: dict, prefix: str, label: str = UNCHECKED_LABEL) -> list[
             min(note["duration_ms"], notes[k + 1]["start_ms"] - note["start_ms"])
         if duration < min(note["duration_ms"], CUT_SHORT_MS):  # cut too short to read: the next note takes over
             continue
-        body = plain(clean(note["text"]))
+        body = plain(clean(no_controls(note["text"])))
         # A prefix that ends in a space is joined to the first word by a no-break space (written as a space), so it
         # never sits alone at the end of a line
         lead = clean(prefix) if _trim(prefix) else ""
         join = NBSP if lead and body and not _trim(prefix[-1]) else ""
         text = lead + join + body
-        if unchecked(note) and _trim(label):  # SPEC 8.1 step 2: say it's unchecked AI, in the subtitle itself
-            text = _trim(text + " (" + plain(clean(label)).replace(" ", NBSP) + ")")  # never split across two lines
+        kept = plain(clean(no_controls(label)))
+        if unchecked(note) and kept:  # SPEC 8.1 step 2: say it's unchecked AI, in the subtitle itself
+            text = _trim(text + " (" + kept.replace(" ", NBSP) + ")")  # never split across two lines
         pl = pages(text)
         if join:
             pl[0][0] = pl[0][0].replace(NBSP, " ", 1)

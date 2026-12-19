@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from factrack.config import Store
+from factrack.plex import MediaItem
 from factrack.service import Service
 from factrack.web import app as appmod
 
@@ -545,3 +546,131 @@ def test_folders_film_in_parts_is_one_title(tmp_path):
     assert len(heat) == 1 and [Path(f).name for f in heat[0].files] == [
         "Heat (1995) {imdb-tt0113277} - pt1.mkv", "Heat (1995) {imdb-tt0113277} - pt2.mkv"]
     assert sum(1 for it in svc.items.values() if "Deathly Hallows" in it.label) == 2
+
+
+# ---------- films split into several files, and files holding several episodes ----------
+
+class SplitFilesServer(FakeMediaServer):
+    """Jellyfin (or Emby) as it lists a film in two files (one item, the second file as its additional part, named
+    "part a" / "part b", which only the app stacks) and a file holding two episodes (one item, IndexNumberEnd)."""
+
+    def __call__(self, request: httpx.Request):
+        p = request.url.path
+        if self.authed(request):
+            if p == "/Videos/m5/AdditionalParts":
+                return httpx.Response(200, json={"Items": [{"Id": "m5b", "Type": "Movie", "Name": "Gull Rock",
+                    "Path": f"{self.root}/movies/Gull Rock (2026)/Gull Rock - part b.mkv", "RunTimeTicks": 18_000_000_000,
+                    "MediaSources": [{"Id": "msb", "Path": f"{self.root}/movies/Gull Rock (2026)/Gull Rock - part b.mkv"}]}],
+                    "TotalRecordCount": 1})
+            if p == "/Users/u1/Items/m5b":  # the later part's own subtitles, which the app downloaded for it
+                return httpx.Response(200, json={"Id": "m5b", "MediaSources": [{"Id": "msb",
+                    "Path": f"{self.root}/movies/Gull Rock (2026)/Gull Rock - part b.mkv",
+                    "MediaStreams": [{"Type": "Subtitle", "Index": 3, "Codec": "subrip", "Language": "eng",
+                                      "IsExternal": True, "DisplayTitle": "English"}]}]})
+            if p == "/Videos/m5b/msb/Subtitles/3/Stream.srt":
+                return httpx.Response(200, content=SRT.encode())
+        return super().__call__(request)
+
+    def items(self, parent, types):
+        if parent == "lm" and types == "Movie,Episode":
+            return [{"Id": "m5", "Type": "Movie", "Name": "Gull Rock", "ProductionYear": 2026, "PartCount": 2,
+                     "ProviderIds": {"Imdb": "tt0111161"}, "Path": f"{self.root}/movies/Gull Rock (2026)/Gull Rock - part a.mkv",
+                     "MediaSources": [{"Id": "msa", "Path": f"{self.root}/movies/Gull Rock (2026)/Gull Rock - part a.mkv",
+                                       "RunTimeTicks": 36_000_000_000}]}]
+        if parent == "lt" and types == "Movie,Episode":
+            return [{"Id": "e9", "Type": "Episode", "Name": "Pilot", "SeriesId": "s1", "SeriesName": "Twin Peaks",
+                     "ParentIndexNumber": 1, "IndexNumber": 1, "IndexNumberEnd": 2,
+                     "MediaSources": [{"Id": "mse9", "Path": f"{self.root}/tv/Twin Peaks/Twin Peaks - S01E01-E02.mkv"}]}]
+        return super().items(parent, types)
+
+
+def _note(nid, start_ms, line="Welcome to Gull Rock."):
+    return {"id": nid, "start_ms": start_ms, "duration_ms": 8000, "lang": "en", "origin": "human", "reviewed": True,
+            "text": f"Fact {nid}.", "anchor": {"text": line, "cue_start_ms": start_ms},
+            "sources": [{"name": "Wikipedia", "url": "https://en.wikipedia.org/w/index.php?oldid=1",
+                         "quote": "A passage long enough to count as proof."}]}
+
+
+def _starts(path: Path) -> list[int]:
+    from factrack.srt import read_srt
+    return [c.start_ms for c in read_srt(path)]
+
+
+@pytest.mark.parametrize("kind", ["jellyfin", "emby"])
+def test_split_film_and_double_episode_from_jellyfin_and_emby(tmp_path, kind, monkeypatch):
+    monkeypatch.setattr("factrack.service.video_duration_ms", lambda v: None)  # lengths come from the app
+    media = tmp_path / "media"
+    part_a = _video(media, "movies/Gull Rock (2026)/Gull Rock - part a.mkv", srt=False)
+    part_b = _video(media, "movies/Gull Rock (2026)/Gull Rock - part b.mkv", srt=False)
+    double = _video(media, "tv/Twin Peaks/Twin Peaks - S01E01-E02.mkv", srt=False)
+    store = Store(tmp_path / "config")
+    store.update_settings(community_enabled=False, notes_level="heavy", path_mappings={"/data": str(media)},
+                          **{f"{kind}_url": "http://tower:8096", f"{kind}_token": "tok-123", f"{kind}_user_id": "u1",
+                             f"{kind}_libraries": ["lm", "lt"]})
+    svc = Service(store, media_transport=httpx.MockTransport(SplitFilesServer(kind)))
+    svc.scan()
+
+    # The film: one title over both files, in the app's order, each part on its own clock
+    film = svc.items[f"{kind}-m5"]
+    assert [Path(f).name for f in film.files] == ["Gull Rock - part a.mkv", "Gull Rock - part b.mkv"]
+    store.save_track("movies/tt0111161", dict(_bundle(), official=["n1", "n2"],
+                                              notes=[_note("n1", 10_000, "A line from the first part."),
+                                                     _note("n2", 3_610_000)]))
+    assert svc.publish(f"{kind}-m5")["status"] == "ready"
+    assert _starts(part_a.with_name("Gull Rock - part a.zxx.srt")) == [10_000]
+    assert _starts(part_b.with_name("Gull Rock - part b.zxx.srt")) == [10_000]  # 1 h 0 min 10 s into the film
+    # The later part's dialogue is the subtitles the app downloaded for that part
+    cues, where = svc.file_dialogue(part_b, f"{kind}-m5")
+    assert len(cues) == 2 and "downloaded" in where
+
+    # The two-episode file: a title for each episode, and the file holds both, one after the other
+    first, second = svc.items[f"{kind}-e9"], svc.items[f"{kind}-e9-e2"]
+    assert (first.episode, second.episode, first.files) == (1, 2, second.files)
+    assert second.track_key == "tv/tvdb-70533/s01e02" and second.extra["id"] == "e9"
+    for n in (1, 2):
+        store.save_track(f"tv/tvdb-70533/s01e{n:02}", dict(_bundle(), reference={"runtime_ms": 1_300_000},
+                                                         notes=[_note("n1", 100_000)]))
+    store.set_state(f"{kind}-e9", status="ready")
+    assert svc.publish(f"{kind}-e9-e2")["status"] == "ready"
+    assert _starts(double.with_name("Twin Peaks - S01E01-E02.zxx.srt")) == [100_000, 1_400_000]
+
+
+def test_folders_file_holding_two_episodes_is_two_titles(tmp_path):
+    from factrack import folders
+    media = tmp_path / "media"
+    v = _video(media, "TV/Twin Peaks {tvdb-70533}/Season 01/Twin Peaks - S01E01-E02.mkv", srt=False)
+    _video(media, "TV/Twin Peaks {tvdb-70533}/Season 01/Twin Peaks - S01E03 - 1080p.mkv", srt=False)
+    items, _ = folders.scan([str(media / "TV")])
+    got = sorted((it.episode, it.rating_key.endswith("-e2"), it.files == [str(v)]) for it in items)
+    assert got == [(1, False, True), (2, True, True), (3, False, False)]
+    assert {it.track_key for it in items} == {f"tv/tvdb-70533/s01e0{n}" for n in (1, 2, 3)}
+
+
+# ---------- DVD and Blu-ray folders ----------
+
+def test_folders_leave_out_disc_folders(tmp_path):
+    """The VOBs of a VIDEO_TS folder and the streams of a BDMV folder are pieces of one disc, not titles: each had
+    become a title of its own, and the subtitle files written beside them reach no player."""
+    from factrack import folders
+    media = tmp_path / "media"
+    for rel in ("Movies/Heat (1995)/VIDEO_TS/VTS_01_1.VOB", "Movies/Heat (1995)/VIDEO_TS/VTS_01_2.VOB",
+                "Movies/Alien (1979)/BDMV/STREAM/00000.m2ts", "Movies/Ran (1985)/Ran (1985).mkv"):
+        _video(media, rel, srt=False)
+    assert [p.name for p in folders.videos([str(media / "Movies")])] == ["Ran (1985).mkv"]
+
+
+def test_jellyfin_disc_folder_gets_a_clear_message_and_no_stray_file(tmp_path):
+    """Jellyfin and Emby list a DVD or Blu-ray folder as a title whose path is the folder. Its notes were written as
+    "<folder>.zxx.srt" beside the folder, where no player reads them."""
+    disc = tmp_path / "media" / "Heat (1995)"
+    (disc / "VIDEO_TS").mkdir(parents=True)
+    (disc / "VIDEO_TS" / "VTS_01_1.VOB").write_bytes(b"\0" * 2048)
+    store = Store(tmp_path / "config")
+    svc = Service(store)
+    item = MediaItem(rating_key="jf-1", title="Heat", year=1995, kind="movie", files=[str(disc)], imdb="tt0113277",
+                     source="jellyfin")
+    assert svc.local_videos(item) == [] and svc.disc_folder(item)
+    assert "DVD or Blu-ray folder" in svc.no_video_message(item)
+    gone = MediaItem(rating_key="jf-2", title="Alien", year=1979, kind="movie", files=[str(tmp_path / "nope.mkv")],
+                     imdb="tt0078748", source="jellyfin")
+    assert not svc.disc_folder(gone) and "folder mappings" in svc.no_video_message(gone)

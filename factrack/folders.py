@@ -24,6 +24,7 @@ VIDEO = {"." + e for e in fk.VIDEO_EXTENSIONS}
 SKIP_DIRS = {"extras", "featurettes", "behind the scenes", "deleted scenes", "trailers", "samples", "sample",
              "interviews", "scenes", "shorts", "other", "@eadir", "#recycle", "#snapshot", "$recycle.bin",
              "lost+found", ".trash", ".trashes"}
+DISC_DIRS = {"video_ts", "bdmv"}  # the pieces of a DVD or Blu-ray, not titles (SPEC Appendix D)
 SAMPLE = re.compile(r"(^|[ ._-])sample$", re.I)
 MAX_FILES = 100_000  # a mount of a whole disk shouldn't freeze the server
 
@@ -42,13 +43,16 @@ def videos(roots: list[str]) -> list[Path]:
     titles (SPEC Appendix D). Doesn't follow links to folders, so a loop can't trap it."""
     out: list[Path] = []
     bad: list[str] = []
+    discs: list[str] = []
     for root in roots:
         base = Path(root)
         if not base.is_dir():
             log.warning("Media folder %s isn't there (is it mounted into the container?)", root)
             continue
         for dirpath, dirnames, filenames in os.walk(base, onerror=lambda e: log.warning("Can't read %s", e.filename)):
-            dirnames[:] = sorted(d for d in dirnames if not d.startswith(".") and d.lower() not in SKIP_DIRS)
+            discs += [_shown(dirpath) for d in dirnames if d.lower() in DISC_DIRS]
+            dirnames[:] = sorted(d for d in dirnames
+                                 if not d.startswith(".") and d.lower() not in SKIP_DIRS | DISC_DIRS)
             for f in sorted(filenames):
                 p = Path(dirpath) / f
                 if f.startswith(".") or p.suffix.lower() not in VIDEO or SAMPLE.search(p.stem):
@@ -60,6 +64,10 @@ def videos(roots: list[str]) -> list[Path]:
                 if len(out) >= MAX_FILES:
                     log.warning("Stopped at %d video files; pick narrower media folders", MAX_FILES)
                     return out
+    if discs:
+        log.warning("Left out %d DVD or Blu-ray folder%s (VIDEO_TS or BDMV): players can't show subtitle files with "
+                    "them, so they get no notes. A single video file such as an MKV does: %s", len(discs),
+                    "" if len(discs) == 1 else "s", "; ".join(sorted(set(discs))[:5]))
     if bad:
         log.warning("Left out %d video file%s whose name isn't readable text (often from an old copy tool); rename "
                     "%s to get notes for %s: %s", len(bad), "" if len(bad) == 1 else "s",
@@ -106,16 +114,37 @@ def _episode_title(stem: str) -> str:
     return fk._tidy(rest[:r.start()] if r else rest)
 
 
-def to_item(video: Path, found: dict, root: str = "") -> MediaItem:
-    """A file as a library title, from what identify() (or a lookup, or the owner) said it is."""
+MAX_EPISODES_PER_FILE = 10  # a name that seems to hold more is taken as its first episode alone
+_MORE_EPISODES = re.compile(r"[ ._-]{0,3}e(\d{1,4})|-(\d{1,3})(?![\dp])", re.I)
+
+
+def last_episode(stem: str, first: int | None) -> int | None:
+    """The last episode a file holds, from its name: S01E01-E02, S01E01E02 and S01E01-02 hold episodes 1 and 2
+    (identify() matches such a file to its first episode, SPEC Appendix D)."""
+    m = fk._SXXEXX.search(stem)
+    if first is None or not m or int(m.group(2)) != first:
+        return first
+    last, rest = first, stem[m.end():]
+    while (more := _MORE_EPISODES.match(rest)):
+        n = int(more.group(1) or more.group(2))
+        if not last < n < first + MAX_EPISODES_PER_FILE:
+            break
+        last, rest = n, rest[more.end():]
+    return last
+
+
+def to_item(video: Path, found: dict, root: str = "", episode: int | None = None) -> MediaItem:
+    """A file as a library title, from what identify() (or a lookup, or the owner) said it is. `episode`: another
+    episode the same file holds (S01E01-E02), as a title of its own, as Plex lists it."""
     ids = found.get("ids") or {}
-    common = dict(rating_key=item_key(file_id(video)), files=[str(video)], source="files",
+    key = item_key(file_id(video)) + (f"-e{episode}" if episode is not None else "")
+    common = dict(rating_key=key, files=[str(video)], source="files",
                   extra={"path": str(video), "by": found.get("by"), "root": root})
     if found.get("kind") == "episode":
         return MediaItem(kind="episode", title=_episode_title(video.stem) or video.stem, year=None,
                          show_title=found.get("title") or video.parent.name, show_imdb=ids.get("imdb"),
                          show_tmdb=ids.get("tmdb"), show_tvdb=ids.get("tvdb"), season=found.get("season"),
-                         episode=found.get("episode"), **common)
+                         episode=episode if episode is not None else found.get("episode"), **common)
     return MediaItem(kind="movie", title=found.get("title") or video.stem, year=found.get("year"),
                      imdb=ids.get("imdb"), tmdb=ids.get("tmdb"), **common)
 
@@ -195,6 +224,9 @@ def scan(roots: list[str], matches: dict | None = None, looked_up: dict | None =
             seen[group] = it
         firsts[video] = it
         items.append(it)
+        first = found.get("episode")
+        if found["kind"] == "episode" and isinstance(first, int):  # a file holding several episodes: one title each
+            items += [to_item(video, found, root, n) for n in range(first + 1, last_episode(video.stem, first) + 1)]
         if found["key"] is None and found.get("title") and found.get("by") != "viewer":
             todo.append({"path": str(video), "title": found["title"], "year": found.get("year"), "kind": found["kind"]})
     for part, first in later.items():
