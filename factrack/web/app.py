@@ -13,7 +13,7 @@ import re
 import threading
 import time
 from datetime import datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import httpx
 from fastapi import Body, FastAPI, HTTPException, Request
@@ -1956,12 +1956,15 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             raise HTTPException(400, "hash is 16 hexadecimal digits (the OpenSubtitles hash)")
         ensure_scanned()
         hash = hash.lower()
-        # A file this server has: the same hash and size, or the same file name.
+        # A file this server has: the same hash and size, or the same file name. A name that two titles' files share
+        # (Show A/S01E01.mkv, Show B/S01E01.mkv) is settled by its folder's name, else it settles nothing.
+        asked = PurePosixPath(name.replace("\\", "/")) if name else None
+        hits = []
         for key, it in service.items.items():
-            if it.source != "files" or not it.track_key:
+            if it.source != "files" or not it.track_key or hash and hits:  # the same copy: sure, look no further
                 continue
             for f in it.files:
-                if name and Path(name.replace("\\", "/")).name != Path(f).name:
+                if asked and asked.name != Path(f).name:
                     continue
                 if hash:
                     try:
@@ -1969,8 +1972,15 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                             continue
                     except OSError:
                         continue
-                return {"key": it.track_key, "title": it.label, "year": it.year, "kind": it.kind,
-                        "by": it.extra.get("by") or "tag", "same_copy": bool(hash), "file": key.split("-", 1)[1]}
+                hits.append((key, it, Path(f)))
+                break
+        if not hash and len({it.track_key for _, it, _ in hits}) > 1:
+            hits = [h for h in hits if len(asked.parts) > 1 and h[2].parent.name == asked.parent.name]
+            hits = hits if len({it.track_key for _, it, _ in hits}) == 1 else []
+        if hits:
+            key, it, _ = hits[0]
+            return {"key": it.track_key, "title": it.label, "year": it.year, "kind": it.kind,
+                    "by": it.extra.get("by") or "tag", "same_copy": bool(hash), "file": key.split("-", 1)[1]}
         found = client_identify(name) if name else None
         if found and found["key"]:
             own = store.load_track(found["key"]) or {}

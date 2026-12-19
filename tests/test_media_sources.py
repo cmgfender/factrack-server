@@ -780,3 +780,90 @@ def test_an_upgraded_video_file_gets_the_notes_again(tmp_path):
     assert queued == [(key, "community")] and not left.exists()  # ours beside the gone file, not the viewer's own
     assert old.with_name(old.stem + ".en.srt").is_file()
     assert store.get_state(key)["files"] == svc.items[key].files
+
+
+def test_a_trailer_beside_the_film_is_not_the_film(tmp_path):
+    """Plex, Jellyfin, Emby and Kodi read "Heat (1995)-trailer.mkv" (and -deleted2, " trailer", trailer.mkv) beside
+    the film as its extras. The folder scan took each for another copy of the film and wrote the film's notes beside
+    it; an episode's extra became an episode called "trailer"."""
+    media, store, svc, c = folder_app(tmp_path)
+    film = _video(media, "Movies/Fargo (1996) tt0116282/Fargo (1996) tt0116282.mkv")
+    extras = [_video(media, f"Movies/Fargo (1996) tt0116282/{n}.mkv", srt=False) for n in
+              ("Fargo (1996) tt0116282-trailer", "Fargo (1996) tt0116282-deleted2", "Fargo (1996) tt0116282 Trailer",
+               "trailer")]
+    _video(media, "Movies/Fargo (1996) tt0116282/clips/Interview.mkv", srt=False)  # a Jellyfin extras folder
+    _video(media, "TV/Twin Peaks {tvdb-70533}/Season 1/Twin Peaks - S01E02.mkv")
+    _video(media, "TV/Twin Peaks {tvdb-70533}/Season 1/Twin Peaks - S01E02-behindthescenes.mkv", srt=False)
+    # what an earlier version wrote beside a trailer, and someone's own file beside another extra: only ours goes
+    store.save_track("movies/tt0116282", _bundle())
+    svc.write_sidecar(extras[0], store.load_track("movies/tt0116282"), [])
+    ours = extras[0].with_name(extras[0].stem + ".zxx.srt")
+    theirs = extras[1].with_name(extras[1].stem + ".zxx.srt")
+    theirs.write_text("1\n00:00:01,000 --> 00:00:02,000\nMine.\n", encoding="utf-8")
+    c.post("/api/ui/folders", json={"folders": [str(media / "Movies"), str(media / "TV")]})
+    assert sorted((it.kind, [Path(f).name for f in it.files]) for it in svc.items.values()) == [
+        ("episode", ["Twin Peaks - S01E02.mkv"]), ("movie", [film.name])]
+    assert not ours.exists() and theirs.is_file()
+
+
+def test_a_show_sharing_its_name_is_never_guessed(tmp_path):
+    """"The Office" is a British and an American sitcom, "The Twilight Zone" four shows, and Wikidata's first
+    "Battlestar Galactica (2003)" is a video game. The name lookup took the first, so a British Office got the
+    American one's notes. Now a name that fits more than one title waits for the owner to pick."""
+    wd = {
+        "Q1": {"label": "The Office", "desc": "American sitcom broadcast on NBC",
+               "claims": {"P345": "tt0386676", "P580": {"time": "+2005-03-24T00:00:00Z"}}},
+        "Q2": {"label": "The Office", "desc": "British sitcom television series",
+               "claims": {"P345": "tt0290978", "P580": {"time": "+2001-07-09T00:00:00Z"}}},
+        "Q3": {"label": "Battlestar Galactica", "desc": "2003 video game based on the original 1978 series",
+               "claims": {"P345": "tt0368594", "P577": {"time": "+2003-10-21T00:00:00Z"}}},
+        "Q4": {"label": "Battlestar Galactica", "desc": "2004–2009 American science fiction television series",
+               "claims": {"P345": "tt0407362", "P580": {"time": "+2003-12-08T00:00:00Z"}}},
+        "Q5": {"label": "Battlestar Galactica", "desc": "American science fiction television series of the 1970s",
+               "claims": {"P345": "tt0076984", "P580": {"time": "+1978-09-17T00:00:00Z"}}},
+    }
+    media, store, svc, c = folder_app(tmp_path, transport=wikidata(wd))
+    office = _video(media, "TV/The Office/Season 1/The Office - S01E01.mkv")
+    _video(media, "TV/The Office/Season 1/The Office - S01E02.mkv")
+    _video(media, "TV/Battlestar Galactica (2003)/Season 1/Battlestar Galactica (2003) - S01E01.mkv")
+    _video(media, "TV/Battlestar Galactica (1978)/Season 1/Battlestar Galactica (1978) - S01E01.mkv")
+    c.post("/api/ui/folders", json={"folders": [str(media / "TV")]})
+    wait_lookups(svc)
+    keys = sorted(str(it.track_key) for it in svc.items.values())
+    assert keys == ["None", "None", "tv/tt0076984/s01e01", "tv/tt0407362/s01e01"]
+
+    # A match an earlier version made by name is made again, and the wrong title's notes beside the file go.
+    key = folders_key(office)
+    store.save_track("tv/tt0386676/s01e01", _bundle("tt0386676", "The Office", episode={"season": 1, "episode": 1}))
+    svc.write_sidecar(office, store.load_track("tv/tt0386676/s01e01"), [])
+    wrong = office.with_name(office.stem + ".zxx.srt")
+    store.save_lookup(str(office), {"ids": {"imdb": "tt0386676"}, "title": "The Office", "year": 2005, "by": "name",
+                                    "at": 1})
+    store.set_state(key, status="ready", track_key="tv/tt0386676/s01e01")
+    assert wrong.is_file()
+    svc.scan()
+    wait_lookups(svc)
+    assert svc.items[key].track_key is None and not wrong.exists()
+    assert store.get_state(key)["status"] == "new" and "Fix match" in store.get_state(key)["message"]
+    assert store.lookups()[str(office)]["v"] == 2 and "cached" not in store.lookups()[str(office)]
+    svc.scan()  # and it stays unmatched
+    assert svc.items[key].track_key is None and store.get_state(key)["status"] == "new"
+
+
+def folders_key(video):
+    from factrack import folders
+    return folders.item_key(folders.file_id(video))
+
+
+def test_an_app_asking_by_a_shared_file_name_gets_its_own_title(tmp_path):
+    """Files of two titles can share a name (Show A/Season 1/S01E01.mkv). An app asking which title its file is got
+    whichever of them the server listed first: another show's notes."""
+    media, store, svc, c = folder_app(tmp_path)
+    _video(media, "TV/Twin Peaks {tvdb-70533}/S01E01.mkv")
+    _video(media, "TV/Fargo {tvdb-269613}/S01E01.mkv")
+    c.post("/api/ui/folders", json={"folders": [str(media / "TV")]})
+    assert sorted(it.track_key for it in svc.items.values()) == ["tv/tvdb-269613/s01e01", "tv/tvdb-70533/s01e01"]
+    for show, key in (("Fargo {tvdb-269613}", "tv/tvdb-269613/s01e01"), ("Twin Peaks {tvdb-70533}", "tv/tvdb-70533/s01e01")):
+        got = c.get("/api/v1/match", params={"name": f"/Volumes/TV/{show}/S01E01.mkv"}).json()
+        assert got["key"] == key
+    assert c.get("/api/v1/match", params={"name": "S01E01.mkv"}).status_code == 404  # which one? it can't tell
