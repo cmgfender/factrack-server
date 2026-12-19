@@ -730,3 +730,29 @@ def test_fix_match_by_hand_takes_the_wrong_titles_notes_away(tmp_path):
     assert v.with_name(v.stem + ".zxx.srt").is_file()
     assert c.post(f"/api/ui/items/{key}/match", json={"imdb": "tt0099785", "title": "Home Alone"}).status_code == 200
     assert not v.with_name(v.stem + ".zxx.srt").exists() and v.with_name(v.stem + ".en.srt").is_file()
+
+
+def test_a_media_server_on_windows_maps_to_this_containers_folders(tmp_path):
+    """Plex, Jellyfin or Emby on a Windows PC name files D:\\Movies\\Heat.mkv: no folder mapping could match them, so
+    every title said "Can't see the video file" even with the mapping set."""
+    from factrack.plex import map_path, suggest_mapping
+    movies = tmp_path / "media" / "Movies"
+    (movies / "Heat (1995)").mkdir(parents=True)
+    maps = {"D:\\Movies": str(movies), "\\\\nas\\tv\\": "/media/tv", "/data": "/media/data"}
+    assert map_path("D:\\Movies\\Heat (1995)\\Heat.mkv", maps) == movies / "Heat (1995)" / "Heat.mkv"
+    assert map_path("d:\\movies\\Heat (1995)\\Heat.mkv", maps) == movies / "Heat (1995)" / "Heat.mkv"
+    assert map_path("\\\\NAS\\TV\\Show\\S01E01.mkv", maps) == Path("/media/tv/Show/S01E01.mkv")
+    assert map_path("D:\\MoviesOld\\Heat.mkv", maps) == Path("D:\\MoviesOld\\Heat.mkv")  # another folder
+    assert map_path("/data/a.mkv", maps) == Path("/media/data/a.mkv")  # Linux paths as before
+    assert suggest_mapping("D:\\Movies", [str(tmp_path / "media")]) == str(movies)
+
+
+def test_a_title_showing_an_error_is_tried_again_on_schedule(tmp_path):
+    """"Can't see the video file" stayed after the folder mapping was fixed, until Get notes was pressed by hand."""
+    media, store, svc, c = folder_app(tmp_path)
+    _video(media, "Movies/Fargo (1996) tt0116282.mkv")
+    c.post("/api/ui/folders", json={"folders": [str(media / "Movies")]})
+    key = next(iter(svc.items))
+    store.set_state(key, status="error", message="Can't see the video file. Check folder mappings in Settings.")
+    queued = _record(svc)
+    assert appmod.run_scheduled(store, svc) == [key] and queued == [(key, "nightly")]

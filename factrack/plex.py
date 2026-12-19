@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import uuid
 from dataclasses import dataclass, field
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import urlencode
 
 import httpx
@@ -330,7 +330,7 @@ def suggest_mapping(plex_path: str, roots: list[str]) -> str | None:
     """
     if Path(plex_path).is_dir():
         return plex_path
-    parts = PurePosixPath(plex_path).parts[1:]
+    parts = (PureWindowsPath if _windows(plex_path) else PurePosixPath)(plex_path).parts[1:]
     for root in roots:
         rp = Path(root)
         if not rp.is_dir():
@@ -344,8 +344,24 @@ def suggest_mapping(plex_path: str, roots: list[str]) -> str | None:
     return None
 
 
+_WINDOWS = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\)")  # D:\Movies or \\nas\share
+
+
+def _windows(path: str) -> bool:
+    """A path from a media server running on Windows."""
+    return bool(_WINDOWS.match(path))
+
+
 def map_path(plex_file: str, mappings: dict[str, str]) -> Path:
+    """Where a file the media app names is in this container. A media server on Windows names files like
+    D:\\Movies\\Heat.mkv: its folder is matched whatever the slashes and letter case, and the rest of the path is
+    joined with forward slashes."""
+    win = _windows(plex_file)
     for src in sorted(mappings, key=len, reverse=True):
-        if plex_file == src or plex_file.startswith(src.rstrip("/") + "/"):
+        if win:
+            a, b = plex_file.replace("\\", "/"), src.replace("\\", "/").rstrip("/")
+            if b and (a.lower() == b.lower() or a.lower().startswith(b.lower() + "/")):
+                return Path(mappings[src].rstrip("/") + a[len(b):])
+        elif plex_file == src or plex_file.startswith(src.rstrip("/") + "/"):
             return Path(mappings[src] + plex_file[len(src.rstrip("/")):])
     return Path(plex_file)

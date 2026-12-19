@@ -410,6 +410,17 @@ class DialogueFiles(unittest.TestCase):
         (self.root / "Film.en.srt").write_text(srt([(1000, 2000, "Hello")]), encoding="utf-8")
         self.assertEqual(self.names(video), ["Film.en.srt"])
 
+    def test_an_extension_in_capitals_is_still_a_subtitle(self):
+        """Movie.en.SRT (common from Windows tools) is read by Plex, Jellyfin and Emby, but a glob on Linux matches
+        case exactly: the title was marked No subtitles."""
+        video = self.root / "Film.mkv"
+        video.touch()
+        (self.root / "Film.en.SRT").write_text(srt([(1000, 2000, "Hello")]), encoding="utf-8")
+        (self.root / "Subs").mkdir()
+        (self.root / "Subs" / "English.Srt").write_text(srt([(1000, 2000, "Hello")]), encoding="utf-8")
+        self.assertEqual(self.names(video), ["Film.en.SRT", "English.Srt"])
+        self.assertEqual([v["format"] for v in viewer_subtitles(video)], ["srt", "srt"])
+
     def test_another_title_with_the_same_start_is_not_this_ones(self):
         video = self.root / "Alien.mkv"
         video.touch()
