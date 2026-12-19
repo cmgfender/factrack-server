@@ -1,8 +1,14 @@
 # Factrack server
 
+### If your player shows subtitles, it shows Factrack.
+
 **Rediscover the movies and shows you already own.** Trivia pops up while you watch, and every note shows its proof.
 
-- **Works in the apps you already use:** Plex, Jellyfin, Emby, Infuse, VLC. Nothing to install on your TV.
+Keep the player you have. The server writes a small subtitle file next to each
+video, and your media server offers it like any other subtitle. So it works in the Plex app, Jellyfin, Emby, Infuse,
+Plezy, VLC or a smart TV, on your TV, phone or computer. Open the subtitles menu, pick the trivia track (Plex lists it
+as "No linguistic content"), and notes appear on screen. No new app, nothing to install on your TV.
+
 - **Every note is proved:** a word-for-word source quote and a link.
 - **Your whole library, automatically:** new titles get notes within minutes.
 - **Free, private, open source:** no account, no ads, no tracking.
@@ -11,7 +17,7 @@
 [Official site](https://charleschuckcharlie.com/factrack/server) ·
 [Community](https://charleschuckcharlie.com/factrack/community)
 
-| The Library | A title's notes, each with its proof | On a phone while you watch |
+| The Library on your server | A title's notes, each with its proof | Optional: notes on your phone too |
 |---|---|---|
 | ![Library](unraid/screenshots/1-library.png) | ![Notes with proof](unraid/screenshots/2-notes-with-proof.png) | ![Now playing](unraid/screenshots/3-now-playing-phone.png) |
 
@@ -23,7 +29,7 @@
 2. **It gathers notes.** The community's checked notes first. An AI you choose can fill gaps with your own key;
    any note its source doesn't back up is thrown out.
 3. **It times them to your copy,** so notes land on the right line in any cut or rip.
-4. **Press play** and pick the Factrack subtitle track.
+4. **Press play in your usual player** and pick the trivia subtitle track.
 
 Also: Light, Medium or Heavy amounts, spoilers off for first-time viewers, and **Now playing** on any phone.
 Built on the open [Factrack standard](https://charleschuckcharlie.com/factrack/standard); the
