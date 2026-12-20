@@ -235,17 +235,42 @@
     $("#url-row").hidden = !["openai", "ollama"].includes(prov);
     $('[data-k="research_web"]').disabled = prov === "none";
   };
+  function titleCount(m) {
+    if (m.reading) return "Reading titles…";
+    if (m.error && !m.titles) return "Title count unavailable";
+    return `${m.titles} title${m.titles === 1 ? "" : "s"}`;
+  }
+  // Refresh the count in place so loading the library cannot close an editor or erase a folder edit.
+  async function waitForTitles(source, row) {
+    const count = $("[data-count]", row);
+    while (row.isConnected) {
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      if (!row.isConnected) return;
+      try {
+        const current = (await api("/api/ui/media")).sources.find(m => m.kind === source.kind);
+        if (!current || current.connection !== source.connection) {
+          count.textContent = "Connection changed. Reload Settings.";
+          return;
+        }
+        if (current.reading) continue;
+        count.textContent = titleCount(current);
+        if (current.error) show($("[data-read-error]", row), current.error, "bad");
+      } catch (e) { count.textContent = "Couldn’t read the title count. Reload Settings."; }
+      return;
+    }
+  }
   async function showSources() {
     const M = (await api("/api/ui/media")).sources;
     const box = $("#sources");
     box.innerHTML = M.map(m => `<div class="source stack" data-src="${m.kind}">
       <div class="row"><div class="grow"><h3>${esc(mediaName(m.kind))} ${m.experimental ? EXPERIMENTAL : ""}</h3>
-        <span class="hint">${m.kind === "files" ? "Reading " + esc(m.name) : "Connected to " + esc(m.name)} · ${m.titles} title${m.titles === 1 ? "" : "s"}</span></div>
+        <span class="hint">${m.kind === "files" ? "Reading " + esc(m.name) : "Connected to " + esc(m.name)} · <span data-count aria-live="polite">${esc(titleCount(m))}</span></span></div>
         <button class="btn small ghost" data-change="${m.kind}">${m.kind === "files" ? "Change folders" : "Libraries"}</button>
         <button class="btn small ghost" data-drop="${m.kind}">Disconnect</button></div>
-      ${m.error ? `<div class="msg bad">Couldn't read its titles at the last check: ${esc(m.error)}</div>` : ""}
+      <div class="msg bad" data-read-error ${m.error ? "" : "hidden"}>${esc(m.error)}</div>
       <div data-edit="${m.kind}" class="stack" hidden></div><div class="msg" data-msg="${m.kind}" hidden></div></div>`).join("")
       || `<div class="msg bad">No media set up. Pick where it is below so Factrack has titles to work on.</div>`;
+    M.forEach(m => { if (m.reading) waitForTitles(m, $(`[data-src="${m.kind}"]`, box)); });
     const cur = M[0];
     $("#add-summary").textContent = cur ? "Use a different place" : "Pick where your media is";
     $("#add-hint").textContent = cur

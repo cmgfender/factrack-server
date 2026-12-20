@@ -722,6 +722,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     def media_sources():
         """Every place this server reads titles from, for the setup page and Settings."""
         s = store.settings
+        revision, loaded = service.connection_revision, service.index_loaded
         counts: dict[str, int] = {}
         for it in service.items.values():
             counts[it.source] = counts.get(it.source, 0) + 1
@@ -729,8 +730,13 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         for src in s.sources():
             name = (s.plex_name if src == "plex" else getattr(s, f"{src}_name", "") if src in jfmod.KINDS
                     else ", ".join(s.media_folders))
+            selected = src == "files" or bool(s.libraries if src == "plex" else getattr(s, f"{src}_libraries"))
+            error = service.scan_errors.get(src)
+            reading = s.setup_complete and selected and not loaded and not counts and not error
+            if reading:
+                ensure_scanned(wait=False)
             out.append({"kind": src, "name": name or plexmod.media_app(src), "titles": counts.get(src, 0),
-                        "experimental": src != "plex", "error": service.scan_errors.get(src)})
+                        "reading": reading, "connection": revision, "experimental": src != "plex", "error": error})
         return {"sources": out, "media_roots": s.media_roots}
 
     def _change_media(kind: str, **updates) -> dict:
