@@ -22,3 +22,9 @@ The [first complete run](https://github.com/cmgfender/factrack-server/actions/ru
 The [final run on 50cb188](https://github.com/cmgfender/factrack-server/actions/runs/50658717401) passed **354 Python tests** and **37 browser checks**, including the new provider checks. Both the test job and the container job passed. The branch-only test trigger was removed and the original release workflow restored after verification. No image was published.
 
 Docker checks cover startup, an unwritable config directory, user and group permissions, a mistyped PUID, the file creation mask, timezone, FFmpeg tools, webhooks, shutdown and the image dependency check. Both Unraid XML files were parsed. The tests ran on Linux with Chromium and a local container. Physical Unraid hardware and live provider sign-in remain outside this run.
+
+The Mac also reran the five new folder and setup API cases from the final source using a relocated environment. All five passed, with 349 unrelated cases deselected. Its temporary tree and output log were on external storage. This was a targeted repeat of the five cases already counted above.
+
+```sh
+python -m pytest -q -k 'first_setup or setup_folders or setup_incomplete_folder'
+```
