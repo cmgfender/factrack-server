@@ -42,7 +42,7 @@ Built on the open [Factrack standard](https://charleschuckcharlie.com/factrack/s
 ## Run it on Unraid (or any Docker host)
 
 Images are built for amd64 and arm64. `:latest` is the newest [release](https://github.com/cmgfender/factrack-server/releases);
-pin one with its version (`:0.4.21`, or `:0.4` to get its fixes). `:main` follows every change as it's merged, for
+pin one with its version (`:0.4.22`, or `:0.4` to get its fixes). `:main` follows every change as it's merged, for
 trying things out before a release.
 On Unraid, open **Apps**, search for **Factrack** and click **Install**: it's in Community Apps
 ([its listing](https://ca.unraid.net/apps/factrack-1cw3r1v1aerls7); the template is
