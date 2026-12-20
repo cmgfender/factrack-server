@@ -140,7 +140,7 @@ $all("[data-back]").forEach(b => b.onclick = () => go(step - 1));
 function submitStep(selector, message, save) {
   const button = $(selector), section = button.closest("section");
   button.onclick = async () => {
-    const controls = $all(".step-actions button:enabled, #ai-test:enabled", section);
+    const controls = $all(".step-actions button:enabled, #ai-test:enabled, input:enabled, select:enabled", section);
     controls.forEach(b => b.disabled = true);
     show($(message), "");
     try { await save(); }
@@ -166,7 +166,7 @@ async function init() {
   $("#media-connect").replaceChildren();
   mediaStep();
   const ai = document.querySelector(`input[name=ai][value=${S.ai_provider}]`); if (ai) ai.checked = true;
-  $("#ai-model").value = S.ai_model; $("#ai-url").value = S.ai_base_url; aiFields();
+  aiFields();
   const preset = ["zxx", "und", "mis"].includes(S.sub_lang);
   $("#sub-lang").value = preset ? S.sub_lang : "custom"; $("#sub-lang-custom").hidden = preset; $("#sub-lang-custom").value = preset ? "" : S.sub_lang;
   $("#pw-box").hidden = !!S.ui_password_set; $("#sub-prefix").value = S.sub_prefix; $("#level").value = S.notes_level; $("#set").value = S.notes_set;
@@ -264,19 +264,30 @@ submitStep("#next-1", "#lib-msg", async () => {
 // ---- step 3
 function aiFields() {
   const v = (document.querySelector("input[name=ai]:checked") || {}).value || "none";
+  // A pasted key, a custom model and a connection test all belong to the selected provider.
+  $("#ai-key").value = ""; show($("#ai-msg"), "");
   $("#ai-fields").hidden = v === "none";
   if (v === "none") return;
+  const current = v === S.ai_provider, profile = S.ai_profiles?.[v];
   $("#ai-url-wrap").hidden = v === "anthropic" || v === "gemini"; $("#ai-key-wrap").hidden = v === "ollama";
   $("#ai-model-hint").textContent = MODELS[v][1];
-  if (!$("#ai-model").value || Object.values(MODELS).some(m => m[0] === $("#ai-model").value)) $("#ai-model").value = MODELS[v][0];
-  if (!$("#ai-url").value || Object.values(URLS).includes($("#ai-url").value)) $("#ai-url").value = URLS[v] || "";
-  $("#ai-key").placeholder = S.ai_api_key_set ? "Saved. Leave blank to keep it." : "Paste your key";
+  $("#ai-model").value = (current ? S.ai_model : profile?.model) || MODELS[v][0];
+  $("#ai-url").value = (current ? S.ai_base_url : profile?.base_url) || URLS[v] || "";
+  const saved = current ? S.ai_api_key_set : S.ai_api_keys_set?.includes(v);
+  $("#ai-key").placeholder = saved ? "Saved. Leave blank to keep it." : "Paste your key";
 }
 $all("input[name=ai]").forEach(r => r.onchange = aiFields);
 async function saveAI() {
   const v = (document.querySelector("input[name=ai]:checked") || {}).value || "none";
-  await api("/api/ui/settings", { method: "POST", body: { ai_provider: v, ai_model: $("#ai-model").value.trim(),
-    ai_base_url: v === "anthropic" || v === "gemini" ? "" : $("#ai-url").value.trim(), ai_api_key: $("#ai-key").value.trim() } });
+  const body = { ai_provider: v };
+  if (v !== "none") {
+    body.ai_model = $("#ai-model").value.trim();
+    body.ai_base_url = v === "anthropic" || v === "gemini" ? "" : $("#ai-url").value.trim();
+    if (v !== "ollama" && $("#ai-key").value.trim()) body.ai_api_key = $("#ai-key").value.trim();
+  }
+  const saved = await api("/api/ui/settings", { method: "POST", body });
+  Object.assign(S, saved);
+  aiFields();
 }
 submitStep("#ai-test", "#ai-msg", async () => {
   show($("#ai-msg"), "Testing…");
@@ -309,7 +320,8 @@ submitStep("#next-3", "#display-msg", async () => {
 // ---- step 5
 let tq, searchId = 0, previewId = 0;
 $("#try-q").oninput = () => {
-  clearTimeout(tq); searchId++;
+  clearTimeout(tq); searchId++; previewId++;
+  show($("#try-msg"), ""); $("#try-notes").replaceChildren();
   $("#try-results").replaceChildren(); $("#retry-search").hidden = true;
   tq = setTimeout(search, 250);
 };
