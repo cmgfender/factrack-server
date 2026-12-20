@@ -1910,6 +1910,12 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             raise HTTPException(404, "That file isn't there any more")
         return media_mod.viewer_subtitles(videos[min(max(version, 0), len(videos) - 1)])
 
+    def _subtitle_id(path: Path) -> str:
+        # A downloader can change the sort order between listing and playing. Identify the
+        # selected file by its name and folder so a re-sync in place keeps working.
+        import hashlib
+        return hashlib.sha256(os.fsencode(path)).hexdigest()[:24]
+
     @app.get("/api/v1/media/files/{item}/subtitles")
     def file_subtitles(item: str, request: Request, version: int = 0):
         """The subtitle files beside a video (Movie.en.srt, Movie.en.forced.srt, Subs/English.srt), for a player on
@@ -1918,18 +1924,23 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         subs = _file_subtitles(item, version)
         return {"subtitles": [{"id": i, "language": s["language"], "forced": s["forced"], "sdh": s["sdh"],
                                "format": s["format"], "name": s["path"].name,
-                               "url": f"/api/v1/media/files/{item}/subtitles/{i}" + (f"?version={version}" if version else "")}
+                               "url": f"/api/v1/media/files/{item}/subtitles/{i}?track={_subtitle_id(s['path'])}"
+                                      + (f"&version={version}" if version else "")}
                               for i, s in enumerate(subs)]}
 
     @app.get("/api/v1/media/files/{item}/subtitles/{n}")
-    def file_subtitle(item: str, n: int, request: Request, version: int = 0):
+    def file_subtitle(item: str, n: int, request: Request, version: int = 0, track: str | None = None):
         """One subtitle file beside the video, as it is on disk (SPEC 10)."""
         _lan_only(request)
         subs = _file_subtitles(item, version)
-        if not 0 <= n < len(subs):
+        if track is None:  # older players address the current list by position
+            selected = subs[n] if 0 <= n < len(subs) else None
+        else:
+            selected = next((s for s in subs if _subtitle_id(s["path"]) == track), None)
+        if selected is None:
             raise HTTPException(404, "No such subtitle file")
-        p = subs[n]["path"]
-        kind = {"vtt": "text/vtt"}.get(subs[n]["format"], "text/plain")
+        p = selected["path"]
+        kind = {"vtt": "text/vtt"}.get(selected["format"], "text/plain")
         try:
             charset = media_mod.text_charset(p)
         except OSError:

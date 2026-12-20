@@ -110,7 +110,8 @@ def sidecar_candidates(video: Path, ext: str = "srt", skip=None) -> list[Path]:
         if SKIP_TAGS & set(tags) or _forced(p.name[len(video.stem):]) or (tags and not _subtitle_tag(tags[0])) \
                 or _written_by_factrack(p) or not new(p):
             continue
-        rank = 0 if any(_is_english(t) for t in tags) else 1 if not tags or set(tags) <= {"sdh", "cc", "hi"} else 2
+        # "hi" alone is the language code for Hindi. English hearing-impaired captions carry both tags.
+        rank = 0 if any(_is_english(t) for t in tags) else 1 if set(tags) <= {"sdh", "cc"} else 2
         if rank < 2:
             found.append((rank, bool({"sdh", "cc", "hi"} & set(tags)), p.name, p))
     seen = set()
@@ -184,9 +185,18 @@ def viewer_subtitles(video: Path) -> list[dict]:
         lower = {t.lower() for t in f["tags"]}
         if not matches(f["path"]) or {"zxx", "mis", "factrack"} & lower or _written_by_factrack(f["path"]):
             continue
-        words = lower | {w for t in lower for w in re.split(r"[ _]", t)}
-        out.append({"path": f["path"], "language": _language(f["tags"]), "forced": "forced" in words,
-                    "sdh": bool({"sdh", "cc", "hi"} & words), "format": f["path"].suffix.lower().lstrip(".")})
+        # Downloaders also join flags with hyphens (en-forced, en.custom-hi). Preserve region
+        # codes such as en-GB and es-419 when reading the language.
+        words = [w for tag in f["tags"] for w in re.split(r"[-_ ()]+", tag.lower()) if w]
+        tags = [re.sub(r"(?:[-_ ]+(?:forced|sdh|cc|hi))+$", "", t.lower()) for t in f["tags"]]
+        language = _language(tags)
+        if language is None and "hi" in tags:
+            language = "hi"
+            words.remove("hi")  # hi.hi has both the Hindi language and a hearing-impaired flag
+        elif language and language.startswith("hi-"):
+            words.remove("hi")
+        out.append({"path": f["path"], "language": language, "forced": "forced" in words,
+                    "sdh": bool({"sdh", "cc", "hi"}.intersection(words)), "format": f["path"].suffix.lower().lstrip(".")})
     return out
 
 

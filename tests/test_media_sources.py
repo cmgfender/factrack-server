@@ -548,6 +548,33 @@ def test_subtitle_files_beside_a_video_are_offered_to_players(tmp_path):
     assert far.get(subs[1]["url"]).status_code == 403
 
 
+def test_subtitle_links_still_select_the_requested_language(tmp_path):
+    media, _, _, client = folder_app(tmp_path)
+    video = _video(media, "Movies/Fargo (1996) tt0116282.mkv", srt=False)
+    french = video.with_suffix(".fr.srt")
+    french.write_text(SRT.replace("Welcome", "Bienvenue"), encoding="utf-8")
+    client.post("/api/ui/folders", json={"folders": [str(video.parent)]})
+    item = client.get("/api/v1/media/files").json()["files"][0]["id"]
+    menu = f"/api/v1/media/files/{item}/subtitles"
+    selected, = client.get(menu).json()["subtitles"]
+    assert selected["language"] == "fr"
+    url = selected["url"]
+    assert "Bienvenue" in client.get(url).text
+
+    # A background download sorts before French. The old link should still fetch French.
+    video.with_suffix(".en.srt").write_text(SRT, encoding="utf-8")
+    assert "Bienvenue" in client.get(url).text
+    assert client.get(menu + "/0").text == SRT  # older clients requesting by position
+    french.write_text(SRT.replace("Welcome", "Bonjour"), encoding="utf-8")
+    assert "Bonjour" in client.get(url).text
+    later = client.get(menu).json()["subtitles"][1]["url"]
+    video.with_suffix(".en.srt").unlink()
+    assert "Bonjour" in client.get(later).text  # it moved back to the first position
+    video.with_suffix(".en.srt").write_text(SRT, encoding="utf-8")
+    french.unlink()
+    assert client.get(url).status_code == 404
+
+
 def test_a_video_without_subtitle_files_offers_none(tmp_path):
     media, store, svc, c = folder_app(tmp_path)
     _video(media, "Movies/Fargo (1996) tt0116282.mkv", srt=False)
