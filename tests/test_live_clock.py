@@ -5,7 +5,7 @@ import unittest
 
 import httpx
 
-from factrack.nowplaying import Follow, Watcher
+from factrack.nowplaying import Follow, Watcher, plex_sessions
 
 
 class LiveClockTest(unittest.TestCase):
@@ -48,6 +48,27 @@ class LiveClockTest(unittest.TestCase):
         self.follow.tick()
         self.follow.flush()
         return json.loads(self.requests[-1].content) if self.requests else None
+
+    def test_apple_tv_plex_pause_just_before_and_during_a_fact(self):
+        def report(state, position, seconds):
+            self.rows = plex_sessions({"Metadata": [{
+                "type": "movie", "ratingKey": "movie", "title": "Example", "viewOffset": position,
+                "Player": {"state": state, "title": "Living Room", "product": "Factrack",
+                           "machineIdentifier": "screen"},
+                "User": {"id": "1"}, "Session": {"id": "stream"}
+            }]})
+            return self.tick(seconds)
+
+        self.assertEqual(report("playing", 0, 0), {"playing": True, "positionMs": 0, "rate": 1})
+        self.assertEqual(report("paused", 9000, 9), {"playing": False, "positionMs": 9000, "rate": 1})
+        self.assertFalse(report("paused", 9000, 50)["playing"])
+        self.assertEqual(len(self.requests), 2)
+        self.assertTrue(report("playing", 9000, 10)["playing"])
+        self.assertFalse(report("paused", 13000, 4)["playing"])
+        self.assertTrue(report("playing", 13000, 20)["playing"])
+        self.assertEqual(len(self.requests), 5)
+        for request in self.requests:
+            self.assertEqual(set(json.loads(request.content)), {"playing", "positionMs", "rate"})
 
     def test_minimal_clock_coalesces_and_renews(self):
         self.assertEqual(self.tick(), {"playing": True, "positionMs": 14000, "rate": 1})

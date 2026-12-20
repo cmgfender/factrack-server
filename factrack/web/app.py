@@ -2345,6 +2345,13 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         return StreamingResponse(stream(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
+    @app.get("/api/v1/now-playing/live")
+    def live_clock_support(request: Request):
+        """A paired phone checks support before it sends any facts to the relay."""
+        _device(request)
+        _watcher_or_404()
+        return {"liveClock": True}
+
     @app.post("/api/v1/now-playing/live")
     def live_clock(request: Request, body: dict = Body(...)):
         """Bind this phone's current player to one temporary, timing-only Live Activity."""

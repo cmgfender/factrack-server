@@ -30,3 +30,13 @@ Python 3.13, pinned server dependencies, simulated Plex, intercepted relay reque
 The Mac resolves composed and decomposed spellings of Amélie to the same file. The baseline test compares path strings. Confirmed that both paths exist and `samefile` succeeds. The separate subtitle branch covers this behavior. The combined run skipped two cases requiring distinct Unicode spellings on disk and one requiring a filename the filesystem rejects. No subtitle changes were included here.
 
 Still to verify on hardware with a sandbox relay and signed phone build are delivery timing, long playback, media-server disconnect, session revocation and resumption after the phone locks.
+
+## Apple TV pause regression • iPhone beta 29
+
+A paired phone previously submitted its schedule before finding out whether the server could track a sleeping phone. A paired, read-only GET on `/api/v1/now-playing/live` now returns `{"liveClock":true}` when the server supports the clock and its playback watcher is available. An older installation returned 404 during a read-only check. This branch was not installed on that server.
+
+The phone can now check support before sending a timeline. A positive response alone does not establish a live session. The phone still has to register the selected stream. Authorization and the existing profile filter apply. No hook or session is created by the capability check.
+
+- 39 passed across `tests/test_live_clock.py` and `tests/test_now_playing.py`. Two loopback tests initially hit a shell permission error. Reran with local socket access and verified the full set.
+- Passed synthetic Factrack Apple TV reports through the Plex parser, watcher and scoped phone clock. Paused at 9 seconds, resumed a minute later, paused during the fact at 13 seconds and resumed after 20 seconds. The five outbound timing reports contained no movie, account or player metadata.
+- Fed those five reports to the relay tests with Apple traffic intercepted. The first fact appeared at 70 seconds of wall time, cleared on pause, resumed at the held position and cleared at 100 seconds. The second appeared at 110 seconds and the activity ended at 120 seconds. Network latency and physical iPhone delivery still need device checks.

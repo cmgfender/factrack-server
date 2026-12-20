@@ -210,6 +210,9 @@ def test_live_clock_binds_only_the_paired_phones_current_stream(tmp_path):
     s = c.get("/api/v1/now-playing", headers=auth).json()["sessions"][0]
     body = {"session": s["id"], "library": s["library"], "item": s["item"],
             "host": "factrack-live.account.workers.dev", "clockKey": "b" * 64, "channel": "a" * 32}
+    assert c.get(url).status_code == 401
+    assert c.get(url, headers=auth).json() == {"liveClock": True}
+    assert not c.app.state.follow.live.watching()
     assert c.post(url, json=body).status_code == 401
     assert c.post(url, headers=auth, json=dict(body, session="s2", item="77")).status_code == 400
     assert c.post(url, headers=auth, json=dict(body, host="127.0.0.1")).status_code == 400
