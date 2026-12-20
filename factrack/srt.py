@@ -108,6 +108,8 @@ def parse_srt(text: str) -> list[Cue]:
             start, end = parse_time(start_s), parse_time(end_s)
         except ValueError:
             continue  # one broken line (often an ad tacked on at the end) never costs the whole file
+        if end <= start:  # a damaged or empty timing must not count as dialogue
+            continue
         cues.append(Cue(len(cues) + 1, start, end, body, raw, styled))
     # In time order, numbered again: a stray line out of place (an ad at 0:00:00 at the end of the file) must not
     # end up last, where it would pass for the runtime.

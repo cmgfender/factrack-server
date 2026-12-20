@@ -25,7 +25,7 @@ import httpx
 from . import llm as llm_mod
 from .config import Store
 from .generate import generate_notes
-from .media import (NoSubtitles, edition_name, find_subtitles, glob_escape, stacked, unplaced_parts,
+from .media import (NoSubtitles, edition_name, find_dialogue, glob_escape, stacked, unplaced_parts,
                     video_duration_ms)
 from .plex import PlexItem, PlexServer, _files, _rows, map_path, media_app, optimized_copy, plex_subtitle_streams
 from .jellyfin import KINDS as SERVER_KINDS, MediaServer
@@ -1185,8 +1185,8 @@ class Service:
         subtitles the media app itself downloaded for that file. Raises NoSubtitles when there are none."""
         try:
             # never a file this server wrote, whatever it's called (a combined track coded "eng" is still ours)
-            subs, where = find_subtitles(video, self.store.root / "cache", progress, skip=self._ours)
-            return read_srt(subs), where
+            _, where, cues = find_dialogue(video, self.store.root / "cache", progress, skip=self._ours)
+            return cues, where
         except NoSubtitles as first:
             item = self.items.get(rating_key) if rating_key else None
             if not rating_key or (item is not None and item.source == "files"):

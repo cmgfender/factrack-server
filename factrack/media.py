@@ -10,9 +10,11 @@ import shutil
 import subprocess
 import threading
 import tempfile
+from functools import lru_cache
 from pathlib import Path
 
 from .client import VIDEO_EXTENSIONS
+from .srt import Cue
 
 ENGLISH = {"en", "eng", "english"}
 TEXT_CODECS = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"}
@@ -259,7 +261,7 @@ def dialogue_stream(disposition: dict, title: str, own: str = "") -> bool:
     return not partial_track(title, own)
 
 
-def embedded_text_streams(video: Path) -> list[dict]:
+def _subtitle_streams(video: Path) -> list[dict]:
     if not shutil.which("ffprobe"):
         return []
     try:  # a sleeping network drive can hang a read: give up rather than hold the queue forever
@@ -267,11 +269,19 @@ def embedded_text_streams(video: Path) -> list[dict]:
             ["ffprobe", "-v", "error", "-select_streams", "s", "-show_streams", "-of", "json", str(video)],
             capture_output=True, text=True, timeout=120,
         )
-    except (OSError, subprocess.SubprocessError):
+        report = json.loads(out.stdout) if out.returncode == 0 else {}
+    except (OSError, subprocess.SubprocessError, ValueError):
         return []
-    if out.returncode != 0:
+    streams = report.get("streams") if isinstance(report, dict) else None
+    if not isinstance(streams, list):
         return []
-    streams = json.loads(out.stdout or "{}").get("streams", [])
+    return [s for s in streams if isinstance(s, dict) and type(s.get("index")) is int and s["index"] >= 0
+            and isinstance(s.get("codec_name"), str) and isinstance(s.get("tags") or {}, dict)
+            and isinstance(s.get("disposition") or {}, dict)]
+
+
+def embedded_text_streams(video: Path) -> list[dict]:
+    streams = _subtitle_streams(video)
     usable = []
     for s in streams:
         if s.get("codec_name") not in TEXT_CODECS:
@@ -401,9 +411,27 @@ def extract_stream(video: Path, stream_index: int, dest: Path, progress=None,
     return dest
 
 
+@lru_cache(maxsize=512)
+def _embedded_for_copy(video: Path, tag: str) -> tuple[tuple[int, str], ...]:
+    """Keep only the ordered stream choices for this video identity. Never cache a failed or empty probe."""
+    streams = embedded_text_streams(video)
+    if not streams:
+        raise NoSubtitles(
+            f"No English text subtitles found for {video.name}. "
+            "Add an .srt next to it (image-based PGS subtitles can't be read yet)."
+        )
+    return tuple((s["index"], (s.get("tags") or {}).get("language", "und")) for s in streams)
+
+
 def find_subtitles(video: Path, workdir: Path | None = None, progress=None, skip=None) -> tuple[Path, str]:
     """Return (path to an .srt with the dialogue, description of where it came from). `progress(message)` hears
     about slow steps, such as reading a subtitle track out of a large video file."""
+    path, where, _ = find_dialogue(video, workdir, progress, skip)
+    return path, where
+
+
+def find_dialogue(video: Path, workdir: Path | None = None, progress=None, skip=None) -> tuple[Path, str, list[Cue]]:
+    """Return the cues we validated, without opening a cache file a second time after it could change."""
     from .srt import read_srt
     side = sidecar_candidates(video, skip=skip)
     workdir = workdir or Path(tempfile.mkdtemp(prefix="factrack-"))
@@ -420,28 +448,34 @@ def find_subtitles(video: Path, workdir: Path | None = None, progress=None, skip
     tag = identity(video)
     for candidate in side:
         try:
-            if read_srt(candidate):
-                return match_to_video(candidate, video, workdir, tag, progress)
+            cues = read_srt(candidate)
+            if cues:
+                path, where = match_to_video(candidate, video, workdir, tag, progress)
+                if path != candidate:
+                    cues = read_srt(path)
+                if cues:
+                    return path, where, cues
         except OSError:
             continue
 
-    def cached(dest: Path, source: Path, make) -> Path:
-        try:  # reuse an earlier conversion of this same file (reading a whole film over the network is slow)
-            fresh = dest.exists() and dest.stat().st_size > 0 and dest.stat().st_mtime >= source.stat().st_mtime
+    def cached(dest: Path, source: Path, make) -> tuple[Path, list[Cue]]:
+        try:  # reuse a readable conversion of this exact file
+            cues = read_srt(dest) if dest.is_file() and dest.stat().st_mtime >= source.stat().st_mtime else []
         except OSError:
-            fresh = False
-        if fresh:
+            cues = []
+        if cues:
             try:  # used again: the cache clean-up (Store.prune_cache) goes by when a file was last used
                 os.utime(dest)
             except OSError:
                 pass
-        if not fresh:
+        else:
             try:
                 # Concurrent title previews and publishing must never share a partial file.
                 with tempfile.TemporaryDirectory(dir=workdir) as folder:
                     part = Path(folder) / "dialogue.srt"
                     make(part)
-                    if not read_srt(part):
+                    cues = read_srt(part)
+                    if not cues:
                         raise NoSubtitles(f"No dialogue in {source.name}")
                     part.replace(dest)
             except subprocess.TimeoutExpired as e:
@@ -449,42 +483,40 @@ def find_subtitles(video: Path, workdir: Path | None = None, progress=None, skip
                                   "Factrack stopped. Put an .srt next to the video, or let Plex download one.") from e
             except (subprocess.CalledProcessError, OSError) as e:  # unreadable file: try the next option
                 raise NoSubtitles(f"Couldn't read subtitles from {source.name}: {e}") from e
-        return dest
+        return dest, cues
 
     if shutil.which("ffmpeg"):  # other sidecar formats Plex supports: convert them
         for ext in ("ass", "ssa", "vtt"):
             for other in sidecar_candidates(video, ext, skip=skip):
                 try:
-                    dest = cached(workdir / f"converted-{identity(other)}.srt", other,
-                              lambda d, src=other: subprocess.run(
-                                  ["ffmpeg", "-v", "error", "-y", "-i", str(src), "-f", "srt", str(d)], check=True, timeout=300))
-                    return dest, f"the subtitle file {other.name}"
+                    dest, cues = cached(
+                        workdir / f"converted-{identity(other)}.srt", other,
+                        lambda d, src=other: subprocess.run(
+                            ["ffmpeg", "-v", "error", "-y", "-i", str(src), "-f", "srt", str(d)],
+                            check=True, timeout=300))
+                    return dest, f"the subtitle file {other.name}", cues
                 except NoSubtitles:
                     continue
-    streams = embedded_text_streams(video)
-    for s in streams:
+    streams = _embedded_for_copy(video, tag)
+    try:
+        gb = video.stat().st_size / 1e9
+    except OSError:
+        gb = 0
+    size = f" ({gb:.0f} GB)" if gb >= 1 else ""
+    say = progress or (lambda m: None)
+    for i, (index, lang) in enumerate(streams):
+        def extract(dest, stream=index):
+            say(f"Reading the subtitles inside the video file{size}. Large files take a few minutes, only the first time")
+            extract_stream(video, stream, dest, lambda pct: say(
+                f"Reading the subtitles inside the video file{size}: {pct}%"))
+
         try:
-            gb = video.stat().st_size / 1e9
-        except OSError:
-            gb = 0
-        size = f" ({gb:.0f} GB)" if gb >= 1 else ""
-        say = progress or (lambda m: None)
-        try:
-            dest = cached(workdir / f"{tag}.{s['index']}.extracted.srt", video,
-                          lambda d: (say(f"Reading the subtitles inside the video file{size}. Large files take a few "
-                                         "minutes, only the first time"),
-                                     extract_stream(video, s["index"], d, lambda pct: say(
-                                         f"Reading the subtitles inside the video file{size}: {pct}%")))[1])
+            dest, cues = cached(workdir / f"{tag}.{index}.extracted.srt", video, extract)
         except NoSubtitles:
-            if s is streams[-1]:
+            if i == len(streams) - 1:
                 raise
             continue
-        lang = (s.get("tags") or {}).get("language", "und")
-        return dest, f"the subtitles inside the video (track {s['index']}, {lang})"
-    raise NoSubtitles(
-        f"No English text subtitles found for {video.name}. "
-        "Add an .srt next to it (image-based PGS subtitles can't be read yet)."
-    )
+        return dest, f"the subtitles inside the video (track {index}, {lang})", cues
 
 
 # A subtitle file someone put next to a video is often from another release of the same title (a TV broadcast
@@ -510,14 +542,7 @@ def spoken(text: str) -> bool:
 
 def reference_stream(video: Path) -> dict | None:
     """The video's own English (or untagged) subtitle track, text or image, for its timing only."""
-    if not shutil.which("ffprobe"):
-        return None
-    try:
-        out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "s", "-show_streams", "-of", "json",
-                              str(video)], capture_output=True, text=True, timeout=120, check=False)
-        streams = json.loads(out.stdout or "{}").get("streams", []) if out.returncode == 0 else []
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return None
+    streams = _subtitle_streams(video)
     usable = []
     for s in streams:
         if s.get("codec_name") not in TEXT_CODECS | IMAGE_CODECS:
@@ -542,12 +567,12 @@ def stream_start_times(video: Path, index: int, image: bool = True, timeout_s: i
     for line in out.stdout.splitlines():
         parts = line.strip().split(",")
         try:
-            t = float(parts[0])
-        except (ValueError, IndexError):
+            ms = round(float(parts[0]) * 1000)
+        except (ValueError, IndexError, OverflowError):
             continue
         size = int(parts[1]) if len(parts) > 1 and parts[1].strip().isdigit() else None
         if not image or size is None or size > 64:  # a PGS "clear the screen" packet is a few dozen bytes
-            times.append(round(t * 1000))
+            times.append(ms)
     return sorted(times)
 
 
@@ -643,15 +668,32 @@ def moved_by(fit: dict, t: float) -> float:
     return line + pts[-1][1]
 
 
+def _valid_fit(fit) -> bool:
+    """An explicit null records a completed check with no match. A broken fit needs recalculating."""
+    if fit is None:
+        return True
+    if not isinstance(fit, dict):
+        return False
+    rate, shift, pts = fit.get("rate"), fit.get("shift"), fit.get("points")
+    if not (type(rate) in (int, float) and 0.9 < rate < 1.1 and type(shift) in (int, float)
+            and abs(shift) < 2**53 and isinstance(pts, list) and pts):
+        return False
+    last = -1
+    for point in pts:
+        if not (isinstance(point, list) and len(point) == 2 and type(point[0]) is int
+                and last < point[0] < 2**53 and type(point[1]) is int and abs(point[1]) <= MATCH_DRIFT_MS):
+            return False
+        last = point[0]
+    return True
+
+
 def match_to_video(sub: Path, video: Path, workdir: Path, tag: str, progress=None) -> tuple[Path, str]:
     """The subtitle file next to a video, its times moved to match the video's own subtitles when they differ."""
     from .srt import format_time, read_srt
     plain = (sub, f"the subtitle file {sub.name}")
-    ref = reference_stream(video)
-    if ref is None:  # nothing to check against
-        return plain
     try:
-        stamp = f"7-{hashlib.sha1(sub.read_bytes()).hexdigest()}-{int(video.stat().st_mtime)}"  # 7: italics kept
+        mtime = int(video.stat().st_mtime)
+        stamp = f"7-{hashlib.sha1(sub.read_bytes()).hexdigest()}-{mtime}"  # 7: italics kept
     except OSError:
         return plain
     note = workdir / f"{tag}.timing.json"
@@ -661,11 +703,17 @@ def match_to_video(sub: Path, video: Path, workdir: Path, tag: str, progress=Non
         saved = {}
     if not isinstance(saved, dict):
         saved = {}
-    video_ms = None
-    if saved.get("stamp") != stamp or not saved.get("checked"):
-        if saved.get("video_ms") and saved.get("video") == int(video.stat().st_mtime):
-            video_ms = saved["video_ms"]  # the slow part, from an earlier check of the same video
-        else:
+    # The tag identifies this exact video. Reuse its cue starts even if the sidecar changed.
+    # A failed probe must not silently undo a previously verified timing correction.
+    video_ms = saved.get("video_ms")
+    usable = (saved.get("video") == mtime and isinstance(video_ms, list) and bool(video_ms)
+              and all(type(t) is int and abs(t) < 2**53 for t in video_ms))
+    if not (usable and saved.get("stamp") == stamp and saved.get("checked") is True
+            and "fit" in saved and _valid_fit(saved["fit"])):
+        if not usable:
+            ref = reference_stream(video)
+            if ref is None:
+                return plain
             say = progress or (lambda m: None)
             say("Checking that the subtitle file's times match the video (only the first time; large files take "
                 "a few minutes)")
@@ -675,7 +723,7 @@ def match_to_video(sub: Path, video: Path, workdir: Path, tag: str, progress=Non
                 return plain
         cues = read_srt(sub)
         fit = fit_times([c.start_ms for c in cues if spoken(c.text)], video_ms)
-        saved = {"stamp": stamp, "fit": fit, "checked": bool(video_ms), "video": int(video.stat().st_mtime),
+        saved = {"stamp": stamp, "fit": fit, "checked": bool(video_ms), "video": mtime,
                  "video_ms": video_ms}
         try:
             with tempfile.TemporaryDirectory(dir=workdir) as folder:
