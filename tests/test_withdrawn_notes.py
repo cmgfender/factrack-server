@@ -79,3 +79,32 @@ def test_new_catalog_miss_does_not_claim_a_previous_export(tmp_path):
     svc.items["2"] = PlexItem("2", "New", 2026, "movie", ["/media/New.mkv"], imdb="tt2")
     assert svc.scheduled_index_miss(svc.items["2"])
     assert "earlier" not in store.get_state("2")["message"].lower()
+
+
+def test_opening_a_title_after_the_last_note_is_removed_is_a_community_check(tmp_path):
+    from fastapi.testclient import TestClient
+    from factrack.srt import read_srt
+    from factrack.web.app import create_app
+
+    store, svc, side = library(tmp_path)
+    store.update_settings(ai_when="new", nightly_scan=False, community_updates=True)
+    svc.dialogue = lambda video, *args: (read_srt(video.with_suffix(".en.srt")), "fixture")
+    calls = []
+    svc.llm_factory = lambda: calls.append("provider")
+    client = TestClient(create_app(store, svc, background=False))
+    original = side.read_bytes()
+    assert client.get("/api/ui/items/1").status_code == 200
+    assert svc._triggers == {"1": "community"}
+    assert_missing(svc.check_community("1"))
+    assert not calls and side.read_bytes() == original
+
+
+def test_opening_a_title_with_community_updates_off_does_not_queue_work(tmp_path):
+    from fastapi.testclient import TestClient
+    from factrack.web.app import create_app
+
+    store, svc, _ = library(tmp_path)
+    store.update_settings(ai_when="new", community_updates=False)
+    client = TestClient(create_app(store, svc, background=False))
+    assert client.get("/api/ui/items/1").status_code == 200
+    assert not svc._triggers and store.get_state("1")["notes"] == 4

@@ -1141,7 +1141,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 if service.community_answered(it.track_key) and (
                         service.community_ids(it.track_key) != st.get("community_ids", [])
                         or service.community_print(it.track_key) != st.get("community_print", "")):
-                    service.enqueue(key, "nightly")
+                    service.enqueue_if_current(it, "community")
             except Exception:
                 log.warning("Community check failed for %s", key, exc_info=True)
         d = service.item_dict(it)
