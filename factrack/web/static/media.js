@@ -47,6 +47,7 @@ function plexConnect(el, onDone) {
       msg("Waiting for you to sign in to Plex in the other tab…");
       for (let i = 0; i < 120; i++) {
         await new Promise(r => setTimeout(r, 2000));
+        if (!el.isConnected) { if (win) win.close(); return; }
         const res = await api(`/api/ui/plex/pin/${pin.id}`);
         if (res.done) { if (win && !win.closed) win.close(); return servers(res.servers); }
       }
@@ -110,7 +111,7 @@ function serverConnect(el, kind, onDone) {
       const mine = ++polling;
       for (let i = 0; i < 150 && mine === polling; i++) {
         await new Promise(r => setTimeout(r, 2000));
-        if (mine !== polling) return;
+        if (mine !== polling || !el.isConnected) return;
         const r = await api(`/api/ui/${kind}/quickconnect/check`, { method: "POST", body: { secret: qc.secret } });
         if (r.done) return done(r);
       }

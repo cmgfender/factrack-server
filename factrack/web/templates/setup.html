@@ -184,18 +184,30 @@ function mediaStep() {
     ${m.kind === "files" ? "" : "(" + esc(m.name) + ")"} ${m.experimental ? EXPERIMENTAL : ""}</div>`).join("")
     + (have.length ? `<div class="hint">Press Continue, or pick a different place below to use it instead (Factrack reads one place at a time).</div>` : "");
   $("#next-0").disabled = !have.length;
-  const connect = kind => mediaConnect($("#media-connect"), kind, { onDone: async got => {
+  function connect(kind) {
+    const host = $("#media-connect"), panel = document.createElement("div");
+    host.replaceChildren(panel);
     $("#next-0").disabled = true;
-    try { S.sources = (await api("/api/ui/media")).sources; }
-    catch (e) { $("#media-connect").replaceChildren(); return startError(e); }
-    $("#media-connect").replaceChildren();
-    foldersRead = got.kind === "files";
-    mediaStep(); go(1);
-  } });
-  if (have.some(m => m.kind === "files")) {
+    if (have.length) {
+      const cancel = document.createElement("button");
+      cancel.className = "btn ghost"; cancel.textContent = "Cancel";
+      cancel.onclick = () => { host.replaceChildren(); mediaStep(); };
+      host.append(cancel);
+    }
+    mediaConnect(panel, kind, { onDone: async got => {
+      if (!panel.isConnected) return;
+      host.replaceChildren();
+      try { S.sources = (await api("/api/ui/media")).sources; }
+      catch (e) { return startError(e); }
+      foldersRead = got.kind === "files";
+      mediaStep(); go(1);
+    } });
+  }
+  if (have.length) {
     const edit = document.createElement("button");
-    edit.className = "btn small"; edit.textContent = "Change folders";
-    edit.onclick = () => connect("files");
+    edit.className = "btn small";
+    edit.textContent = have[0].kind === "files" ? "Change folders" : "Change server";
+    edit.onclick = () => connect(have[0].kind);
     $("#media-done").append(edit);
   }
   mediaChoices($("#media-choices"), { taken: have.map(m => m.kind), onPick: connect });

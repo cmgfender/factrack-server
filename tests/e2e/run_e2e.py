@@ -175,12 +175,25 @@ def main(root: Path) -> None:
         shot("02-pick-server")
         # Hold the first response across Back, then retry an empty library and a connection failure.
         libraries = "**/api/ui/plex/libraries"
-        pending = []
-        page.route(libraries, lambda route: pending.append(route), times=1)
+        # Keep the promise pending in the page. Playwright owns and completes intercepted routes.
+        page.evaluate("""() => {
+            const original = window.fetch;
+            window.fetch = function (url, options) {
+                if (!String(url).endsWith('/api/ui/plex/libraries')) return original.call(window, url, options);
+                window.fetch = original;
+                return new Promise(resolve => {
+                    window.releaseLibraries = () => resolve(new Response('[]', {status: 200}));
+                });
+            };
+        }""")
         page.get_by_role("button", name="Use this server").click()
+        page.wait_for_function("typeof window.releaseLibraries === 'function'")
         expect(page.locator("#next-1")).to_be_visible()
         expect(page.locator("#next-1")).to_be_disabled()
         page.locator("section[data-s='1'] [data-back]").click()
+        page.get_by_role("button", name="Change server").click()
+        expect(page.get_by_role("button", name="Sign in with Plex")).to_be_visible()
+        page.get_by_role("button", name="Cancel").click()
         page.route(libraries, lambda route: route.fulfill(json=[]), times=1)
         page.locator("#next-0").click()
         expect(page.locator("#libs")).to_contain_text("No movie or TV libraries")
@@ -191,8 +204,7 @@ def main(root: Path) -> None:
         expect(page.locator("#next-1")).to_be_disabled()
         page.locator("#retry-libs").click()
         expect(page.locator("#next-1")).to_be_enabled()
-        with page.expect_response("**/api/ui/plex/libraries"):
-            pending[0].fulfill(json=[])
+        page.evaluate("() => window.releaseLibraries()")
         ok("library selection waits for a usable list and can recover without reconnecting")
         expect(page.get_by_role("heading", name="Pick libraries")).to_be_visible(timeout=15000)
         assert store.settings.plex_url == "http://192.168.1.10:32400", store.settings.plex_url
