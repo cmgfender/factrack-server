@@ -798,7 +798,7 @@ def test_scheduled_checks_follow_the_settings(tmp_path):
     store.update_settings(setup_complete=True)
     store.set_state("7", status="ready", community_ids=[])
     svc.community_ids = lambda key: ["c1"]
-    assert run_scheduled(store, svc) == ["7"] and queued == [("7", "nightly")]
+    assert run_scheduled(store, svc) == ["7"] and queued == [("7", "community")]
     store.update_settings(community_updates=False)
     assert run_scheduled(store, svc) == []
 

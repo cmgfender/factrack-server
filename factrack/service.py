@@ -151,6 +151,7 @@ class Service:
         # of refusing cost every title its full timeout, one after another: the title list apps ask for took minutes.
         self._repo_down_until: dict[str, float] = {}
         self._index: dict[str, tuple[float, frozenset | None]] = {}  # per repository: the titles its index lists
+        self._stale_indexes: set[str] = set()  # kept after a failed read, unsuitable for ruling out new notes
         self._index_prints: dict[str, dict[str, str]] = {}  # per repository: each title's index entry, to spot changes
         self._index_entries: dict[str, dict[str, dict]] = {}  # per repository: each title's index entry
         self._index_quality: dict[str, dict[str, dict]] = {}  # per repository: {path: {lang: tier}} it publishes
@@ -171,6 +172,10 @@ class Service:
                     store.set_state(key, status=st["before"], progress=1, live=None,
                                     message="Interrupted by a restart: looked at again shortly.")
                     self._resume.add(key)
+                elif st.get("before") in ("no-subs", "error"):
+                    # Keep the failure visible and eligible for the scheduled retry, even without a catalog entry.
+                    message = st.get("retry_message") or "Retry interrupted by a restart. Press Get notes to retry."
+                    store.set_state(key, status=st["before"], live=None, progress=1, message=message)
                 else:
                     store.set_state(key, status="new", message="Stopped by a restart. It runs again at the next "
                                     "scheduled check, or press Get notes.")
@@ -913,6 +918,10 @@ class Service:
             paths = None
         except (ValueError, RecursionError):
             paths = None
+        if paths is None:
+            self._stale_indexes.add(url)
+        else:
+            self._stale_indexes.discard(url)
         if paths is None and hit and hit[1] is not None:
             paths = hit[1]  # couldn't read it this time: what it listed before is the better guess
         self._index[url] = (time.time(), paths)
@@ -1350,6 +1359,44 @@ class Service:
                 parts += [url, prints.get(track_key, "")]
         return hashlib.sha256("\n".join(parts).encode()).hexdigest()
 
+    def scheduled_index_miss(self, item: PlexItem) -> bool:
+        """Finish an unlisted title without opening videos when writing requires a button press or playback.
+        A missing index, a saved track or a previous failure still needs the normal worker."""
+        s = self.store.settings
+        track = item.track_key
+        sources = self.community_sources()
+        if not track or not sources or s.ai_when not in ("ask", "play"):
+            return False
+        for _, url in sources:
+            paths = self.index_paths(url)
+            cached = self._community.get((url, track))
+            if (paths is None or track in paths or self._repo_resting(url) or url in self._stale_indexes
+                    or (cached and cached[1] is not None)):
+                return False
+        try:
+            path = self.store.track_path(track)
+            if path.exists() or path.with_suffix(".layer").exists():
+                return False
+        except (KeyError, OSError):
+            return False
+        # Index reads can block. Never hold the media lock for them, or undo a request or switch made meanwhile.
+        key = item.rating_key
+        with self._media_lock:
+            state = self.store.get_state(key)
+            if (self.items.get(key) is not item or key in self._triggers or self.current == key
+                    or state.get("status", "new") not in ("new", "missing")):
+                return True
+            if track != item.track_key or s.ai_when not in ("ask", "play") or sources != self.community_sources():
+                return False
+            message = ("No community notes yet. Add an AI provider in Settings to generate some."
+                       if s.ai_provider == "none" else self.ai_permission("nightly"))
+            if not message:
+                return False
+            message += " Subtitles will be checked when notes are available or requested."
+            if state.get("status") != "missing" or state.get("message") != message:
+                self.store.set_state(key, status="missing", trigger="nightly", message=message, live=None, progress=1)
+            return True
+
     def may_have_community_notes(self, track_key: str) -> bool:
         """Could a switched-on repository have notes for this title: one lists it, or one's index can't be read."""
         return any(paths is None or track_key in paths
@@ -1546,6 +1593,9 @@ class Service:
             # community note from them), and say so.
             st = self.store.get_state(rating_key)  # "queued" by now: go back to what the title showed before
             was = "ready" if st.get("notes") else "empty" if st.get("sidecar") else "missing"
+            previous = st.get("before") if st.get("status") in ("queued", "working") else st.get("status")
+            if previous in ("no-subs", "error"):
+                was = previous
             return self.store.set_state(rating_key, status=was, progress=1, message="Couldn't reach the community "
                                         "notes just now, so nothing was changed. The next check tries again.")
         if self.store.load_track(item.track_key) is None:
@@ -1637,13 +1687,15 @@ class Service:
                 return st(rating_key, status="missing", message="Couldn't reach the community notes just now, so "
                           "the AI wasn't asked. The next scheduled check tries again.")
         if track is None:
+            why_not = self.ai_permission(trigger)
+            if why_not:
+                if s.ai_provider == "none" and trigger in ("nightly", "new", "community", "play"):
+                    why_not = "The community has no notes for this title yet. Add an AI provider in Settings to generate some."
+                return st(rating_key, status="missing", message=why_not)
             model = self.llm_factory()
             if model is None:
                 return st(rating_key, status="missing",
                           message="No community track yet. Add an AI provider in Settings to generate one.")
-            why_not = self.ai_permission(trigger)
-            if why_not:
-                return st(rating_key, status="missing", message=why_not)
             model = _Metered(model)
             st(rating_key, message="Gathering sources", progress=0.1)
             title = item.show_title if item.kind == "episode" else item.title
@@ -2230,6 +2282,14 @@ class Service:
                             follow_redirects=True)
 
     # ---- Queue ----
+    def enqueue_if_current(self, item: PlexItem, trigger: str) -> bool:
+        """A scan or connection switch during a slow lookup can give the same key to another title."""
+        with self._scan_lock:
+            if self.items.get(item.rating_key) is not item:
+                return False
+            self.enqueue(item.rating_key, trigger)
+            return True
+
     def enqueue(self, rating_key: str, trigger: str = "manual", from_ms: int | None = None) -> None:
         """trigger: manual (one title, by you), regenerate (new AI notes on purpose), bulk (Get notes for every title),
         new, nightly, play, or app (an app asked, for someone about to watch it from from_ms: it goes first)."""
@@ -2255,7 +2315,10 @@ class Service:
         if before in ("queued", "working"):
             before = was.get("before") or "new"
         # `before`: what the title showed until now, for a restart to go back to (see __init__)
-        self.store.set_state(rating_key, status="queued", message="Waiting", progress=0, live=None, before=before)
+        retry = {}
+        if before in ("no-subs", "error") and was.get("status") == before:
+            retry["retry_message"] = was.get("message")
+        self.store.set_state(rating_key, status="queued", message="Waiting", progress=0, live=None, before=before, **retry)
         if trigger in ("app", "app-fill", "app-more"):
             self.queue.put_front(rating_key)
         else:
