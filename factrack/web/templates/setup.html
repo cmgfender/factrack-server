@@ -18,7 +18,7 @@
       <div><h2 style="margin:0 0 4px">Where is your media?</h2>
       <p class="hint" style="margin:0">Pick where your movies and shows live. Factrack reads one place at a time; you can switch to another later in Settings.</p></div>
       <div id="start-msg" class="msg" role="alert" hidden></div>
-      <div><button class="btn" id="retry-start" hidden>Retry</button></div>
+      <button class="btn" id="retry-start" hidden>Retry</button>
       <div id="media-done" class="stack" hidden></div>
       <div id="media-choices" class="stack"></div>
       <div id="media-connect"></div>
@@ -31,7 +31,7 @@
       <p class="sub" id="lib-sub">Factrack reads each title's subtitles and writes a trivia subtitle file next to the video, so it needs to see the same files your media server does.</p></div>
       <div id="libs" class="stack"><div class="hint">Loading libraries…</div></div>
       <div class="msg" id="lib-msg" role="alert" hidden></div>
-      <div><button class="btn" id="retry-libs" hidden>Retry</button></div>
+      <button class="btn" id="retry-libs" hidden>Retry</button>
       <div class="step-actions"><button class="btn ghost" data-back>Back</button><button class="btn primary" id="next-1" disabled>Continue</button></div>
     </section>
 
@@ -150,6 +150,7 @@ function submitStep(selector, message, save) {
 }
 
 function startError(e) {
+  go(0);
   $("#next-0").disabled = true;
   show($("#start-msg"), "Could not load setup. " + e.message, "bad");
   $("#retry-start").hidden = false;
@@ -169,7 +170,8 @@ async function init() {
   const preset = ["zxx", "und", "mis"].includes(S.sub_lang);
   $("#sub-lang").value = preset ? S.sub_lang : "custom"; $("#sub-lang-custom").hidden = preset; $("#sub-lang-custom").value = preset ? "" : S.sub_lang;
   $("#pw-box").hidden = !!S.ui_password_set; $("#sub-prefix").value = S.sub_prefix; $("#level").value = S.notes_level; $("#set").value = S.notes_set;
-  $("#auto-new").checked = S.nightly_scan; $("#combined").checked = S.sub_combined; $("#combined-lang").value = S.sub_combined_lang; updatePreview();
+  $("#auto-new").checked = $("#auto-new").defaultChecked = S.sources[0]?.kind === "files" ? S.nightly_scan : S.auto_new_media;
+  $("#combined").checked = S.sub_combined; $("#combined-lang").value = S.sub_combined_lang; updatePreview();
   go(0);
 }
 
@@ -207,7 +209,7 @@ async function loadLibs() {
   const id = ++libraryRequest, source = S.sources[0], panel = $("#libs");
   $("#next-1").disabled = true; $("#retry-libs").hidden = true;
   show($("#lib-msg"), ""); saveLibrary = null;
-  if (!source) return go(0);
+  if (!source) { mediaStep(); return go(0); }
   const files = source.kind === "files";
   $("#lib-h").textContent = files ? "Your folders" : "Pick libraries";
   $("#lib-sub").textContent = files
@@ -282,10 +284,13 @@ $("#combined").addEventListener("change", updatePreview);
 $("#sub-lang").onchange = () => { $("#sub-lang-custom").hidden = $("#sub-lang").value !== "custom"; updatePreview(); };
 submitStep("#next-3", "#display-msg", async () => {
   const lang = $("#sub-lang").value === "custom" ? $("#sub-lang-custom").value.trim() : $("#sub-lang").value;
+  const automatic = $("#auto-new").checked;
+  const schedule = !S.setup_complete || automatic !== $("#auto-new").defaultChecked
+    ? { nightly_scan: automatic, auto_new_media: automatic } : {};
   await api("/api/ui/settings", { method: "POST", body: { sub_lang: lang || "zxx", sub_prefix: $("#sub-prefix").value,
-    notes_level: $("#level").value, notes_set: $("#set").value, nightly_scan: $("#auto-new").checked,
-    auto_new_media: $("#auto-new").checked, sub_combined: $("#combined").checked,
+    notes_level: $("#level").value, notes_set: $("#set").value, ...schedule, sub_combined: $("#combined").checked,
     sub_combined_lang: $("#combined-lang").value.trim() || "mis" } });
+  $("#auto-new").defaultChecked = automatic;
   go(4); search();
 });
 

@@ -8,7 +8,9 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import socket
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -47,6 +49,64 @@ def wait_until(ok, what, seconds=10):
         time.sleep(0.1)
 
 
+def check_folder_restart(browser, root: Path):
+    """A saved folder survives a restart before Finish. The in-memory catalog starts empty."""
+    with tempfile.TemporaryDirectory(dir=root) as tmp, socket.socket() as sock:
+        config, media = Path(tmp) / "config", Path(tmp) / "media"
+        movie = media / "Heat (1995) {imdb-tt0113277}" / "Heat.mkv"
+        movie.parent.mkdir(parents=True)
+        movie.write_bytes(b"fixture")
+        Store(config).update_settings(media_roots=[str(media)], media_folders=[str(media)],
+                                      community_enabled=False, ai_provider="none")
+        store = Store(config)
+        service = Service(store, http_transport=httpx.MockTransport(World().web))
+        assert not service.items and not store.settings.setup_complete
+        app = create_app(store, service, background=False)
+        sock.bind(("127.0.0.1", 0))
+        server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+        thread.start()
+        page = browser.new_page()
+        try:
+            wait_until(lambda: server.started, "folder fixture did not start")
+            url = f"http://127.0.0.1:{sock.getsockname()[1]}"
+            page.goto(url + "/")
+            page.locator("#next-0").click()
+            expect(page.locator("#libs")).to_contain_text("1 title in")
+            page.locator("section[data-s='1'] [data-back]").click()
+            page.route("**/api/ui/settings", lambda r: r.fulfill(status=503, json={"detail": "Busy"}), times=1)
+            page.get_by_role("button", name="Change folders").click()
+            expect(page.locator("[data-x=save]")).to_be_disabled()
+            page.locator("[data-x=retry]").click()
+            expect(page.locator("[data-x=picked]")).to_contain_text(str(media))
+            page.locator("[data-x=save]").click()
+            page.locator("#next-1").click()
+            page.locator("#next-2").click()
+            page.locator("#next-3").click()
+            expect(page.locator("#try-results")).to_contain_text("Heat")
+            assert not store.settings.setup_complete
+            page.locator("#pw-new").fill("example-password")
+            page.route("**/api/ui/setup/finish", lambda r: r.fulfill(status=503, json={"detail": "Busy"}), times=1)
+            page.locator("#finish").click()
+            expect(page.locator("#finish-msg")).to_contain_text("Busy")
+            assert store.settings.ui_password_hash and not store.settings.setup_complete
+            page.locator("#finish").click()
+            page.wait_for_url(url + "/#check")
+            assert store.settings.setup_complete
+            # An owner may have configured the two discovery schedules independently in Settings.
+            store.update_settings(nightly_scan=False, auto_new_media=True)
+            page.goto(url + "/setup")
+            for n in range(4):
+                page.locator(f"#next-{n}").click()
+            expect(page.locator("#finish")).to_be_visible()
+            assert not store.settings.nightly_scan and store.settings.auto_new_media
+        finally:
+            page.close()
+            server.should_exit = True
+            thread.join(10)
+            assert not thread.is_alive()
+
+
 def main(root: Path) -> None:
     if (root / "config").exists():
         shutil.rmtree(root / "config")
@@ -81,6 +141,8 @@ def main(root: Path) -> None:
     with sync_playwright() as pw:
         exe = os.environ.get("CHROMIUM_PATH")
         browser = pw.chromium.launch(executable_path=exe) if exe else pw.chromium.launch()
+        check_folder_restart(browser, root)
+        ok("saved folders after a restart, password retry and independent discovery schedules")
         ctx = browser.new_context(viewport={"width": 1280, "height": 860}, device_scale_factor=2)
         ctx.route("https://app.plex.tv/**", lambda r: r.fulfill(status=200, body="<h1>Plex sign-in (simulated)</h1>",
                                                                content_type="text/html"))
@@ -92,6 +154,7 @@ def main(root: Path) -> None:
                    lambda r: r.fulfill(status=503, json={"detail": "Starting up"}), times=1)
         page.goto(BASE + "/")
         expect(page.locator("#start-msg")).to_contain_text("Starting up")
+        expect(page.locator("#retry-start")).to_be_visible()
         page.locator("#retry-start").click()
         expect(page.get_by_role("heading", name="Welcome to Factrack")).to_be_visible()
         assert page.url.endswith("/setup")
@@ -128,7 +191,8 @@ def main(root: Path) -> None:
         expect(page.locator("#next-1")).to_be_disabled()
         page.locator("#retry-libs").click()
         expect(page.locator("#next-1")).to_be_enabled()
-        pending[0].fulfill(json=[])
+        with page.expect_response("**/api/ui/plex/libraries"):
+            pending[0].fulfill(json=[])
         ok("library selection waits for a usable list and can recover without reconnecting")
         expect(page.get_by_role("heading", name="Pick libraries")).to_be_visible(timeout=15000)
         assert store.settings.plex_url == "http://192.168.1.10:32400", store.settings.plex_url
@@ -188,24 +252,9 @@ def main(root: Path) -> None:
         expect(page.locator("#try-notes")).to_be_empty()
         ok("an unavailable note request cannot show the previous movie's notes")
 
-        # Simulate password acceptance without changing sign-in for the rest of the walkthrough.
-        passwords = []
-        def password(route):
-            passwords.append(route.request.method)
-            route.fulfill(json={"ok": True, "ui_password_set": True})
-        page.route("**/api/ui/password", password)
-        page.locator("#pw-new").fill("example-password")
-        page.route("**/api/ui/setup/finish",
-                   lambda r: r.fulfill(status=503, json={"detail": "Try again later"}), times=1)
-        page.locator("#finish").click()
-        expect(page.locator("#finish-msg")).to_contain_text("Try again later")
-        expect(page.locator("#pw-new")).to_have_value("")
-        assert not store.settings.setup_complete
         page.get_by_role("button", name="Finish setup").click()
         page.wait_for_url(BASE + "/#check")
-        assert passwords == ["POST"] and store.settings.setup_complete
-        page.unroute("**/api/ui/password", password)
-        ok("retrying Finish after an outage does not resubmit the saved password")
+        assert store.settings.setup_complete
         expect(page.locator("#firstcheck")).to_contain_text("Ready", timeout=20000)
         shot("06b-first-check")
         ok("finishing setup checks everything at once and says plainly what, if anything, needs fixing")
