@@ -194,3 +194,52 @@ def test_file_stream_subtitles_and_notes_use_the_same_version(editions):
         fitted = times(response.json()["notes"])
         assert fitted["0"] == expected
         assert ("1" in fitted) == (name == "extended")
+
+
+def test_repeated_fit_reuses_only_identical_inputs(editions, monkeypatch):
+    import factrack.service as module
+    service, _, _ = editions
+    item = service.items["extended"]
+    merge = module.merge_bundles
+    calls = []
+
+    def count(*args):
+        calls.append(1)
+        return merge(*args)
+
+    monkeypatch.setattr(module, "merge_bundles", count)
+    first, cues = service.bundle_for_item(item)
+    first["notes"].clear()
+    second, _ = service.bundle_for_item(item)
+    assert times(second["notes"])["1"] == 110000
+    assert len(calls) == 1
+    service.store.save_layer(item.track_key, {"hidden": ["1"]})
+    hidden, _ = service.bundle_for_item(item)
+    assert "1" not in times(hidden["notes"])
+    service.store.save_layer(item.track_key, {"hidden": []})
+    different = list(cues)
+    different[1] = Cue(2, 110000, 112000, "The library is closed on Mondays")
+    changed, _ = service.bundle_for_item(item, cues=different)
+    assert "1" not in times(changed["notes"])
+    later = list(cues)
+    later[1] = Cue(2, 113000, 115000, LINES[1])
+    moved, _ = service.bundle_for_item(item, cues=later)
+    assert times(moved["notes"])["1"] == 113000
+    service.community_bundles(item.track_key)[0]["notes"][1]["text"] = "A correction from the curator."
+    edited, _ = service.bundle_for_item(item)
+    assert next(n for n in edited["notes"] if n["id"] == "1")["text"] == "A correction from the curator."
+    assert len(calls) == 4
+
+
+def test_repeated_fit_keeps_bounded_history(editions, monkeypatch):
+    service, _, _ = editions
+    item = service.items["short"]
+    monkeypatch.setattr(service, "FIT_CACHE_ENTRIES", 2)
+    for i in range(6):
+        cues = [Cue(1, 10000 + i, 12000 + i, LINES[0])]
+        service.bundle_for_item(item, cues=cues)
+    assert len(service._fits) == 2
+    monkeypatch.setattr(service, "FIT_CACHE_BYTES", 1)
+    before = list(service._fits)
+    service.bundle_for_item(service.items["extended"])
+    assert list(service._fits) == before
