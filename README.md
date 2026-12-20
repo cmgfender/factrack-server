@@ -42,7 +42,7 @@ Built on the open [Factrack standard](https://charleschuckcharlie.com/factrack/s
 ## Run it on Unraid (or any Docker host)
 
 Images are built for amd64 and arm64. `:latest` is the newest [release](https://github.com/cmgfender/factrack-server/releases);
-pin one with its version (`:0.4.16`, or `:0.4` to get its fixes). `:main` follows every change as it's merged, for
+pin one with its version (`:0.4.17`, or `:0.4` to get its fixes). `:main` follows every change as it's merged, for
 trying things out before a release.
 On Unraid, open **Apps**, search for **Factrack** and click **Install**: it's in Community Apps
 ([its listing](https://ca.unraid.net/apps/factrack-1cw3r1v1aerls7); the template is
@@ -120,7 +120,7 @@ refuses anything from outside your network, even behind a reverse proxy.
 
 | Endpoint | Returns |
 | --- | --- |
-| `GET /api/v1/media/{library}/{item}/notes` | Notes already picked and timed to that exact file. The easiest integration. `library` is `plex`, `jellyfin`, `emby` or `files` (from `GET /api/v1/media`); `item` is that library's own id (Plex's ratingKey, Jellyfin's or Emby's item id, a file id from `GET /api/v1/media/files`). `GET /api/v1/plex/{ratingKey}/notes` still works |
+| `GET /api/v1/media/{library}/{item}/notes` | Notes already picked and timed to that exact file. The easiest integration. `library` is `plex`, `jellyfin`, `emby` or `files` (from `GET /api/v1/media`); `item` is that library's own id (Plex's ratingKey, Jellyfin's or Emby's item id, a file id from `GET /api/v1/media/files`). `GET /api/v1/plex/{ratingKey}/notes` still works. For media folders, send the same zero-based `version` to `/stream`, `/subtitles` and `/notes` to select a particular video. Omitting it selects the first available file |
 | `GET /api/v1/media/files` | The titles in the media folders, each with its `id` and a `stream` address. A big collection comes in pages: `?limit=` (200 unless you ask, 5,000 at most) and `?offset=`, and the answer carries `total` and `next_offset` (null on the last page). Answers only on your own network, like the videos |
 | `GET /api/v1/media/files/{id}/subtitles` | The subtitle files beside that video (`Movie.en.srt`, `Movie.en.forced.srt`, `Subs/English.srt`), each with `language`, `forced`, `sdh`, `format` (srt, ass, ssa or vtt) and a `url` that serves the file as it is on disk. Factrack's own trivia tracks are left out. Answers only on your own network |
 | `GET /api/v1/match?name=&hash=&size=` | Which title a file is, from its path or name and/or its OpenSubtitles hash and size. `same_copy: true` means this server's notes were made on that exact file |

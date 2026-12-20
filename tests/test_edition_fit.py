@@ -168,3 +168,78 @@ def test_one_unreadable_file_does_not_abort_other_updates(editions):
     assert service.store.get_state("short")["status"] == "error"
     assert service.store.get_state("extended")["status"] == "ready"
     assert FACTS[1] in (root / "extended.zxx.srt").read_text()
+
+
+def test_file_stream_subtitles_and_notes_use_the_same_version(editions):
+    service, client, root = editions
+    service.store.update_settings(media_roots=[str(root)], media_folders=[str(root)])
+    paths = []
+    for name in ("short", "extended"):
+        video = root / f"{name}.mkv"
+        video.write_bytes(name.encode())
+        video.with_suffix(".en.srt").write_text(f"1\n00:00:01,000 --> 00:00:02,000\n{name}\n\n")
+        paths.append(str(video))
+    service.items = {"file-test": PlexItem("file-test", "Example", 2026, "movie", paths,
+                                         imdb="tt1234567", source="files")}
+    lan = TestClient(client.app, client=("192.168.1.40", 50000))
+    base = "/api/v1/media/files/test"
+    for version, name, expected in [(None, "short", 20000), (1, "extended", 40000),
+                                    (9, "extended", 40000), (-1, "short", 20000), (0, "short", 20000)]:
+        params = {} if version is None else {"version": version}
+        assert lan.get(base + "/stream", params=params).content == name.encode()
+        subs = lan.get(base + "/subtitles", params=params).json()["subtitles"]
+        assert len(subs) == 1 and name in lan.get(subs[0]["url"]).text
+        response = lan.get(base + "/notes", params=params)
+        assert response.status_code == 200
+        fitted = times(response.json()["notes"])
+        assert fitted["0"] == expected
+        assert ("1" in fitted) == (name == "extended")
+
+
+def test_repeated_fit_reuses_only_identical_inputs(editions, monkeypatch):
+    import factrack.service as module
+    service, _, _ = editions
+    item = service.items["extended"]
+    merge = module.merge_bundles
+    calls = []
+
+    def count(*args):
+        calls.append(1)
+        return merge(*args)
+
+    monkeypatch.setattr(module, "merge_bundles", count)
+    first, cues = service.bundle_for_item(item)
+    first["notes"].clear()
+    second, _ = service.bundle_for_item(item)
+    assert times(second["notes"])["1"] == 110000
+    assert len(calls) == 1
+    service.store.save_layer(item.track_key, {"hidden": ["1"]})
+    hidden, _ = service.bundle_for_item(item)
+    assert "1" not in times(hidden["notes"])
+    service.store.save_layer(item.track_key, {"hidden": []})
+    different = list(cues)
+    different[1] = Cue(2, 110000, 112000, "The library is closed on Mondays")
+    changed, _ = service.bundle_for_item(item, cues=different)
+    assert "1" not in times(changed["notes"])
+    later = list(cues)
+    later[1] = Cue(2, 113000, 115000, LINES[1])
+    moved, _ = service.bundle_for_item(item, cues=later)
+    assert times(moved["notes"])["1"] == 113000
+    service.community_bundles(item.track_key)[0]["notes"][1]["text"] = "A correction from the curator."
+    edited, _ = service.bundle_for_item(item)
+    assert next(n for n in edited["notes"] if n["id"] == "1")["text"] == "A correction from the curator."
+    assert len(calls) == 4
+
+
+def test_repeated_fit_keeps_bounded_history(editions, monkeypatch):
+    service, _, _ = editions
+    item = service.items["short"]
+    monkeypatch.setattr(service, "FIT_CACHE_ENTRIES", 2)
+    for i in range(6):
+        cues = [Cue(1, 10000 + i, 12000 + i, LINES[0])]
+        service.bundle_for_item(item, cues=cues)
+    assert len(service._fits) == 2
+    monkeypatch.setattr(service, "FIT_CACHE_BYTES", 1)
+    before = list(service._fits)
+    service.bundle_for_item(service.items["extended"])
+    assert list(service._fits) == before

@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 import traceback
+from collections import OrderedDict
 from dataclasses import asdict
 from pathlib import Path
 
@@ -129,6 +130,8 @@ class Service:
         self.current: str | None = None
         self._worker: threading.Thread | None = None
         self._community: dict[str, tuple[float, dict | None]] = {}
+        self._fits: OrderedDict[bytes, bytes] = OrderedDict()
+        self._fit_lock = threading.Lock()
         self._bundles: dict[tuple, tuple] = {}  # (track key, source) -> (what it depends on, when, bundle)
         # Titles whose kept bundle was handed out past its time, to be built again by one background thread.
         self._refresh_wanted: set[tuple] = set()
@@ -947,6 +950,9 @@ class Service:
         bundles = self.community_bundles(track_key)
         return self.merge_all(track_key, bundles, cues)
 
+    FIT_CACHE_ENTRIES = 8
+    FIT_CACHE_BYTES = 1 << 20  # per result, never retain the input subtitles
+
     def merge_all(self, track_key: str, bundles: list[dict], cues=None, own: dict | None = None) -> dict | None:
         """Bundles in priority order, merged into one: each adds the notes the ones before it don't have, and the
         rankings follow one another. `own` (this server's saved notes, already timed on this copy) comes first and
@@ -969,10 +975,35 @@ class Service:
                                                               runtime_ms=dialogue[-1]["end_ms"]))
         else:
             bundles = bundles if own is not None else bundles[1:]
+        # Item requests cannot use a title-only result. Reuse the expensive fit only for
+        # identical merge inputs, including the full dialogue and all anchor data. Hidden
+        # notes and viewer preferences are still applied after this step on each request.
+        key = None
+        if dialogue and bundles:
+            h = hashlib.sha256()
+            for part in (track_key, own is not None, base, bundles, dialogue):
+                h.update(json.dumps(part, separators=(",", ":")).encode())
+            key = h.digest()
+            with self._fit_lock:
+                cached = self._fits.get(key)
+                if cached is not None:
+                    self._fits.move_to_end(key)
+            if cached is not None:
+                return json.loads(cached)
+
         merged = base
         for b in bundles:
             merged = merge_bundles(merged, b, dialogue)
-        return merged if merged.get("notes") or own is not None else (bundles[0] if bundles else merged)
+        result = merged if merged.get("notes") or own is not None else (bundles[0] if bundles else merged)
+        if key is not None:
+            payload = json.dumps(result, separators=(",", ":")).encode()
+            if len(payload) <= self.FIT_CACHE_BYTES:
+                with self._fit_lock:
+                    self._fits[key] = payload
+                    self._fits.move_to_end(key)
+                    if len(self._fits) > self.FIT_CACHE_ENTRIES:
+                        self._fits.popitem(last=False)
+        return result
 
     def dialogue(self, video: Path, rating_key: str | None = None, progress=None) -> tuple[list, str]:
         """The dialogue of a video, and where it came from. For the first file of a film split into parts (pt1, pt2)
