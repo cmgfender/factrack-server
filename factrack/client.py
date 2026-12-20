@@ -497,16 +497,21 @@ def _match(text: str, expected: int | None, groups) -> tuple[str, int | None]:
     return "none", None
 
 
+def _cue_time(value):
+    # Stay in the range where a timestamp can be scaled exactly across clients.
+    return _int(value, 0) and value <= 2**53 - 1
+
+
 def _anchors(note: dict) -> list[tuple[str, int]]:
     # Read tolerantly (SPEC 11.1): an anchor that isn't an object, a line whose text isn't a string or whose time
     # isn't a whole number from 0 up, is simply not a line to look for.
     a = _dict(note.get("anchor"))
     text = a.get("text") if isinstance(a.get("text"), str) else ""
-    out = [(text, a["cue_start_ms"] if _int(a.get("cue_start_ms"), 0) else note["start_ms"])]
+    out = [(text, a["cue_start_ms"] if _cue_time(a.get("cue_start_ms")) else note["start_ms"])]
     # A one-word near line ("No!", "Ryan.") is said all through a film and can only match exactly, so
     # finding it once nearby proves nothing: it is skipped.
     out += [(x["text"], x["cue_start_ms"]) for x in _list(a.get("near"))
-            if isinstance(x, dict) and isinstance(x.get("text"), str) and _int(x.get("cue_start_ms"), 0)
+            if isinstance(x, dict) and isinstance(x.get("text"), str) and _cue_time(x.get("cue_start_ms"))
             and len(_words(x["text"])) >= NEAR_MIN_WORDS]
     return [(t, ms) for t, ms in out if t]
 
@@ -524,7 +529,7 @@ def _timing_fit(notes, cues):
     clock before changing speed or applying a small offset. Never infer speed from end credits."""
     anchors = [_dict(n.get("anchor")) for n in notes]
     refs = {line["cue_start_ms"] for a in anchors for line in [a, *_list(a.get("near"))]
-            if isinstance(line, dict) and _int(line.get("cue_start_ms"), 0)}
+            if isinstance(line, dict) and _cue_time(line.get("cue_start_ms"))}
     starts = sorted({c["start_ms"] for c in cues if c["text"].strip()})
     if len(refs) < 8 or len(starts) < 8:
         return None
@@ -548,11 +553,14 @@ def _timing_fit(notes, cues):
 
     best, runner_up, _ = sorted((score(speed) for speed in SPEEDS), key=lambda row: -row[0])
     count, speed, shift, agreed = best
-    if count < 8 or count * 5 < len(refs) * 3 or count < 2 * runner_up[0]:
+    if count < 8 or count * 4 < len(refs) * 3 or count < 2 * runner_up[0]:
         return None
-    spread = {a["cue_start_ms"] for a in anchors if _int(a.get("cue_start_ms"), 0) and a["cue_start_ms"] in agreed}
-    if len(spread) < 3 or max(spread) - min(spread) < 120_000:
+    primary = {a["cue_start_ms"] for a in anchors if _cue_time(a.get("cue_start_ms"))}
+    spread = primary.intersection(agreed)
+    if len(spread) < 3 or len(spread) * 4 < len(primary) * 3 or max(spread) - min(spread) < 120_000:
         return None
+    if (max(spread) - min(spread)) * 5 < (max(primary) - min(primary)) * 4:
+        return None  # a partial subtitle feed or a changed cut cannot establish the missing end
     return speed, shift, agreed, count
 
 
@@ -569,6 +577,7 @@ def sync(track: dict, cues: list[dict]) -> tuple[dict, dict]:
     found: dict[int, tuple[int, int]] = {}  # note index -> (anchor time in the reference, time in this copy)
     absent: set[int] = set()  # notes with near lines, none of which this copy has: their scene was cut
     by_near: set[int] = set()  # notes matched by one of their near lines rather than their anchor
+    short_hits = set()
     last = 0  # the latest match's offset (copy time minus reference time), in note order
     for i, n in enumerate(notes):
         a_text = _dict(n.get("anchor")).get("text")
@@ -587,6 +596,8 @@ def sync(track: dict, cues: list[dict]) -> tuple[dict, dict]:
                 kinds.append(kind)
                 if kind == "one":
                     found[i] = (ref_ms, at)
+                    if len(_words(text)) < ANYWHERE_MIN_WORDS:
+                        short_hits.add(i)
                     last = at - ref_ms
                     if j > 0 or not has_anchor:
                         by_near.add(i)
@@ -602,7 +613,18 @@ def sync(track: dict, cues: list[dict]) -> tuple[dict, dict]:
         offs = [found[i][1] - int(found[i][0] * speed) for i in sorted(found)]
         jumps = sum(abs(a - b) > AGREE_MS for a, b in zip(offs, offs[1:]))
         return (jumps, max(offs) - min(offs), SPEEDS.index(speed))
-    timing = _timing_fit(notes, cues) if cues and not found else None
+    # A translation may preserve a name or number but none of the surrounding dialogue.
+    # A couple of isolated hits cannot prove that nearly every other scene was cut.
+    few = len(found) <= 2 and len(found) * 4 <= len(notes)
+    timing = _timing_fit(notes, cues) if cues and few else None
+    if found and few:
+        if timing and all(i in short_hits or abs(at - int(ref * timing[0]) - timing[1]) <= AGREE_MS
+                          for i, (ref, at) in found.items()):
+            found.clear()
+        elif len(short_hits) == len(found) and len(absent) * 2 >= len(notes):
+            found.clear()
+        else:
+            timing = None
     speed = min(SPEEDS, key=fit) if found else timing[0] if timing else 1.0
 
     offsets = {i: at - int(ref * speed) for i, (ref, at) in found.items()}
@@ -804,7 +826,8 @@ def merge_bundles(own: dict | None, community: dict | None, cues: list[dict] | N
                 near = a.get("near") if isinstance(a.get("near"), list) else []
                 for line in [a, *near]:
                     if isinstance(line, dict) and _int(line.get("cue_start_ms"), -2**53):
-                        line["cue_start_ms"] = max(0, int(line["cue_start_ms"] * scale) + moved)
+                        at = line["cue_start_ms"]
+                        line["cue_start_ms"] = max(0, (int(at * scale) if scale != 1 and _cue_time(at) else at) + moved)
                 extra.append(n)
     out["notes"] = _list(out.get("notes")) + extra
     ids = {n["id"] for n in out["notes"] if usable(n)}

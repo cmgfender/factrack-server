@@ -64,3 +64,65 @@ def test_distant_outlier_cannot_move_a_note_to_another_scene():
     assert stats["timing_matches"] == len(MARKS) - 1
     assert fitted["notes"][3]["start_ms"] == MARKS[3] - 354
     assert fitted["notes"][5]["start_ms"] == 1255330
+
+
+@pytest.mark.parametrize("number", [1, 2])
+@pytest.mark.parametrize("complete", [True, False])
+def test_isolated_names_in_a_translation_do_not_hide_the_other_scenes(number, complete):
+    track, cues = sample()
+    for i, n in enumerate(track["notes"]):
+        n["anchor"]["near"] = [{"cue_start_ms": n["start_ms"], "text": "An English sentence"}]
+        if i < number:
+            # These names turn up once each, in unrelated scenes.
+            n["anchor"]["text"] = cues[i + 1]["text"] = "Name" + str(i)
+    fitted, stats = client.sync(track, cues if complete else cues[:4])
+    assert not stats["hidden"] and not stats["anchored"]
+    expected = -354 if complete else 0
+    assert [n["start_ms"] for n in fitted["notes"]] == [ref + expected for ref in MARKS]
+
+
+def test_partial_stream_changed_ending_and_duplicate_feeds():
+    track, cues = sample(25025 / 24000)
+    session = client.Session(track)
+    for part in (cues[:9], cues[:9], cues[9:]):
+        session.add_cues(part)
+        if len(session.cues) == 9:
+            assert session.stats["speed"] == 1
+        else:
+            assert session.stats["speed"] == 1.0427
+    assert len(session.cues) == len(cues)
+    assert [n["start_ms"] for n in session.track["notes"]] == [c["start_ms"] for c in cues[:-1]]
+    for c in cues[9:]:
+        c["start_ms"] += 42000
+        c["end_ms"] += 42000
+    assert client.sync(track, cues)[1]["speed"] == 1
+
+
+def test_noisy_timestamps_cannot_create_accidental_support():
+    track, cues = sample()
+    for n in track["notes"]:
+        n["anchor"]["near"] = [{"text": "not a timestamp", "cue_start_ms": t}
+                               for t in [None, False, -1, 10**500, [], "900"]]
+    fitted, stats = client.sync(track, list(reversed(cues)) + cues + [None, {}, ""])
+    assert stats["timing_matches"] == len(MARKS)
+    assert fitted["notes"][5]["start_ms"] == 1255130
+
+
+def test_credits_lengths_never_change_the_clock():
+    track, cues = sample()
+    for length in [1, 300, 7200, 181000, 450348, 1200000]:
+        cues[-1]["end_ms"] = track["reference"]["runtime_ms"] + length
+        cues[-1]["start_ms"] = cues[-1]["end_ms"] - 1000
+        assert client.sync(track, cues)[0]["notes"][5]["start_ms"] == 1255130
+
+
+def test_a_real_dialogue_match_still_handles_an_added_scene():
+    track, cues = sample()
+    for i, (n, c) in enumerate(zip(track["notes"], cues)):
+        n["anchor"]["text"] = c["text"] = f"Distinct phrase number {i}"
+        if i >= 10:
+            c["start_ms"] += 50000
+            c["end_ms"] += 50000
+    fitted, stats = client.sync(track, cues)
+    assert stats["anchored"] == len(MARKS) and not stats.get("timing_matches")
+    assert [n["start_ms"] for n in fitted["notes"]] == [c["start_ms"] for c in cues[:-1]]
