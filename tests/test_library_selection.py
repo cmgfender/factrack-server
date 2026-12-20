@@ -1,5 +1,6 @@
 """A failed library change must leave both the saved and displayed libraries alone."""
 import errno
+import threading
 
 import httpx
 import pytest
@@ -179,3 +180,46 @@ def test_plex_sign_in_only_switches_a_working_token_after_connect(tmp_path, monk
             assert Store(store.root).settings.plex_token == "working"
         assert client.post("/api/ui/plex/connect", json={"name": "TV", "url": "http://ready"}).is_success
         assert Store(store.root).settings.plex_token == "chosen"
+
+
+@pytest.mark.parametrize("library", ["old", "empty", "offline"])
+def test_settings_distinguishes_startup_from_empty_and_offline(selection, monkeypatch, library):
+    store, service, remote, client, _, field = selection
+    store.update_settings(setup_complete=True, **{field: ["new" if library == "offline" else library]})
+    if library == "offline":
+        remote.failure = offline
+    started, release, done = threading.Event(), threading.Event(), threading.Event()
+    scan = service.scan
+
+    def slow():
+        started.set()
+        try:
+            assert release.wait(5)
+            return scan()
+        finally:
+            done.set()
+
+    monkeypatch.setattr(service, "scan", slow)
+
+    def source():
+        return client.get("/api/ui/media").json()["sources"][0]
+
+    try:
+        first = source()
+        assert started.wait(5)
+        assert first["reading"] and source()["reading"]
+    finally:
+        release.set()
+    assert done.wait(5)
+    final = source()
+    assert not final["reading"] and final["connection"] == first["connection"]
+    assert final["titles"] == (1 if library == "old" else 0)
+    assert bool(final["error"]) == (library == "offline")
+    assert len(remote.reads) == 1
+
+
+def test_settings_does_not_start_a_scan_before_library_selection(selection):
+    store, _, remote, client, _, _ = selection
+    store.update_settings(setup_complete=True)
+    assert not client.get("/api/ui/media").json()["sources"][0]["reading"]
+    assert not remote.reads

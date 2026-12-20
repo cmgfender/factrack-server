@@ -346,8 +346,25 @@ def main(root: Path) -> None:
         ok("edited a note in my own words, marked it checked, saved")
 
         # 10. Settings
+        snapshot = httpx.get(BASE + "/api/ui/media").json()
+        snapshot["sources"][0].update(reading=True, titles=0)
+        def loading(route):
+            route.fulfill(json=snapshot)
+
+        page.route("**/api/ui/media", loading)
         page.goto(BASE + "/settings")
         expect(page.get_by_role("heading", name="Settings")).to_be_visible()
+        count = page.locator("#sources [data-count]")
+        expect(count).to_have_text("Reading titles…")
+        page.locator('[data-change="plex"]').click()
+        folder = page.locator("[data-path='0-0']")
+        folder.fill("/pending-edit")
+        page.unroute("**/api/ui/media", loading)
+        total = len(service.items)
+        expect(count).to_have_text(f"{total} title" + ("" if total == 1 else "s"), timeout=10000)
+        expect(folder).to_have_value("/pending-edit")
+        page.locator('[data-change="plex"]').click()
+        ok("startup count refreshes without closing the library editor or losing an unsaved mapping")
         shot("09-settings", full=True)
         page.route("**/api/ui/plex/disconnect", lambda route: route.fulfill(
             status=409, json={"detail": "Factrack is still updating titles."}), times=1)

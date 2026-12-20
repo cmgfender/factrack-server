@@ -133,6 +133,7 @@ class Service:
         self.web_address_ok = web_sources.public_address  # only pages on the public internet
         self.llm_factory = llm_factory or self._llm_from_settings
         self.items: dict[str, PlexItem] = {}
+        self.index_loaded = False  # A successful scan can legitimately return no titles.
         self.libraries: list[dict] = []
         self.queue: _Queue = _Queue()
         self.current: str | None = None
@@ -278,6 +279,7 @@ class Service:
             self.store.update_settings(media_profiles=profiles, **updates)
             if reset:
                 self.connection_revision = secrets.token_hex(12)
+                self.index_loaded = False
                 self.items, self.libraries, self.scan_errors = {}, [], {}
                 self._resume.clear()
             return [source for source in active if source != kind] if not disconnect else []
@@ -355,6 +357,7 @@ class Service:
     def _apply_scan(self, sources: list[str], libraries: list[dict], items: dict[str, PlexItem],
                     errors: dict[str, str]) -> int:
         self.items, self.libraries, self.scan_errors = items, libraries, errors
+        self.index_loaded = True
         resume, self._resume = [k for k in self._resume if k in items], set()
         for key in resume:  # interrupted by a restart (see __init__): the community's notes again, never the AI
             if (self.store.get_state(key).get("status") or "new") in ("ready", "empty", "missing"):
