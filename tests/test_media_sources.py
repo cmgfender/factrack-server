@@ -109,6 +109,23 @@ def test_folders_find_titles_by_tags_nfo_and_name(tmp_path):
     assert store.lookups()[str(media / "Movies/Heat (1995)/Heat (1995).mkv")]["by"] == "name"
 
 
+@pytest.mark.parametrize("kind", ["plex", "jellyfin", "emby"])
+def test_first_setup_requires_a_source_and_library_but_allows_empty_media(tmp_path, kind):
+    media, store, svc, c = folder_app(tmp_path)
+    store.update_settings(setup_complete=False)
+    assert c.post("/api/ui/setup/finish").status_code == 400
+    assert not store.settings.setup_complete
+    store.update_settings(**{f"{kind}_url": "http://media.test", f"{kind}_token": "example"})
+    response = c.post("/api/ui/setup/finish")
+    assert response.status_code == 400 and "step 2" in response.json()["detail"]
+    assert not store.settings.setup_complete
+    key = "libraries" if kind == "plex" else f"{kind}_libraries"
+    store.update_settings(**{key: ["movies"]})
+    assert c.post("/api/ui/setup/finish").status_code == 200
+    assert store.settings.setup_complete
+    assert c.post("/api/ui/setup/finish").status_code == 200
+
+
 def test_setup_folders_keep_the_parent_in_either_order(tmp_path):
     media, store, svc, c = folder_app(tmp_path)
     store.update_settings(setup_complete=False)

@@ -87,8 +87,12 @@ def main(root: Path) -> None:
         page = ctx.new_page()
         shot = lambda name, full=False: page.screenshot(path=str(shots / f"{name}.png"), full_page=full)
 
-        # 1. First visit goes to setup
+        # 1. First visit goes to setup, even if the first settings read fails.
+        page.route("**/api/ui/settings",
+                   lambda r: r.fulfill(status=503, json={"detail": "Starting up"}), times=1)
         page.goto(BASE + "/")
+        expect(page.locator("#start-msg")).to_contain_text("Starting up")
+        page.locator("#retry-start").click()
         expect(page.get_by_role("heading", name="Welcome to Factrack")).to_be_visible()
         assert page.url.endswith("/setup")
         shot("01-welcome")
@@ -161,16 +165,29 @@ def main(root: Path) -> None:
         page.locator("#level").select_option("heavy")
         ok("a conflicting subtitle code is explained in place and can be corrected")
         shot("05-display")
+        page.route("**/api/ui/items?*", lambda r: r.fulfill(status=503, json={"detail": "Index busy"}), times=1)
         page.locator("section[data-s='3']").get_by_role("button", name="Continue").click()
 
         # 6. Try one title
         expect(page.get_by_role("heading", name="Try one title")).to_be_visible()
+        expect(page.locator("#try-results")).to_contain_text("Index busy")
+        page.locator("#retry-search").click()
+        expect(page.locator("[data-try]").first).to_be_visible()
         page.locator("#try-q").fill("lighthouse")
         expect(page.locator("[data-try]")).to_have_count(1)
         page.get_by_role("button", name="Get notes").first.click()
         expect(page.locator("#try-notes")).to_contain_text("5 notes", timeout=30000)
         shot("06-try-one", full=True)
         ok("made a track for one title from inside the wizard")
+        page.route("**/api/ui/items/*/run",
+                   lambda r: r.fulfill(status=503, json={"detail": "Queue full"}), times=1)
+        page.locator("#try-q").fill("harbor")
+        expect(page.locator("#try-results")).to_contain_text("Harbor Lights")
+        page.get_by_role("button", name="Get notes").first.click()
+        expect(page.locator("#try-msg")).to_contain_text("Queue full")
+        expect(page.locator("#try-notes")).to_be_empty()
+        ok("an unavailable note request cannot show the previous movie's notes")
+
         # Simulate password acceptance without changing sign-in for the rest of the walkthrough.
         passwords = []
         def password(route):

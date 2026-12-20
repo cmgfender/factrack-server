@@ -262,6 +262,7 @@
       ed.hidden = !ed.hidden; if (ed.hidden) return;
       if (k === "files") return foldersConnect(ed, () => showSources());
       const save = await mediaLibraries(ed, k);
+      if (!save) return;
       const btn = document.createElement("button"); btn.className = "btn primary"; btn.textContent = "Save libraries";
       btn.onclick = async () => { try { const r = await save(); show(m, `Saved. ${r.items} titles in total.`, "ok"); showSources(); }
         catch (e) { show(m, e.message, "bad"); } };
