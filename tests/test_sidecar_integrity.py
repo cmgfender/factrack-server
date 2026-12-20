@@ -79,6 +79,80 @@ class Sidecars(unittest.TestCase):
         self.store.set_state("r", status="error", message="Provider unavailable")
         self.assertEqual(self.service.rerender_all(old), 0)
 
+    def test_replacing_a_receipt_retires_the_previous_bytes_for_other_paths(self):
+        bundle = self.store.load_track(self.item.track_key)
+        path, _ = self.service.write_sidecar(self.video, bundle, [])
+        copy = self.root / "archived.zxx.srt"
+        copy.write_bytes(path.read_bytes())
+        self.assertTrue(self.service._owned(copy))
+        bundle["notes"][0]["text"] = "Edited note"
+        self.service.write_sidecar(self.video, bundle, [])
+        self.assertTrue(self.service._owned(path))
+        with self.assertRaises(FileExistsError):
+            self.service._refuse_to_replace(copy)
+        self.assertFalse(Service(self.store)._owned(copy))
+
+    def test_duplicate_receipts_only_prove_ownership_until_the_last_one_is_gone(self):
+        bundle = self.store.load_track(self.item.track_key)
+        path, _ = self.service.write_sidecar(self.video, bundle, [])
+        copy = self.root / "another.zxx.srt"
+        copy.write_bytes(path.read_bytes())
+        self.assertTrue(self.service._owned(copy))
+        other, _ = self.service.write_sidecar(self.root / "second.mkv", bundle, [])
+        self.service._remove_own(path)
+        self.assertTrue(self.service._owned(copy))
+        self.service._remove_own(other)
+        self.assertFalse(self.service._owned(copy))
+        self.assertFalse(Service(self.store)._owned(copy))
+
+    def test_unfinished_replacement_does_not_claim_an_unrelated_path(self):
+        import hashlib
+        bundle = self.store.load_track(self.item.track_key)
+        path, _ = self.service.write_sidecar(self.video, bundle, [])
+        unrelated = self.root / "untouched.srt"
+        unrelated.write_text("Pending content")
+        old, new = [hashlib.sha256(p.read_bytes()).hexdigest() for p in (path, unrelated)]
+        self.service._write_receipt(path, f"{old}\n{new}")
+        self.assertTrue(self.service._owned(path))
+        self.assertFalse(self.service._owned(unrelated))
+        self.assertFalse(Service(self.store)._owned(unrelated))
+        path.write_bytes(unrelated.read_bytes())  # the data write finished before shutdown
+        self.assertTrue(Service(self.store)._owned(path))
+
+    def test_stale_receipt_removed_outside_server_no_longer_proves_a_move(self):
+        path, _ = self.service.write_sidecar(self.video, self.store.load_track(self.item.track_key), [])
+        copy = self.root / "old.zxx.srt"
+        copy.write_bytes(path.read_bytes())
+        self.assertTrue(self.service._owned(copy))
+        self.service._receipt(path).unlink()
+        self.assertFalse(self.service._owned(copy))
+
+    def test_cleanup_keeps_a_copy_when_its_receipt_was_superseded(self):
+        bundle = self.store.load_track(self.item.track_key)
+        path, _ = self.service.write_sidecar(self.video, bundle, [])
+        trailer = self.root / "first-trailer.mkv"
+        trailer.touch()
+        trailer_sub = trailer.with_suffix(".zxx.srt")
+        old = path.read_bytes()
+        trailer_sub.write_bytes(old)
+        self.assertTrue(self.service._owned(trailer_sub))
+        bundle["notes"][0]["text"] = "New release"
+        self.service.write_sidecar(self.video, bundle, [])
+        self.service._clear_extras([trailer])
+        self.assertEqual(trailer_sub.read_bytes(), old)
+        self.assertIn("New release", path.read_text())
+
+    def test_abandoned_backups_and_receipt_links_cannot_prove_ownership(self):
+        path, _ = self.service.write_sidecar(self.video, self.store.load_track(self.item.track_key), [])
+        proof = self.service._receipt(path)
+        saved = proof.with_suffix(".legacy")
+        proof.rename(saved)
+        proof.symlink_to(saved)
+        self.assertFalse(self.service._owned(path))
+        unrelated = self.root / "unrelated.srt"
+        unrelated.write_bytes(path.read_bytes())
+        self.assertFalse(Service(self.store)._owned(unrelated))
+
     def test_exact_legacy_upgrade_and_protected_dialogue(self):
         self.store.set_state("r", status="ready")
         old = vars(self.store.settings).copy()

@@ -109,6 +109,8 @@ class Service:
         self.store = store
         self._scan_lock = threading.Lock()
         self._sidecar_lock = threading.Lock()
+        self._receipt_lock = threading.Lock()
+        self._receipts_by_digest: dict[bytes, set[Path]] | None = None
         self._lengths: dict = {}  # (path, size, mtime) -> running time in ms, measured once per file
         self.plex_transport = plex_transport
         self.media_transport = media_transport  # Jellyfin and Emby (tests swap in fakes)
@@ -432,7 +434,7 @@ class Service:
 
     def _remove_own(self, path: Path) -> None:
         path.unlink(missing_ok=True)
-        self._receipt(path).unlink(missing_ok=True)
+        self._change_receipt(self._receipt(path), None)
 
     def drop_sidecars(self, item: PlexItem) -> int:
         """Remove our subtitle files beside a title (they hold another title's notes). Another title sharing the file
@@ -1672,36 +1674,62 @@ class Service:
                 # One digest per line: while a file is being replaced its receipt names the old and the new content,
                 # so a full disk or a crash between the two writes never leaves a file of ours looking like someone
                 # else's.
-                return digest in self._receipt(path).read_bytes().split()
+                receipt = self._receipt(path)
+                return not receipt.is_symlink() and digest in receipt.read_bytes().split()
             except FileNotFoundError:
                 # No receipt for this place, but these exact bytes are ours: the file moved here with its video (a
                 # renamed or moved folder, Radarr or Sonarr moving a title, a new media path or folder mapping).
                 # Without this, its title showed an error and kept its old notes once they changed.
-                return digest in self._known_digests()
+                return self._has_moved_receipt(digest)
         except OSError:
             return False
 
-    def _known_digests(self) -> set[bytes]:
-        """Every digest in a receipt: the content of every subtitle file this server wrote and still stands by. Read
-        once, the first time a file has no receipt where it is, then kept up to date as receipts are written."""
-        if getattr(self, "_digests", None) is None:
-            got: set[bytes] = set()
-            try:
-                for f in (self.store.root / "sidecars").iterdir():
-                    if not f.suffix:  # not the .legacy copies kept beside some receipts
-                        try:
-                            got.update(f.read_bytes().split())
-                        except OSError:
-                            pass
-            except OSError:
-                pass
-            self._digests = got
-        return self._digests
+    @staticmethod
+    def _committed_digest(receipt: Path) -> bytes | None:
+        # Two hashes protect a write in progress at its original path. Neither is proof
+        # that we wrote a file at another path, even after an interrupted upgrade.
+        try:
+            if receipt.is_symlink() or not receipt.is_file():
+                return None
+            data = receipt.read_bytes().strip()
+            return data if re.fullmatch(rb"[0-9a-f]{64}", data) else None
+        except OSError:
+            return None
+
+    def _has_moved_receipt(self, digest: bytes) -> bool:
+        """Index possible moves once. Check the current receipt before trusting a match."""
+        with self._receipt_lock:
+            if self._receipts_by_digest is None:
+                index: dict[bytes, set[Path]] = {}
+                try:
+                    for receipt in (self.store.root / "sidecars").iterdir():
+                        if re.fullmatch(r"[0-9a-f]{64}", receipt.name):
+                            if key := self._committed_digest(receipt):
+                                index.setdefault(key, set()).add(receipt)
+                except FileNotFoundError:
+                    pass  # the first output hasn't been written yet
+                self._receipts_by_digest = index
+            return any(self._committed_digest(p) == digest for p in self._receipts_by_digest.get(digest, ()))
+
+    def _change_receipt(self, receipt: Path, text: str | None) -> None:
+        with self._receipt_lock:
+            index = self._receipts_by_digest
+            before = self._committed_digest(receipt) if index is not None else None
+            if text is None:
+                receipt.unlink(missing_ok=True)
+            else:
+                write_replacing(receipt, text)
+            if index is None:
+                return
+            if before is not None and before in index:
+                index[before].discard(receipt)
+                if not index[before]:
+                    del index[before]
+            if text and re.fullmatch(r"[0-9a-f]{64}", text):
+                index.setdefault(text.encode(), set()).add(receipt)
 
     def _write_receipt(self, path: Path, text: str) -> None:
-        write_replacing(self._receipt(path), text)
-        if getattr(self, "_digests", None) is not None:
-            self._digests.update(text.encode().split())
+        self._change_receipt(self._receipt(path), text)
 
     _SUBTITLE_CONFLICT = "already exists and isn't a Factrack file we can verify"
 
@@ -1949,8 +1977,7 @@ class Service:
                     if self._owned(stale := video.with_name(f"{video.stem}.{code}.srt")):
                         self._remove_own(stale)
             if combined not in outputs and self._owned(combined):
-                combined.unlink()
-                self._receipt(combined).unlink(missing_ok=True)
+                self._remove_own(combined)
         return dest, stats
 
     def rerender_all(self, previous: dict | None = None) -> int:
