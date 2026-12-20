@@ -140,7 +140,7 @@ $all("[data-back]").forEach(b => b.onclick = () => go(step - 1));
 function submitStep(selector, message, save) {
   const button = $(selector), section = button.closest("section");
   button.onclick = async () => {
-    const controls = $all(".step-actions button:enabled, #ai-test:enabled, input:enabled, select:enabled", section);
+    const controls = $all(".step-actions button:enabled, #retry-libs:enabled, #ai-test:enabled, input:enabled, select:enabled", section);
     controls.forEach(b => b.disabled = true);
     show($(message), "");
     try { await save(); }
@@ -220,6 +220,7 @@ $("#retry-libs").onclick = loadLibs;
 async function loadLibs() {
   const id = ++libraryRequest, source = S.sources[0], panel = $("#libs");
   $("#next-1").disabled = true; $("#retry-libs").hidden = true;
+  $("#retry-libs").textContent = "Retry";
   show($("#lib-msg"), ""); saveLibrary = null;
   if (!source) { mediaStep(); return go(0); }
   const files = source.kind === "files";
@@ -255,8 +256,14 @@ async function loadLibs() {
 }
 submitStep("#next-1", "#lib-msg", async () => {
   if (saveLibrary) {
-    const saved = await saveLibrary();
-    if (saved.warning) throw new Error(saved.warning);
+    try {
+      const saved = await saveLibrary();
+      if (saved.warning) throw new Error(saved.warning);
+    } catch (e) {
+      $("#retry-libs").textContent = "Reload libraries";
+      $("#retry-libs").hidden = false;
+      throw e;
+    }
   }
   go(2);
 });

@@ -100,6 +100,10 @@ def media_trouble(source: str, e: Exception) -> str:
     return f"Couldn't read {name}: {e or type(e).__name__}"
 
 
+class LibrarySelectionError(ValueError):
+    """The library list or connection changed while the owner was choosing libraries."""
+
+
 class CommunityDown(Exception):
     """A note repository didn't answer (as opposed to answering that it has no notes for a title)."""
 
@@ -206,21 +210,45 @@ class Service:
                 srv.client.close()
         return None
 
-    def _scan_server(self, source: str) -> tuple[list[dict], dict[str, PlexItem]]:
+    def _scan_server(self, source: str, selected: list[str] | None = None) -> tuple[list[dict], dict[str, PlexItem]]:
         s = self.store.settings
-        if source == "plex":
-            srv, wanted = self.plex(), set(s.libraries)
-        else:
-            srv, wanted = self.media_server(source), set(getattr(s, f"{source}_libraries"))
-        libs = srv.libraries()
-        items: dict[str, PlexItem] = {}
-        for lib in libs:
-            lib["source"] = source
-            if lib["key"] in wanted:
-                for it in srv.items(lib):
-                    it.extra["library"] = lib["title"]
-                    items[it.rating_key] = it
-        return libs, items
+        srv = self.plex() if source == "plex" else self.media_server(source)
+        field = "libraries" if source == "plex" else f"{source}_libraries"
+        wanted = set(getattr(s, field) if selected is None else selected)
+        try:
+            libs = srv.libraries()
+            if selected is not None and wanted.difference(lib["key"] for lib in libs):
+                raise LibrarySelectionError("A selected library is no longer available. Reload the list and choose again.")
+            items: dict[str, PlexItem] = {}
+            for lib in libs:
+                lib["source"] = source
+                if lib["key"] in wanted:
+                    for it in srv.items(lib):
+                        it.extra["library"] = lib["title"]
+                        items[it.rating_key] = it
+            return libs, items
+        finally:
+            srv.client.close()
+
+    def select_libraries(self, source: str, keys: list[str], mappings: dict[str, str]) -> int:
+        """Read the proposed selection once. An ordinary rescan may fall back to cached titles,
+        but saving a different selection must succeed for every library before changing settings."""
+        s = self.store.settings
+
+        def connection():
+            return (s.sources(), getattr(s, f"{source}_url"), getattr(s, f"{source}_token"),
+                    getattr(s, f"{source}_user_id", ""))
+
+        before = connection()
+        with self._scan_lock:
+            if before[0] != [source] or before != connection():
+                raise LibrarySelectionError("The media connection changed. Reload the page and choose again.")
+            libraries, items = self._scan_server(source, selected=keys)
+            if before != connection():
+                raise LibrarySelectionError("The media connection changed. Reload the page and choose again.")
+            field = "libraries" if source == "plex" else f"{source}_libraries"
+            self.store.update_settings(**{field: keys}, path_mappings={**s.path_mappings, **mappings})
+            return self._apply_scan([source], libraries, items, {})
 
     def scan(self) -> int:
         """Reload every title from where the media is: the chosen Plex, Jellyfin and Emby libraries, and the media
@@ -267,6 +295,10 @@ class Service:
         if sources and len(errors) == len(sources) and not items and first_error is not None:
             self.scan_errors = errors
             raise first_error
+        return self._apply_scan(sources, libraries, items, errors)
+
+    def _apply_scan(self, sources: list[str], libraries: list[dict], items: dict[str, PlexItem],
+                    errors: dict[str, str]) -> int:
         self.items, self.libraries, self.scan_errors = items, libraries, errors
         resume, self._resume = [k for k in self._resume if k in items], set()
         for key in resume:  # interrupted by a restart (see __init__): the community's notes again, never the AI

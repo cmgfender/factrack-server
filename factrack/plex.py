@@ -237,13 +237,25 @@ class PlexServer:
         r = self.client.get(path, params=params)
         r.raise_for_status()
         body = _json(r)
-        mc = body.get("MediaContainer", {}) if isinstance(body, dict) else None
+        mc = body.get("MediaContainer") if isinstance(body, dict) else None
         if not isinstance(mc, dict):
             raise PlexBadAnswer(f"Plex sent something unexpected for {path}. Is the server address a Plex server?")
+        if path == "/library/sections" or (path.startswith("/library/sections/") and path.endswith("/all")):
+            # Plex can omit the array on an empty result. An unexpected response must
+            # not look like a successful scan of an empty library.
+            key = "Directory" if path == "/library/sections" else "Metadata"
+            rows = mc.get(key)
+            size = _int(mc.get("size"))
+            if rows is None and size == 0:
+                return mc
+            if not isinstance(rows, list) or (size and not rows) or (rows and not any(isinstance(r, dict) for r in rows)):
+                raise PlexBadAnswer("Plex returned an incomplete library list. Try again.")
         return mc
 
     def identity(self) -> dict:
         mc = self._get("/")
+        if not any(mc.get(k) for k in ("friendlyName", "machineIdentifier", "version")):
+            raise PlexBadAnswer("Plex did not identify a server at this address.")
         return {"name": mc.get("friendlyName"), "version": mc.get("version")}
 
     def libraries(self) -> list[dict]:

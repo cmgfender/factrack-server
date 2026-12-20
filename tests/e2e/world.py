@@ -190,6 +190,9 @@ class World:
                     {"key": "3", "title": "Music", "type": "artist", "Location": [{"path": "/music"}]},
                 ]}})
             if path == "/library/sections/1/all":
+                if getattr(self, "fail_library_once", False):
+                    self.fail_library_once = False
+                    raise httpx.ReadTimeout("Library unavailable")
                 return httpx.Response(200, json={"MediaContainer": {"Metadata": [
                     _movie("101", "The Lighthouse Keeper", 1994, "tt9000001",
                            "/movies/The Lighthouse Keeper (1994)/The Lighthouse Keeper (1994).mkv"),
