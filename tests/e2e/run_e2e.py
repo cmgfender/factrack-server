@@ -106,7 +106,26 @@ def main(root: Path) -> None:
         expect(page.get_by_text("Pick your server")).to_be_visible(timeout=15000)
         assert page.get_by_text("Living room TV").count() == 0
         shot("02-pick-server")
+        # Hold the first response across Back, then retry an empty library and a connection failure.
+        libraries = "**/api/ui/plex/libraries"
+        pending = []
+        page.route(libraries, lambda route: pending.append(route), times=1)
         page.get_by_role("button", name="Use this server").click()
+        expect(page.locator("#next-1")).to_be_visible()
+        expect(page.locator("#next-1")).to_be_disabled()
+        page.locator("section[data-s='1'] [data-back]").click()
+        page.route(libraries, lambda route: route.fulfill(json=[]), times=1)
+        page.locator("#next-0").click()
+        expect(page.locator("#libs")).to_contain_text("No movie or TV libraries")
+        expect(page.locator("#next-1")).to_be_disabled()
+        page.route(libraries, lambda route: route.fulfill(status=503, json={"detail": "Server offline"}), times=1)
+        page.locator("#retry-libs").click()
+        expect(page.locator("#libs")).to_contain_text("Server offline")
+        expect(page.locator("#next-1")).to_be_disabled()
+        page.locator("#retry-libs").click()
+        expect(page.locator("#next-1")).to_be_enabled()
+        pending[0].fulfill(json=[])
+        ok("library selection waits for a usable list and can recover without reconnecting")
         expect(page.get_by_role("heading", name="Pick libraries")).to_be_visible(timeout=15000)
         assert store.settings.plex_url == "http://192.168.1.10:32400", store.settings.plex_url
         ok("signed in with Plex, skipped the unreachable address, connected over the LAN")
@@ -133,7 +152,14 @@ def main(root: Path) -> None:
 
         # 5. Display
         expect(page.get_by_role("heading", name="How it shows up")).to_be_visible()
+        page.locator("#sub-lang").select_option("mis")
+        page.locator("#combined-lang").fill("mis")
+        page.locator("#next-3").click()
+        expect(page.locator("#display-msg")).to_contain_text("different codes")
+        expect(page.locator("#next-3")).to_be_enabled()
+        page.locator("#sub-lang").select_option("zxx")
         page.locator("#level").select_option("heavy")
+        ok("a conflicting subtitle code is explained in place and can be corrected")
         shot("05-display")
         page.locator("section[data-s='3']").get_by_role("button", name="Continue").click()
 
@@ -145,8 +171,24 @@ def main(root: Path) -> None:
         expect(page.locator("#try-notes")).to_contain_text("5 notes", timeout=30000)
         shot("06-try-one", full=True)
         ok("made a track for one title from inside the wizard")
+        # Simulate password acceptance without changing sign-in for the rest of the walkthrough.
+        passwords = []
+        def password(route):
+            passwords.append(route.request.method)
+            route.fulfill(json={"ok": True, "ui_password_set": True})
+        page.route("**/api/ui/password", password)
+        page.locator("#pw-new").fill("example-password")
+        page.route("**/api/ui/setup/finish",
+                   lambda r: r.fulfill(status=503, json={"detail": "Try again later"}), times=1)
+        page.locator("#finish").click()
+        expect(page.locator("#finish-msg")).to_contain_text("Try again later")
+        expect(page.locator("#pw-new")).to_have_value("")
+        assert not store.settings.setup_complete
         page.get_by_role("button", name="Finish setup").click()
         page.wait_for_url(BASE + "/#check")
+        assert passwords == ["POST"] and store.settings.setup_complete
+        page.unroute("**/api/ui/password", password)
+        ok("retrying Finish after an outage does not resubmit the saved password")
         expect(page.locator("#firstcheck")).to_contain_text("Ready", timeout=20000)
         shot("06b-first-check")
         ok("finishing setup checks everything at once and says plainly what, if anything, needs fixing")
