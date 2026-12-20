@@ -2763,28 +2763,28 @@ def run_scheduled(store: Store, service: Service) -> list[str]:
     for key, item in list(service.items.items()):
         state = store.get_state(key)
         status = state.get("status") or "new"
+        trigger = None
         if s.nightly_scan and status in ("new", "missing"):
-            service.enqueue(key, "nightly")
-            queued.append(key)
+            if not service.scheduled_index_miss(item):
+                trigger = "nightly"
         elif (s.nightly_scan or s.community_updates) and status in ("no-subs", "error") and item.track_key:
             # subtitles often arrive after the film (Bazarr, or Plex's subtitle search, as the title's page says), and
             # an error is often fixed meanwhile (a folder mapping, a full disk, the AI provider back up)
-            service.enqueue(key, "nightly")
-            queued.append(key)
+            trigger = "nightly" if s.nightly_scan else "community"
         elif status in ("ready", "empty") and item.track_key and service.copy_changed(key, item):
             # a better copy saved over the old one, or new or re-synced subtitles: fit again, never asking the AI
-            service.enqueue(key, "community")
-            queued.append(key)
+            trigger = "community"
         elif s.community_updates and status in ("ready", "empty") and item.track_key:
             try:  # community notes added, removed, corrected, retimed or checked: refit and rewrite (no AI)
                 # A repository that can't be reached is not "its notes were removed": leave the title as it is.
                 if service.community_answered(item.track_key) and (
                         service.community_ids(item.track_key) != state.get("community_ids", [])
                         or service.community_print(item.track_key) != state.get("community_print", "")):
-                    service.enqueue(key, "nightly")
-                    queued.append(key)
+                    trigger = "community"
             except Exception:
                 log.warning("Community check failed for %s", key, exc_info=True)
+        if trigger and service.enqueue_if_current(item, trigger):
+            queued.append(key)
     log.info("Scheduled check: %d titles queued", len(queued))
     return queued
 
