@@ -219,6 +219,6 @@ async function mediaLibraries(el, kind) {
     $all("[data-path]", el).forEach(inp => { const [i, j] = inp.dataset.path.split("-").map(Number);
       if (keys.includes(LIBS[i].key)) paths.push({ plex: LIBS[i].paths[j].plex, local: inp.value.trim() }); });
     if (!keys.length) throw new Error("Pick at least one library.");
-    return api(`/api/ui/${kind}/libraries`, { method: "POST", body: { keys, paths } });
+    return api(`/api/ui/${kind}/libraries`, { method: "POST", body: { keys, paths, connection: LIBS[0].connection } });
   };
 }

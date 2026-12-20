@@ -256,7 +256,8 @@ class PlexServer:
         mc = self._get("/")
         if not any(mc.get(k) for k in ("friendlyName", "machineIdentifier", "version")):
             raise PlexBadAnswer("Plex did not identify a server at this address.")
-        return {"name": mc.get("friendlyName"), "version": mc.get("version")}
+        return {"name": mc.get("friendlyName"), "version": mc.get("version"),
+                "machine_id": mc.get("machineIdentifier") or ""}
 
     def libraries(self) -> list[dict]:
         return [
