@@ -21,6 +21,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from .live_clock import LiveClocks
+
 log = logging.getLogger("factrack.nowplaying")
 
 POLL_S = 2.0            # how often the media server's sessions are read while someone is following
@@ -190,6 +192,21 @@ class Watcher:
         if isinstance(follow, list) and follow:
             return (s.get("user") or {}).get("id") in follow
         return bool(s["mine"])
+
+    def clock_sessions(self, follow) -> list[dict]:
+        """Timing only. Avoid looking up track keys or subtitle fits for each phone on every poll."""
+        now = self.clock()
+        with self._lock:
+            rows = [s for s in self._seen.values() if self.follows(s, follow)]
+        result = []
+        for s in rows:
+            # Match the phone follower's loss-of-signal cutoff. A frozen session is not progress.
+            limit = s["at"] + 30
+            state = "lost" if s["state"] == "playing" and now > limit else s["state"]
+            result.append({"id": s["id"], "player": {"id": (s.get("player") or {}).get("id") or ""},
+                           "item": s["item"], "library": self.library, "state": state, "rate": s["rate"],
+                           "position_ms": self._position(s, min(now, limit))})
+        return result
 
     def answer(self, mine_only: bool = True, follow=None) -> dict:
         """SPEC 10.1's now-playing answer: the paired device's own sessions (see follows), newest first."""
@@ -455,15 +472,18 @@ class Follow:
         self._sending: dict[str, tuple] = {}
         self._retry: dict[tuple[str, str], tuple] = {}
         self._futures: list = []
+        self.live = LiveClocks(transport)
 
     def flush(self, timeout: float = 10) -> None:
         """Wait for the hooks being sent (tests, shutdown)."""
+        self.live.flush(timeout)
         for f in list(self._futures):
             f.result(timeout=timeout)
 
     def tick(self) -> None:
         w = self.watcher_for()
         if w is None:
+            self.live.tick(None, self.devices)
             return
         hooks = self.devices.hooks()
         active = {(url, json.dumps(follow, sort_keys=True)) for url, follow in hooks}
@@ -484,9 +504,10 @@ class Follow:
                 self._retry[key] = (watcher, version, finished + delay, failures + 1)
         self._retry = {k: v for k, v in self._retry.items() if k in active}
         self._sent = {key: value for key, value in self._sent.items() if key in active}
-        if not (w.busy() or hooks):
+        if not (w.busy() or hooks or self.live.watching()):
             return
         w.poll()
+        self.live.tick(w, self.devices)
         if not hooks:
             return
         # Each hook hears what its own device follows ("mine", "everyone" or chosen people), as that device's
@@ -573,6 +594,7 @@ class Follow:
 
     def stop(self) -> None:
         self._stop.set()
+        self.live.close()
 
 
 # ---------------------------------------------------------------- pushes from Plex

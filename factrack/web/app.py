@@ -2345,6 +2345,26 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         return StreamingResponse(stream(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
+    @app.post("/api/v1/now-playing/live")
+    def live_clock(request: Request, body: dict = Body(...)):
+        """Bind this phone's current player to one temporary, timing-only Live Activity."""
+        device = _device(request)
+        watcher = _watcher_or_404()
+        answer = _now(watcher, device)
+        if answer.get("error"):
+            raise HTTPException(503, "Playback is temporarily unavailable.")
+        try:
+            follow.live.register(device, body, answer["sessions"])
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        watcher.kick()
+        return {"ok": True}
+
+    @app.delete("/api/v1/now-playing/live/{channel}")
+    def remove_live_clock(request: Request, channel: str):
+        follow.live.remove(_device(request), channel)
+        return {"ok": True}
+
     @app.post("/api/v1/now-playing/hooks")
     def now_playing_hook(request: Request, body: dict = Body(...)):
         """Have the server POST what's playing, and the notes coming up, to an https address (SPEC 10.1)."""
