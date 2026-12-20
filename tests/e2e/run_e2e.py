@@ -221,7 +221,18 @@ def main(root: Path) -> None:
         assert page.get_by_text("Music").count() == 0
         shot("03-libraries")
         ok(f"found Plex's /movies at {mapped} automatically; Music library hidden")
-        page.locator("section[data-s='1']").get_by_role("button", name="Continue").click()
+        world.fail_library_once = True
+        page.locator("#next-1").click()
+        expect(page.locator("#lib-msg")).to_contain_text("wasn't saved")
+        expect(page.locator("#next-1")).to_be_enabled()
+        expect(page.locator("#retry-libs")).to_be_visible()
+        assert not store.settings.libraries and not store.settings.path_mappings
+        page.locator("#retry-libs").click()
+        expect(page.locator("#next-1")).to_be_enabled()
+        page.locator("#next-1").click()
+        expect(page.get_by_role("heading", name="Where trivia comes from")).to_be_visible()
+        assert store.settings.libraries == ["1"] and store.settings.path_mappings["/movies"] == mapped
+        ok("a timed-out library save stays on the selection step and succeeds on retry")
 
         # 4. AI provider
         expect(page.get_by_role("heading", name="Where trivia comes from")).to_be_visible()

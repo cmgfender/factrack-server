@@ -33,7 +33,7 @@ from .. import media as media_mod
 from ..llm import AI_DEFAULTS, ai_mismatch, explain as explain_ai_error, replacement_model
 from ..config import TRACK_KEY, Store
 from ..logs import version as _version
-from ..service import NOT_KEPT, Service, count_unchecked
+from ..service import NOT_KEPT, LibrarySelectionError, Service, count_unchecked
 from .. import client
 from .. import highlights as highlights_mod
 from ..client import identify as client_identify
@@ -552,12 +552,16 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             return {"done": False}
         if not token:
             return {"done": False}
-        store.update_settings(plex_token=token)
+        # A new sign-in may fail discovery or be abandoned. Keep a working server's
+        # token until Connect confirms the selected server. Initial setup still allows
+        # a manual address after discovery fails.
+        if not store.settings.plex_url:
+            store.update_settings(plex_token=token)
         try:
             return {"done": True, "servers": _servers(token)}
         except httpx.HTTPError as e:
             raise HTTPException(502, f"Signed in, but plex.tv didn't list your servers ({type(e).__name__}). "
-                                     "Press Sign in with Plex again, or type the server's address instead.")
+                                     "Try signing in again or enter the server address and token.")
 
     def _servers(token: str) -> list[dict]:
         servers = plexmod.list_servers(store.settings.client_id, token, transport=service.plex_transport)
@@ -656,15 +660,40 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 lib["paths"].append({"plex": loc, "local": mapped, "ok": bool(mapped and Path(mapped).is_dir())})
         return libs
 
+    def _save_libraries(kind: str, body: dict) -> dict:
+        keys, paths = body.get("keys"), body.get("paths", [])
+        if not isinstance(keys, list) or not keys or not all(isinstance(k, str) and k.strip() for k in keys):
+            raise HTTPException(400, "Pick at least one library.")
+        if not isinstance(paths, list):
+            raise HTTPException(400, "Check the folder mappings and try again.")
+        mappings = {}
+        for pair in paths:
+            if not isinstance(pair, dict):
+                raise HTTPException(400, "Check the folder mappings and try again.")
+            remote, local = pair.get("plex"), pair.get("local")
+            if not isinstance(remote, str) or not remote.strip() or not isinstance(local, (str, type(None))):
+                raise HTTPException(400, "Check the folder mappings and try again.")
+            if not local:
+                continue  # The server may not have a local mount for every library.
+            if not Path(local).is_dir():
+                raise HTTPException(400, "This folder doesn't exist inside the container: " + local)
+            if remote in mappings and mappings[remote] != local:
+                raise HTTPException(400, "Choose one local folder for each media server path.")
+            mappings[remote] = local
+        try:
+            return {"items": service.select_libraries(kind, list(dict.fromkeys(keys)), mappings)}
+        except LibrarySelectionError as e:
+            raise HTTPException(409, str(e))
+        except httpx.HTTPError as e:
+            name = plexmod.media_app(kind)
+            if isinstance(e, httpx.HTTPStatusError) and e.response.status_code in (401, 403):
+                raise HTTPException(502, f"{name} denied access. Sign in again and retry the library selection.")
+            raise HTTPException(502, f"Couldn't read all selected libraries from {name}. "
+                                     "Your selection wasn't saved. Check the connection and try again.")
+
     @app.post("/api/ui/plex/libraries")
     def save_libraries(body: dict = Body(...)):
-        mappings = {m["plex"]: m["local"] for m in body.get("paths", []) if m.get("local")}
-        bad = [p for p in mappings.values() if not Path(p).is_dir()]
-        if bad:
-            raise HTTPException(400, "These folders don't exist inside the container: " + ", ".join(bad))
-        store.update_settings(libraries=body.get("keys", []), path_mappings={**store.settings.path_mappings, **mappings})
-        count = service.scan()
-        return {"items": count}
+        return _save_libraries("plex", body)
 
     @app.post("/api/ui/plex/disconnect")
     def plex_disconnect():
@@ -822,16 +851,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     @app.post("/api/ui/{kind}/libraries")
     def media_server_save_libraries(kind: str, body: dict = Body(...)):
-        _kind(kind)
-        mappings = {m["plex"]: m["local"] for m in body.get("paths", []) if isinstance(m, dict) and m.get("local")}
-        bad = [p for p in mappings.values() if not Path(p).is_dir()]
-        if bad:
-            raise HTTPException(400, "These folders don't exist inside the container: " + ", ".join(bad))
-        keys = body.get("keys", [])
-        if not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
-            raise HTTPException(400, "keys must be a list of library ids")
-        store.update_settings(**{f"{kind}_libraries": keys}, path_mappings={**store.settings.path_mappings, **mappings})
-        return _rescan_after_change()
+        return _save_libraries(_kind(kind), body)
 
     @app.post("/api/ui/{kind}/disconnect")
     def media_server_disconnect(kind: str):

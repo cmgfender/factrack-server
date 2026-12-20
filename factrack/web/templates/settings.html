@@ -264,8 +264,12 @@
       const save = await mediaLibraries(ed, k);
       if (!save) return;
       const btn = document.createElement("button"); btn.className = "btn primary"; btn.textContent = "Save libraries";
-      btn.onclick = async () => { try { const r = await save(); show(m, `Saved. ${r.items} titles in total.`, "ok"); showSources(); }
-        catch (e) { show(m, e.message, "bad"); } };
+      btn.onclick = async () => {
+        btn.disabled = true;
+        try { const r = await save(); show(m, `Saved. ${r.items} titles in total.`, "ok"); showSources(); }
+        catch (e) { show(m, e.message, "bad"); }
+        finally { btn.disabled = false; }
+      };
       ed.appendChild(btn);
     });
     mediaChoices($("#add-choices"), { taken: M.map(m => m.kind), onPick: kind =>
