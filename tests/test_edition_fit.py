@@ -168,3 +168,29 @@ def test_one_unreadable_file_does_not_abort_other_updates(editions):
     assert service.store.get_state("short")["status"] == "error"
     assert service.store.get_state("extended")["status"] == "ready"
     assert FACTS[1] in (root / "extended.zxx.srt").read_text()
+
+
+def test_file_stream_subtitles_and_notes_use_the_same_version(editions):
+    service, client, root = editions
+    service.store.update_settings(media_roots=[str(root)], media_folders=[str(root)])
+    paths = []
+    for name in ("short", "extended"):
+        video = root / f"{name}.mkv"
+        video.write_bytes(name.encode())
+        video.with_suffix(".en.srt").write_text(f"1\n00:00:01,000 --> 00:00:02,000\n{name}\n\n")
+        paths.append(str(video))
+    service.items = {"file-test": PlexItem("file-test", "Example", 2026, "movie", paths,
+                                         imdb="tt1234567", source="files")}
+    lan = TestClient(client.app, client=("192.168.1.40", 50000))
+    base = "/api/v1/media/files/test"
+    for version, name, expected in [(None, "short", 20000), (1, "extended", 40000),
+                                    (9, "extended", 40000), (-1, "short", 20000), (0, "short", 20000)]:
+        params = {} if version is None else {"version": version}
+        assert lan.get(base + "/stream", params=params).content == name.encode()
+        subs = lan.get(base + "/subtitles", params=params).json()["subtitles"]
+        assert len(subs) == 1 and name in lan.get(subs[0]["url"]).text
+        response = lan.get(base + "/notes", params=params)
+        assert response.status_code == 200
+        fitted = times(response.json()["notes"])
+        assert fitted["0"] == expected
+        assert ("1" in fitted) == (name == "extended")

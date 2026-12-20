@@ -1716,12 +1716,14 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         """Notes for one Plex item, already picked and timed to that exact file. The easiest way for a player
         app to show Factrack: it knows the ratingKey of what's playing; the server does the matching."""
         ensure_scanned()
-        it = service.items.get(rating_key)
+        return _item_notes(service.items.get(rating_key), set, level, lang, source, categories, spoilers)
+
+    def _item_notes(it, set, level, lang, source, categories, spoilers, video: Path | None = None):
         if it is None or not it.track_key:
             raise HTTPException(404, "Not in Factrack's libraries")
         if source is not None and source not in SOURCES:
             raise HTTPException(400, f"source must be one of {', '.join(SOURCES)}")
-        bundle, cues = service.bundle_for_item(it, source)
+        bundle, cues = service.bundle_for_item(it, source, video=video)
         if bundle is None:
             raise HTTPException(404, "No track for this title yet")
         track = service.playable(bundle, *_pick(set, level, lang, categories, spoilers))
@@ -1837,7 +1839,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     @app.get("/api/v1/media/{library}/{item}/notes")
     def media_item_notes(library: str, item: str, set: str | None = None, level: str | None = None,
                          lang: str | None = None, source: str | None = None, categories: str | None = None,
-                         spoilers: bool | None = None):
+                         spoilers: bool | None = None, version: int = 0):
         """Notes for one title of a library, picked and already timed to that exact file (SPEC 10). item is Plex's
         ratingKey, Jellyfin's or Emby's item id, or for media folders the file id from /match or /api/v1/media/files."""
         key = _media_key(library, item)
@@ -1845,7 +1847,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         it = service.items.get(key)
         if it is not None and not it.track_key:
             raise HTTPException(404, it.unmatched_reason())
-        return plex_item_notes(key, set, level, lang, source, categories, spoilers)
+        # Folder players pass the same zero-based version to stream, subtitles and notes.
+        video = _file_version(it, version) if library == "files" and version else None
+        return _item_notes(it, set, level, lang, source, categories, spoilers, video)
 
     @app.get("/api/v1/media/{library}/{item}/generate")
     def media_generation_status(library: str, item: str):
@@ -1897,6 +1901,12 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if not all(private(h) for h in hops):
             raise HTTPException(403, "Videos play only on your own network")
 
+    def _file_version(it, version: int) -> Path:
+        videos = service.local_videos(it) if it else []
+        if not videos:
+            raise HTTPException(404, "That file isn't there any more")
+        return videos[min(max(version, 0), len(videos) - 1)]
+
     @app.get("/api/v1/media/files/{item}/stream")
     def stream_file(item: str, request: Request, version: int = 0):
         """The video itself, with seeking (HTTP range requests), for a player on your network (SPEC 10)."""
@@ -1904,20 +1914,14 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         key = _media_key("files", item)
         ensure_scanned()
         it = service.items.get(key)
-        videos = service.local_videos(it) if it else []
-        if not videos:
-            raise HTTPException(404, "That file isn't there any more")
-        video = videos[min(max(version, 0), len(videos) - 1)]
+        video = _file_version(it, version)
         return FileResponse(video, filename=video.name, content_disposition_type="inline")
 
     def _file_subtitles(item: str, version: int) -> list[dict]:
         key = _media_key("files", item)
         ensure_scanned()
         it = service.items.get(key)
-        videos = service.local_videos(it) if it else []
-        if not videos:
-            raise HTTPException(404, "That file isn't there any more")
-        return media_mod.viewer_subtitles(videos[min(max(version, 0), len(videos) - 1)])
+        return media_mod.viewer_subtitles(_file_version(it, version))
 
     def _subtitle_id(path: Path) -> str:
         # A downloader can change the sort order between listing and playing. Identify the
