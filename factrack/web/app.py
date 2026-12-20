@@ -1112,7 +1112,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         d = service.item_dict(it)
         # The editor always shows your layer, even with Source set to community only, so saving never drops it.
         view = "server" if store.settings.notes_source == "server" else "both"
-        bundle = service.bundle_for(it.track_key, view) if it.track_key else None
+        bundle, cues = service.bundle_for_item(it, view)
         d["track"] = bundle
         d["track_rev"] = _track_rev(it.track_key) if it.track_key else ""
         if bundle:  # where each note comes from, so the page can label it and offer Share only for ours
@@ -1121,7 +1121,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             own = {n["id"] for n in checked_wins(store.load_track(it.track_key) or {},
                                                  service.community_bundles(it.track_key)).get("notes") or []}
             from ..importer import only_trivia_sites
-            unshared = {n["id"] for n in service.to_share(it.track_key, include_trivia=True)}
+            unshared = {n["id"] for n in service.to_share(it.track_key, cues=cues, include_trivia=True)}
             # "shared": one of ours the community has too, not reviewed yet (a reviewed one replaces ours in this view)
             d["from"] = {n["id"]: ("edited" if n["id"] in own else "community") if n["id"] in theirs
                          else "yours" if n["id"] in unshared else "shared" for n in bundle.get("notes") or []}
@@ -1133,7 +1133,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             d["levels"] = {lv: [n["id"] for n in service.playable(bundle, level=lv)["notes"]] for lv in AMOUNTS}
             d["choice"] = {"set": s.notes_set, "level": s.notes_level, "lang": s.notes_lang}
             # Stretches of dialogue with no note for fill_every_s: what Maximalist would fill (shaded on the timeline).
-            d["gaps"] = service.gaps_for(it.track_key) if it.track_key else []
+            d["gaps"] = service.gaps_for(it.track_key, cues=cues) if it.track_key else []
             d["fill_every_s"] = s.fill_every_s
         video = service.local_video(it)
         d["video"] = str(video) if video else None
@@ -1203,7 +1203,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if store.settings.notes_source == "server":
             store.save_track(it.track_key, track)
         else:  # the page shows community notes too: keep only what's ours, and hide what was deleted
-            service.save_edits(it.track_key, track)
+            service.save_edits(it.track_key, track, cues=service.item_dialogue(it))
         result = {"ok": True}
         if service.local_video(it):
             result.update(_publish_saved(key, origin="edited"))
@@ -1252,7 +1252,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         it = service.items.get(key)
         if it is None or not it.track_key:
             raise HTTPException(404)
-        return export_notes(service.bundle_for(it.track_key) or {"notes": []})
+        bundle, _ = service.bundle_for_item(it)
+        return export_notes(bundle or {"notes": []})
 
     @app.post("/api/ui/items/{key}/import")
     def import_notes(key: str, body: dict = Body(...)):
@@ -1316,8 +1317,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if it is None or not it.track_key:
             raise HTTPException(404)
         from ..importer import share_batches
-        notes = service.to_share(it.track_key)
-        bundle = service.bundle_for(it.track_key) or {}
+        bundle, cues = service.bundle_for_item(it)
+        notes = service.to_share(it.track_key, cues=cues)
+        bundle = bundle or {}
         own = store.load_track(it.track_key) or {}  # timed on this copy
         runtime = (own.get("reference") or {}).get("runtime_ms")
         return {"notes": len(notes), "links": share_batches(notes, bundle, store.settings.community_repo or COMMUNITY_REPO,
@@ -1351,14 +1353,14 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         return {"ok": True}
 
     # ---------------- Public API v1 ----------------
-    def _find_track(track_id: str, source: str | None = "server") -> tuple[str, dict]:
+    def _find_track(track_id: str, source: str | None = "server", cues=None) -> tuple[str, dict]:
         """source: server (saved here), community, or both; None means the server's setting."""
         if source is not None and source not in SOURCES:
             raise HTTPException(400, f"source must be one of {', '.join(SOURCES)}")
         tid = track_id.strip("/")
         candidates = [c for c in (tid, f"movies/{tid}", f"movies/tmdb-{tid}") if TRACK_KEY.fullmatch(c)]
         for c in candidates:
-            t = service.bundle_for(c, source)
+            t = service.bundle_for(c, source, cues=cues)
             if t:
                 return c, t
         raise HTTPException(404, "No track for that ID")
@@ -1646,7 +1648,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                                      f"(at most {MAX_FIT_CUES:,} lines)")
 
         def fit():
-            _, t = _find_track(track_id, source)
+            _, t = _find_track(track_id, source, cues=cues)
             return sync(service.playable(t, *_pick(set, level, lang, categories, spoilers)), cues)
         track, stats = await run_in_threadpool(fit)
         return {"track": track, "stats": stats}
@@ -1658,7 +1660,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if now["state"] in ("queued", "working", "unavailable") or why:
             return dict(now, started=False, can_start=False, reason=now["reason"] or why)
         it = service.items[rating_key]
-        if not (service.bundle_for(it.track_key) or {}).get("notes"):
+        bundle, _ = service.bundle_for_item(it)
+        if not (bundle or {}).get("notes"):
             return dict(now, started=False, reason="This title has no notes yet: ask for notes first (generate).")
         log.info("An app asked to find more notes for %s", now["title"])
         service.enqueue(rating_key, "app-more")
@@ -1718,18 +1721,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             raise HTTPException(404, "Not in Factrack's libraries")
         if source is not None and source not in SOURCES:
             raise HTTPException(400, f"source must be one of {', '.join(SOURCES)}")
-        bundle = service.bundle_for(it.track_key, source)
+        bundle, cues = service.bundle_for_item(it, source)
         if bundle is None:
             raise HTTPException(404, "No track for this title yet")
         track = service.playable(bundle, *_pick(set, level, lang, categories, spoilers))
-        video = service.local_video(it)
-        cues = []
-        if video:
-            from ..media import NoSubtitles
-            try:
-                cues = service.dialogue(video, it.rating_key)[0]
-            except NoSubtitles:
-                pass
         fitted, stats = sync_track(track, cues) if cues else (track, {"notes": len(track["notes"]), "anchored": 0, "hidden": [], "speed": 1})
         as_written = {n["id"]: n for n in track["notes"]}  # contributions carry the times the notes were written on
         repo = store.settings.community_repo or COMMUNITY_REPO
@@ -1771,7 +1766,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             return dict(out, state="working", progress=st.get("progress") or 0.05)
         if status in ("ready", "empty", "review"):
             # What a viewer gets: the community's notes with this server's, as the title page and Plex show them.
-            b = service.bundle_for(it.track_key)
+            b, _ = service.bundle_for_item(it)
             n, ai = len((b or {}).get("notes") or []), count_unchecked(b)
             return dict(out, state="done", progress=1, notes=n, unreviewed=ai > 0,
                         message=("1 note ready." if n == 1 else f"{n} notes ready.")
@@ -1814,7 +1809,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             if now["state"] in ("queued", "working", "unavailable") or why:
                 return dict(now, started=False, can_start=False, reason=now["reason"] or why)
             it = service.items[rating_key]
-            if not service.gaps_for(it.track_key):
+            if not service.gaps_for(it.track_key, cues=service.item_dialogue(it)):
                 return dict(now, started=False, reason="No empty stretches to fill.")
             log.info("An app asked to fill the empty stretches of %s", now["title"])
             service.enqueue(rating_key, "app-fill")
