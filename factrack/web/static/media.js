@@ -47,6 +47,7 @@ function plexConnect(el, onDone) {
       msg("Waiting for you to sign in to Plex in the other tab…");
       for (let i = 0; i < 120; i++) {
         await new Promise(r => setTimeout(r, 2000));
+        if (!el.isConnected) { if (win) win.close(); return; }
         const res = await api(`/api/ui/plex/pin/${pin.id}`);
         if (res.done) { if (win && !win.closed) win.close(); return servers(res.servers); }
       }
@@ -110,7 +111,7 @@ function serverConnect(el, kind, onDone) {
       const mine = ++polling;
       for (let i = 0; i < 150 && mine === polling; i++) {
         await new Promise(r => setTimeout(r, 2000));
-        if (mine !== polling) return;
+        if (mine !== polling || !el.isConnected) return;
         const r = await api(`/api/ui/${kind}/quickconnect/check`, { method: "POST", body: { secret: qc.secret } });
         if (r.done) return done(r);
       }
@@ -137,16 +138,35 @@ function foldersConnect(el, onDone) {
     <button class="btn primary" data-x="save">Use these folders</button>
     <div class="msg" data-x="msg" hidden></div></div>`;
   const x = n => $(`[data-x=${n}]`, el), msg = (t, k) => show(x("msg"), t, k);
-  let picked = [], here = null;
-  api("/api/ui/settings").then(S => { picked = [...(S.media_folders || [])]; chips(); });
+  let picked = [], here = null, request = 0;
+  const panel = el.firstElementChild;
+  async function load() {
+    x("save").disabled = true;
+    msg("Loading folders…");
+    try {
+      const settings = await api("/api/ui/settings");
+      if (!el.contains(panel)) return;
+      picked = [...(settings.media_folders || [])];
+      chips(); msg(""); x("save").disabled = false;
+      open("");
+    } catch (e) {
+      if (!el.contains(panel)) return;
+      msg(e.message, "bad");
+      x("list").innerHTML = '<button class="btn small" data-x="retry">Retry</button>';
+      x("retry").onclick = load;
+    }
+  }
   function chips() {
     x("picked").innerHTML = picked.map((f, i) => `<span class="chip"><code>${esc(f)}</code> <a href="#" data-rm="${i}" aria-label="Remove">✕</a></span>`).join("")
       || `<span class="hint">None yet. Open a folder above and press Add this folder.</span>`;
     $all("[data-rm]", el).forEach(a => a.onclick = e => { e.preventDefault(); picked.splice(+a.dataset.rm, 1); chips(); });
   }
   async function open(path) {
+    const id = ++request;
     try {
       const r = await api("/api/ui/folders/browse?path=" + encodeURIComponent(path || ""));
+      if (!el.contains(panel) || id !== request) return;
+      msg("");
       here = r.path; x("here").textContent = r.path || "Folders"; x("up").hidden = !r.path; x("add").hidden = !r.path;
       x("up").onclick = () => open(r.parent || "");
       x("list").innerHTML = r.folders.map(f => `<a href="#" class="folder" data-open="${esc(f.path)}">📁 ${esc(f.name)}</a>`).join("")
@@ -154,7 +174,12 @@ function foldersConnect(el, onDone) {
         + (!r.path && !r.folders.length ? `<div class="hint">No media mounted. Map your media share to /media in the container
             (for example <code>-v /mnt/user/media:/media</code>), then come back.</div>` : "");
       $all("[data-open]", el).forEach(a => a.onclick = e => { e.preventDefault(); open(a.dataset.open); });
-    } catch (e) { msg(e.message, "bad"); }
+    } catch (e) {
+      if (!el.contains(panel) || id !== request) return;
+      msg(e.message, "bad");
+      x("list").innerHTML = '<button class="btn small" data-x="retry">Retry</button>';
+      x("retry").onclick = () => open(path);
+    }
   }
   x("add").onclick = () => { if (here && !picked.includes(here)) picked.push(here); chips(); };
   x("save").onclick = async () => {
@@ -165,18 +190,19 @@ function foldersConnect(el, onDone) {
       msg(`Found ${r.videos} title${r.videos === 1 ? "" : "s"}. ${r.matched} matched by name already`
         + (r.looking_up ? `; looking up ${r.looking_up} more by name now.` : "."), "ok");
       onDone({ kind: "files", name: "Media folders", ...r });
-    } catch (e) { msg(e.message, "bad"); } finally { x("save").disabled = false; }
+    } catch (e) { if (el.contains(panel)) msg(e.message, "bad"); }
+    finally { if (el.contains(panel)) x("save").disabled = false; }
   };
-  open(""); chips();
+  load();
 }
 
 // ---- libraries of a Plex, Jellyfin or Emby server, with where this container sees their folders ----
 async function mediaLibraries(el, kind) {
   let LIBS;
   try { LIBS = await api(`/api/ui/${kind}/libraries`); } catch (e) {
-    el.innerHTML = `<div class="msg bad">${esc(e.message)}</div>`; return async () => { throw e; }; }
+    el.innerHTML = `<div class="msg bad">${esc(e.message)}</div>`; return null; }
   const name = mediaName(kind);
-  if (!LIBS.length) { el.innerHTML = `<div class="hint">No movie or TV libraries on this ${esc(name)} server.</div>`; return async () => ({ items: 0 }); }
+  if (!LIBS.length) { el.innerHTML = `<div class="hint">No movie or TV libraries on this ${esc(name)} server.</div>`; return null; }
   const any = LIBS.some(l => l.selected), label = { movie: "Movies", show: "TV", mixed: "Movies and TV" };
   el.innerHTML = LIBS.map((l, i) => `<div class="choice" style="display:block">
     <label class="row" style="margin:0"><input type="checkbox" data-lib="${i}" ${l.selected || (!any && l.type !== "show") ? "checked" : ""}>

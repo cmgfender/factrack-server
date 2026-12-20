@@ -8,7 +8,9 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import socket
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -47,6 +49,68 @@ def wait_until(ok, what, seconds=10):
         time.sleep(0.1)
 
 
+def check_folder_restart(browser, root: Path):
+    """A saved folder survives a restart before Finish. The in-memory catalog starts empty."""
+    with tempfile.TemporaryDirectory(dir=root) as tmp, socket.socket() as sock:
+        config, media = Path(tmp) / "config", Path(tmp) / "media"
+        movie = media / "Heat (1995) {imdb-tt0113277}" / "Heat.mkv"
+        movie.parent.mkdir(parents=True)
+        movie.write_bytes(b"fixture")
+        Store(config).update_settings(media_roots=[str(media)], media_folders=[str(media)],
+                                      community_enabled=False, ai_provider="none")
+        store = Store(config)
+        service = Service(store, http_transport=httpx.MockTransport(World().web))
+        assert not service.items and not store.settings.setup_complete
+        app = create_app(store, service, background=False)
+        sock.bind(("127.0.0.1", 0))
+        server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+        thread.start()
+        page = browser.new_page()
+        try:
+            wait_until(lambda: server.started, "folder fixture did not start")
+            url = f"http://127.0.0.1:{sock.getsockname()[1]}"
+            page.goto(url + "/")
+            page.locator("#next-0").click()
+            expect(page.locator("#libs")).to_contain_text("1 title in")
+            page.locator("section[data-s='1'] [data-back]").click()
+            page.route("**/api/ui/settings", lambda r: r.fulfill(status=503, json={"detail": "Busy"}), times=1)
+            page.get_by_role("button", name="Change folders").click()
+            expect(page.locator("[data-x=save]")).to_be_disabled()
+            page.locator("[data-x=retry]").click()
+            expect(page.locator("[data-x=picked]")).to_contain_text(str(media))
+            page.locator("[data-x=save]").click()
+            page.locator("#next-1").click()
+            page.get_by_text("Gemini (Google)").click()
+            page.locator("#ai-key").fill("discard-this-example")
+            page.get_by_text("Community tracks only").click()
+            page.locator("#next-2").click()
+            page.locator("#next-3").click()
+            assert store.settings.ai_provider == "none" and not store.settings.ai_api_key
+            expect(page.locator("#try-results")).to_contain_text("Heat")
+            assert not store.settings.setup_complete
+            page.locator("#pw-new").fill("example-password")
+            page.route("**/api/ui/setup/finish", lambda r: r.fulfill(status=503, json={"detail": "Busy"}), times=1)
+            page.locator("#finish").click()
+            expect(page.locator("#finish-msg")).to_contain_text("Busy")
+            assert store.settings.ui_password_hash and not store.settings.setup_complete
+            page.locator("#finish").click()
+            page.wait_for_url(url + "/#check")
+            assert store.settings.setup_complete
+            # An owner may have configured the two discovery schedules independently in Settings.
+            store.update_settings(nightly_scan=False, auto_new_media=True)
+            page.goto(url + "/setup")
+            for n in range(4):
+                page.locator(f"#next-{n}").click()
+            expect(page.locator("#finish")).to_be_visible()
+            assert not store.settings.nightly_scan and store.settings.auto_new_media
+        finally:
+            page.close()
+            server.should_exit = True
+            thread.join(10)
+            assert not thread.is_alive()
+
+
 def main(root: Path) -> None:
     if (root / "config").exists():
         shutil.rmtree(root / "config")
@@ -81,14 +145,21 @@ def main(root: Path) -> None:
     with sync_playwright() as pw:
         exe = os.environ.get("CHROMIUM_PATH")
         browser = pw.chromium.launch(executable_path=exe) if exe else pw.chromium.launch()
+        check_folder_restart(browser, root)
+        ok("saved folders after a restart, password retry and independent discovery schedules")
         ctx = browser.new_context(viewport={"width": 1280, "height": 860}, device_scale_factor=2)
         ctx.route("https://app.plex.tv/**", lambda r: r.fulfill(status=200, body="<h1>Plex sign-in (simulated)</h1>",
                                                                content_type="text/html"))
         page = ctx.new_page()
         shot = lambda name, full=False: page.screenshot(path=str(shots / f"{name}.png"), full_page=full)
 
-        # 1. First visit goes to setup
+        # 1. First visit goes to setup, even if the first settings read fails.
+        page.route("**/api/ui/settings",
+                   lambda r: r.fulfill(status=503, json={"detail": "Starting up"}), times=1)
         page.goto(BASE + "/")
+        expect(page.locator("#start-msg")).to_contain_text("Starting up")
+        expect(page.locator("#retry-start")).to_be_visible()
+        page.locator("#retry-start").click()
         expect(page.get_by_role("heading", name="Welcome to Factrack")).to_be_visible()
         assert page.url.endswith("/setup")
         shot("01-welcome")
@@ -106,7 +177,39 @@ def main(root: Path) -> None:
         expect(page.get_by_text("Pick your server")).to_be_visible(timeout=15000)
         assert page.get_by_text("Living room TV").count() == 0
         shot("02-pick-server")
+        # Hold the first response across Back, then retry an empty library and a connection failure.
+        libraries = "**/api/ui/plex/libraries"
+        # Keep the promise pending in the page. Playwright owns and completes intercepted routes.
+        page.evaluate("""() => {
+            const original = window.fetch;
+            window.fetch = function (url, options) {
+                if (!String(url).endsWith('/api/ui/plex/libraries')) return original.call(window, url, options);
+                window.fetch = original;
+                return new Promise(resolve => {
+                    window.releaseLibraries = () => resolve(new Response('[]', {status: 200}));
+                });
+            };
+        }""")
         page.get_by_role("button", name="Use this server").click()
+        page.wait_for_function("typeof window.releaseLibraries === 'function'")
+        expect(page.locator("#next-1")).to_be_visible()
+        expect(page.locator("#next-1")).to_be_disabled()
+        page.locator("section[data-s='1'] [data-back]").click()
+        page.get_by_role("button", name="Change server").click()
+        expect(page.get_by_role("button", name="Sign in with Plex")).to_be_visible()
+        page.get_by_role("button", name="Cancel").click()
+        page.route(libraries, lambda route: route.fulfill(json=[]), times=1)
+        page.locator("#next-0").click()
+        expect(page.locator("#libs")).to_contain_text("No movie or TV libraries")
+        expect(page.locator("#next-1")).to_be_disabled()
+        page.route(libraries, lambda route: route.fulfill(status=503, json={"detail": "Server offline"}), times=1)
+        page.locator("#retry-libs").click()
+        expect(page.locator("#libs")).to_contain_text("Server offline")
+        expect(page.locator("#next-1")).to_be_disabled()
+        page.locator("#retry-libs").click()
+        expect(page.locator("#next-1")).to_be_enabled()
+        page.evaluate("() => window.releaseLibraries()")
+        ok("library selection waits for a usable list and can recover without reconnecting")
         expect(page.get_by_role("heading", name="Pick libraries")).to_be_visible(timeout=15000)
         assert store.settings.plex_url == "http://192.168.1.10:32400", store.settings.plex_url
         ok("signed in with Plex, skipped the unreachable address, connected over the LAN")
@@ -123,30 +226,65 @@ def main(root: Path) -> None:
         # 4. AI provider
         expect(page.get_by_role("heading", name="Where trivia comes from")).to_be_visible()
         page.get_by_text("Claude (Anthropic)").click()
+        page.locator("#ai-key").fill("unsaved-example")
+        page.locator("#ai-model").fill("test-only-model")
+        page.get_by_text("Gemini (Google)").click()
+        expect(page.locator("#ai-key")).to_have_value("")
+        expect(page.locator("#ai-model")).not_to_have_value("test-only-model")
+        page.get_by_text("Claude (Anthropic)").click()
         page.locator("#ai-key").fill("sk-ant-test")
         page.get_by_role("button", name="Test connection").click()
         expect(page.locator("#ai-msg")).to_contain_text("Connected", timeout=10000)
         shot("04-source")
+        expect(page.locator("#ai-key")).to_have_value("")
+        page.get_by_text("Gemini (Google)").click()
+        expect(page.locator("#ai-key")).to_have_attribute("placeholder", "Paste your key")
+        expect(page.locator("#ai-msg")).to_be_hidden()
+        page.get_by_text("Claude (Anthropic)").click()
+        expect(page.locator("#ai-key")).to_have_attribute("placeholder", "Saved. Leave blank to keep it.")
+        ok("changing providers clears unsaved credentials and restores only that provider's saved model and key hint")
         assert store.settings.ai_api_key == "sk-ant-test" and store.settings.ai_model == "claude-opus-5-5"
         ok("AI provider saved and connection test passed")
         page.locator("section[data-s='2']").get_by_role("button", name="Continue").click()
 
         # 5. Display
         expect(page.get_by_role("heading", name="How it shows up")).to_be_visible()
+        page.locator("#sub-lang").select_option("mis")
+        page.locator("#combined-lang").fill("mis")
+        page.locator("#next-3").click()
+        expect(page.locator("#display-msg")).to_contain_text("different codes")
+        expect(page.locator("#next-3")).to_be_enabled()
+        page.locator("#sub-lang").select_option("zxx")
         page.locator("#level").select_option("heavy")
+        ok("a conflicting subtitle code is explained in place and can be corrected")
         shot("05-display")
+        page.route("**/api/ui/items?*", lambda r: r.fulfill(status=503, json={"detail": "Index busy"}), times=1)
         page.locator("section[data-s='3']").get_by_role("button", name="Continue").click()
 
         # 6. Try one title
         expect(page.get_by_role("heading", name="Try one title")).to_be_visible()
+        expect(page.locator("#try-results")).to_contain_text("Index busy")
+        page.locator("#retry-search").click()
+        expect(page.locator("[data-try]").first).to_be_visible()
         page.locator("#try-q").fill("lighthouse")
         expect(page.locator("[data-try]")).to_have_count(1)
         page.get_by_role("button", name="Get notes").first.click()
         expect(page.locator("#try-notes")).to_contain_text("5 notes", timeout=30000)
         shot("06-try-one", full=True)
         ok("made a track for one title from inside the wizard")
+        page.route("**/api/ui/items/*/run",
+                   lambda r: r.fulfill(status=503, json={"detail": "Queue full"}), times=1)
+        page.locator("#try-q").fill("harbor")
+        expect(page.locator("#try-results")).to_contain_text("Harbor Lights")
+        expect(page.locator("#try-notes")).to_be_empty()
+        page.get_by_role("button", name="Get notes").first.click()
+        expect(page.locator("#try-msg")).to_contain_text("Queue full")
+        expect(page.locator("#try-notes")).to_be_empty()
+        ok("an unavailable note request cannot show the previous movie's notes")
+
         page.get_by_role("button", name="Finish setup").click()
         page.wait_for_url(BASE + "/#check")
+        assert store.settings.setup_complete
         expect(page.locator("#firstcheck")).to_contain_text("Ready", timeout=20000)
         shot("06b-first-check")
         ok("finishing setup checks everything at once and says plainly what, if anything, needs fixing")

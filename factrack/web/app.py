@@ -877,18 +877,21 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     @app.post("/api/ui/folders")
     def save_folders(body: dict = Body(...)):
         """The folders to read (experimental). Empty switches plain folders off."""
-        wanted = body.get("folders", [])
-        if not isinstance(wanted, list) or not all(isinstance(f, str) for f in wanted):
+        wanted = body.get("folders")
+        if not isinstance(wanted, list) or not all(isinstance(f, str) and f.strip() for f in wanted):
             raise HTTPException(400, "folders must be a list of folders")
         picked = []
         for f in wanted:
             p = _inside_roots(f)
             if not p.is_dir():
                 raise HTTPException(400, f"{f} isn't a folder")
-            if not any(p == q or q in p.parents or p in q.parents for q in map(Path, picked)):
-                picked.append(str(p))
+            # A parent covers its children, even when the user added the child first.
+            if any(p == q or q in p.parents for q in picked):
+                continue
+            picked = [q for q in picked if p not in q.parents]
+            picked.append(p)
         switched = _only("files") if picked else {"replaced": []}
-        store.update_settings(media_folders=picked)
+        store.update_settings(media_folders=[str(p) for p in picked])
         got = {**_rescan_after_change(), **switched}
         files = [it for it in service.items.values() if it.source == "files"]
         return {**got, "videos": len(files), "matched": sum(1 for it in files if it.track_key),
@@ -1322,6 +1325,14 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     @app.post("/api/ui/setup/finish")
     def setup_finish():
+        s = store.settings
+        if not s.setup_complete:
+            sources = s.sources()
+            if not sources:
+                raise HTTPException(400, "Go back to step 1 and choose where your media is.")
+            source = sources[0]
+            if source != "files" and not (s.libraries if source == "plex" else getattr(s, f"{source}_libraries")):
+                raise HTTPException(400, "Go back to step 2 and pick at least one library.")
         store.update_settings(setup_complete=True)
         return {"ok": True}
 

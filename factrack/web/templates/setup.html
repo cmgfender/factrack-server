@@ -17,6 +17,8 @@
       <p class="sub">Trivia that pops up while you watch, each note with its proof. Setup takes about five minutes.</p></div>
       <div><h2 style="margin:0 0 4px">Where is your media?</h2>
       <p class="hint" style="margin:0">Pick where your movies and shows live. Factrack reads one place at a time; you can switch to another later in Settings.</p></div>
+      <div id="start-msg" class="msg" role="alert" hidden></div>
+      <button class="btn" id="retry-start" hidden>Retry</button>
       <div id="media-done" class="stack" hidden></div>
       <div id="media-choices" class="stack"></div>
       <div id="media-connect"></div>
@@ -28,8 +30,9 @@
       <div><h1 id="lib-h">Pick libraries</h1>
       <p class="sub" id="lib-sub">Factrack reads each title's subtitles and writes a trivia subtitle file next to the video, so it needs to see the same files your media server does.</p></div>
       <div id="libs" class="stack"><div class="hint">Loading libraries…</div></div>
-      <div class="msg" id="lib-msg" hidden></div>
-      <div class="step-actions"><button class="btn ghost" data-back>Back</button><button class="btn primary" id="next-1">Continue</button></div>
+      <div class="msg" id="lib-msg" role="alert" hidden></div>
+      <button class="btn" id="retry-libs" hidden>Retry</button>
+      <div class="step-actions"><button class="btn ghost" data-back>Back</button><button class="btn primary" id="next-1" disabled>Continue</button></div>
     </section>
 
     <!-- 3: Source -->
@@ -85,6 +88,7 @@
       <div><label>Code for the dialogue + trivia track</label><input type="text" id="combined-lang" style="max-width:200px"></div>
       <div class="trackhelp" id="trackhelp"></div>
       <label class="choice"><input type="checkbox" id="auto-new"><div><b>Get notes for new titles automatically</b><span>Plex, Jellyfin and Emby are asked every 10 minutes whether a title arrived; media folders are looked at once a day at 3 AM (change when in Settings).</span></div></label>
+      <div class="msg" id="display-msg" role="alert" hidden></div>
       <div class="step-actions"><button class="btn ghost" data-back>Back</button><button class="btn primary" id="next-3">Continue</button></div>
     </section>
 
@@ -94,6 +98,7 @@
       <p class="sub">Pick something you know well so you can judge the notes.</p></div>
       <input type="text" id="try-q" placeholder="Search your library">
       <div id="try-results" class="stack"></div>
+      <button class="btn small" id="retry-search" hidden>Retry search</button>
       <div class="msg" id="try-msg" hidden></div>
       <div id="try-notes"></div>
       <div class="stack" id="pw-box">
@@ -119,6 +124,10 @@ const MODELS = { anthropic: [AI_DEFAULTS.anthropic, "Default. Any Claude model I
 const URLS = { openai: "https://api.openai.com/v1", ollama: "http://YOUR-UNRAID-IP:11434/v1" };
 
 function go(n) {
+  if (step === 4) {
+    clearTimeout(tq); searchId++; previewId++;
+    show($("#try-msg"), ""); $("#try-notes").replaceChildren();
+  }
   step = n;
   $all(".step").forEach(s => s.classList.toggle("on", +s.dataset.s === n));
   $all("#steps li").forEach(li => { const i = +li.dataset.s; li.classList.toggle("on", i === n); li.classList.toggle("done", i < n); });
@@ -127,21 +136,47 @@ function go(n) {
 }
 $all("[data-back]").forEach(b => b.onclick = () => go(step - 1));
 
+// Keep Back and repeated clicks from racing an in-flight save. Always leave a failed step usable.
+function submitStep(selector, message, save) {
+  const button = $(selector), section = button.closest("section");
+  button.onclick = async () => {
+    const controls = $all(".step-actions button:enabled, #ai-test:enabled, input:enabled, select:enabled", section);
+    controls.forEach(b => b.disabled = true);
+    show($(message), "");
+    try { await save(); }
+    catch (e) { show($(message), e.message, "bad"); }
+    finally { controls.forEach(b => b.disabled = false); }
+  };
+}
+
+function startError(e) {
+  go(0);
+  $("#next-0").disabled = true;
+  show($("#start-msg"), "Could not load setup. " + e.message, "bad");
+  $("#retry-start").hidden = false;
+}
+$("#retry-start").onclick = init;
 async function init() {
-  S = await api("/api/ui/settings");
-  S.sources = (await api("/api/ui/media")).sources;
+  $("#retry-start").hidden = true;
+  show($("#start-msg"), "");
+  try {
+    S = await api("/api/ui/settings");
+    S.sources = (await api("/api/ui/media")).sources;
+  } catch (e) { return startError(e); }
+  $("#media-connect").replaceChildren();
   mediaStep();
   const ai = document.querySelector(`input[name=ai][value=${S.ai_provider}]`); if (ai) ai.checked = true;
-  $("#ai-model").value = S.ai_model; $("#ai-url").value = S.ai_base_url; aiFields();
+  aiFields();
   const preset = ["zxx", "und", "mis"].includes(S.sub_lang);
   $("#sub-lang").value = preset ? S.sub_lang : "custom"; $("#sub-lang-custom").hidden = preset; $("#sub-lang-custom").value = preset ? "" : S.sub_lang;
   $("#pw-box").hidden = !!S.ui_password_set; $("#sub-prefix").value = S.sub_prefix; $("#level").value = S.notes_level; $("#set").value = S.notes_set;
-  $("#auto-new").checked = S.nightly_scan; $("#combined").checked = S.sub_combined; $("#combined-lang").value = S.sub_combined_lang; updatePreview();
+  $("#auto-new").checked = $("#auto-new").defaultChecked = S.sources[0]?.kind === "files" ? S.nightly_scan : S.auto_new_media;
+  $("#combined").checked = S.sub_combined; $("#combined-lang").value = S.sub_combined_lang; updatePreview();
   go(0);
 }
 
 // ---- step 1: where the media is
-let CONNECTED = [];
+let foldersRead = false;
 function mediaStep() {
   const have = S.sources || [];
   $("#media-done").hidden = !have.length;
@@ -149,58 +184,118 @@ function mediaStep() {
     ${m.kind === "files" ? "" : "(" + esc(m.name) + ")"} ${m.experimental ? EXPERIMENTAL : ""}</div>`).join("")
     + (have.length ? `<div class="hint">Press Continue, or pick a different place below to use it instead (Factrack reads one place at a time).</div>` : "");
   $("#next-0").disabled = !have.length;
-  mediaChoices($("#media-choices"), { taken: have.map(m => m.kind), onPick: kind =>
-    mediaConnect($("#media-connect"), kind, { onDone: async got => {
-      CONNECTED = [got.kind]; S.sources = (await api("/api/ui/media")).sources;
-      $("#media-connect").innerHTML = ""; mediaStep(); go(1);
-    } }) });
+  function connect(kind) {
+    const host = $("#media-connect"), panel = document.createElement("div");
+    host.replaceChildren(panel);
+    $("#next-0").disabled = true;
+    if (have.length) {
+      const cancel = document.createElement("button");
+      cancel.className = "btn ghost"; cancel.textContent = "Cancel";
+      cancel.onclick = () => { host.replaceChildren(); mediaStep(); };
+      host.append(cancel);
+    }
+    mediaConnect(panel, kind, { onDone: async got => {
+      if (!panel.isConnected) return;
+      host.replaceChildren();
+      try { S.sources = (await api("/api/ui/media")).sources; }
+      catch (e) { return startError(e); }
+      foldersRead = got.kind === "files";
+      mediaStep(); go(1);
+    } });
+  }
+  if (have.length) {
+    const edit = document.createElement("button");
+    edit.className = "btn small";
+    edit.textContent = have[0].kind === "files" ? "Change folders" : "Change server";
+    edit.onclick = () => connect(have[0].kind);
+    $("#media-done").append(edit);
+  }
+  mediaChoices($("#media-choices"), { taken: have.map(m => m.kind), onPick: connect });
 }
 $("#next-0").onclick = () => go(1);
 
 // ---- step 2: libraries (or, for folders, what was found)
-let SAVERS = [];
+let libraryRequest = 0, saveLibrary = null;
+$("#retry-libs").onclick = loadLibs;
 async function loadLibs() {
-  const have = (S.sources || []).map(m => m.kind);
-  const servers = have.filter(k => k !== "files");
-  $("#lib-h").textContent = servers.length ? "Pick libraries" : "Your folders";
-  $("#lib-sub").textContent = servers.length
-    ? "Factrack reads each title's subtitles and writes a trivia subtitle file next to the video, so it needs to see the same files your media server does."
-    : "Factrack reads each video's subtitles and writes a trivia subtitle file next to it, where your players find it.";
-  $("#libs").innerHTML = servers.map(k => `<div class="stack"><b>${esc(mediaName(k))}</b>
-    ${k === "plex" ? "" : EXPERIMENTAL}<div class="stack" data-libs="${k}"><div class="hint">Loading libraries…</div></div></div>`).join("")
-    + (have.includes("files") ? `<div class="stack"><b>Media folders</b> ${EXPERIMENTAL}<div class="hint" id="files-sum">Loading…</div></div>` : "");
-  SAVERS = await Promise.all(servers.map(k => mediaLibraries($(`[data-libs=${k}]`), k)));
-  if (have.includes("files")) {
-    const f = (S.sources || []).find(m => m.kind === "files");
-    $("#files-sum").textContent = `${f.titles} title${f.titles === 1 ? "" : "s"} in ${f.name}. Titles Factrack can't name yet show up in the Library with a Fix match button.`;
+  const id = ++libraryRequest, source = S.sources[0], panel = $("#libs");
+  $("#next-1").disabled = true; $("#retry-libs").hidden = true;
+  show($("#lib-msg"), ""); saveLibrary = null;
+  if (!source) { mediaStep(); return go(0); }
+  const files = source.kind === "files";
+  $("#lib-h").textContent = files ? "Your folders" : "Pick libraries";
+  $("#lib-sub").textContent = files
+    ? "Factrack reads each video's subtitles and writes a trivia subtitle file next to it, where your players find it."
+    : "Factrack reads each title's subtitles and writes a trivia subtitle file next to the video, so it needs to see the same files your media server does.";
+  panel.innerHTML = `<div class="stack"><b>${esc(mediaName(source.kind))}</b>
+    ${source.experimental ? EXPERIMENTAL : ""}<div class="stack" data-libs><div class="hint">Loading…</div></div></div>`;
+  const list = $("[data-libs]", panel);
+  try {
+    if (files) {
+      // A restart retains the selected folders, but the index is in memory until setup finishes.
+      if (!foldersRead && !source.titles) {
+        const result = await api("/api/ui/scan", { method: "POST" });
+        if (id !== libraryRequest || step !== 1) return;
+        source.titles = result.items; foldersRead = true;
+      }
+      list.textContent = `${source.titles} title${source.titles === 1 ? "" : "s"} in ${source.name}. ` +
+        (source.titles ? "Use Fix match in the Library for titles Factrack can't name yet."
+                       : "Check your media mount or go back and choose Change folders. You can add videos later.");
+    } else {
+      const save = await mediaLibraries(list, source.kind);
+      if (id !== libraryRequest || step !== 1) return;
+      if (!save) { $("#retry-libs").hidden = false; return; }
+      saveLibrary = save;
+    }
+    $("#next-1").disabled = false;
+  } catch (e) {
+    if (id !== libraryRequest || step !== 1) return;
+    list.replaceChildren(); show($("#lib-msg"), e.message, "bad"); $("#retry-libs").hidden = false;
   }
 }
-$("#next-1").onclick = async () => {
-  try { for (const save of SAVERS) await save(); show($("#lib-msg"), ""); go(2); }
-  catch (e) { show($("#lib-msg"), e.message, "bad"); }
-};
+submitStep("#next-1", "#lib-msg", async () => {
+  if (saveLibrary) {
+    const saved = await saveLibrary();
+    if (saved.warning) throw new Error(saved.warning);
+  }
+  go(2);
+});
 
 // ---- step 3
 function aiFields() {
   const v = (document.querySelector("input[name=ai]:checked") || {}).value || "none";
+  // A pasted key, a custom model and a connection test all belong to the selected provider.
+  $("#ai-key").value = ""; show($("#ai-msg"), "");
   $("#ai-fields").hidden = v === "none";
   if (v === "none") return;
+  const current = v === S.ai_provider, profile = S.ai_profiles?.[v];
   $("#ai-url-wrap").hidden = v === "anthropic" || v === "gemini"; $("#ai-key-wrap").hidden = v === "ollama";
   $("#ai-model-hint").textContent = MODELS[v][1];
-  if (!$("#ai-model").value || Object.values(MODELS).some(m => m[0] === $("#ai-model").value)) $("#ai-model").value = MODELS[v][0];
-  if (!$("#ai-url").value || Object.values(URLS).includes($("#ai-url").value)) $("#ai-url").value = URLS[v] || "";
-  $("#ai-key").placeholder = S.ai_api_key_set ? "Saved. Leave blank to keep it." : "Paste your key";
+  $("#ai-model").value = (current ? S.ai_model : profile?.model) || MODELS[v][0];
+  $("#ai-url").value = (current ? S.ai_base_url : profile?.base_url) || URLS[v] || "";
+  const saved = current ? S.ai_api_key_set : S.ai_api_keys_set?.includes(v);
+  $("#ai-key").placeholder = saved ? "Saved. Leave blank to keep it." : "Paste your key";
 }
 $all("input[name=ai]").forEach(r => r.onchange = aiFields);
 async function saveAI() {
   const v = (document.querySelector("input[name=ai]:checked") || {}).value || "none";
-  await api("/api/ui/settings", { method: "POST", body: { ai_provider: v, ai_model: $("#ai-model").value.trim(),
-    ai_base_url: v === "anthropic" || v === "gemini" ? "" : $("#ai-url").value.trim(), ai_api_key: $("#ai-key").value.trim() } });
+  const body = { ai_provider: v };
+  if (v !== "none") {
+    body.ai_model = $("#ai-model").value.trim();
+    body.ai_base_url = v === "anthropic" || v === "gemini" ? "" : $("#ai-url").value.trim();
+    if (v !== "ollama" && $("#ai-key").value.trim()) body.ai_api_key = $("#ai-key").value.trim();
+  }
+  const saved = await api("/api/ui/settings", { method: "POST", body });
+  Object.assign(S, saved);
+  aiFields();
 }
-$("#ai-test").onclick = async () => { show($("#ai-msg"), "Testing…");
-  try { await saveAI(); const r = await api("/api/ui/ai/test", { method: "POST" }); show($("#ai-msg"), r.message, "ok"); }
-  catch (e) { show($("#ai-msg"), e.message, "bad"); } };
-$("#next-2").onclick = async () => { try { await saveAI(); go(3); } catch (e) { show($("#ai-msg"), e.message, "bad"); } };
+submitStep("#ai-test", "#ai-msg", async () => {
+  show($("#ai-msg"), "Testing…");
+  await saveAI();
+  const r = await api("/api/ui/ai/test", { method: "POST" });
+  show($("#ai-msg"), r.message, "ok");
+});
+submitStep("#next-2", "#ai-msg", async () => { await saveAI(); go(3); });
 
 // ---- step 4
 function updatePreview() { $("#prev-cap").textContent = $("#sub-prefix").value + "Morgan Freeman's character was written as an Irish redhead in the original novella.";
@@ -210,29 +305,56 @@ $("#sub-prefix").oninput = updatePreview;
 ["#sub-lang-custom", "#combined-lang"].forEach(s => $(s).addEventListener("input", updatePreview));
 $("#combined").addEventListener("change", updatePreview);
 $("#sub-lang").onchange = () => { $("#sub-lang-custom").hidden = $("#sub-lang").value !== "custom"; updatePreview(); };
-$("#next-3").onclick = async () => {
+submitStep("#next-3", "#display-msg", async () => {
   const lang = $("#sub-lang").value === "custom" ? $("#sub-lang-custom").value.trim() : $("#sub-lang").value;
+  const automatic = $("#auto-new").checked;
+  const schedule = !S.setup_complete || automatic !== $("#auto-new").defaultChecked
+    ? { nightly_scan: automatic, auto_new_media: automatic } : {};
   await api("/api/ui/settings", { method: "POST", body: { sub_lang: lang || "zxx", sub_prefix: $("#sub-prefix").value,
-    notes_level: $("#level").value, notes_set: $("#set").value, nightly_scan: $("#auto-new").checked,
-    auto_new_media: $("#auto-new").checked, sub_combined: $("#combined").checked,
+    notes_level: $("#level").value, notes_set: $("#set").value, ...schedule, sub_combined: $("#combined").checked,
     sub_combined_lang: $("#combined-lang").value.trim() || "mis" } });
+  $("#auto-new").defaultChecked = automatic;
   go(4); search();
-};
+});
 
 // ---- step 5
-let tq;
-$("#try-q").oninput = () => { clearTimeout(tq); tq = setTimeout(search, 250); };
+let tq, searchId = 0, previewId = 0;
+$("#try-q").oninput = () => {
+  clearTimeout(tq); searchId++; previewId++;
+  show($("#try-msg"), ""); $("#try-notes").replaceChildren();
+  $("#try-results").replaceChildren(); $("#retry-search").hidden = true;
+  tq = setTimeout(search, 250);
+};
+$("#retry-search").onclick = search;
 async function search() {
-  const r = await api("/api/ui/items?q=" + encodeURIComponent($("#try-q").value));
+  const id = ++searchId;
+  $("#retry-search").hidden = true;
+  $("#try-results").textContent = "Searching…";
+  let r;
+  try { r = await api("/api/ui/items?limit=6&q=" + encodeURIComponent($("#try-q").value)); }
+  catch (e) {
+    if (id !== searchId) return;
+    $("#try-results").textContent = e.message; $("#retry-search").hidden = false;
+    return;
+  }
+  if (id !== searchId) return;
   $("#try-results").innerHTML = r.items.slice(0, 6).map(it => `<div class="row choice" style="cursor:default">
     <div class="grow"><b>${esc(it.label)}</b><span>${esc(it.extra.library || "")}</span></div>${pill(it.state.status)}
     <button class="btn small primary" data-try="${it.rating_key}">Get notes</button></div>`).join("") || `<div class="hint">No matches.</div>`;
   $all("[data-try]").forEach(b => b.onclick = () => tryOne(b.dataset.try));
 }
 async function tryOne(key) {
+  const id = ++previewId;
+  $("#try-notes").replaceChildren();
+  show($("#try-msg"), "Requesting notes…");
+  try { await preview(key, id); }
+  catch (e) { if (id === previewId) show($("#try-msg"), e.message, "bad"); }
+}
+async function preview(key, id) {
   await api(`/api/ui/items/${key}/run`, { method: "POST" });
-  for (;;) {
+  while (id === previewId) {
     const d = await api(`/api/ui/items/${key}`);
+    if (id !== previewId) return;
     const st = d.state.status;
     show($("#try-msg"), `${STATUS[st] || st}: ${d.state.message || ""}`, ["ready"].includes(st) ? "ok" : ["error", "no-subs", "no-sources", "missing", "skipped"].includes(st) ? "bad" : "");
     if (!["queued", "working"].includes(st)) {
@@ -244,14 +366,15 @@ async function tryOne(key) {
     await new Promise(r => setTimeout(r, 1500));
   }
 }
-$("#finish").onclick = async () => {
+submitStep("#finish", "#finish-msg", async () => {
   const pw = $("#pw-new").value;
   if (pw) {
-    try { await api("/api/ui/password", { method: "POST", body: { new: pw } }); }
-    catch (e) { return show($("#finish-msg"), e.message, "bad"); }
+    await api("/api/ui/password", { method: "POST", body: { new: pw } });
+    $("#pw-new").value = ""; $("#pw-box").hidden = true;
   }
-  await api("/api/ui/setup/finish", { method: "POST" }); location = "{{ base }}/#check";
-};
+  await api("/api/ui/setup/finish", { method: "POST" });
+  location = "{{ base }}/#check";
+});
 init();
 </script>
 {% endblock %}

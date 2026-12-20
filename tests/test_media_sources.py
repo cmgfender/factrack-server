@@ -109,6 +109,49 @@ def test_folders_find_titles_by_tags_nfo_and_name(tmp_path):
     assert store.lookups()[str(media / "Movies/Heat (1995)/Heat (1995).mkv")]["by"] == "name"
 
 
+@pytest.mark.parametrize("kind", ["plex", "jellyfin", "emby"])
+def test_first_setup_requires_a_source_and_library_but_allows_empty_media(tmp_path, kind):
+    media, store, svc, c = folder_app(tmp_path)
+    store.update_settings(setup_complete=False)
+    assert c.post("/api/ui/setup/finish").status_code == 400
+    assert not store.settings.setup_complete
+    store.update_settings(**{f"{kind}_url": "http://media.test", f"{kind}_token": "example"})
+    response = c.post("/api/ui/setup/finish")
+    assert response.status_code == 400 and "step 2" in response.json()["detail"]
+    assert not store.settings.setup_complete
+    key = "libraries" if kind == "plex" else f"{kind}_libraries"
+    store.update_settings(**{key: ["movies"]})
+    assert c.post("/api/ui/setup/finish").status_code == 200
+    assert store.settings.setup_complete
+    assert c.post("/api/ui/setup/finish").status_code == 200
+
+
+def test_setup_folders_keep_the_parent_in_either_order(tmp_path):
+    media, store, svc, c = folder_app(tmp_path)
+    store.update_settings(setup_complete=False)
+    _video(media, "Movies/Heat (1995) {imdb-tt0113277}/Heat.mkv")
+    _video(media, "Classics/Alien (1979) {imdb-tt0078748}/Alien.mkv")
+    parent, child = str(media), str(media / "Movies")
+    for picked in ([child, parent, child], [parent, child]):
+        saved = c.post("/api/ui/folders", json={"folders": picked})
+        assert saved.status_code == 200, saved.text
+        assert store.settings.media_folders == [parent]
+        assert saved.json()["videos"] == 2
+
+
+def test_setup_incomplete_folder_request_keeps_previous_selection(tmp_path):
+    media, store, svc, c = folder_app(tmp_path)
+    store.update_settings(setup_complete=False)
+    _video(media, "Heat (1995) {imdb-tt0113277}/Heat.mkv")
+    assert c.post("/api/ui/folders", json={"folders": [str(media)]}).status_code == 200
+    for payload in ({}, {"folders": [""]}, {"folders": [str(media / "gone")]}):
+        assert c.post("/api/ui/folders", json=payload).status_code == 400
+        assert store.settings.media_folders == [str(media)]
+        assert len(svc.items) == 1
+    assert c.post("/api/ui/folders", json={"folders": []}).status_code == 200
+    assert store.settings.media_folders == [] and not svc.items
+
+
 def test_folders_must_be_inside_the_media_mount(tmp_path):
     media, store, svc, c = folder_app(tmp_path)
     assert c.post("/api/ui/folders", json={"folders": ["/etc"]}).status_code == 400
