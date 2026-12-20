@@ -1160,6 +1160,17 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         log.info("%s: restored notes from backup %s", it.label, backup)
         return service.publish(key, origin="edited")
 
+    def _publish_saved(key, **kwargs):
+        """The edit is on disk even if the player's subtitle file cannot be updated."""
+        try:
+            state = service.publish(key, **kwargs)
+        except OSError:
+            log.exception("Updating subtitles after saving %s failed", key)
+            state = store.set_state(key, status="error", message="Check subtitle files and storage permissions.")
+        if state.get("status") not in ("ready", "empty"):
+            return {"warning": state.get("message") or "The subtitle file could not be updated."}
+        return {}
+
     def _track_rev(track_key: str) -> str:
         """Which saved version of this server's own notes a page opened, so a save can't wipe out notes written
         since (the AI finishing a run, or another tab)."""
@@ -1193,9 +1204,12 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             store.save_track(it.track_key, track)
         else:  # the page shows community notes too: keep only what's ours, and hide what was deleted
             service.save_edits(it.track_key, track)
+        result = {"ok": True}
         if service.local_video(it):
-            service.publish(key, origin="edited")
-        return {"ok": True}
+            result.update(_publish_saved(key, origin="edited"))
+        else:
+            result["warning"] = service.no_video_message(it)
+        return result
 
     @app.post("/api/ui/items/{key}/publish")
     def publish_item(key: str):
@@ -1271,8 +1285,6 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                  "episode": {"season": it.season, "episode": it.episode} if it.kind == "episode" else None,
                  "reference": {"runtime_ms": cues[-1].end_ms if cues else 0, "edition": None},
                  "license": "CC-BY-SA-4.0", "official": [], "notes": []}
-        if own is not None and mode == "replace":
-            store.delete_track(it.track_key)  # kept as a backup file
         base = own if own is not None and mode == "add" else fresh
         notes = {n["id"]: n for n in base.get("notes") or []}
         official = list(base.get("official") or [])
@@ -1287,10 +1299,12 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         problems = validate_track({k: v for k, v in track.items() if k != "rejected"})
         if problems:
             raise HTTPException(400, "; ".join(problems[:5]))
+        if own is not None and mode == "replace":
+            store.backup_track(it.track_key)  # keep the active copy until the atomic save succeeds
         store.save_track(it.track_key, track)
         log.info("%s: imported %d new and %d updated notes (%s); %d repeats, %d with problems", it.label,
                  len(result["notes"]), len(result["updates"]), mode, len(result["duplicates"]), len(result["problems"]))
-        service.publish(key, cues=cues, origin="imported", where=where)
+        result.update(_publish_saved(key, cues=cues, origin="imported", where=where))
         result["applied"] = True
         return result
 
@@ -1729,7 +1743,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 if isinstance(n, dict) and isinstance(n.get("id"), str) and isinstance(n.get("text"), str):
                     theirs.setdefault(n["id"], (note_text(n, track["language"]) or {}).get("text"))
         return {"key": it.track_key, "title": it.label, "ids": track.get("ids"), "language": track["language"],
-                "selection": track["selection"], "fitted_to_file": bool(cues), "sync": stats,
+                "selection": track["selection"], "fitted_to_file": _has_fit(stats), "sync": stats,
                 "notes": [dict({k: v for k, v in n.items() if k != "sync"},
                                contribute_url=contribute_url(as_written[n["id"]], track, repo),
                                **{"from": "community" if theirs.get(n["id"], n) == as_written[n["id"]].get("text") else "server"})
@@ -1910,6 +1924,12 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             raise HTTPException(404, "That file isn't there any more")
         return media_mod.viewer_subtitles(videos[min(max(version, 0), len(videos) - 1)])
 
+    def _subtitle_id(path: Path) -> str:
+        # A downloader can change the sort order between listing and playing. Identify the
+        # selected file by its name and folder so a re-sync in place keeps working.
+        import hashlib
+        return hashlib.sha256(os.fsencode(path)).hexdigest()[:24]
+
     @app.get("/api/v1/media/files/{item}/subtitles")
     def file_subtitles(item: str, request: Request, version: int = 0):
         """The subtitle files beside a video (Movie.en.srt, Movie.en.forced.srt, Subs/English.srt), for a player on
@@ -1918,18 +1938,23 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         subs = _file_subtitles(item, version)
         return {"subtitles": [{"id": i, "language": s["language"], "forced": s["forced"], "sdh": s["sdh"],
                                "format": s["format"], "name": s["path"].name,
-                               "url": f"/api/v1/media/files/{item}/subtitles/{i}" + (f"?version={version}" if version else "")}
+                               "url": f"/api/v1/media/files/{item}/subtitles/{i}?track={_subtitle_id(s['path'])}"
+                                      + (f"&version={version}" if version else "")}
                               for i, s in enumerate(subs)]}
 
     @app.get("/api/v1/media/files/{item}/subtitles/{n}")
-    def file_subtitle(item: str, n: int, request: Request, version: int = 0):
+    def file_subtitle(item: str, n: int, request: Request, version: int = 0, track: str | None = None):
         """One subtitle file beside the video, as it is on disk (SPEC 10)."""
         _lan_only(request)
         subs = _file_subtitles(item, version)
-        if not 0 <= n < len(subs):
+        if track is None:  # older players address the current list by position
+            selected = subs[n] if 0 <= n < len(subs) else None
+        else:
+            selected = next((s for s in subs if _subtitle_id(s["path"]) == track), None)
+        if selected is None:
             raise HTTPException(404, "No such subtitle file")
-        p = subs[n]["path"]
-        kind = {"vtt": "text/vtt"}.get(subs[n]["format"], "text/plain")
+        p = selected["path"]
+        kind = {"vtt": "text/vtt"}.get(selected["format"], "text/plain")
         try:
             charset = media_mod.text_charset(p)
         except OSError:
@@ -2198,17 +2223,20 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     app.state.devices = devices
     watchers: dict[tuple, np_mod.Watcher] = {}
     fitted_cache: dict[str, tuple[bool | None, float]] = {}  # item key -> (fitted to that copy's dialogue, when)
-    FITTED_RECHECK_S = 600  # "not fitted" is looked at again after this: subtitles may have been added since
+    FITTED_RECHECK_S = 600  # subtitles may have been added or replaced since
 
     def _np_key(source: str, item: str) -> str:
         return item if source == "plex" else jfmod.item_key(source, item)
+
+    def _has_fit(stats):
+        return bool(stats.get("anchored") or stats.get("timing_matches"))
 
     def _fitted(source: str, item: str):
         """Whether this copy's notes are fitted to its dialogue: found out once per title, in the background
         (reading a file's subtitles can take a while), and None until then."""
         key = _np_key(source, item)
         hit = fitted_cache.get(key)
-        if hit is not None and (hit[0] is not False or time.monotonic() - hit[1] < FITTED_RECHECK_S):
+        if hit is not None and time.monotonic() - hit[1] < FITTED_RECHECK_S:
             return hit[0]
         fitted_cache[key] = (None if hit is None else hit[0], time.monotonic())
         if len(fitted_cache) > 2000:  # a long-running server follows many titles: keep the newest
@@ -2223,7 +2251,11 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 if video:
                     from ..media import NoSubtitles
                     try:
-                        ok = bool(service.dialogue(video, it.rating_key)[0])
+                        cues = service.dialogue(video, it.rating_key)[0]
+                        bundle = service.bundle_for(it.track_key, cues=cues) if cues and it.track_key else None
+                        if bundle:
+                            _, stats = sync_track(service.playable(bundle), cues)
+                            ok = _has_fit(stats)
                     except (NoSubtitles, OSError, ValueError):
                         ok = False
                     except Exception:

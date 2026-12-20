@@ -1703,14 +1703,16 @@ class Service:
         if getattr(self, "_digests", None) is not None:
             self._digests.update(text.encode().split())
 
+    _SUBTITLE_CONFLICT = "already exists and isn't a Factrack file we can verify"
+
     def _refuse_to_replace(self, path: Path) -> None:
         try:
             path.lstat()
         except FileNotFoundError:
             return
         if not self._owned(path) and not (self._empty(path) and not self._receipt(path).exists()):
-            raise FileExistsError(f"{path.name} already exists and isn't a Factrack file we can verify, so it was left alone. "
-                                  "If it isn't yours, delete it; to keep it, pick another subtitle code in Settings > Display.")
+            raise FileExistsError(f"{path.name} {self._SUBTITLE_CONFLICT}, so it was left alone. "
+                                  "Choose unused subtitle codes in Settings > Display and save to retry.")
 
     @staticmethod
     def _empty(path: Path) -> bool:
@@ -1747,7 +1749,8 @@ class Service:
         first, unplaced = None, unplaced_parts(videos, known)
         for group in stacked(videos, known):
             if len(group) > 1:
-                first = first or self.write_parts(group, bundle, rating_key, previous)
+                done = self.write_parts(group, bundle, rating_key, previous)
+                first = first or done
                 continue
             for video in group:
                 if video in unplaced:  # cd3 with no cd2: not the whole film's notes at the whole film's times
@@ -1915,10 +1918,6 @@ class Service:
                         self._adopt_legacy(combined, render)
             for path in outputs:
                 self._refuse_to_replace(path)
-            if previous:  # the track's code changed (Settings > Display): the files under the old code are ours, stale
-                for code in {previous.get("sub_lang"), previous.get("sub_combined_lang")} - {s.sub_lang, s.sub_combined_lang, None}:
-                    if self._owned(stale := video.with_name(f"{video.stem}.{code}.srt")):
-                        self._remove_own(stale)
             self._receipt(dest).parent.mkdir(exist_ok=True)
             for path, content in outputs.items():
                 digest = hashlib.sha256(content.encode()).hexdigest()
@@ -1945,6 +1944,10 @@ class Service:
                         raise
                     continue
                 self._write_receipt(path, digest)
+            if previous:  # the track's code changed (Settings > Display): the files under the old code are ours, stale
+                for code in {previous.get("sub_lang"), previous.get("sub_combined_lang")} - {s.sub_lang, s.sub_combined_lang, None}:
+                    if self._owned(stale := video.with_name(f"{video.stem}.{code}.srt")):
+                        self._remove_own(stale)
             if combined not in outputs and self._owned(combined):
                 combined.unlink()
                 self._receipt(combined).unlink(missing_ok=True)
@@ -1964,9 +1967,15 @@ class Service:
 
     def _rerender(self, key: str, item: PlexItem, previous: dict) -> int:
         """One title's subtitle files written again with the display settings as they are now. 1 if written."""
-        if self.store.get_state(key).get("status") == "review":
-            return 0  # waiting for "Send to Plex" (or Jellyfin, Emby, your player)
-        if not item.track_key or self.store.get_state(key).get("status") not in ("ready", "empty"):
+        state = self.store.get_state(key)
+        # Retry an existing-file conflict only when the user changed the output paths.
+        # A routine refresh must never publish a review draft or retry unrelated failures.
+        changed = any(k in previous and previous[k] != getattr(self.store.settings, k)
+                      for k in ("sub_lang", "sub_combined_lang", "sub_combined"))
+        retry = (state.get("status") == "error" and changed
+                 and self._SUBTITLE_CONFLICT in (state.get("message") or "")
+                 and state.get("track_key") in (None, item.track_key))
+        if not item.track_key or (state.get("status") not in ("ready", "empty") and not retry):
             return 0
         bundle = self.bundle_for(item.track_key)
         videos = self.local_videos(item) if bundle else []
@@ -1977,7 +1986,7 @@ class Service:
         files = [v.with_name(f"{v.stem}.{code}.srt") for v in videos for code in codes]
         had = {p for p in files if p.is_file()}
         try:
-            stats = self.write_sidecars(videos, bundle, key, previous)[1]
+            srt, stats = self.write_sidecars(videos, bundle, key, previous)
             # A file added or taken away (a new code, the dialogue + trivia track switched on, a part's first file)
             # shows in the media app only once it looks at the folder again. A file rewritten in place needs nothing.
             if {p for p in files if p.is_file()} != had:
@@ -1991,7 +2000,7 @@ class Service:
         shown, total = stats["notes"], len(bundle.get("notes", []))
         # The same status line as Send to Plex: where the notes came from and what this copy leaves out stay.
         self.store.set_state(key, status="ready" if shown else "empty", notes=shown, available=total, sync=stats,
-                             unchecked=count_unchecked(bundle), track_key=item.track_key, files=list(item.files),
+                             sidecar=str(srt), unchecked=count_unchecked(bundle), track_key=item.track_key, files=list(item.files),
                              stamp=self.copy_stamp(item),
                              message=showing(shown, total, s.notes_level, self.store.get_state(key).get("origin"),
                                              len(stats.get("hidden") or [])))

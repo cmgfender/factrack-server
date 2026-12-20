@@ -548,6 +548,33 @@ def test_subtitle_files_beside_a_video_are_offered_to_players(tmp_path):
     assert far.get(subs[1]["url"]).status_code == 403
 
 
+def test_subtitle_links_still_select_the_requested_language(tmp_path):
+    media, _, _, client = folder_app(tmp_path)
+    video = _video(media, "Movies/Fargo (1996) tt0116282.mkv", srt=False)
+    french = video.with_suffix(".fr.srt")
+    french.write_text(SRT.replace("Welcome", "Bienvenue"), encoding="utf-8")
+    client.post("/api/ui/folders", json={"folders": [str(video.parent)]})
+    item = client.get("/api/v1/media/files").json()["files"][0]["id"]
+    menu = f"/api/v1/media/files/{item}/subtitles"
+    selected, = client.get(menu).json()["subtitles"]
+    assert selected["language"] == "fr"
+    url = selected["url"]
+    assert "Bienvenue" in client.get(url).text
+
+    # A background download sorts before French. The old link should still fetch French.
+    video.with_suffix(".en.srt").write_text(SRT, encoding="utf-8")
+    assert "Bienvenue" in client.get(url).text
+    assert client.get(menu + "/0").text == SRT  # older clients requesting by position
+    french.write_text(SRT.replace("Welcome", "Bonjour"), encoding="utf-8")
+    assert "Bonjour" in client.get(url).text
+    later = client.get(menu).json()["subtitles"][1]["url"]
+    video.with_suffix(".en.srt").unlink()
+    assert "Bonjour" in client.get(later).text  # it moved back to the first position
+    video.with_suffix(".en.srt").write_text(SRT, encoding="utf-8")
+    french.unlink()
+    assert client.get(url).status_code == 404
+
+
 def test_a_video_without_subtitle_files_offers_none(tmp_path):
     media, store, svc, c = folder_app(tmp_path)
     _video(media, "Movies/Fargo (1996) tt0116282.mkv", srt=False)
@@ -1019,3 +1046,17 @@ def test_a_media_server_on_a_mac_finds_accented_names(tmp_path):
     assert map_path(decomposed, maps) == film and map_path(decomposed, maps).is_file()
     assert map_path("/Volumes/Movies/Amélie (2001)/Amélie (2001).mkv", maps) == film
     assert map_path("/Volumes/Movies/Gone (2001).mkv", maps) == movies / "Gone (2001).mkv"  # not there: as before
+
+
+def test_subtitles_without_match_are_not_reported_as_fitted(tmp_path):
+    media, store, svc, c = folder_app(tmp_path)
+    _video(media, "Movies/Example (1994) {imdb-tt0111161}/Example (1994).mkv")
+    c.post("/api/ui/folders", json={"folders": [str(media / "Movies")]})
+    bundle = _bundle()
+    bundle["notes"][0]["anchor"]["text"] = "Entirely different dialogue"
+    bundle["reference"] = {"runtime_ms": 69000}
+    store.save_track("movies/tt0111161", bundle)
+    fid = c.get("/api/v1/media/files").json()["files"][0]["id"]
+    notes = c.get(f"/api/v1/media/files/{fid}/notes").json()
+    assert notes["fitted_to_file"] is False
+    assert notes["sync"]["speed"] == 1 and notes["notes"][0]["start_ms"] == 10000

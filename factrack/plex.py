@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import unicodedata
 import uuid
@@ -371,16 +372,36 @@ def map_path(plex_file: str, mappings: dict[str, str]) -> Path:
     joined with forward slashes. A media server on a Mac names "Amélie" with the accent as a separate character
     (decomposed), while a NAS share usually keeps it composed: the file is found under whichever form is there."""
     p = _map(plex_file, mappings)
-    if not str(p).isascii():
-        try:
-            if not p.exists():
-                for form in ("NFC", "NFD"):
-                    other = Path(unicodedata.normalize(form, str(p)))
-                    if other != p and other.exists():
-                        return other
-        except (OSError, ValueError):
-            pass
+    if str(p).isascii():
+        return p
+    # A share can mix forms in one path. On macOS both spellings can even open the same file,
+    # but glob matches the stored name literally when finding subtitles and checking for changes.
+    try:
+        resolved = Path()
+        for part in p.parts:
+            resolved /= part if part.isascii() else _disk_name(resolved, part)
+        if resolved != p and resolved.exists():
+            return resolved
+    except (OSError, ValueError):
+        pass
     return p
+
+
+def _disk_name(parent: Path, part: str) -> str:
+    names = dict.fromkeys((part, unicodedata.normalize("NFC", part), unicodedata.normalize("NFD", part)))
+    if len(names) == 1:
+        return part
+    found = [name for name in names if (parent / name).exists()]
+    if not found:
+        return part
+    first = found[0]
+    # On Linux these can be distinct films. Only consult the directory
+    # when two spellings open the same file, and prefer an exact entry even for hard links.
+    if any((parent / first).samefile(parent / other) for other in found[1:]):
+        with os.scandir(parent) as entries:
+            stored = {e.name for e in entries if e.name in names}
+        return next((name for name in found if name in stored), first)
+    return first
 
 
 def _map(plex_file: str, mappings: dict[str, str]) -> Path:
