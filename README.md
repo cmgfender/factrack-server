@@ -4,6 +4,10 @@
 
 **Rediscover the movies and shows you already own.** Trivia pops up while you watch, and every note shows its proof.
 
+![A trivia note popping up under the dialogue, as a subtitle](docs/demo.gif)
+
+<sub>The subtitle file Factrack writes, playing over a made-up film.</sub>
+
 Keep the player you have. The server writes a small subtitle file next to each
 video, and your media server offers it like any other subtitle. So it works in the Plex app, Jellyfin, Emby, Infuse,
 Plezy, VLC or a smart TV, on your TV, phone or computer. Open the subtitles menu, pick the trivia track (Plex lists it
