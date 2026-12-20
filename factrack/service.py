@@ -1124,7 +1124,7 @@ class Service:
             return cues
 
     def dialogue_for(self, track_key: str) -> list:
-        """The dialogue of this server's copy of a title (what its saved notes were timed on)."""
+        """Representative dialogue for title-only requests. Never use it for a known item or file."""
         for item in self.items.values():
             if item.track_key == track_key:
                 video = self.local_video(item)
@@ -1133,6 +1133,16 @@ class Service:
                         return self.dialogue(video, item.rating_key)[0]
                     except NoSubtitles:
                         return []
+        return []
+
+    def item_dialogue(self, item: PlexItem, video: Path | None = None) -> list:
+        """A missing subtitle is an explicit empty fit. Never fall back to another cut of this title."""
+        video = video or self.local_video(item)
+        if video:
+            try:
+                return self.dialogue(video, item.rating_key)[0]
+            except NoSubtitles:
+                pass
         return []
 
     BUNDLE_CACHE_S = 600
@@ -1267,12 +1277,34 @@ class Service:
         under the community note's id) and community notes hidden here. server: the own layer only. community:
         the repositories only. both: the community's notes first, then this server's, without repeats."""
         source = source or self.store.settings.notes_source
+        own, bundles = self._layers(track_key, source)
+        return self._merge_layers(track_key, source, own, bundles, cues)
+
+    def _layers(self, track_key: str, source: str) -> tuple[dict | None, list[dict]]:
         if source not in SOURCES:
             raise ValueError(f"source must be one of {', '.join(SOURCES)}")
         own = self.store.load_track(track_key) if source != "community" else None
-        if source == "server":
-            return own
-        bundles = self.community_bundles(track_key)
+        bundles = self.community_bundles(track_key) if source != "server" else []
+        return own, bundles
+
+    def bundle_for_item(self, item: PlexItem, source: str | None = None, *, cues=None,
+                        video: Path | None = None) -> tuple[dict | None, list]:
+        """Fit from the original layers. A title-wide merge may already have dropped this cut's scenes.
+        Check for notes before opening the file and reuse the same dialogue for the player's final sync."""
+        if not item.track_key:
+            return None, []
+        source = source or self.store.settings.notes_source
+        if source != "server" and cues is None:
+            self._recheck_indexes()
+        own, bundles = self._layers(item.track_key, source)
+        if own is None and not bundles:
+            return None, []
+        if cues is None:
+            cues = self.item_dialogue(item, video)
+        return self._merge_layers(item.track_key, source, own, bundles, cues), cues
+
+    def _merge_layers(self, track_key: str, source: str, own: dict | None, bundles: list[dict],
+                      cues) -> dict | None:
         if not bundles:
             return own
         hidden = set(self.store.load_layer(track_key).get("hidden", []))
@@ -1611,10 +1643,12 @@ class Service:
         video, and ask the media app to pick them up."""
         item = self.items[rating_key]
         s = self.store.settings
-        track = self.bundle_for(item.track_key, cues=cues)
+        videos = self.local_videos(item)
+        if cue_video is None and videos:
+            cue_video = videos[0]
+        track, cues = self.bundle_for_item(item, cues=cues, video=cue_video)
         if track is None:
             return self.store.set_state(rating_key, status="missing", message="No notes to show yet.")
-        videos = self.local_videos(item)
         if not videos:
             return self.store.set_state(rating_key, status="error", message=self.no_video_message(item))
         try:
@@ -1775,9 +1809,17 @@ class Service:
         parts (pt1, pt2) one fit over all its parts, cut at the part boundaries. Returns the first copy's file and fit."""
         known = self._known_parts(rating_key)
         first, unplaced = None, unplaced_parts(videos, known)
+        item = self.items.get(rating_key) if rating_key else None
         for group in stacked(videos, known):
+            current = bundle
+            dialogue = cues if group[0] == cue_video else None
+            if item and cue_video and group[0] != cue_video and group[0] not in unplaced:
+                # The first file's merge may omit scenes that exist in this version.
+                current, dialogue = self.bundle_for_item(item, video=group[0])
+                if current is None:
+                    raise OSError("The notes changed while writing subtitle files. Try again.")
             if len(group) > 1:
-                done = self.write_parts(group, bundle, rating_key, previous)
+                done = self.write_parts(group, current, rating_key, previous)
                 first = first or done
                 continue
             for video in group:
@@ -1788,11 +1830,9 @@ class Service:
                     continue
                 together = self._episodes_in(video, rating_key)
                 if len(together) > 1:  # one file holding two episodes (S01E01-E02): both episodes' notes, in order
-                    done = self.write_episodes(video, together, bundle, rating_key, previous,
-                                               cues if video == cue_video else None)
+                    done = self.write_episodes(video, together, current, rating_key, previous, dialogue)
                 else:
-                    done = self.write_sidecar(video, bundle, cues if video == cue_video else None,
-                                              rating_key=rating_key, previous=previous)
+                    done = self.write_sidecar(video, current, dialogue, rating_key=rating_key, previous=previous)
                 first = first or done
         return first
 
@@ -1830,7 +1870,7 @@ class Service:
         for key, episode in together:
             if at is None:
                 break
-            b = bundle if key == rating_key else self.bundle_for(episode.track_key)
+            b = bundle if key == rating_key else self.bundle_for(episode.track_key, cues=cues)
             if b:
                 track = self.playable(b)
                 base = base or track
@@ -2004,16 +2044,18 @@ class Service:
                  and state.get("track_key") in (None, item.track_key))
         if not item.track_key or (state.get("status") not in ("ready", "empty") and not retry):
             return 0
-        bundle = self.bundle_for(item.track_key)
-        videos = self.local_videos(item) if bundle else []
-        if not videos:
-            return 0
-        s = self.store.settings
-        codes = {previous.get("sub_lang"), previous.get("sub_combined_lang"), s.sub_lang, s.sub_combined_lang} - {None}
-        files = [v.with_name(f"{v.stem}.{code}.srt") for v in videos for code in codes]
-        had = {p for p in files if p.is_file()}
         try:
-            srt, stats = self.write_sidecars(videos, bundle, key, previous)
+            videos = self.local_videos(item)
+            if not videos:
+                return 0
+            bundle, cues = self.bundle_for_item(item, video=videos[0])
+            if not bundle:
+                return 0
+            s = self.store.settings
+            codes = {previous.get("sub_lang"), previous.get("sub_combined_lang"), s.sub_lang, s.sub_combined_lang} - {None}
+            files = [v.with_name(f"{v.stem}.{code}.srt") for v in videos for code in codes]
+            had = {p for p in files if p.is_file()}
+            srt, stats = self.write_sidecars(videos, bundle, key, previous, cues=cues, cue_video=videos[0])
             # A file added or taken away (a new code, the dialogue + trivia track switched on, a part's first file)
             # shows in the media app only once it looks at the folder again. A file rewritten in place needs nothing.
             if {p for p in files if p.is_file()} != had:
