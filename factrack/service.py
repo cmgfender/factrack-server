@@ -9,6 +9,7 @@ import json
 import logging
 import queue
 import re
+import secrets
 import shutil
 import subprocess
 import tempfile
@@ -113,6 +114,9 @@ class Service:
                  media_transport: httpx.BaseTransport | None = None):
         self.store = store
         self._scan_lock = threading.Lock()
+        self._media_lock = threading.Lock()
+        self._rendering = 0
+        self.connection_revision = secrets.token_hex(12)
         self._sidecar_lock = threading.Lock()
         self._receipt_lock = threading.Lock()
         self._receipts_by_digest: dict[bytes, set[Path]] | None = None
@@ -157,7 +161,10 @@ class Service:
         # again (community notes only, never the AI) once the library has been read. Shown as "new" with its notes
         # still in Plex, it was left out of every community update until the next scheduled check.
         self._resume: set[str] = set()
-        for key, st in list(store.state.items()):
+        for stored, st in list(store.state.items()):
+            key = stored.partition(":")[2] if stored.startswith("@") else stored
+            if stored != store.state_key(key):
+                continue
             if isinstance(st, dict) and st.get("status") in ("queued", "working"):
                 if st.get("before") in ("ready", "empty", "missing"):
                     store.set_state(key, status=st["before"], progress=1, live=None,
@@ -230,7 +237,53 @@ class Service:
         finally:
             srv.client.close()
 
-    def select_libraries(self, source: str, keys: list[str], mappings: dict[str, str]) -> int:
+    def change_media(self, kind: str, *, disconnect: bool = False, server_id: str = "", **updates) -> list[str]:
+        """Replace a connection and its index together. Serialize with scans so an old
+        response cannot refill the index after switching to another media server."""
+        with self._scan_lock, self._media_lock:
+            s = self.store.settings
+            active = s.sources()
+            profiles = dict(s.media_profiles)
+            # Bind legacy status records to the old address before forgetting it.
+            for source in active:
+                if source != "files" and source not in profiles:
+                    profiles[source] = s.media_profile(source, getattr(s, f"{source}_url"),
+                                                       user=getattr(s, f"{source}_user_id", ""))
+            same = kind in active and not disconnect
+            if not disconnect and kind != "files":
+                previous = profiles.get(kind)
+                new = s.media_profile(kind, updates[f"{kind}_url"], server_id,
+                                      updates.get(f"{kind}_user_id", ""), previous)
+                same = same and previous is not None and previous["scope"] == new["scope"]
+                profiles[kind] = new
+            elif same:
+                same = s.media_folders == updates["media_folders"]
+
+            reset = kind in active if disconnect else not same
+            if reset and (self._triggers or self.current or self._rendering):
+                raise LibrarySelectionError("Factrack is still updating titles. Wait for it to finish and try again.")
+            clear = {kind} if disconnect else {"plex", "files", *SERVER_KINDS} - {kind}
+            if "plex" in clear:
+                updates.update(plex_url="", plex_token="", plex_name="", libraries=[])
+            if "files" in clear:
+                updates["media_folders"] = []
+            for other in SERVER_KINDS:
+                if other in clear:
+                    updates.update({f"{other}_url": "", f"{other}_token": "", f"{other}_user_id": "",
+                                    f"{other}_name": "", f"{other}_libraries": []})
+            if reset:
+                updates["path_mappings"] = {}
+                if kind != "files":
+                    updates["libraries" if kind == "plex" else f"{kind}_libraries"] = []
+            self.store.update_settings(media_profiles=profiles, **updates)
+            if reset:
+                self.connection_revision = secrets.token_hex(12)
+                self.items, self.libraries, self.scan_errors = {}, [], {}
+                self._resume.clear()
+            return [source for source in active if source != kind] if not disconnect else []
+
+    def select_libraries(self, source: str, keys: list[str], mappings: dict[str, str],
+                         revision: str | None = None) -> int:
         """Read the proposed selection once. An ordinary rescan may fall back to cached titles,
         but saving a different selection must succeed for every library before changing settings."""
         s = self.store.settings
@@ -241,6 +294,8 @@ class Service:
 
         before = connection()
         with self._scan_lock:
+            if revision is not None and revision != self.connection_revision:
+                raise LibrarySelectionError("The media connection changed. Reload the library list and choose again.")
             if before[0] != [source] or before != connection():
                 raise LibrarySelectionError("The media connection changed. Reload the page and choose again.")
             libraries, items = self._scan_server(source, selected=keys)
@@ -1164,7 +1219,7 @@ class Service:
         """Only cache a complete, readable subtitle for the exact server, copy and stream."""
         cache = self.store.root / "cache"
         cache.mkdir(parents=True, exist_ok=True)
-        key = (str(client.url), item, file, stream["id"], stream["key"], stream["ext"])
+        key = (str(client.url), self.store.state_key(item), file, stream["id"], stream["key"], stream["ext"])
         dest = cache / (hashlib.sha256(json.dumps(key).encode()).hexdigest() + ".srt")
         if dest.is_file():
             cues = read_srt(dest)
@@ -2091,9 +2146,17 @@ class Service:
         # The title being worked on now was rendered with the settings as they were: the worker renders it again
         # once it's done (see _run). Without this it kept the old Amount while its status named the new one.
         self._display_change = (self._display_change[0] + 1, previous)
-        for key, item in list(self.items.items()):
-            done += self._rerender(key, item, previous)
-        return done
+        # A display update also writes subtitles. Keep its mappings in place for the
+        # whole pass, without holding the lock during file I/O or blocking the queue.
+        with self._media_lock:
+            self._rendering += 1
+        try:
+            for key, item in list(self.items.items()):
+                done += self._rerender(key, item, previous)
+            return done
+        finally:
+            with self._media_lock:
+                self._rendering -= 1
 
     def _rerender(self, key: str, item: PlexItem, previous: dict) -> int:
         """One title's subtitle files written again with the display settings as they are now. 1 if written."""
@@ -2167,6 +2230,12 @@ class Service:
     def enqueue(self, rating_key: str, trigger: str = "manual", from_ms: int | None = None) -> None:
         """trigger: manual (one title, by you), regenerate (new AI notes on purpose), bulk (Get notes for every title),
         new, nightly, play, or app (an app asked, for someone about to watch it from from_ms: it goes first)."""
+        revision = self.connection_revision
+        with self._media_lock:
+            if revision == self.connection_revision:
+                self._enqueue(rating_key, trigger, from_ms)
+
+    def _enqueue(self, rating_key: str, trigger: str, from_ms: int | None) -> None:
         rank = {"regenerate": 3, "manual": 2, "fill-manual": 1, "more-manual": 1}
         waiting = self._triggers.get(rating_key)
         if trigger in ("app", "app-fill", "app-more") and from_ms is not None:

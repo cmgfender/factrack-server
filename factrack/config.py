@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -26,6 +27,8 @@ class Settings:
     plex_name: str = ""
     plex_verify_tls: bool = False  # Plex's local https certs often don't match the LAN IP
     libraries: list[str] = field(default_factory=list)  # section keys to process
+    # Server and address fingerprints for item status. Credentials and names are never used here.
+    media_profiles: dict = field(default_factory=dict)
     path_mappings: dict[str, str] = field(default_factory=dict)  # plex path -> local path
     media_roots: list[str] = field(default_factory=lambda: ["/media"])
     # Jellyfin and Emby (experimental): the same shape as Plex. libraries are their library ids.
@@ -99,12 +102,38 @@ class Settings:
         d["ai_api_keys_set"] = sorted(k for k, v in d.pop("ai_api_keys").items() if v)
         d["ui_password_set"] = bool(d.pop("ui_password_hash"))
         d.pop("session_secret")
+        d.pop("media_profiles")
         d["webhook_path"] = "/api/v1/plex/webhook?key=" + d.pop("webhook_key")  # shown on the Settings page
         return d
 
     def secrets(self) -> list[str]:
         return [self.plex_token, self.ai_api_key, self.github_token, self.session_secret, self.webhook_key,
                 self.jellyfin_token, self.emby_token, self.opensubtitles_api_key, *self.ai_api_keys.values()]
+
+    @staticmethod
+    def media_profile(kind: str, url: str, server_id: str = "", user: str = "", previous: dict | None = None) -> dict:
+        """Return a new profile without changing live settings. The first server keeps the
+        original, unprefixed status keys. A stable server ID follows a change of address."""
+        profile = previous or {}
+        addresses = dict(profile.get("addresses", {}))
+        servers = dict(profile.get("servers", {}))
+
+        def fingerprint(field, value):
+            return hashlib.sha256(json.dumps([kind, field, value, user]).encode()).hexdigest()
+
+        address = fingerprint("url", url.rstrip("/"))
+        server = fingerprint("id", server_id) if server_id else None
+        if server and server in servers:
+            scope = servers[server]
+        elif address in addresses and (not server or addresses[address] not in servers.values()):
+            # We may be learning the ID of a server configured before IDs were recorded.
+            scope = addresses[address]
+        else:
+            scope = (server or address) if addresses else ""
+        addresses[address] = scope
+        if server:
+            servers[server] = scope
+        return {"scope": scope, "addresses": addresses, "servers": servers}
 
     def sources(self) -> list[str]:
         """Where this server's media is: one place only (plex, jellyfin, emby or files). Connecting another place
@@ -255,18 +284,26 @@ class Store:
     # STATE_WRITE_S after they're made, and at exit.
     STATE_WRITE_S = 1.0
 
+    def state_key(self, key: str) -> str:
+        """An item ID is local to a server. Public IDs and title-based note files stay unchanged."""
+        if key.startswith("file-"):
+            return key
+        kind = key.split("-", 1)[0] if key.startswith(("jellyfin-", "emby-")) else "plex"
+        scope = self.settings.media_profiles.get(kind, {}).get("scope")
+        return f"@{scope}:{key}" if scope else key
+
     def set_states(self, updates: dict[str, dict]) -> None:
         """Several titles' fields at once, written in one go."""
         if not updates:
             return
         with self._lock:
             for key, fields in updates.items():
-                self.state.setdefault(key, {}).update(fields)
+                self.state.setdefault(self.state_key(key), {}).update(fields)
             self._state_changed()
 
     def set_state(self, rating_key: str, **fields) -> dict:
         with self._lock:
-            st = self.state.setdefault(rating_key, {})
+            st = self.state.setdefault(self.state_key(rating_key), {})
             st.update(fields)
             self._state_changed()
             return st
@@ -309,7 +346,7 @@ class Store:
                 raise
 
     def get_state(self, rating_key: str) -> dict:
-        return self.state.get(rating_key, {})
+        return self.state.get(self.state_key(rating_key), {})
 
     # tracks, stored in the same layout as the community repo
     def track_path(self, track_key: str) -> Path:

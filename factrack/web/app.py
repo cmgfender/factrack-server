@@ -422,6 +422,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 changes.pop(f"{kind}_{k}", None)
         if "media_folders" in changes:
             raise HTTPException(400, "Pick media folders from Settings › Where your media is")
+        changes.pop("media_profiles", None)
+        if any(k in changes for k in ("libraries", "jellyfin_libraries", "emby_libraries", "path_mappings")):
+            raise HTTPException(400, "Choose libraries and folder mappings in Settings › Where your media is.")
         changes.pop("file_matches", None)  # set by Fix match on a title page
         # Where media is mounted into the container is the fence for every folder this server lists or reads
         # (_inside_roots): set with the container, never from a page (["/"] would open the whole disk to browsing).
@@ -430,6 +433,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             # Only Connect (/api/ui/plex/connect) chooses the Plex server: it sends the saved token only to your own Plex.
             # Changing the address here would send that token to any address someone typed.
             raise HTTPException(400, "Connect to a Plex server from Settings › Plex, not by changing its address here")
+        changes.pop("plex_url", None)  # a blank address must not disconnect the current server
         for secret in ("plex_token", "ai_api_key", "github_token", "opensubtitles_api_key"):
             if secret in changes and not changes[secret]:
                 changes.pop(secret)  # blank means "keep what's saved"
@@ -565,8 +569,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     def _servers(token: str) -> list[dict]:
         servers = plexmod.list_servers(store.settings.client_id, token, transport=service.plex_transport)
-        app.state.server_tokens = {s["name"]: s["token"] for s in servers}
-        app.state.server_urls = {c for s in servers for c in s["connections"] if isinstance(c, str)}
+        app.state.plex_choices = servers
         return [{"name": s["name"], "connections": s["connections"]} for s in servers]
 
     @app.get("/api/ui/plex/servers")
@@ -585,7 +588,17 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if not isinstance(urls, list) or not all(isinstance(u, (str, type(None))) for u in urls):
             raise HTTPException(400, "urls must be a list of addresses")
         pasted = body.get("token") if isinstance(body.get("token"), str) else ""
-        token = pasted or getattr(app.state, "server_tokens", {}).get(body.get("name")) or store.settings.plex_token
+        token = pasted or store.settings.plex_token
+        if not pasted and "name" in body:
+            # Display names can repeat. Match the addresses the user actually selected.
+            addresses = {u.strip().rstrip("/") for u in urls if u and u.strip()}
+            choices = [(s, {u.rstrip("/") for u in s["connections"]})
+                       for s in getattr(app.state, "plex_choices", []) if s["name"] == body["name"]]
+            matches = ([s for s, known in choices if addresses == known]
+                       or [s for s, known in choices if addresses and addresses <= known])
+            if len(matches) != 1:
+                raise HTTPException(409, "Couldn't identify that Plex server. Sign in again or enter its address and token.")
+            token = matches[0]["token"]
         if not token:
             raise HTTPException(400, "Sign in with Plex or paste a token first")
         errors = []
@@ -602,8 +615,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             except httpx.HTTPError as e:
                 errors.append(f"{url}: {type(e).__name__}")
                 continue
-            switched = _only("plex")
-            store.update_settings(plex_url=url, plex_token=token, plex_name=ident.get("name") or "")
+            switched = _change_media("plex", server_id=ident.pop("machine_id", ""), plex_url=url,
+                                     plex_token=token, plex_name=ident.get("name") or "")
             return {"ok": True, "url": url, **ident, **switched}
         raise HTTPException(502, "Couldn't reach the server. Tried: " + "; ".join(errors))
 
@@ -617,7 +630,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         host = u.host.lower().rstrip(".")
         if url.rstrip("/") == (store.settings.plex_url or "").rstrip("/"):
             return True
-        if url.rstrip("/") in {c.rstrip("/") for c in getattr(app.state, "server_urls", set())}:
+        if any(url.rstrip("/") == c.rstrip("/") for s in getattr(app.state, "plex_choices", [])
+               for c in s["connections"]):
             return True
         try:
             ip = ipaddress.ip_address(host)
@@ -647,6 +661,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     @app.get("/api/ui/plex/libraries")
     def plex_libraries():
+        revision = service.connection_revision
         try:
             libs = service.plex().libraries()
         except httpx.HTTPError as e:
@@ -654,6 +669,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         maps = store.settings.path_mappings
         for lib in libs:
             lib["selected"] = lib["key"] in store.settings.libraries
+            lib["connection"] = revision
             lib["paths"] = []
             for loc in lib["locations"]:
                 mapped = maps.get(loc) or plexmod.suggest_mapping(loc, store.settings.media_roots)
@@ -681,7 +697,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 raise HTTPException(400, "Choose one local folder for each media server path.")
             mappings[remote] = local
         try:
-            return {"items": service.select_libraries(kind, list(dict.fromkeys(keys)), mappings)}
+            return {"items": service.select_libraries(kind, list(dict.fromkeys(keys)), mappings,
+                                                       revision=body.get("connection"))}
         except LibrarySelectionError as e:
             raise HTTPException(409, str(e))
         except httpx.HTTPError as e:
@@ -697,7 +714,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     @app.post("/api/ui/plex/disconnect")
     def plex_disconnect():
-        store.update_settings(plex_url="", plex_token="", plex_name="", libraries=[])
+        _change_media("plex", disconnect=True)
         return _rescan_after_change()
 
     # ---------------- UI API: where the media is ----------------
@@ -716,24 +733,16 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                         "experimental": src != "plex", "error": service.scan_errors.get(src)})
         return {"sources": out, "media_roots": s.media_roots}
 
-    def _only(kind: str) -> dict:
-        """Factrack reads ONE place at a time: connecting this one forgets the others (notes already written stay)."""
-        clear: dict = {}
-        if kind != "plex":
-            clear.update(plex_url="", plex_token="", plex_name="", libraries=[])
-        for k in jfmod.KINDS:
-            if k != kind:
-                clear.update({f"{k}_url": "", f"{k}_token": "", f"{k}_user_id": "", f"{k}_name": "",
-                              f"{k}_libraries": []})
-        if kind != "files":
-            clear["media_folders"] = []
-        was = [src for src in store.settings.sources() if src != kind]
-        store.update_settings(**clear)
-        service.items = {k: it for k, it in service.items.items() if it.source == kind}
-        service.libraries = [lib for lib in service.libraries if lib.get("source", "plex") == kind]
-        if was:
-            log.info("Switched media from %s to %s", ", ".join(was), kind)
-        return {"replaced": was}
+    def _change_media(kind: str, **updates) -> dict:
+        try:
+            replaced = service.change_media(kind, **updates)
+        except LibrarySelectionError as exc:
+            raise HTTPException(409, str(exc))
+        if "plex" in replaced or (kind == "plex" and updates.get("disconnect")):
+            app.state.plex_choices = []
+        if replaced:
+            log.info("Switched media from %s to %s", ", ".join(replaced), kind)
+        return {"replaced": replaced}
 
     def _kind(kind: str) -> str:
         if kind not in jfmod.KINDS:
@@ -822,17 +831,19 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     def _save_server(kind: str, url: str, got: dict) -> dict:
         srv = _server_at(kind, url, got["token"], got["user_id"])
         try:
-            name = srv.public_info()["name"]
+            info = srv.public_info()
         except httpx.HTTPError:
-            name = ""
-        switched = _only(kind)
-        store.update_settings(**{f"{kind}_url": url, f"{kind}_token": got["token"], f"{kind}_user_id": got["user_id"],
-                                 f"{kind}_name": name or kind.title()})
+            info = {}
+        name = info.get("name") or ""
+        switched = _change_media(kind, server_id=info.get("id") or "", **{
+            f"{kind}_url": url, f"{kind}_token": got["token"], f"{kind}_user_id": got["user_id"],
+            f"{kind}_name": name or kind.title()})
         log.info("Connected to %s at %s as %s", kind.title(), url, got.get("user") or "a user")
         return {"ok": True, "name": name, "user": got.get("user") or "", **switched}
 
     @app.get("/api/ui/{kind}/libraries")
     def media_server_libraries(kind: str):
+        revision = service.connection_revision
         s = store.settings
         if not getattr(s, f"{_kind(kind)}_token"):
             raise HTTPException(400, f"Connect to {kind.title()} first")
@@ -843,6 +854,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         chosen = set(getattr(s, f"{kind}_libraries"))
         for lib in libs:
             lib["selected"] = lib["key"] in chosen
+            lib["connection"] = revision
             lib["paths"] = []
             for loc in lib["locations"]:
                 mapped = s.path_mappings.get(loc) or plexmod.suggest_mapping(loc, s.media_roots)
@@ -855,9 +867,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     @app.post("/api/ui/{kind}/disconnect")
     def media_server_disconnect(kind: str):
-        _kind(kind)
-        store.update_settings(**{f"{kind}_url": "", f"{kind}_token": "", f"{kind}_user_id": "", f"{kind}_name": "",
-                                 f"{kind}_libraries": []})
+        _change_media(_kind(kind), disconnect=True)
         return _rescan_after_change()
 
     # ---- plain folders ----
@@ -910,8 +920,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 continue
             picked = [q for q in picked if p not in q.parents]
             picked.append(p)
-        switched = _only("files") if picked else {"replaced": []}
-        store.update_settings(media_folders=[str(p) for p in picked])
+        switched = _change_media("files", disconnect=not picked, media_folders=[str(p) for p in picked])
         got = {**_rescan_after_change(), **switched}
         files = [it for it in service.items.values() if it.source == "files"]
         return {**got, "videos": len(files), "matched": sum(1 for it in files if it.track_key),
@@ -2254,10 +2263,11 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         """Whether this copy's notes are fitted to its dialogue: found out once per title, in the background
         (reading a file's subtitles can take a while), and None until then."""
         key = _np_key(source, item)
-        hit = fitted_cache.get(key)
+        cache_key = store.state_key(key)
+        hit = fitted_cache.get(cache_key)
         if hit is not None and time.monotonic() - hit[1] < FITTED_RECHECK_S:
             return hit[0]
-        fitted_cache[key] = (None if hit is None else hit[0], time.monotonic())
+        fitted_cache[cache_key] = (None if hit is None else hit[0], time.monotonic())
         if len(fitted_cache) > 2000:  # a long-running server follows many titles: keep the newest
             for k, _ in sorted(list(fitted_cache.items()), key=lambda kv: kv[1][1])[:1000]:  # a snapshot: finders add
                 fitted_cache.pop(k, None)
@@ -2279,9 +2289,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                         ok = False
                     except Exception:
                         log.warning("Couldn't check %s's subtitles for now playing", key, exc_info=True)
-            fitted_cache[key] = (ok, time.monotonic())
+            fitted_cache[cache_key] = (ok, time.monotonic())
         threading.Thread(target=find, daemon=True, name="np-fitted").start()
-        return fitted_cache[key][0]
+        return fitted_cache[cache_key][0]
 
     def watcher_for() -> np_mod.Watcher | None:
         """The watcher for this server's one media place, made again when that place changes. Folders have no

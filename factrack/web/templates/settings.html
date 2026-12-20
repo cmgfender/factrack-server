@@ -254,8 +254,12 @@
     $all("[data-drop]", box).forEach(b => b.onclick = async () => {
       const k = b.dataset.drop;
       if (!confirm(`Stop reading titles from ${mediaName(k)}? Notes already written are kept.`)) return;
-      await api(k === "files" ? "/api/ui/folders" : `/api/ui/${k}/disconnect`, { method: "POST", body: k === "files" ? { folders: [] } : {} });
-      showSources();
+      b.disabled = true;
+      try {
+        await api(k === "files" ? "/api/ui/folders" : `/api/ui/${k}/disconnect`, { method: "POST", body: k === "files" ? { folders: [] } : {} });
+        await showSources();
+      } catch (e) { show($(`[data-msg=${k}]`, box), e.message, "bad"); }
+      finally { b.disabled = false; }
     });
     $all("[data-change]", box).forEach(b => b.onclick = async () => {
       const k = b.dataset.change, ed = $(`[data-edit=${k}]`, box), m = $(`[data-msg=${k}]`, box);
