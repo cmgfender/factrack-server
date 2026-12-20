@@ -1359,6 +1359,17 @@ class Service:
                 parts += [url, prints.get(track_key, "")]
         return hashlib.sha256("\n".join(parts).encode()).hexdigest()
 
+    @staticmethod
+    def _missing_fields(state: dict, message: str) -> dict:
+        """A confirmed miss supersedes the previous counts. The last export is a separate file on disk."""
+        fields = dict(status="missing", progress=1, live=None)
+        if state.get("sidecar"):
+            message += " Existing subtitle files may still show earlier notes."
+        if any(state.get(key) for key in ("sidecar", "notes", "available", "unchecked", "community_ids",
+                                          "community_print", "origin", "sync")):
+            fields.update(notes=0, available=0, unchecked=0, community_ids=[], community_print="", origin=None, sync={})
+        return dict(fields, message=message)
+
     def scheduled_index_miss(self, item: PlexItem) -> bool:
         """Finish an unlisted title without opening videos when writing requires a button press or playback.
         A missing index, a saved track or a previous failure still needs the normal worker."""
@@ -1393,8 +1404,9 @@ class Service:
             if not message:
                 return False
             message += " Subtitles will be checked when notes are available or requested."
-            if state.get("status") != "missing" or state.get("message") != message:
-                self.store.set_state(key, status="missing", trigger="nightly", message=message, live=None, progress=1)
+            fields = self._missing_fields(state, message)
+            if any(state.get(k) != v for k, v in fields.items()):
+                self.store.set_state(key, trigger="nightly", **fields)
             return True
 
     def may_have_community_notes(self, track_key: str) -> bool:
@@ -1594,7 +1606,7 @@ class Service:
             st = self.store.get_state(rating_key)  # "queued" by now: go back to what the title showed before
             was = "ready" if st.get("notes") else "empty" if st.get("sidecar") else "missing"
             previous = st.get("before") if st.get("status") in ("queued", "working") else st.get("status")
-            if previous in ("no-subs", "error"):
+            if previous in ("ready", "empty", "missing", "no-subs", "error"):
                 was = previous
             return self.store.set_state(rating_key, status=was, progress=1, message="Couldn't reach the community "
                                         "notes just now, so nothing was changed. The next check tries again.")
@@ -1691,11 +1703,11 @@ class Service:
             if why_not:
                 if s.ai_provider == "none" and trigger in ("nightly", "new", "community", "play"):
                     why_not = "The community has no notes for this title yet. Add an AI provider in Settings to generate some."
-                return st(rating_key, status="missing", message=why_not)
+                return st(rating_key, **self._missing_fields(self.store.get_state(rating_key), why_not))
             model = self.llm_factory()
             if model is None:
-                return st(rating_key, status="missing",
-                          message="No community track yet. Add an AI provider in Settings to generate one.")
+                message = "No community track yet. Add an AI provider in Settings to generate one."
+                return st(rating_key, **self._missing_fields(self.store.get_state(rating_key), message))
             model = _Metered(model)
             st(rating_key, message="Gathering sources", progress=0.1)
             title = item.show_title if item.kind == "episode" else item.title
@@ -1821,7 +1833,8 @@ class Service:
             cue_video = videos[0]
         track, cues = self.bundle_for_item(item, cues=cues, video=cue_video)
         if track is None:
-            return self.store.set_state(rating_key, status="missing", message="No notes to show yet.")
+            fields = self._missing_fields(self.store.get_state(rating_key), "No notes to show yet.")
+            return self.store.set_state(rating_key, **fields)
         if not videos:
             return self.store.set_state(rating_key, status="error", message=self.no_video_message(item))
         try:
