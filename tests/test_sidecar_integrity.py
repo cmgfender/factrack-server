@@ -33,6 +33,52 @@ class Sidecars(unittest.TestCase):
                        "start_ms": 8000, "duration_ms": 5000, "origin": "human", "reviewed": True}]
         })
 
+    def test_another_multipart_edition_is_written_after_the_first_copy(self):
+        parts = [self.root / f"Other-pt{i}.mkv" for i in (1, 2)]
+        for part in parts:
+            part.touch()
+        self.service.file_dialogue = lambda *args: ([], "none")
+        self.service.part_lengths = lambda *args: [5000, 20000]
+        path, stats = self.service.write_sidecars([self.video, *parts], self.store.load_track(self.item.track_key),
+                                                 None, None, cues=[], cue_video=self.video)
+        self.assertEqual(path, self.root / "first.zxx.srt")
+        self.assertEqual(stats["notes"], 1)
+        text = (self.root / "Other-pt2.zxx.srt").read_text()
+        self.assertIn("00:00:03,000", text)
+        self.assertIn("A production fact", text)
+
+    def test_failed_code_change_leaves_the_previous_file_intact(self):
+        bundle = self.store.load_track(self.item.track_key)
+        old = vars(self.store.settings).copy()
+        path, _ = self.service.write_sidecar(self.video, bundle, [])
+        original = path.read_bytes()
+        self.store.update_settings(sub_lang="qaa")
+        def fail(*args):
+            raise OSError("full disk")
+        self.service._write_receipt = fail
+        with self.assertRaises(OSError):
+            self.service.write_sidecar(self.video, bundle, [], previous=old)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertTrue(self.service._owned(path))
+        self.assertFalse((self.root / "first.qaa.srt").exists())
+
+    def test_code_change_retries_conflicts_only_and_keeps_the_unknown_file(self):
+        self.service.dialogue = lambda *args: ([], "none")
+        self.store.set_state("r", status="ready")
+        path = self.root / "first.zxx.srt"
+        path.write_text("Keep this file")
+        old = vars(self.store.settings).copy()
+        self.assertEqual(self.service.rerender_all(old), 0)
+        self.assertEqual(self.store.get_state("r")["status"], "error")
+        self.assertEqual(self.service.rerender_all(old), 0)
+        self.store.update_settings(sub_lang="qaa")
+        self.assertEqual(self.service.rerender_all(old), 1)
+        self.assertEqual(self.store.get_state("r")["status"], "ready")
+        self.assertEqual(self.store.get_state("r")["sidecar"], str(self.root / "first.qaa.srt"))
+        self.assertEqual(path.read_text(), "Keep this file")
+        self.store.set_state("r", status="error", message="Provider unavailable")
+        self.assertEqual(self.service.rerender_all(old), 0)
+
     def test_exact_legacy_upgrade_and_protected_dialogue(self):
         self.store.set_state("r", status="ready")
         old = vars(self.store.settings).copy()

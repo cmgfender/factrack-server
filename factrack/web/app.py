@@ -1160,6 +1160,17 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         log.info("%s: restored notes from backup %s", it.label, backup)
         return service.publish(key, origin="edited")
 
+    def _publish_saved(key, **kwargs):
+        """The edit is on disk even if the player's subtitle file cannot be updated."""
+        try:
+            state = service.publish(key, **kwargs)
+        except OSError:
+            log.exception("Updating subtitles after saving %s failed", key)
+            state = store.set_state(key, status="error", message="Check subtitle files and storage permissions.")
+        if state.get("status") not in ("ready", "empty"):
+            return {"warning": state.get("message") or "The subtitle file could not be updated."}
+        return {}
+
     def _track_rev(track_key: str) -> str:
         """Which saved version of this server's own notes a page opened, so a save can't wipe out notes written
         since (the AI finishing a run, or another tab)."""
@@ -1193,9 +1204,12 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             store.save_track(it.track_key, track)
         else:  # the page shows community notes too: keep only what's ours, and hide what was deleted
             service.save_edits(it.track_key, track)
+        result = {"ok": True}
         if service.local_video(it):
-            service.publish(key, origin="edited")
-        return {"ok": True}
+            result.update(_publish_saved(key, origin="edited"))
+        else:
+            result["warning"] = service.no_video_message(it)
+        return result
 
     @app.post("/api/ui/items/{key}/publish")
     def publish_item(key: str):
@@ -1271,8 +1285,6 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                  "episode": {"season": it.season, "episode": it.episode} if it.kind == "episode" else None,
                  "reference": {"runtime_ms": cues[-1].end_ms if cues else 0, "edition": None},
                  "license": "CC-BY-SA-4.0", "official": [], "notes": []}
-        if own is not None and mode == "replace":
-            store.delete_track(it.track_key)  # kept as a backup file
         base = own if own is not None and mode == "add" else fresh
         notes = {n["id"]: n for n in base.get("notes") or []}
         official = list(base.get("official") or [])
@@ -1287,10 +1299,12 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         problems = validate_track({k: v for k, v in track.items() if k != "rejected"})
         if problems:
             raise HTTPException(400, "; ".join(problems[:5]))
+        if own is not None and mode == "replace":
+            store.backup_track(it.track_key)  # keep the active copy until the atomic save succeeds
         store.save_track(it.track_key, track)
         log.info("%s: imported %d new and %d updated notes (%s); %d repeats, %d with problems", it.label,
                  len(result["notes"]), len(result["updates"]), mode, len(result["duplicates"]), len(result["problems"]))
-        service.publish(key, cues=cues, origin="imported", where=where)
+        result.update(_publish_saved(key, cues=cues, origin="imported", where=where))
         result["applied"] = True
         return result
 
@@ -2209,7 +2223,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     app.state.devices = devices
     watchers: dict[tuple, np_mod.Watcher] = {}
     fitted_cache: dict[str, tuple[bool | None, float]] = {}  # item key -> (fitted to that copy's dialogue, when)
-    FITTED_RECHECK_S = 600  # "not fitted" is looked at again after this: subtitles may have been added since
+    FITTED_RECHECK_S = 600  # subtitles may have been added or replaced since
 
     def _np_key(source: str, item: str) -> str:
         return item if source == "plex" else jfmod.item_key(source, item)

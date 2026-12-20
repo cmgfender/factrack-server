@@ -2749,3 +2749,28 @@ def test_a_sign_in_cookie_runs_out(tmp_path):
     assert not auth.session_ok("1.abc", h, secret) and not auth.session_ok("", h, secret)
     later = auth.session_token(h, secret, int(_t.time()) + 3600)  # dated in the future: refused
     assert not auth.session_ok(later, h, secret)
+
+
+def test_replace_keeps_live_notes_and_surfaces_subtitle_failures(tmp_path, monkeypatch):
+    import json
+    from factrack.web import app as appmod
+    store, svc, c, video = _import_setup(tmp_path)
+    path = video.with_suffix(".zxx.srt")
+    path.write_text("Protected dialogue")
+    src = {"name": "Production notes", "url": "https://en.wikipedia.org/wiki/Film",
+           "quote": "The lighthouse scenes were filmed at Point Reyes in 1998."}
+    data = {"text": json.dumps([{"time": "0:20:01", "text": "The lighthouse scenes were shot at Point Reyes, California, in 1998.",
+                                  "source": src}]), "apply": True}
+    url = "/api/ui/items/7/import"
+    r = c.post(url, json=data).json()
+    assert r["applied"] and "already exists" in r["warning"]
+    saved = store.load_track("movies/tt0000007")
+    assert saved and path.read_text() == "Protected dialogue"
+    data.update(mode="replace", text=json.dumps([{"time": "0:10:02",
+                "text": "The storm was made with rain towers and two wind machines.",
+                "source": dict(src, quote="Rain towers and two wind machines made the storm.")}]))
+    monkeypatch.setattr(appmod, "validate_track", lambda *args: ["invalid replacement"])
+    res = c.post(url, json=data)
+    assert res.status_code == 400 and "invalid replacement" in res.text
+    assert store.load_track("movies/tt0000007") == saved
+    assert not store.backups("movies/tt0000007")

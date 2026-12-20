@@ -271,9 +271,12 @@ $("#undo").onclick = () => { unsaved = false; $("#savebar").hidden = true; show(
 $("#add").onclick = () => addNote();
 $("#save").onclick = async () => {
   try { T.notes.forEach(n => n.duration_ms = Math.max(6000, Math.min(12000, Math.round(n.text.length * 1000 / 15))));
-    await api(`/api/ui/items/${KEY}/track?rev=${encodeURIComponent(D.track_rev || "")}`, { method: "PUT", body: T }); unsaved = false;
-    $("#savebar").classList.add("done"); $("#dirty").textContent = `Saved. ${APP} will show the change the next time you play it.`;
-    hideBar = setTimeout(() => { if (!unsaved) $("#savebar").hidden = true; }, 6000); load();
+    const r = await api(`/api/ui/items/${KEY}/track?rev=${encodeURIComponent(D.track_rev || "")}`, { method: "PUT", body: T }); unsaved = false;
+    $("#savebar").classList.add("done");
+    $("#dirty").textContent = r.warning ? "Notes saved. Subtitles may be out of date. " + r.warning
+      : `Saved. ${APP} will show the change the next time you play it.`;
+    if (!r.warning) hideBar = setTimeout(() => { if (!unsaved) $("#savebar").hidden = true; }, 6000);
+    load();
   } catch (e) { show($("#msg"), "Not saved: " + e.message, "bad"); $("#dirty").textContent = "Not saved yet. The reason is at the top of the page."; $("#msg").scrollIntoView({ behavior: "smooth" }); }
 };
 const AI_NAMES = { anthropic: "Claude", gemini: "Gemini", openai: "your AI", ollama: "Ollama" };
@@ -306,7 +309,8 @@ async function loadBackups() {
   $all("[data-restore]").forEach(el => el.onclick = async () => {
     if (!confirm("Put these notes back? What's there now is kept as another backup.")) return;
     try { const r = await api(`/api/ui/items/${KEY}/restore?backup=${el.dataset.restore}`, { method: "POST" });
-      show($("#msg"), "Restored. " + (r.message || ""), "ok"); load(); loadBackups(); }
+      await load(); loadBackups();
+      show($("#msg"), "Restored. " + (r.message || ""), r.status === "error" ? "bad" : "ok"); }
     catch (e) { show($("#msg"), e.message, "bad"); } });
 }
 loadBackups();
@@ -341,6 +345,7 @@ async function importNotes(apply, mode = "add") {
       (r.unchanged.length ? ` · ${r.unchanged.length} unchanged` : "") +
       (r.duplicates.length ? ` · ${r.duplicates.length} repeat a note already here (skipped)` : "") +
       (r.problems.length ? ` · ${r.problems.length} with problems (skipped)` : "") + "</p>" +
+      (r.warning ? `<p class="msg bad">Notes saved. Subtitles may be out of date. ${esc(r.warning)}</p>` : "") +
       (r.timed_to ? `<p class="hint" style="margin:0">Each note is pinned to a line of dialogue from ${esc(r.timed_to)} (${r.lines} lines read).</p>` : "") +
       (r.problems.length ? "<p class='hint'>Problems:</p>" + list(r.problems, p => `<li>${p.n ? `Note ${p.n}` : "The paste"}${p.text ? ` (“${esc(p.text)}”)` : ""}: ${esc(p.why)}</li>`) : "") +
       (r.duplicates.length ? "<p class='hint'>Already here:</p>" + list(r.duplicates, d => `<li>Note ${d.n}: “${esc(d.text)}”</li>`) : "");
