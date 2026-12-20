@@ -1046,3 +1046,17 @@ def test_a_media_server_on_a_mac_finds_accented_names(tmp_path):
     assert map_path(decomposed, maps) == film and map_path(decomposed, maps).is_file()
     assert map_path("/Volumes/Movies/Amélie (2001)/Amélie (2001).mkv", maps) == film
     assert map_path("/Volumes/Movies/Gone (2001).mkv", maps) == movies / "Gone (2001).mkv"  # not there: as before
+
+
+def test_subtitles_without_match_are_not_reported_as_fitted(tmp_path):
+    media, store, svc, c = folder_app(tmp_path)
+    _video(media, "Movies/Example (1994) {imdb-tt0111161}/Example (1994).mkv")
+    c.post("/api/ui/folders", json={"folders": [str(media / "Movies")]})
+    bundle = _bundle()
+    bundle["notes"][0]["anchor"]["text"] = "Entirely different dialogue"
+    bundle["reference"] = {"runtime_ms": 69000}
+    store.save_track("movies/tt0111161", bundle)
+    fid = c.get("/api/v1/media/files").json()["files"][0]["id"]
+    notes = c.get(f"/api/v1/media/files/{fid}/notes").json()
+    assert notes["fitted_to_file"] is False
+    assert notes["sync"]["speed"] == 1 and notes["notes"][0]["start_ms"] == 10000

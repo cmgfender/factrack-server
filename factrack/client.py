@@ -519,6 +519,43 @@ def _cue_ok(c) -> bool:
             and _int(c.get("end_ms"), 0))
 
 
+def _timing_fit(notes, cues):
+    """Translated dialogue can keep the same cue boundaries. Require a clear, widely supported
+    clock before changing speed or applying a small offset. Never infer speed from end credits."""
+    anchors = [_dict(n.get("anchor")) for n in notes]
+    refs = {line["cue_start_ms"] for a in anchors for line in [a, *_list(a.get("near"))]
+            if isinstance(line, dict) and _int(line.get("cue_start_ms"), 0)}
+    starts = sorted({c["start_ms"] for c in cues if c["text"].strip()})
+    if len(refs) < 8 or len(starts) < 8:
+        return None
+
+    def score(speed):
+        # Use distinct reference and local cues. A dense cluster or repeated notes on a single
+        # line must not vote multiple times. Limit the search to small subtitle rounding/lead-ins.
+        hits = {}
+        for ref in refs:
+            expected = int(ref * speed)
+            pos = bisect.bisect_left(starts, expected)
+            at = min(starts[max(0, pos - 1):pos + 1], key=lambda t: abs(t - expected))
+            if abs(at - expected) <= 1000:
+                hits[ref] = at - expected
+        if not hits:
+            return 0, speed, 0, {}
+        middle = sorted(hits.values())[len(hits) // 2]
+        agreed = {ref: delta for ref, delta in hits.items() if abs(delta - middle) <= 150}
+        support = len({int(ref * speed) + delta for ref, delta in agreed.items()})
+        return support, speed, middle, agreed
+
+    best, runner_up, _ = sorted((score(speed) for speed in SPEEDS), key=lambda row: -row[0])
+    count, speed, shift, agreed = best
+    if count < 8 or count * 5 < len(refs) * 3 or count < 2 * runner_up[0]:
+        return None
+    spread = {a["cue_start_ms"] for a in anchors if _int(a.get("cue_start_ms"), 0) and a["cue_start_ms"] in agreed}
+    if len(spread) < 3 or max(spread) - min(spread) < 120_000:
+        return None
+    return speed, shift, agreed, count
+
+
 def sync(track: dict, cues: list[dict]) -> tuple[dict, dict]:
     """Fit a compiled track to this copy using its own dialogue subtitles (from parse_srt).
 
@@ -560,19 +597,13 @@ def sync(track: dict, cues: list[dict]) -> tuple[dict, dict]:
             absent.add(i)
 
     # Speed: the candidate under which neighbouring matched lines jump least often (a jump is an added or
-    # cut scene), then with the smallest overall spread. Without matches, the runtimes decide.
+    # cut scene), then with the smallest overall spread. Without text matches, use only corroborated cue timings.
     def fit(speed):
         offs = [found[i][1] - int(found[i][0] * speed) for i in sorted(found)]
         jumps = sum(abs(a - b) > AGREE_MS for a, b in zip(offs, offs[1:]))
         return (jumps, max(offs) - min(offs), SPEEDS.index(speed))
-    if found:
-        speed = min(SPEEDS, key=fit)
-    else:
-        ref = _runtime(track) or track.get("reference_runtime_ms")
-        if isinstance(ref, bool) or not isinstance(ref, (int, float)):
-            ref = None  # a runtime that isn't a number says nothing about the speed
-        ratio = cues[-1]["end_ms"] / ref if (ref and cues) else 1.0
-        speed = next((sp for sp in SPEEDS if abs(ratio - sp) <= 0.01), 1.0)
+    timing = _timing_fit(notes, cues) if cues and not found else None
+    speed = min(SPEEDS, key=fit) if found else timing[0] if timing else 1.0
 
     offsets = {i: at - int(ref * speed) for i, (ref, at) in found.items()}
     # A match that disagrees with both neighbours, while they agree with each other, found the wrong copy
@@ -613,6 +644,12 @@ def sync(track: dict, cues: list[dict]) -> tuple[dict, dict]:
                 hidden.append(n["id"])
                 continue
             method = "neighbour"
+        elif timing:
+            _, shift, agreed, _ = timing
+            ref = _dict(n.get("anchor")).get("cue_start_ms")
+            if _int(ref, 0):
+                shift = agreed.get(ref, shift)
+            method = "timing"
         else:
             shift, method = 0, "scaled"
         n["start_ms"] = max(0, int(n["start_ms"] * speed) + shift)
@@ -623,7 +660,10 @@ def sync(track: dict, cues: list[dict]) -> tuple[dict, dict]:
     if cues:
         out["reference"] = dict(_dict(out.get("reference")), runtime_ms=cues[-1]["end_ms"])
         out.pop("editions", None)  # its maps start from the reference's clock, which these times no longer are on
-    return out, {"notes": len(kept), "anchored": len(offsets), "hidden": hidden, "speed": round(speed, 4)}
+    stats = {"notes": len(kept), "anchored": len(offsets), "hidden": hidden, "speed": round(speed, 4)}
+    if timing:
+        stats["timing_matches"] = timing[3]
+    return out, stats
 
 
 # ---------------------------------------------------------------- other cuts, without dialogue (SPEC 6.7)
@@ -752,16 +792,19 @@ def merge_bundles(own: dict | None, community: dict | None, cues: list[dict] | N
             extra = []
         else:
             before = {n["id"]: n["start_ms"] for n in extra}
-            fitted, _ = sync(dict(community, notes=extra), cues)
+            fitted, stats = sync(dict(community, notes=extra), cues)
+            # A second fit reads these same anchors. Preserve the spacing of their neighbouring
+            # lines on the new clock when a translated track establishes a different speed.
+            scale = min(SPEEDS, key=lambda sp: abs(sp - stats["speed"])) if stats.get("timing_matches") else 1.0
             extra = []
             for n in fitted["notes"]:
                 n.pop("sync", None)
-                moved = n["start_ms"] - before[n["id"]]
+                moved = n["start_ms"] - int(before[n["id"]] * scale)
                 a = n.get("anchor") if isinstance(n.get("anchor"), dict) else {}
                 near = a.get("near") if isinstance(a.get("near"), list) else []
                 for line in [a, *near]:
                     if isinstance(line, dict) and _int(line.get("cue_start_ms"), -2**53):
-                        line["cue_start_ms"] = max(0, line["cue_start_ms"] + moved)
+                        line["cue_start_ms"] = max(0, int(line["cue_start_ms"] * scale) + moved)
                 extra.append(n)
     out["notes"] = _list(out.get("notes")) + extra
     ids = {n["id"] for n in out["notes"] if usable(n)}

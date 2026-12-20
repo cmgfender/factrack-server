@@ -1729,7 +1729,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 if isinstance(n, dict) and isinstance(n.get("id"), str) and isinstance(n.get("text"), str):
                     theirs.setdefault(n["id"], (note_text(n, track["language"]) or {}).get("text"))
         return {"key": it.track_key, "title": it.label, "ids": track.get("ids"), "language": track["language"],
-                "selection": track["selection"], "fitted_to_file": bool(cues), "sync": stats,
+                "selection": track["selection"], "fitted_to_file": _has_fit(stats), "sync": stats,
                 "notes": [dict({k: v for k, v in n.items() if k != "sync"},
                                contribute_url=contribute_url(as_written[n["id"]], track, repo),
                                **{"from": "community" if theirs.get(n["id"], n) == as_written[n["id"]].get("text") else "server"})
@@ -2214,12 +2214,15 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     def _np_key(source: str, item: str) -> str:
         return item if source == "plex" else jfmod.item_key(source, item)
 
+    def _has_fit(stats):
+        return bool(stats.get("anchored") or stats.get("timing_matches"))
+
     def _fitted(source: str, item: str):
         """Whether this copy's notes are fitted to its dialogue: found out once per title, in the background
         (reading a file's subtitles can take a while), and None until then."""
         key = _np_key(source, item)
         hit = fitted_cache.get(key)
-        if hit is not None and (hit[0] is not False or time.monotonic() - hit[1] < FITTED_RECHECK_S):
+        if hit is not None and time.monotonic() - hit[1] < FITTED_RECHECK_S:
             return hit[0]
         fitted_cache[key] = (None if hit is None else hit[0], time.monotonic())
         if len(fitted_cache) > 2000:  # a long-running server follows many titles: keep the newest
@@ -2234,7 +2237,11 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 if video:
                     from ..media import NoSubtitles
                     try:
-                        ok = bool(service.dialogue(video, it.rating_key)[0])
+                        cues = service.dialogue(video, it.rating_key)[0]
+                        bundle = service.bundle_for(it.track_key, cues=cues) if cues and it.track_key else None
+                        if bundle:
+                            _, stats = sync_track(service.playable(bundle), cues)
+                            ok = _has_fit(stats)
                     except (NoSubtitles, OSError, ValueError):
                         ok = False
                     except Exception:
