@@ -115,6 +115,7 @@ class Watcher:
         self.error: str | None = None
         self._demand_until = 0.0
         self._last_poll = float("-inf")
+        self._reading = False
         self._people: dict[str, str] = {}
         self.kicked = threading.Event()
 
@@ -147,6 +148,12 @@ class Watcher:
             return False
         changed = False
         with self._lock:
+            # None defers a first report until the active Plex copy can be identified.
+            # An empty list is different: it is a confirmed stop.
+            self._reading = got is None
+            if self._reading:
+                self._last_poll = now
+                return False
             fresh = {}
             for s in got:
                 u = s.get("user") or {}
@@ -200,6 +207,8 @@ class Watcher:
         """SPEC 10.1's now-playing answer: the paired device's own sessions (see follows), newest first."""
         now = self.clock()
         with self._lock:
+            if self._reading:
+                return {"sessions": [], "reading": True}
             rows = sorted(self._seen.values(), key=lambda s: -s["at"])
         out = []
         for s in rows:
@@ -511,6 +520,8 @@ class Follow:
             fk = json.dumps(follow, sort_keys=True)
             if fk not in answers:
                 answers[fk] = w.answer(follow=follow)
+            if answers[fk].get("reading"):
+                continue  # wait for the first real report. An empty notification would end the countdown.
             retry = self._retry.get((url, fk))
             if retry and retry[0] is w and retry[1] == version:
                 if now < retry[2]:

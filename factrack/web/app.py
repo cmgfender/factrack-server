@@ -2322,8 +2322,22 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             if src == "plex":
                 server = service.plex()
                 def fetch():
-                    return np_mod.plex_sessions(server._get("/status/sessions"),
-                                                lambda item, row: plexmod.session_version(service.items.get(item), row))
+                    mc = server._get("/status/sessions")
+                    # A session can arrive before the first library request after a restart. A single Media
+                    # row may be the second cut. Let the scan resolve it before sending any facts, then read
+                    # the sessions again in case the viewer switched or stopped during the scan.
+                    settings = store.settings
+                    if (settings.setup_complete and settings.libraries and not service.items
+                            and any(isinstance(m, dict) and m.get("Media")
+                                    and m.get("type") in ("movie", "episode")
+                                    and isinstance(m.get("Player"), dict) and m["Player"].get("state") in np_mod.STATES
+                                    for m in mc.get("Metadata") or [])):
+                        if time.monotonic() - last_scan_try[0] >= RESCAN_EVERY_S:
+                            ensure_scanned(wait=False)
+                            return None
+                        if scan_lock.locked():
+                            return None
+                    return np_mod.plex_sessions(mc, lambda item, row: plexmod.session_version(service.items.get(item), row))
                 listen = server
             else:
                 server = service.media_server(src)
@@ -2428,6 +2442,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                     await run_in_threadpool(w.poll)
                 if w.version != sent_version or time.monotonic() - sent_at >= 10:
                     body = w.answer(follow=device.get("follow"))
+                    if body.get("reading") and not w.error:
+                        await asyncio.sleep(0.5)
+                        continue  # hold the stream open without sending a false stop
                     if w.error:
                         body["error"] = w.error
                     yield f"data: {json.dumps(body, ensure_ascii=False)}\n\n"

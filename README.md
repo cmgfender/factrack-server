@@ -42,7 +42,7 @@ Built on the open [Factrack standard](https://charleschuckcharlie.com/factrack/s
 ## Run it on Unraid (or any Docker host)
 
 Images are built for amd64 and arm64. `:latest` is the newest [release](https://github.com/cmgfender/factrack-server/releases);
-pin one with its version (`:0.4.24`, or `:0.4` to get its fixes). `:main` follows every change as it's merged, for
+pin one with its version (`:0.4.25`, or `:0.4` to get its fixes). `:main` follows every change as it's merged, for
 trying things out before a release.
 On Unraid, open **Apps**, search for **Factrack** and click **Install**: it's in Community Apps
 ([its listing](https://ca.unraid.net/apps/factrack-1cw3r1v1aerls7); the template is
@@ -172,7 +172,7 @@ read the community directly by default, and take `source: "server"` or `"both"` 
 
 For Plex, both notes routes accept `?version=N` for the zero-based position in the scanned Plex `Media` array. A split film occupies one position. Unavailable and optimized copies retain their positions and return 404 when requested. Refresh the library after changing copies. Without `version`, the first available file supplies the timing. This choice controls notes served to the player. Plex manages its own subtitle menu.
 
-When Plex reports a unique active Media ID for a title with multiple copies, Now Playing returns its zero-based `media_version` and a versioned `notes_url`. Follow that URL to use the same copy as the viewer. If the selection is ambiguous or the scan predates this information, the unversioned behavior applies. Refresh the library after upgrading to populate the IDs.
+When Plex reports a unique active Media ID for a title with multiple copies, Now Playing returns its zero-based `media_version` and a versioned `notes_url`. Follow that URL to use the same copy as the viewer. If the selection is ambiguous or the scan predates this information, the unversioned behavior applies. Refresh the library after upgrading to populate the IDs. During the first Plex scan, a Now Playing response can include `reading: true` with an empty session list. Retry on the next poll. Hooks and event streams wait for the session to be identified.
 
 Interactive docs at `/api/docs`. The `…/generate` endpoints above also live at `/api/v1/media/{library}/{item}/generate`.
 Jellyfin (Webhook plugin) and Emby can call `/api/v1/media/webhook?kind=jellyfin|emby&key=…` (Settings shows it)
