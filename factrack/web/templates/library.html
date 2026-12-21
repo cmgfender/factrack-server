@@ -39,7 +39,7 @@
     <button type="button" class="btn small ghost" id="clear-filters" hidden>Clear filters</button>
   </div>
   <div class="last-request" id="last-request" role="status" hidden></div>
-  <div id="groups"><p class="empty">Loading…</p></div>
+  <div id="groups"><p class="empty" role="status">Reading your library…</p></div>
 </div>
 {% endblock %}
 {% block scripts %}
@@ -150,7 +150,7 @@ function showsHTML(list, all, autoOpen) {
     const bad = attention(whole), busy = whole.filter(e => BUCKET[status(e)] === "progress").length;
     const matches = whole.filter(covered).length;
     const isOpen = autoOpen || open.has(n);
-    return `<details class="show" data-show="${esc(n)}" ${isOpen ? "open" : ""}><summary>
+    return `<details class="show" data-show="${esc(n)}" ${autoOpen ? "data-auto" : ""} ${isOpen ? "open" : ""}><summary>
       <span class="sname">${esc(n)}</span>
       <span class="m">${whole.length} episode${whole.length === 1 ? "" : "s"} · ${withNotes} with notes` +
       (matches ? ` · <span class="match-count">${matches} community match${matches === 1 ? "" : "es"}</span>` : "") +
@@ -238,6 +238,7 @@ function overview(scope) {
 }
 
 function render() {
+  if (!itemsLoaded) return;  // Typing during the first scan must not show an empty library.
   const q = $("#q").value.trim().toLowerCase();
   const libs = Object.create(null);
   for (const it of ITEMS) (libs[libOf(it)] ||= []).push(it);
@@ -290,9 +291,16 @@ function bind(list) {
   $all("[data-more]").forEach(b => b.onclick = () => { shown += PAGE; render(); });
   $all("details.show").forEach(d => d.ontoggle = () => {
     const n = d.dataset.show;
-    if (d.open) { open.add(n); const box = d.querySelector(".eps");
-      if (!box.innerHTML) { box.innerHTML = episodesHTML(list.filter(e => e.kind === "episode" && (e.show_title || e.title) === n)); bind(list); } }
-    else open.delete(n);
+    if (!d.isConnected) return;
+    if (!d.open) { open.delete(n); return; }
+    const box = d.querySelector(".eps");
+    // Filtered results arrive expanded. Only remember a show opened by the viewer.
+    if (box.innerHTML && d.hasAttribute("data-auto")) return;
+    open.add(n);
+    if (!box.innerHTML) {
+      box.innerHTML = episodesHTML(list.filter(e => e.kind === "episode" && (e.show_title || e.title) === n));
+      bind(list);
+    }
   });
   $all("[data-show-run]").forEach(b => b.onclick = async ev => {
     ev.preventDefault(); ev.stopPropagation();
@@ -328,7 +336,7 @@ async function load(force = false) {
   loadCatalog(force);
   let r;
   try {
-    r = await api("/api/ui/items?include_quality=false");
+    r = await api("/api/ui/items?include_quality=false&compact=true");
   } catch (e) {
     if (id !== loadId) return;
     $("#mediaerr").hidden = false;

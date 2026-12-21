@@ -10,7 +10,7 @@
 <link rel="apple-touch-icon" href="{{ base }}/static/icon.png">
 <script>window.BASE = {{ base | tojson }};</script>
 <script src="{{ base }}/static/app.js?v={{ version }}"></script>
-<script src="{{ base }}/static/media.js?v={{ version }}"></script>
+{% if nav != "library" %}<script src="{{ base }}/static/media.js?v={{ version }}"></script>{% endif %}
 </head>
 <body>
 <header class="top">

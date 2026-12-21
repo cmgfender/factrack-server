@@ -2695,6 +2695,15 @@ class Service:
                         if not s.research_web else ""))
         return done(f"Found {len(got)} more" if finding else f"Added {len(got)} for the empty stretches", origin="generated")
 
+    def library_row(self, item: PlexItem) -> dict:
+        """Only fields shown on the list. Avoid copying paths and per-version metadata for every title."""
+        state = self.store.get_state(item.rating_key)
+        return {"rating_key": item.rating_key, "title": item.title, "label": item.label, "kind": item.kind,
+                "year": item.year, "show_title": item.show_title, "season": item.season, "episode": item.episode,
+                "track_key": item.track_key, "source": item.source, "app": item.app, "lookup": self.lookup_state(item),
+                "extra": {"library": item.extra.get("library")},
+                "state": {k: state[k] for k in ("status", "notes", "message", "unchecked") if k in state}}
+
     def item_dict(self, item: PlexItem) -> dict:
         d = asdict(item)
         d.update(label=item.label, track_key=item.track_key, state=self.store.get_state(item.rating_key),

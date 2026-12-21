@@ -144,3 +144,52 @@ def test_community_action_when_listing_disappears_never_calls_provider_or_fill(t
     assert c.post("/api/ui/items/1/run?community=true").status_code == 200
     assert finished.wait(6)
     assert not calls and s.store.get_state("1")["status"] == "missing"
+
+
+def test_library_html_does_not_wait_for_initial_scan(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    c, service, _, _ = library(tmp_path)
+    contents, service.items = service.items, {}
+    started, release = Event(), Event()
+
+    def scan():
+        started.set()
+        assert release.wait(8)
+        service.items = contents
+
+    monkeypatch.setattr(service, "scan", scan)
+    with ThreadPoolExecutor(2) as pool:
+        try:
+            first = pool.submit(c.get, "/api/ui/items?include_quality=false&compact=true")
+            assert started.wait(4)
+            html = pool.submit(c.get, "/").result(timeout=3)
+            assert html.status_code == 200 and 'id="groups"' in html.text and not first.done()
+        finally:
+            release.set()
+        assert len(first.result(timeout=4).json()["items"]) == len(contents)
+
+
+def test_library_summary_preserves_row_actions_without_paths_or_player_details(tmp_path):
+    c, service, _, requests = library(tmp_path)
+    it = service.items["1"]
+    it.files = ["/media/PrivateMovie.mkv"]
+    it.extra.update(library="Films", versions=[{"path": it.files[0]}])
+    service.store.set_state("1", status="ready", notes=7, unchecked=0, files=it.files, message="Ready")
+    plain = c.get("/api/ui/items?include_quality=false")
+    compact = c.get("/api/ui/items?include_quality=false&compact=true")
+    assert plain.status_code == compact.status_code == 200
+    assert "PrivateMovie" in plain.text and "PrivateMovie" not in compact.text and not requests
+    original, summary = plain.json(), compact.json()
+    full, slim = original.pop("items"), summary.pop("items")
+    assert original == summary and len(full) == len(slim) == 12
+    for row, short in zip(full, slim):
+        for key in ("rating_key", "title", "label", "track_key", "kind", "year", "show_title", "season", "episode",
+                    "source", "app", "lookup"):
+            assert short.get(key) == row.get(key)
+        assert short["extra"].get("library") == row["extra"].get("library")
+        assert short["state"] == {k: v for k, v in row["state"].items()
+                                  if k in ("status", "notes", "message", "unchecked")}
+    assert c.get("/api/ui/items?compact=true&include_quality=false&limit=1&q=movie").json()["items"] == [
+        next(r for r in slim if r["kind"] == "movie" and "Movie" in r["title"])]

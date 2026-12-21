@@ -358,7 +358,7 @@ async function search() {
   $("#retry-search").hidden = true;
   $("#try-results").textContent = "Searching…";
   let r;
-  try { r = await api("/api/ui/items?limit=6&include_quality=false&q=" + encodeURIComponent($("#try-q").value)); }
+  try { r = await api("/api/ui/items?limit=6&include_quality=false&compact=true&q=" + encodeURIComponent($("#try-q").value)); }
   catch (e) {
     if (id !== searchId) return;
     $("#try-results").textContent = e.message; $("#retry-search").hidden = false;

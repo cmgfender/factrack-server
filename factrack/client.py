@@ -686,15 +686,28 @@ def sync(track: dict, cues: list[dict]) -> tuple[dict, dict]:
     # A translation may preserve a name or number but none of the surrounding dialogue.
     # A couple of isolated hits cannot prove that nearly every other scene was cut.
     few = len(found) <= 2 and len(found) * 4 <= len(notes)
-    timing = _timing_fit(notes, cues) if cues and few else None
-    if found and few:
-        if timing and all(i in short_hits or abs(at - int(ref * timing[0]) - timing[1]) <= AGREE_MS
-                          for i, (ref, at) in found.items()):
-            found.clear()
-        elif len(short_hits) == len(found) and len(absent) * 2 >= len(notes):
-            found.clear()
-        else:
+    # A third isolated name is no stronger than the first two. When only short
+    # phrases survived translation, check the subtitle clock before guessing a cut.
+    only_short = bool(found) and len(short_hits) == len(found)
+    uncertain = short_hits | absent
+    timing = _timing_fit(notes, cues) if cues and (few or uncertain) else None
+    if found and timing:
+        # Mixed-language copies can retain entire lines as well as names. Require
+        # every long line to agree. With substantial text evidence, also require
+        # a distinct aligned subtitle for each uncertain scene before trusting it.
+        scale, lead, aligned, _ = timing
+        conflicts = {i for i, (ref, at) in found.items() if abs(at - int(ref * scale) - lead) > AGREE_MS}
+        refs = [_dict(notes[i].get("anchor")).get("cue_start_ms") for i in uncertain]
+        verified = all(_cue_time(ref) and ref in aligned for ref in refs)
+        if conflicts - short_hits or (not few and (not (absent or conflicts) or not verified)):
             timing = None
+    if found and timing:
+        found.clear()
+    elif only_short and len(absent) * 2 >= len(notes):
+        # Preserve a consistent group of short lines on a real alternate cut.
+        # Otherwise unrelated names can hide the rest of a partial translation.
+        if len(found) < 3 or min(fit(sp)[1] for sp in SPEEDS) > AGREE_MS:
+            found.clear()
     speed = min(SPEEDS, key=fit) if found else timing[0] if timing else 1.0
 
     offsets = {i: at - int(ref * speed) for i, (ref, at) in found.items()}

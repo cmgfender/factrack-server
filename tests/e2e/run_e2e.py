@@ -22,6 +22,7 @@ from playwright.sync_api import expect, sync_playwright
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from factrack import logs  # noqa: E402
 from factrack.compile import compile_track  # noqa: E402
 from factrack.config import Store  # noqa: E402
 from factrack.render import to_srt  # noqa: E402
@@ -230,6 +231,106 @@ def check_library_filters(browser, shots):
     page.close()
 
 
+def check_first_open(browser, root, shots):
+    """Exercise first paint with a pending scan, then browse a large library without opening any files."""
+    from factrack.plex import PlexItem
+    with tempfile.TemporaryDirectory(dir=root) as tmp, socket.socket() as sock:
+        store = Store(tmp)
+        store.update_settings(setup_complete=True, community_enabled=False)
+        service = Service(store)
+        rows = {}
+        for i in range(15065):
+            movie = i < 1500
+            rows[str(i)] = PlexItem(str(i), f"Title {i}", 2001, "movie" if movie else "episode",
+                                    [f"/media/unused/{i}.mkv"], imdb=f"tt{i:07}" if movie else None,
+                                    show_title=None if movie else f"Series {i // 45}",
+                                    show_imdb=None if movie else f"tt{i // 45:07}",
+                                    season=None if movie else 1, episode=None if movie else 1 + i % 45)
+
+        release = threading.Event()
+
+        def scan():
+            assert release.wait(20)
+            service.items = rows
+
+        service.scan = scan
+        app = create_app(store, service, background=False)
+        sock.bind(("127.0.0.1", 0))
+        server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+        thread.start()
+        errors = []
+        page = browser.new_page(viewport={"width": 390, "height": 844}, locale="en-US")
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        try:
+            wait_until(lambda: server.started, "large library fixture did not start")
+            address = f"http://127.0.0.1:{sock.getsockname()[1]}/"
+            with page.expect_request("**/api/ui/items?*compact=true"):
+                page.goto(address, wait_until="domcontentloaded", timeout=8000)
+            expect(page.get_by_role("heading", name="Library", exact=True)).to_be_visible()
+            expect(page.locator("#groups")).to_contain_text("Reading your library")
+            assert not service.items
+            page.locator("#q").fill("Title 15064")
+            release.set()
+            expect(page.locator("#groups tbody tr")).to_have_count(1, timeout=12000)
+            expect(page.locator("#groups")).to_contain_text("Title 15064")
+            page.locator("#clear-filters").click()
+            expect(page.locator("#counts strong").first).to_have_text("15,065")
+            expect(page.locator("#groups tbody tr")).to_have_count(200)
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+            page.screenshot(path=str(shots / "13-large-library.png"))
+            for width in (390, 1280):
+                page.set_viewport_size({"width": width, "height": 844})
+                page.reload(wait_until="domcontentloaded")
+                expect(page.locator("#counts strong").first).to_have_text("15,065", timeout=12000)
+                expect(page.locator("#groups tbody tr")).to_have_count(200)
+                print("Library with 15,065 entries, width", width, "ms to rows", page.evaluate("Math.round(performance.now())"))
+            # A dropped response can have good headers but an incomplete body.
+            page.route("**/api/ui/items?*compact=true", lambda route: route.fulfill(
+                status=200, content_type="application/json", body='{"items":['), times=1)
+            page.reload(wait_until="domcontentloaded")
+            expect(page.locator("#mediaerr")).to_contain_text("Trying again")
+            page.locator("#q").fill("Title 15064")
+            expect(page.locator("#groups tbody tr")).to_have_count(1, timeout=20000)
+            expect(page.locator("#groups")).to_contain_text("Title 15064")
+            expect(page.locator("#mediaerr")).to_be_hidden()
+            assert not errors and service.queue.empty(), errors
+        finally:
+            release.set()
+            page.close()
+            server.should_exit = True
+            thread.join(5)
+
+
+def check_notification_clock(browser):
+    """A transient failure must not look like an empty track for the next five minutes."""
+    import re
+    page = browser.new_page()
+    current = {"id": "screen", "item": "1", "title": "Example", "player": {"id": "tv"},
+               "mine": True, "position_ms": 1000, "state": "paused", "notes_url": "/clock-test", "rate": 2}
+    page.add_init_script("""Object.defineProperty(window, "localStorage", {
+        get() { throw new DOMException("Storage blocked", "SecurityError"); }
+    });""")
+    answer = {"sessions": [current]}
+    page.route("**/api/ui/now-playing", lambda route: route.fulfill(json=answer))
+    page.route("**/clock-test", lambda route: route.fulfill(json={"notes": [
+        {"id": "later", "text": "Future fact", "start_ms": 61000, "duration_ms": 7200}]}))
+    page.route("**/clock-test", lambda route: route.fulfill(status=503, json={"detail": "Busy"}), times=1)
+    page.goto(BASE + "/now")
+    expect(page.locator(".np-warn")).to_contain_text("Retrying")
+    expect(page.locator(".np-next")).to_have_text("Next fact at 1:01", timeout=12000)
+    current["state"] = "playing"
+    expect(page.locator(".np-next")).to_have_text(re.compile(r"Next fact in 0:(30|29|28)"), timeout=6000)
+    answer["error"] = "Offline"
+    expect(page.locator(".np-sync")).to_contain_text("Reconnecting", timeout=6000)
+    answer["sessions"] = []
+    expect(page.locator(".np-empty h2")).to_contain_text("Reconnecting", timeout=6000)
+    answer.clear()
+    answer["sessions"] = [current]
+    expect(page.locator(".np-sync")).to_contain_text("In sync", timeout=6000)
+    page.close()
+
+
 def main(root: Path) -> None:
     if (root / "config").exists():
         shutil.rmtree(root / "config")
@@ -265,6 +366,7 @@ def main(root: Path) -> None:
         exe = os.environ.get("CHROMIUM_PATH")
         browser = pw.chromium.launch(executable_path=exe) if exe else pw.chromium.launch()
         check_folder_restart(browser, root)
+        logs.setup(store)  # The temporary app replaced the process-wide log destination.
         ok("saved folders after a restart, password retry and independent discovery schedules")
         ctx = browser.new_context(viewport={"width": 1280, "height": 860}, device_scale_factor=2)
         ctx.route("https://app.plex.tv/**", lambda r: r.fulfill(status=200, body="<h1>Plex sign-in (simulated)</h1>",
@@ -674,7 +776,17 @@ def main(root: Path) -> None:
         expect(q).to_contain_text("No fact from 1:27:04 to 1:45:07")
         shot("12-quality")
         ok("community tiers show as a small medal in the Library and on the title page, with what the next tier needs")
+        check_notification_clock(browser)
+        ok("a failed notes request recovers and the countdown follows playback speed")
         browser.close()
+        if os.environ.get("CHECK_WEBKIT"):
+            webkit = pw.webkit.launch()
+            check_first_open(webkit, root, shots)
+            logs.setup(store)
+            check_library_filters(webkit, shots)
+            check_notification_clock(webkit)
+            webkit.close()
+            ok("WebKit opens the Library before a slow scan, retains search, and browses 15,065 titles")
 
     # ---- check what landed on disk ----
     movies = root / "media" / "Movies"

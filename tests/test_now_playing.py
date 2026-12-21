@@ -6,6 +6,7 @@ import json
 import time
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from factrack import nowplaying as npm
@@ -276,7 +277,8 @@ def test_a_slow_hook_never_holds_up_following():
     def slow(request):
         gate.wait(5)
         return httpx.Response(200)
-    f = npm.Follow(lambda: W(), D(), lambda item: [], transport=httpx.MockTransport(slow))
+    watcher = W()
+    f = npm.Follow(lambda: watcher, D(), lambda item: [], transport=httpx.MockTransport(slow))
     t0 = _time.monotonic()
     f.tick()
     W.version = 2
@@ -488,7 +490,7 @@ def test_busy_hook_gets_latest_stop_and_new_hook_gets_current_state():
     import threading
     rows = [plex_row()]
     watcher = npm.Watcher(lambda: npm.plex_sessions({"Metadata": rows}), "plex")
-    gate = threading.Event()
+    gate, started = threading.Event(), threading.Event()
     received = []
 
     class Devices:
@@ -497,6 +499,7 @@ def test_busy_hook_gets_latest_stop_and_new_hook_gets_current_state():
 
     def send(request):
         received.append((request.url.path, len(json.loads(request.content)["sessions"])))
+        started.set()
         gate.wait(5)
         return httpx.Response(200)
 
@@ -504,6 +507,7 @@ def test_busy_hook_gets_latest_stop_and_new_hook_gets_current_state():
     follow = npm.Follow(lambda: watcher, Devices(), lambda item: [], transport=httpx.MockTransport(send))
     try:
         follow.tick()
+        assert started.wait(3)  # This request is already in flight when playback stops.
         rows.clear()
         follow.tick()
     finally:
@@ -708,5 +712,128 @@ def test_unmoving_player_gets_no_future_notes_and_fresh_playback_resumes_promptl
         p.rows[0]["viewOffset"] = 313_000  # fresh, no seek
         p.tick()
         assert len(p.sent) == 3 and p.sent[2]["upcoming"]["s1"][0]["id"] == "later"
+    finally:
+        p.close()
+
+
+def test_frozen_player_clears_an_existing_schedule_once_without_waiting_five_minutes(monkeypatch):
+    p = HookProbe(monkeypatch)
+    p.follow.notes_for = lambda item: [{"id": "future", "start_ms": 70_000, "duration_ms": 7000}]
+    try:
+        p.tick()
+        assert p.sent[0]["upcoming"]["s1"]
+        p.tick(npm.STALE_MS / 1000)
+        assert len(p.sent) == 1
+        p.tick()
+        assert len(p.sent) == 2 and p.sent[-1]["upcoming"] == {"s1": []}
+        assert p.sent[-1]["sessions"][0]["age_ms"] == npm.STALE_MS + 2000
+        p.tick()
+        assert len(p.sent) == 2
+        p.rows[0]["viewOffset"] = 46_000
+        p.tick()
+        assert len(p.sent) == 3 and p.sent[-1]["upcoming"]["s1"]
+        p.rows[0]["Player"]["state"] = "paused"
+        p.tick()
+        assert len(p.sent) == 4 and p.sent[-1]["upcoming"] == {}
+        p.tick(35)
+        assert len(p.sent) == 4
+    finally:
+        p.close()
+
+
+def test_waiting_hook_does_not_send_a_schedule_after_stop():
+    from threading import Event
+
+    sessions = [plex_row()]
+    watcher = npm.Watcher(lambda: npm.plex_sessions({"Metadata": sessions}), "plex")
+    urls = [f"https://push.example/{i}" for i in range(5)]
+    waiting, release = [Event() for _ in range(4)], Event()
+    received = []
+
+    class Devices:
+        def hooks(self):
+            return [(url, "mine") for url in urls]
+
+    def send(request):
+        i = int(request.url.path[1:])
+        active = bool(json.loads(request.content)["sessions"])
+        received.append((i, active))
+        if i < 4 and active:
+            waiting[i].set()
+            assert release.wait(5)
+        return httpx.Response(200)
+
+    follow = npm.Follow(lambda: watcher, Devices(), lambda item: [], transport=httpx.MockTransport(send))
+    try:
+        follow.tick()
+        assert all(event.wait(3) for event in waiting)
+        sessions.clear()
+        follow.tick()
+        release.set()
+        follow.flush()
+        follow.tick()
+        follow.flush()
+        assert (4, True) not in received
+        assert sorted(i for i, active in received if not active) == list(range(5))
+    finally:
+        release.set()
+        follow._pool.shutdown()
+        follow.client.close()
+
+
+@pytest.mark.parametrize("elapsed", [8, 32])
+def test_hook_uses_delivery_time_after_slow_fitting(monkeypatch, elapsed):
+    p = HookProbe(monkeypatch)
+
+    def slow_notes(item):
+        p.clock.t += elapsed
+        return [{"id": "expired", "start_ms": 11000, "duration_ms": 4000},
+                {"id": "next", "start_ms": 616000, "duration_ms": 5000}]
+
+    p.follow.notes_for = slow_notes
+    try:
+        p.tick()
+        body, = p.sent
+        session, = body["sessions"]
+        assert session["age_ms"] == elapsed * 1000
+        assert session["position_ms"] == 10000 + elapsed * 1000
+        assert [n["id"] for n in body["upcoming"]["s1"]] == (["next"] if elapsed == 8 else [])
+    finally:
+        p.close()
+
+
+@pytest.mark.parametrize("change", ["removed", "profile"])
+def test_hook_rechecks_receiver_after_slow_fitting(monkeypatch, change):
+    p = HookProbe(monkeypatch)
+    hooks = p.hooks()
+    p.hooks = lambda: hooks
+
+    def slow_notes(item):
+        hooks[:] = [] if change == "removed" else [(hooks[0][0], ["7"])]
+        return []
+
+    p.follow.notes_for = slow_notes
+    try:
+        p.tick()
+        assert not p.sent
+        p.tick()
+        assert [body["sessions"] for body in p.sent] == ([] if change == "removed" else [[]])
+    finally:
+        p.close()
+
+
+@pytest.mark.parametrize("speed,refresh", [(0.5, 300), (1, 300), (1.5, 200), (2, 150), (2.5, 120), (3, 100)])
+def test_playback_speed_cannot_outrun_the_notification_schedule(monkeypatch, speed, refresh):
+    p = HookProbe(monkeypatch)
+    p.watcher.fetch = lambda: [dict(p.fetch()[0], rate=speed)]
+    p.follow.notes_for = lambda item: [{"id": "next", "start_ms": 611000, "duration_ms": 6000}]
+    try:
+        p.tick()
+        assert not p.sent[0]["upcoming"]["s1"]
+        for elapsed in range(2, refresh + 1, 2):
+            p.rows[0]["viewOffset"] = 10000 + int(elapsed * 1000 * speed)
+            p.tick()
+            assert len(p.sent) == (2 if elapsed == refresh else 1)
+        assert [n["id"] for n in p.sent[-1]["upcoming"]["s1"]] == ["next"]
     finally:
         p.close()
