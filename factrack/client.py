@@ -612,7 +612,21 @@ def _timing_fit(notes, cues):
         return None
     if (max(spread) - min(spread)) * 5 < (max(primary) - min(primary)) * 4:
         return None  # a partial subtitle feed or a changed cut cannot establish the missing end
-    return speed, shift, agreed, count
+    # Only after the clock is proven, choose individual cues around that clock. A lead-in
+    # can otherwise put the next subtitle closer to the unshifted time than the correct one.
+    aligned = {}
+    for ref in refs:
+        base = int(ref * speed)
+        target = base + shift
+        pos = bisect.bisect_left(starts, target)
+        at = min(starts[max(0, pos - 1):pos + 1], key=lambda t: abs(t - target))
+        if abs(at - target) <= 150 and abs(at - base) <= 1000:
+            # If two references claim one cue, keep only the closest. The other
+            # uses the proven shift instead of snapping to its neighbour's line.
+            choice = (abs(at - target), ref, at - base)
+            if at not in aligned or choice < aligned[at]:
+                aligned[at] = choice
+    return speed, shift, {ref: delta for _, ref, delta in aligned.values()}, len(aligned)
 
 
 def sync(track: dict, cues: list[dict]) -> tuple[dict, dict]:

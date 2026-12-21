@@ -18,6 +18,7 @@ import time
 import traceback
 import zlib
 from collections import OrderedDict
+from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 
@@ -174,6 +175,9 @@ class Service:
         self.current: str | None = None
         self._worker: threading.Thread | None = None
         self._community: dict[tuple[str, str], tuple[float, bytes | None, str]] = {}
+        self._cache_lock = threading.Lock()
+        self._reads: dict[object, tuple[str, str | None, int]] = {}
+        self._index_epoch = 0
         self._fits: OrderedDict[bytes, bytes] = OrderedDict()
         self._fit_lock = threading.Lock()
         self._bundles: dict[tuple, tuple] = {}  # (track key, source) -> (what it depends on, when, bundle)
@@ -901,13 +905,18 @@ class Service:
         except httpx.HTTPError:
             self._repo_failed(url)  # GitHub didn't answer: reading the repository's files would likely hang too
             sha = None
-        if hit and sha and hit[2] and sha != hit[2]:
-            self._index.pop(url, None)  # published something new: compare its index now, not in 5 minutes
-            # Its quality.json and ratings.json too: else /quality shows the old tier for 10 minutes while the index
-            # (and the apps reading it) already show the new one.
-            for k in [k for k in list(self._small) if k.startswith(url.rstrip("/") + "/")]:  # list(): a snapshot, others add
-                self._small.pop(k, None)
-        self._heads[url] = (time.time(), etag, sha)
+        with self._cache_lock:
+            current = self._heads.get(url)
+            if current is not hit:
+                return current[2] if current else None
+            if hit and sha and hit[2] and sha != hit[2]:
+                self._index_epoch += 1
+                self._index.pop(url, None)  # published something new: compare its index now, not in 5 minutes
+                # Its quality.json and ratings.json too: else /quality shows the old tier for 10 minutes while the index
+                # (and the apps reading it) already show the new one.
+                for k in [k for k in list(self._small) if k.startswith(url.rstrip("/") + "/")]:  # list(): a snapshot, others add
+                    self._small.pop(k, None)
+            self._heads[url] = (time.time(), etag, sha)
         return sha
 
     def read_url(self, full: str) -> str:
@@ -928,7 +937,9 @@ class Service:
         for on its own, as before). A library of thousands of titles would otherwise ask the repository about
         each one, nearly all of them answered "no notes": with the index, that is one request every ten minutes."""
         self.dist_commit(url.rstrip("/"))  # a new commit drops the kept index, so it's read again now
-        hit = self._index.get(url)
+        with self._cache_lock:
+            hit = self._index.get(url)
+            epoch = self._index_epoch
         if hit and time.time() - hit[0] < (self.INDEX_CACHE_S if hit[1] is not None else self.MISSING_CACHE_S):
             return hit[1]
         if self._repo_resting(url):
@@ -955,34 +966,39 @@ class Service:
                             # read its notes again now instead of when its kept copy runs out.
                             prints = {t["path"]: json.dumps(t, sort_keys=True, default=str) for t in titles
                                       if isinstance(t, dict) and isinstance(t.get("path"), str)}
-                            before = self._index_prints.get(url)
-                            if before is not None:
-                                for path in {p for p in prints if prints[p] != before.get(p)} | (set(before) - set(prints)):
-                                    self._community.pop((url, path), None)
-                            self._index_prints[url] = prints
-                            self._index_entries[url] = {t["path"]: t for t in titles
-                                                        if isinstance(t, dict) and isinstance(t.get("path"), str)}
-                            # The tiers it grades (SPEC 3.8); a repository that grades none isn't in this map
-                            graded = {t["path"]: {k: v for k, v in t["quality"].items() if v in TIERS}
-                                      for t in titles if isinstance(t, dict) and isinstance(t.get("path"), str)
-                                      and isinstance(t.get("quality"), dict)}
-                            if graded or any(isinstance(t, dict) and "quality" in t for t in titles):
-                                self._index_quality[url] = graded
-                            else:
-                                self._index_quality.pop(url, None)
+                            entries = {t["path"]: t for t in titles
+                                       if isinstance(t, dict) and isinstance(t.get("path"), str)}
+                            graded = {p: {k: v for k, v in t["quality"].items() if v in TIERS}
+                                      for p, t in entries.items() if isinstance(t.get("quality"), dict)}
+                            grades = graded or any(isinstance(t, dict) and "quality" in t for t in titles)
         except httpx.HTTPError:
             self._repo_failed(url)
             paths = None
         except (ValueError, RecursionError):
             paths = None
-        if paths is None:
-            self._stale_indexes.add(url)
-        else:
-            self._stale_indexes.discard(url)
-        if paths is None and hit and hit[1] is not None:
-            paths = hit[1]  # couldn't read it this time: what it listed before is the better guess
-        self._index[url] = (time.time(), paths)
-        return paths
+        with self._cache_lock:
+            current = self._index.get(url)
+            if epoch != self._index_epoch or current is not hit:
+                return current[1] if current else None
+            if paths is None:
+                self._stale_indexes.add(url)
+                if hit and hit[1] is not None:
+                    paths = hit[1]  # prefer the previous listing when a repository goes offline
+            else:
+                self._stale_indexes.discard(url)
+                before = self._index_prints.get(url)
+                if before is not None:
+                    for path in {p for p in prints if prints[p] != before.get(p)} | (set(before) - set(prints)):
+                        self._supersede(path, url)
+                        self._community.pop((url, path), None)
+                self._index_prints[url] = prints
+                self._index_entries[url] = entries
+                if grades:
+                    self._index_quality[url] = graded
+                else:
+                    self._index_quality.pop(url, None)
+            self._index[url] = (time.time(), paths)
+            return paths
 
     # ---- Quality tiers (SPEC 3.8) ----
     MAX_SMALL_BYTES = 1 << 20
@@ -1051,14 +1067,41 @@ class Service:
     MAX_BUNDLE_BYTES = 16 << 20  # the biggest real bundle is well under 1 MB
     MISSING_CACHE_S = 300
 
-    def forget_community(self, track_key: str) -> None:
-        """Read a title's community notes afresh next time (pressing Get notes or Send to Plex does this)."""
-        # list(): a snapshot. Request threads add bundles all the time, and a dict that grows while it is walked raises
-        # (Get notes then failed with "Something went wrong").
-        for k in [k for k in list(self._community) if k[1] == track_key]:
-            self._community.pop(k, None)
-        self._index.clear()  # a title published a minute ago is in the newest index only
-        self._repo_down_until.clear()  # a pressed button asks at once, even a repository that was resting
+    @contextmanager
+    def _reading(self, track: str, url: str | None = None):
+        """Only outstanding downloads and merges need a marker. Never lock during I/O or fitting."""
+        token = object()
+        with self._cache_lock:
+            self._reads[token] = (track, url, threading.get_ident())
+        try:
+            yield token
+        finally:
+            with self._cache_lock:
+                self._reads.pop(token, None)
+
+    def _supersede(self, track: str, url: str | None = None) -> None:
+        """Under the cache lock, retire older work for this title. Keep the caller's own
+        merge when its download (or the index read inside it) supplies the new data."""
+        for token, (key, repo, owner) in list(self._reads.items()):
+            if key == track and (url is None or repo in (None, url)) and owner != threading.get_ident():
+                del self._reads[token]
+
+    def forget_community(self, track_key: str | None) -> None:
+        """Get notes refreshes one title. Changing repositories resets every title."""
+        with self._cache_lock:
+            if track_key is None:
+                self._reads.clear()
+                self._community.clear()
+                self._bundles.clear()
+            else:
+                self._supersede(track_key)
+                for k in [k for k in self._community if k[1] == track_key]:
+                    del self._community[k]
+                for source in ("community", "both"):
+                    self._bundles.pop((track_key, source), None)
+            self._index_epoch += 1
+            self._index.clear()
+            self._repo_down_until.clear()
 
     def community_answered(self, track_key: str) -> bool:
         """Did every switched-on repository answer for this title (now, or earlier while this server has been
@@ -1073,19 +1116,25 @@ class Service:
         # GitHub's servers, and a title shouldn't stay without them for an hour because it was checked too early.
         if hit and time.time() - hit[0] < (self.COMMUNITY_CACHE_S if hit[1] is not None else self.MISSING_CACHE_S):
             return _unpack(hit[1])
-        try:
-            bundle = self.fetch_community(track_key, url)
-        except CommunityDown as e:
-            # Not cached as "no notes": that would show a title without its community notes for an hour, and
-            # could even send it to the AI. Use what we had, and try again next time.
-            log.warning("Couldn't read community notes: %s", e)
-            self.community_down = time.time()
-            return _unpack(hit[1]) if hit else None
-        # The third part says what the notes are, so reading the same notes again doesn't count as a change (a change
-        # means fitting the title to its dialogue again).
-        version = hashlib.sha256(json.dumps(bundle, sort_keys=True, default=str).encode()).hexdigest() if bundle else ""
-        self._community[(url, track_key)] = (time.time(), _pack(bundle), version)
-        return bundle
+        with self._reading(track_key, url) as token:
+            try:
+                bundle = self.fetch_community(track_key, url)
+            except CommunityDown as e:
+                # An outage is not evidence of missing notes. Prefer a concurrent refresh to the old copy.
+                log.warning("Couldn't read community notes: %s", e)
+                self.community_down = time.time()
+                current = self._community.get((url, track_key))
+                return _unpack(current[1]) if current else None
+            version = hashlib.sha256(json.dumps(bundle, sort_keys=True, default=str).encode()).hexdigest() if bundle else ""
+            packed = _pack(bundle)
+            with self._cache_lock:
+                current = self._community.get((url, track_key))
+                if token in self._reads and (current is hit or current is None):
+                    if self._community_version(url, track_key) != version:
+                        self._supersede(track_key, url)
+                    self._community[(url, track_key)] = (time.time(), packed, version)
+                    return bundle
+            return _unpack(current[1]) if current else None
 
     def _community_version(self, url: str, track_key: str):
         """What a title's community notes are, for knowing when a bundle needs building again."""
@@ -1373,12 +1422,16 @@ class Service:
             return hit[2].read()
         if hit and hit[0] == key and time.time() - hit[1] < self.BUNDLE_CACHE_S:
             return hit[2].read(private=True)
-        out = self._bundle_for(track_key, source)
-        # The community fetch inside may have refreshed its cache: key on what it holds now.
-        community = tuple((url, self._community_version(url, track_key)) for _, url in self.community_sources())
-        cached = _Kept(track_key, source, out)
-        self._bundles[(track_key, source)] = ((track_key, source, key[2], key[3], community), time.time(), cached)
-        return out
+        with self._reading(track_key) as token:
+            out = self._bundle_for(track_key, source)
+            cached = _Kept(track_key, source, out)
+            sources = self.community_sources()
+            with self._cache_lock:
+                # Never attach today's version to yesterday's result if a refresh won the race.
+                if token in self._reads:
+                    community = tuple((url, self._community_version(url, track_key)) for _, url in sources)
+                    self._bundles[(track_key, source)] = (key[:4] + (community,), time.time(), cached)
+            return out
 
     def _recheck_indexes(self) -> None:
         """Read each repository's index again once its few minutes are up (else it's a cached lookup): a title whose

@@ -247,3 +247,70 @@ def test_a_long_library_reading_after_a_start_doesnt_hold_requests(tmp_path, mon
     gate.set()
     reader.join(5)
     assert c.get("/api/v1/plex/1/generate").status_code == 200
+
+
+def test_a_refresh_wins_over_a_late_download_or_fit(tmp_path, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    for stage in ("download", "fit", "index", "change settings", "new listing"):
+        store, svc, repo, _ = _setup(tmp_path / stage)
+        key = "movies/tt1"
+        url = store.settings.community_url
+        entered, release = threading.Event(), threading.Event()
+        caller = threading.get_ident()
+
+        def hold():
+            if threading.get_ident() != caller and not entered.is_set():
+                entered.set()
+                assert release.wait(8)
+
+        def request(req):
+            response = repo.handler(req)
+            if req.url.path.endswith("/index.json" if stage == "index" else "/bundle.json") and stage != "fit":
+                hold()
+            return response
+
+        merge = svc._merge_layers
+
+        def timing(*args, **kw):
+            hold()
+            return merge(*args, **kw)
+
+        svc.http_transport = httpx.MockTransport(request)
+        if stage == "fit":
+            monkeypatch.setattr(svc, "_merge_layers", timing)
+        if stage == "index":
+            saved = repo.bundles.pop(key)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(svc.bundle_for, key, "both")
+            try:
+                assert entered.wait(5), stage
+                if stage == "index":
+                    repo.bundles[key] = saved
+                repo.bundles[key]["notes"].append(_note("b", "New note."))
+                if stage == "new listing":
+                    _age(svc, svc.INDEX_CACHE_S + 1)
+                    assert key in svc.index_paths(url)
+                else:
+                    svc.forget_community(None if stage == "change settings" else key)
+                assert len(svc.bundle_for(key, "both")["notes"]) == 2, stage
+            finally:
+                release.set()
+            pending.result(timeout=5)
+        assert not svc._reads
+        assert key in svc.index_paths(url)
+        assert len(svc.community_bundles(key)[0]["notes"]) == 2, stage
+        assert len(svc.bundle_for(key, "both")["notes"]) == 2, stage
+
+
+def test_get_notes_leaves_an_unrelated_title_alone(tmp_path):
+    _, svc, repo, _ = _setup(tmp_path)
+    key = "movies/tt1"
+    assert svc.bundle_for(key)["notes"]
+    kept = svc._bundles[(key, "community")]
+    svc.forget_community("movies/tt2")
+    repo.down = True
+    assert svc.bundle_for(key)["notes"]
+    assert svc._bundles[(key, "community")] is kept
+    assert not svc._reads
