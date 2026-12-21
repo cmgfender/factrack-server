@@ -11,6 +11,7 @@
   </ol>
 
   <div>
+    <div id="step-count" class="hint" role="status">Step 1 of 5</div>
     <!-- 1: Where the media is -->
     <section class="step card stack" data-s="0">
       <div><h1>Welcome to Factrack</h1>
@@ -40,10 +41,10 @@
       <div><h1>Where trivia comes from</h1>
       <p class="sub">Factrack checks community tracks first without using your provider. AI only fills in titles nobody has made a track for yet.</p></div>
       <label class="choice"><input type="radio" name="ai" value="none"><div><b>Community tracks only</b><span>No usage. No provider to set up. Titles without a community track are skipped.</span></div></label>
-      <label class="choice"><input type="radio" name="ai" value="anthropic"><div><b>Claude (Anthropic)</b><span>Most accurate. Roughly 30 to 50 cents per movie with the default model.</span></div></label>
+      <label class="choice"><input type="radio" name="ai" value="anthropic"><div><b>Claude (Anthropic)</b><span>Requires an Anthropic API key. Cost depends on the model and the title.</span></div></label>
       <label class="choice"><input type="radio" name="ai" value="gemini"><div><b>Gemini (Google)</b><span>Paste a key from Google AI Studio (aistudio.google.com).</span></div></label>
       <label class="choice"><input type="radio" name="ai" value="openai"><div><b>Any OpenAI-compatible API</b><span>OpenAI, OpenRouter, LM Studio, vLLM and others.</span></div></label>
-      <label class="choice"><input type="radio" name="ai" value="ollama"><div><b>Ollama on your network</b><span>Runs locally on your network. Local models make up more facts, so more notes get rejected.</span></div></label>
+      <label class="choice"><input type="radio" name="ai" value="ollama"><div><b>Ollama on your network</b><span>Uses a model running on your network. Review the notes before sharing them.</span></div></label>
       <div id="ai-fields" class="stack" hidden>
         <div class="grid2">
           <div><label>Model</label><input type="text" id="ai-model"><div class="hint" id="ai-model-hint"></div></div>
@@ -95,12 +96,12 @@
     <!-- 5: Try -->
     <section class="step card stack" data-s="4">
       <div><h1>Try one title</h1>
-      <p class="sub">Pick something you know well so you can judge the notes.</p></div>
+      <p class="sub">This step is optional. Preview existing notes or try a title you know. You can also finish setup now.</p></div>
       <p class="hint" id="try-community" role="status"></p>
       <input type="text" id="try-q" placeholder="Search your library" aria-label="Search your library">
       <div id="try-results" class="stack"></div>
       <button class="btn small" id="retry-search" hidden>Retry search</button>
-      <div class="msg" id="try-msg" hidden></div>
+      <div class="msg" id="try-msg" role="status" hidden></div>
       <div id="try-notes"></div>
       <div class="stack" id="pw-box">
         <div><label for="pw-new">Password for these pages (recommended)</label>
@@ -130,6 +131,7 @@ function go(n) {
     show($("#try-msg"), ""); $("#try-notes").replaceChildren();
   }
   step = n;
+  $("#step-count").textContent = `Step ${n + 1} of 5`;
   $all(".step").forEach(s => s.classList.toggle("on", +s.dataset.s === n));
   $all("#steps li").forEach(li => { const i = +li.dataset.s; li.classList.toggle("on", i === n); li.classList.toggle("done", i < n); });
   if (n === 1) loadLibs();
@@ -340,7 +342,7 @@ async function loadSuggestions() {
       : !r.sources.length ? "No communities enabled. You can still try a title."
       : r.sources.some(s => s.state !== "current") ? "Some community lists are unavailable. You can still try a title."
       : "No community matches yet. You can still try a title.";
-    if (lastChoices && !$("#try-results").contains(document.activeElement)) drawChoices();
+    if (lastChoices) drawChoices();
   } catch (e) {
     if (id === catalogId) hint.textContent = "Community lists unavailable. You can still search your library.";
   }
@@ -368,35 +370,70 @@ async function search() {
   lastChoices = r.items;
   drawChoices();
 }
+let visibleChoices = [];
 function drawChoices() {
-  const first = $("#try-q").value.trim() ? [] : suggestions?.suggestions || [];
+  const query = $("#try-q").value.trim();
+  const first = query ? [] : suggestions?.suggestions || [];
   const keys = new Set(first.map(it => it.rating_key));
-  const rows = first.concat(lastChoices.filter(it => !keys.has(it.rating_key)));
-  $("#try-results").innerHTML = rows.slice(0, 6).map(it => `<div class="row choice" style="cursor:default">
-    <div class="grow"><b>${esc(it.label)}</b><span>${esc(it.extra.library || "")}</span>${communityLine(it, suggestions)}</div>${pill(it.state.status)}
-    <button class="btn small primary" data-try="${it.rating_key}" ${suggestions?.matches[it.track_key] ? "data-community" : ""}>Get notes${suggestions?.matches[it.track_key] ? " <small>No usage</small>" : ""}</button></div>`).join("") || `<div class="hint">No matches.</div>`;
-  $all("[data-try]").forEach(b => b.onclick = () => {
-    const community = b.hasAttribute("data-community");
-    if (community || allowProvider(S.ai_provider, b.closest(".choice").querySelector("b").textContent))
-      tryOne(b.dataset.try, community);
+  const results = $("#try-results");
+  const focused = results.contains(document.activeElement) ? document.activeElement.dataset.try : null;
+  // A late catalog must update a focused button without replacing its title with another suggestion.
+  if (!focused) visibleChoices = first.concat(lastChoices.filter(it => !keys.has(it.rating_key))).slice(0, 6);
+  const empty = query ? "No titles match your search. Try a shorter name."
+    : "No titles found. Go back to check your libraries or finish setup and add videos later.";
+  results.innerHTML = visibleChoices.map(it => {
+    const status = it.state.status;
+    const ready = ["ready", "review"].includes(status);
+    const pending = ["queued", "working"].includes(status);
+    const match = suggestions?.matches[it.track_key]?.length;
+    const action = ready ? "Preview notes" : pending ? "Check progress" : "Get notes";
+    const hint = it.lookup === "searching" ? "Looking up this title. Search again in a moment."
+      : it.source === "files" ? "Finish setup, then use Fix match in the Library."
+      : `Check this title’s match in ${esc(it.app || "your media server")}.`;
+    return `<div class="row choice" style="cursor:default">
+      <div class="grow"><b>${esc(it.label)}</b><span>${esc(it.extra.library || "")}</span>${communityLine(it, suggestions)}</div>
+      ${it.track_key ? `${pill(status)}
+        <button class="btn small primary" data-try="${esc(it.rating_key)}" ${ready || pending ? "data-preview" : match ? "data-community" : ""}>${action}${match && !ready && !pending ? " <small>No usage</small>" : ""}</button>`
+        : `<div class="hint">${hint}</div>`}</div>`;
+  }).join("") || `<div class="hint">${empty}</div>`;
+  $all("[data-try]", results).forEach(b => {
+    if (b.dataset.try === focused) b.focus({preventScroll: true});
+    b.onclick = () => {
+      const community = b.hasAttribute("data-community") || S.ai_provider === "none";
+      const previewOnly = b.hasAttribute("data-preview");
+      if (previewOnly || community || allowProvider(S.ai_provider, b.closest(".choice").querySelector("b").textContent))
+        tryOne(b.dataset.try, community, previewOnly);
+    };
   });
 }
-async function tryOne(key, community) {
+const requesting = new Set();
+async function tryOne(key, community, previewOnly) {
+  if (requesting.has(key)) return;
   const id = ++previewId;
   $("#try-notes").replaceChildren();
-  show($("#try-msg"), "Requesting notes…");
-  try { await preview(key, id, community); }
+  show($("#try-msg"), previewOnly ? "Loading notes…" : "Requesting notes…");
+  try { await preview(key, id, community, previewOnly); }
   catch (e) { if (id === previewId) show($("#try-msg"), e.message, "bad"); }
 }
-async function preview(key, id, community) {
-  await api(`/api/ui/items/${key}/run${community ? "?community=true" : ""}`, { method: "POST" });
+async function preview(key, id, community, previewOnly) {
+  if (!previewOnly) {
+    requesting.add(key);
+    try {
+      await api(`/api/ui/items/${key}/run${community ? "?community=true" : ""}`, { method: "POST" });
+    } finally { requesting.delete(key); }
+  }
   while (id === previewId) {
     const d = await api(`/api/ui/items/${key}`);
     if (id !== previewId) return;
-    const st = d.state.status;
-    show($("#try-msg"), `${STATUS[st] || st}: ${d.state.message || ""}`, ["ready"].includes(st) ? "ok" : ["error", "no-subs", "no-sources", "missing", "skipped"].includes(st) ? "bad" : "");
+    const st = d.state.status || "new";
+    const row = visibleChoices.find(it => it.rating_key === key);
+    if (row && row.state.status !== st) {
+      row.state = d.state;
+      drawChoices();
+    }
+    show($("#try-msg"), [STATUS[st] || st, d.state.message].filter(Boolean).join(" · "), ["ready"].includes(st) ? "ok" : ["error", "no-subs", "no-sources", "missing", "skipped"].includes(st) ? "bad" : "");
     if (!["queued", "working"].includes(st)) {
-      if (d.track) $("#try-notes").innerHTML = `<div class="card stack"><b>${d.track.notes.length} notes</b>` +
+      if (d.track) $("#try-notes").innerHTML = `<div class="card stack"><b>${d.track.notes.length} ${d.track.notes.length === 1 ? "note" : "notes"}</b>` +
         d.track.notes.slice(0, 5).map(n => `<div><span class="pill">${fmt(n.start_ms)}</span> ${esc(n.text)}</div>`).join("") +
         `<a class="btn small" href="{{ base }}/title/${key}">Review all notes</a></div>`;
       return;

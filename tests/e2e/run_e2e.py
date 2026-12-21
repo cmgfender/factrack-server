@@ -50,6 +50,51 @@ def wait_until(ok, what, seconds=10):
         time.sleep(0.1)
 
 
+def check_setup_choices(page):
+    # The folder fixture has one title. Hold the community list while the user
+    # tabs into the list, then check focus and the exact request it will send.
+    held, jobs = [], []
+    page.route("**/api/ui/community-matches?*", lambda route: held.append(route), times=1)
+    page.locator("#next-3").click()
+    expect(page.locator("#try-results")).to_contain_text("Heat")
+    button = page.locator("[data-try]").first
+    button.focus()
+    expect(button).to_be_focused()
+    assert held
+    held[0].fulfill(json={"matches": {"movies/tt0113277": [{"source": 0, "notes": 61}]},
+                          "sources": [{"name": "Film club", "state": "current"}], "suggestions": []})
+    expect(page.locator("[data-community]")).to_be_focused()
+    expect(button).to_contain_text("No usage")
+    expect(page.locator("#try-results")).to_contain_text("Film club · 61 notes")
+    expect(page.locator("#step-count")).to_have_text("Step 5 of 5")
+
+    def record(route):
+        jobs.append(route.request.url)
+        route.fulfill(status=503, json={"detail": "Try later"})
+
+    page.route("**/api/ui/items/*/run*", record)
+    button.evaluate("(el) => { el.click(); el.click(); }")
+    expect(page.locator("#try-msg")).to_have_text("Try later")
+    assert len(jobs) == 1 and jobs[0].endswith("/run?community=true")
+    page.locator("#try-q").fill("no results")
+    expect(page.locator("#try-results")).to_contain_text("No titles match")
+    page.route("**/api/ui/items?*", lambda r: r.fulfill(json={"items": [
+        {"label": "Heat", "rating_key": "1", "track_key": "movies/tt0113277", "state": {"status": "ready"},
+         "extra": {"library": "VeryLongName" * 8}},
+        {"label": "Unknown", "rating_key": "2", "source": "files", "track_key": None, "state": {}, "extra": {}}
+    ]}), times=1)
+    page.route("**/api/ui/items/1", lambda r: r.fulfill(json={
+        "state": {"status": "ready"}, "track": {"notes": [{"start_ms": 12000, "text": "A saved fact"}]}}))
+    page.locator("#try-q").fill("")
+    expect(page.locator("#try-results")).to_contain_text("Fix match")
+    expect(page.locator("[data-try]")).to_have_count(1)
+    page.get_by_role("button", name="Preview notes").click()
+    expect(page.locator("#try-notes")).to_contain_text("1 note")
+    expect(page.locator("#try-notes")).to_contain_text("A saved fact")
+    assert len(jobs) == 1
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+
+
 def check_folder_restart(browser, root: Path):
     """A saved folder survives a restart before Finish. The in-memory catalog starts empty."""
     with tempfile.TemporaryDirectory(dir=root) as tmp, socket.socket() as sock:
@@ -67,13 +112,15 @@ def check_folder_restart(browser, root: Path):
         server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
         thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
         thread.start()
-        page = browser.new_page()
+        page = browser.new_page(viewport={"width": 320, "height": 780})
         try:
             wait_until(lambda: server.started, "folder fixture did not start")
             url = f"http://127.0.0.1:{sock.getsockname()[1]}"
             page.goto(url + "/")
             page.locator("#next-0").click()
             expect(page.locator("#libs")).to_contain_text("1 title in")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+            assert page.locator("#next-1").evaluate("e => e.getBoundingClientRect().right <= innerWidth")
             page.locator("section[data-s='1'] [data-back]").click()
             page.route("**/api/ui/settings", lambda r: r.fulfill(status=503, json={"detail": "Busy"}), times=1)
             page.get_by_role("button", name="Change folders").click()
@@ -86,7 +133,7 @@ def check_folder_restart(browser, root: Path):
             page.locator("#ai-key").fill("discard-this-example")
             page.get_by_text("Community tracks only").click()
             page.locator("#next-2").click()
-            page.locator("#next-3").click()
+            check_setup_choices(page)
             assert store.settings.ai_provider == "none" and not store.settings.ai_api_key
             expect(page.locator("#try-results")).to_contain_text("Heat")
             assert not store.settings.setup_complete
@@ -355,6 +402,37 @@ def check_settings_updates(browser, shots):
         page.close()
 
 
+def check_screen_selection(browser):
+    for device_id in ("", "shared"):
+        page = browser.new_page(viewport={"width": 320, "height": 720})
+        one = {"id": "a", "item": "101", "mine": True, "state": "playing", "title": "Example",
+               "player": {"id": device_id, "name": "Den"}, "position_ms": 10000, "fitted": False,
+               "notes_url": "/screen-notes"}
+        two = dict(one, id="b", player={"id": device_id, "name": "Living room"}, position_ms=55000)
+        sessions = [one, two]
+        page.route("**/api/ui/now-playing", lambda r: r.fulfill(json={"sessions": sessions}))
+        notes = [{"id": "a", "text": "Opening", "start_ms": 9000, "duration_ms": 18000},
+                 {"id": "b", "text": "Dinner", "start_ms": 54000, "duration_ms": 18000}]
+        page.route("**/screen-notes", lambda r: r.fulfill(json={"notes": notes, "fitted_to_file": True}))
+        page.goto(BASE + "/now")
+        page.locator(".np-pick button").filter(has_text="Living room").click()
+        expect(page.locator(".np-now p")).to_have_text("Dinner")
+        expect(page.locator(".np-warn")).to_have_count(0)
+        sessions.reverse()
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        expect(page.locator(".np-where")).to_contain_text("Living room")
+        # A different screen showing the same copy has its own history.
+        one.update(position_ms=88000, state="paused", fitted=True)
+        sessions[:] = [one]
+        page.route("**/screen-notes", lambda r: r.fulfill(json={"notes": notes, "fitted_to_file": False}), times=1)
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        expect(page.locator(".np-sync")).to_contain_text("Paused")
+        expect(page.locator(".np-warn")).to_contain_text("verify the timing")
+        expect(page.locator("details summary")).to_contain_text("2 facts")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+        page.close()
+
+
 def check_notification_clock(browser):
     """A transient failure must not look like an empty track for the next five minutes."""
     import re
@@ -570,6 +648,7 @@ def main(root: Path) -> None:
         page.once("dialog", lambda dialog: dialog.accept())
         page.get_by_role("button", name="Get notes").first.click()
         expect(page.locator("#try-notes")).to_contain_text("5 notes", timeout=30000)
+        expect(page.get_by_role("button", name="Preview notes")).to_be_visible()
         shot("06-try-one", full=True)
         ok("made a track for one title from inside the wizard")
         page.route("**/api/ui/items/*/run?community=true",
@@ -831,6 +910,8 @@ def main(root: Path) -> None:
         ok("community tiers show as a small medal in the Library and on the title page, with what the next tier needs")
         check_settings_updates(browser, shots)
         ok("Settings shows current changes, remembers dismissal and recovers interrupted reads")
+        check_screen_selection(browser)
+        ok("two screens with a shared or absent device ID keep separate positions and fact history")
         check_notification_clock(browser)
         ok("a failed notes request recovers and the countdown follows playback speed")
         browser.close()
@@ -840,6 +921,7 @@ def main(root: Path) -> None:
             logs.setup(store)
             check_library_filters(webkit, shots)
             check_settings_updates(webkit, shots)
+            check_screen_selection(webkit)
             check_notification_clock(webkit)
             webkit.close()
             ok("WebKit opens the Library before a slow scan, retains search, and browses 15,065 titles")

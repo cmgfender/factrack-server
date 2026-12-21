@@ -837,3 +837,86 @@ def test_playback_speed_cannot_outrun_the_notification_schedule(monkeypatch, spe
         assert [n["id"] for n in p.sent[-1]["upcoming"]["s1"]] == ["next"]
     finally:
         p.close()
+
+
+def test_player_handoff_with_the_same_session_and_title_starts_a_new_clock():
+    clock = Clock()
+    row = plex_row(offset=45_000)
+    watcher = npm.Watcher(lambda: npm.plex_sessions({"Metadata": [row]}), "plex", clock=clock)
+    assert watcher.poll()
+    clock.t += 12
+    assert not watcher.poll()
+    assert watcher.answer()["sessions"][0]["position_ms"] == 57_000
+    row["Player"].update(machineIdentifier="atv-2", title="Den")
+    assert watcher.poll()
+    session = watcher.answer()["sessions"][0]
+    assert session["player"]["id"] == "atv-2"
+    assert (session["position_ms"], session["age_ms"]) == (45_000, 0)
+    clock.t += 1
+    row["Player"]["title"] = "The Den"
+    assert not watcher.poll()
+    assert watcher.answer()["sessions"][0]["position_ms"] == 46_000
+
+
+def test_time_spent_resolving_the_copy_is_included_in_the_answer():
+    clock = Clock()
+    rows = [plex_row(offset=10_000), plex_row("902", machine="tv-2", session="s2", offset=15_000, state="paused")]
+
+    def lookup(item):
+        clock.t += 2
+        return True
+
+    watcher = npm.Watcher(lambda: npm.plex_sessions({"Metadata": rows}), "plex", fitted_for=lookup, clock=clock)
+    watcher.poll()
+    playing, paused = watcher.answer()["sessions"]
+    assert [playing["position_ms"], paused["position_ms"]] == [14_000, 15_000]
+    assert playing["age_ms"] == paused["age_ms"] == 4_000
+
+
+def test_seek_or_stop_while_reading_timing_cannot_return_an_obsolete_screen():
+    clock = Clock()
+    rows = [plex_row(offset=10_000)]
+    updates = [[plex_row(offset=93_000)], []]
+
+    def lookup(item):
+        if updates:
+            rows[:] = updates.pop(0)
+            watcher.poll()
+        return True
+
+    watcher = npm.Watcher(lambda: npm.plex_sessions({"Metadata": rows}), "plex", fitted_for=lookup, clock=clock)
+    watcher.poll()
+    assert watcher.answer()["sessions"][0]["position_ms"] == 93_000
+    assert watcher.answer()["sessions"] == []
+
+
+@pytest.mark.parametrize("change", ["profile", "reading", "copy"])
+def test_answer_rechecks_visibility_and_edition_after_lookup(change):
+    rows = [plex_row()]
+    pending = False
+
+    def fetch():
+        if pending:
+            return None
+        return npm.plex_sessions({"Metadata": rows}, lambda item, row: row.get("version", 0))
+
+    def lookup(item, slot):
+        nonlocal pending
+        if change == "profile":
+            rows[0]["User"]["id"] = "7"
+        elif change == "reading":
+            pending = True
+        else:
+            rows[0]["version"] = 1
+        watcher.poll()
+        return slot == 0
+
+    watcher = npm.Watcher(fetch, "plex", fitted_for=lookup, clock=Clock())
+    watcher.poll()
+    answer = watcher.answer()
+    if change == "copy":
+        session = answer["sessions"][0]
+        assert session["notes_url"].endswith("?version=1") and session["fitted"] is None
+        assert watcher.answer()["sessions"][0]["fitted"] is False
+    else:
+        assert answer == ({"sessions": [], "reading": True} if change == "reading" else {"sessions": []})
