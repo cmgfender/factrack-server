@@ -44,7 +44,14 @@ function clock(t) {
   const ease = Math.max(EASE, f.rate > 0 ? -f.err / f.rate : 0);
   return Math.max(0, Math.round(f.pos + dt * f.rate - f.err * Math.max(0, 1 - dt / ease)));
 }
-function startFeed(p) { f.seen = []; f.skipped = []; for (const n of f.notes) { if (n.start_ms > p) break; (p < n.start_ms + n.duration_ms ? f.seen : f.skipped).push(n.id); } f.last = p; }
+function startFeed(p, seen = new Set()) {
+  f.seen = []; f.skipped = [];
+  for (const n of f.notes) {
+    if (n.start_ms > p) break;
+    (seen.has(n.id) || p < n.start_ms + n.duration_ms ? f.seen : f.skipped).push(n.id);
+  }
+  f.last = p;
+}
 function move(to, jumped) {
   if (f.last === null) return startFeed(to);
   if (to < f.last) { const keep = id => (f.notes.find(n => n.id === id)?.start_ms ?? 0) <= to; f.seen = f.seen.filter(keep); f.skipped = f.skipped.filter(keep); }
@@ -66,7 +73,7 @@ function report(t, s) {
   f.err = diff; return "ease";
 }
 
-let session = null, picked = localStorage.getItem("factrack.now.player"), notesFor = null, notesAt = 0, fitted = null, wake = null;
+let session = null, picked = localStorage.getItem("factrack.now.player"), notesFor = null, refreshAt = 0, loadError = false, fitted = null, wake = null;
 const body = document.getElementById("np-body");
 function pick(sessions) {
   const mine = sessions.filter(s => s.mine);
@@ -82,13 +89,20 @@ function disconnect() {
 }
 async function loadNotes(s) {
   const id = ++loadId;
-  notesFor = s.notes_url; notesAt = Date.now();
+  notesFor = s.notes_url; refreshAt = Infinity; loadError = false;
   try {
     const r = await api(s.notes_url);
     if (id !== loadId) return;
     f.notes = (r.notes || []).filter(usable).sort((a, b) => a.start_ms - b.start_ms);
-    const p = f.last; if (p !== null) startFeed(p);
-  } catch (e) { if (id !== loadId) return; f.notes = []; }
+    refreshAt = Date.now() + 300000;
+    // Refreshes of the same cut preserve history. A cut switch resets it in report().
+    if (f.last !== null) startFeed(f.last, new Set(f.seen));
+  } catch (e) {
+    if (id !== loadId) return;
+    loadError = e.status !== 404;
+    refreshAt = Date.now() + (loadError ? 5000 : 60000);
+    if (!loadError || e.status === 401 || e.status === 403) f.notes = [];
+  }
   draw();
 }
 async function tick() {
@@ -109,7 +123,7 @@ async function tick() {
   if (!session) { disconnect(); draw(got.ask, r.error); return; }
   report(t, session);
   fitted = session.fitted;
-  if (notesFor !== session.notes_url || Date.now() - notesAt > 300000) loadNotes(session);  // new facts reach the page within 5 minutes
+  if (notesFor !== session.notes_url || Date.now() >= refreshAt) loadNotes(session);  // new facts reach the page within 5 minutes
   draw();
 }
 const byId = id => f.notes.find(n => n.id === id);
@@ -140,9 +154,12 @@ function draw(ask = [], error = null) {
       <h1>${ep}${esc(session.title)}</h1><span class="np-sync ${state}">${words} · ${fmt(pos)}</span></div></div>
     ${dur ? `<div class="np-bar" aria-hidden="true"><i style="width:${Math.min(100, pos / dur * 100).toFixed(2)}%"></i></div>` : ""}
     ${fitted === false ? '<div class="np-warn">This copy has no subtitles to line the facts up with, so their times may be a few seconds off.</div>' : ""}
-    ${!f.notes.length ? '<div class="np-empty"><p>No facts for this title yet.</p></div>' : ""}
+    ${loadError ? '<div class="np-warn">Couldn’t load the latest facts. Retrying shortly.</div>' : ""}
+    ${!f.notes.length && !loadError ? `<div class="np-empty"><p>${refreshAt === Infinity ? "Loading facts…" : "No facts for this title yet."}</p></div>` : ""}
     ${on ? card(on, "np-now") : ""}
-    ${next ? `<div class="np-next">Next fact in ${fmt(next.start_ms - pos)}</div>` : ""}
+    ${next ? `<div class="np-next">${state === "playing"
+      ? "Next fact in " + fmt((next.start_ms - pos) / f.rate)
+      : "Next fact at " + fmt(next.start_ms)}</div>` : ""}
     ${seen.map(n => card(n)).join("")}
     ${skipped.length ? `<details><summary>${skipped.length === 1 ? "1 fact" : skipped.length + " facts"} from before you joined or skipped past</summary>${skipped.reverse().map(n => card(n)).join("")}</details>` : ""}`;
   const d = body.querySelector("details"); if (d && wasOpen) d.open = true;

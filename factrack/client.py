@@ -686,13 +686,21 @@ def sync(track: dict, cues: list[dict]) -> tuple[dict, dict]:
     # A translation may preserve a name or number but none of the surrounding dialogue.
     # A couple of isolated hits cannot prove that nearly every other scene was cut.
     few = len(found) <= 2 and len(found) * 4 <= len(notes)
-    timing = _timing_fit(notes, cues) if cues and few else None
-    if found and few:
+    # A third isolated name is no stronger than the first two. When only short
+    # phrases survived translation, check the subtitle clock before guessing a cut.
+    only_short = bool(found) and len(short_hits) == len(found)
+    sparse = few or (only_short and len(found) * 2 <= len(notes))
+    timing = _timing_fit(notes, cues) if cues and sparse else None
+    if found and sparse:
         if timing and all(i in short_hits or abs(at - int(ref * timing[0]) - timing[1]) <= AGREE_MS
                           for i, (ref, at) in found.items()):
             found.clear()
-        elif len(short_hits) == len(found) and len(absent) * 2 >= len(notes):
-            found.clear()
+        elif only_short and len(absent) * 2 >= len(notes):
+            # Preserve a consistent group of short lines on a real alternate cut.
+            # Otherwise unrelated names can hide the rest of a partial translation.
+            if len(found) < 3 or min(fit(sp)[1] for sp in SPEEDS) > AGREE_MS:
+                found.clear()
+            timing = None
         else:
             timing = None
     speed = min(SPEEDS, key=fit) if found else timing[0] if timing else 1.0

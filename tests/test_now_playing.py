@@ -488,7 +488,7 @@ def test_busy_hook_gets_latest_stop_and_new_hook_gets_current_state():
     import threading
     rows = [plex_row()]
     watcher = npm.Watcher(lambda: npm.plex_sessions({"Metadata": rows}), "plex")
-    gate = threading.Event()
+    gate, started = threading.Event(), threading.Event()
     received = []
 
     class Devices:
@@ -497,6 +497,7 @@ def test_busy_hook_gets_latest_stop_and_new_hook_gets_current_state():
 
     def send(request):
         received.append((request.url.path, len(json.loads(request.content)["sessions"])))
+        started.set()
         gate.wait(5)
         return httpx.Response(200)
 
@@ -504,6 +505,7 @@ def test_busy_hook_gets_latest_stop_and_new_hook_gets_current_state():
     follow = npm.Follow(lambda: watcher, Devices(), lambda item: [], transport=httpx.MockTransport(send))
     try:
         follow.tick()
+        assert started.wait(3)  # This request is already in flight when playback stops.
         rows.clear()
         follow.tick()
     finally:
@@ -710,3 +712,68 @@ def test_unmoving_player_gets_no_future_notes_and_fresh_playback_resumes_promptl
         assert len(p.sent) == 3 and p.sent[2]["upcoming"]["s1"][0]["id"] == "later"
     finally:
         p.close()
+
+
+def test_frozen_player_clears_an_existing_schedule_once_without_waiting_five_minutes(monkeypatch):
+    p = HookProbe(monkeypatch)
+    p.follow.notes_for = lambda item: [{"id": "future", "start_ms": 70_000, "duration_ms": 7000}]
+    try:
+        p.tick()
+        assert p.sent[0]["upcoming"]["s1"]
+        p.tick(npm.STALE_MS / 1000)
+        assert len(p.sent) == 1
+        p.tick()
+        assert len(p.sent) == 2 and p.sent[-1]["upcoming"] == {"s1": []}
+        assert p.sent[-1]["sessions"][0]["age_ms"] == npm.STALE_MS + 2000
+        p.tick()
+        assert len(p.sent) == 2
+        p.rows[0]["viewOffset"] = 46_000
+        p.tick()
+        assert len(p.sent) == 3 and p.sent[-1]["upcoming"]["s1"]
+        p.rows[0]["Player"]["state"] = "paused"
+        p.tick()
+        assert len(p.sent) == 4 and p.sent[-1]["upcoming"] == {}
+        p.tick(35)
+        assert len(p.sent) == 4
+    finally:
+        p.close()
+
+
+def test_waiting_hook_does_not_send_a_schedule_after_stop():
+    from threading import Event
+
+    sessions = [plex_row()]
+    watcher = npm.Watcher(lambda: npm.plex_sessions({"Metadata": sessions}), "plex")
+    urls = [f"https://push.example/{i}" for i in range(5)]
+    waiting, release = [Event() for _ in range(4)], Event()
+    received = []
+
+    class Devices:
+        def hooks(self):
+            return [(url, "mine") for url in urls]
+
+    def send(request):
+        i = int(request.url.path[1:])
+        active = bool(json.loads(request.content)["sessions"])
+        received.append((i, active))
+        if i < 4 and active:
+            waiting[i].set()
+            assert release.wait(5)
+        return httpx.Response(200)
+
+    follow = npm.Follow(lambda: watcher, Devices(), lambda item: [], transport=httpx.MockTransport(send))
+    try:
+        follow.tick()
+        assert all(event.wait(3) for event in waiting)
+        sessions.clear()
+        follow.tick()
+        release.set()
+        follow.flush()
+        follow.tick()
+        follow.flush()
+        assert (4, True) not in received
+        assert sorted(i for i, active in received if not active) == list(range(5))
+    finally:
+        release.set()
+        follow._pool.shutdown()
+        follow.client.close()

@@ -66,7 +66,7 @@ def test_distant_outlier_cannot_move_a_note_to_another_scene():
     assert fitted["notes"][5]["start_ms"] == 1255330
 
 
-@pytest.mark.parametrize("number", [1, 2])
+@pytest.mark.parametrize("number", [1, 2, 3, 4])
 @pytest.mark.parametrize("complete", [True, False])
 def test_isolated_names_in_a_translation_do_not_hide_the_other_scenes(number, complete):
     track, cues = sample()
@@ -184,3 +184,14 @@ def test_invalid_segments_do_not_start_a_session_or_restore_a_cut_scene():
     assert not client.merge_bundles(own, track, invalid)["notes"]
     session.add_cues(cues)
     assert session.fitted and session.stats["timing_matches"] == len(MARKS)
+
+
+def test_three_consistent_short_lines_still_mark_a_real_cut():
+    track, cues = sample()
+    for i, n in enumerate(track["notes"]):
+        n["anchor"]["near"] = [{"cue_start_ms": n["start_ms"], "text": "An English sentence"}]
+        if i < 3:
+            n["anchor"]["text"] = cues[i]["text"] = "Name" + str(i)
+    fitted, stats = client.sync(track, cues[:3])
+    assert stats["anchored"] == 3
+    assert [n["start_ms"] for n in fitted["notes"]] == [ref - 354 for ref in MARKS[:3]]

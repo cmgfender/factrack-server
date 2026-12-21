@@ -328,7 +328,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     # Web players on any site may read the public API and send dialogue to /fit (it computes, never saves).
     app.add_middleware(_AppsOnlyCORS, allow_origins=["*"], allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
     # Big lists (a Library of thousands of titles) go out compressed; a phone on Wi-Fi notices.
-    app.add_middleware(GZipMiddleware, minimum_size=1024)
+    app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=3)
     app.add_middleware(_BodyLimit)  # a body that's too big is refused before anything reads it
     app.add_middleware(_HeadAsGet)
     app.add_middleware(_BasePath, base=BASE)  # outermost: takes a reverse proxy's sub-path off first
@@ -385,7 +385,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     def home(request: Request):
         if not store.settings.setup_complete:
             return RedirectResponse(BASE + "/setup")
-        ensure_scanned()
+        # Send the page immediately. The data requests wait for the shared scan.
+        ensure_scanned(wait=False)
         return page(request, "library.html")
 
     @app.get("/setup", response_class=HTMLResponse)
@@ -1074,7 +1075,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         return data
 
     @app.get("/api/ui/items")
-    def items(q: str = "", status: str = "", limit: int = 0, include_quality: bool = True):
+    def items(q: str = "", status: str = "", limit: int = 0, include_quality: bool = True, compact: bool = False):
         """limit > 0 sends only the first `limit` matches; 0 sends all (the Library groups and pages them itself).
         Each title's state carries `unchecked`: its AI notes nobody has checked yet."""
         ensure_scanned()
@@ -1086,7 +1087,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         out = []
         lang = store.settings.notes_lang or "en"
         for it in service.items.values():
-            d = service.item_dict(it)
+            d = service.library_row(it) if compact else service.item_dict(it)
             st = d["state"]
             if include_quality and d.get("track_key"):  # the Library reads all communities separately
                 tier = service.index_quality(d["track_key"]).get(lang)
@@ -1105,8 +1106,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         matching = len(out)
         if limit > 0:
             out = out[:limit]
-        return {"items": out, "matching": matching, "counts": counts, "queue": service.queue.qsize(),
-                "current": service.current, "media_errors": sorted(set(service.scan_errors.values()))}
+        result = {"items": out, "matching": matching, "counts": counts, "queue": service.queue.qsize(),
+                  "current": service.current, "media_errors": sorted(set(service.scan_errors.values()))}
+        return JSONResponse(result) if compact else result
 
     @app.post("/api/ui/items/{key}/run")
     def run_item(key: str, regenerate: bool = False, fill: bool = False, more: bool = False, community: bool = False):

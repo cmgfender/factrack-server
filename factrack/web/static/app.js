@@ -6,7 +6,11 @@ async function api(path, opts = {}) {
   const r = await fetch(path.startsWith("/") ? (window.BASE || "") + path : path, o);
   let data = null;
   try { data = await r.json(); } catch (e) {}
-  if (!r.ok) throw new Error((data && data.detail) || `${r.status} ${r.statusText}`);
+  if (!r.ok) {
+    const error = new Error((data && data.detail) || `${r.status} ${r.statusText}`);
+    error.status = r.status;
+    throw error;
+  }
   return data;
 }
 function $(sel, el = document) { return el.querySelector(sel); }

@@ -177,7 +177,11 @@ class Watcher:
                     fresh[s["id"]] = dict(s, at=now)
                     continue
                 if s["state"] == old["state"] and s["position_ms"] == old["position_ms"]:
-                    fresh[s["id"]] = dict(s, at=old["at"])  # no new report from the player yet
+                    # A previously delivered schedule must be cleared as soon as the
+                    # player goes stale, even if the next periodic refresh is minutes away.
+                    stale = s["state"] == "playing" and int((now - old["at"]) * 1000) > STALE_MS
+                    changed = changed or (stale and not old.get("stale"))
+                    fresh[s["id"]] = dict(s, at=old["at"], stale=stale)
                     continue
                 # A report can be up to one poll old when it's read, so a seek is a bigger difference than that.
                 jumped = abs(s["position_ms"] - self._position(old, now)) > JUMP_MS + POLL_S * 1000
@@ -589,11 +593,15 @@ class Follow:
                 continue
             retry = self._retry.get((url, fk))
             failures = retry[3] if retry and retry[0] is w and retry[1] == version else 0
-            future = self._pool.submit(self._post, url, bodies[fk])
+            future = self._pool.submit(self._post, url, bodies[fk], w, version)
             self._futures = [f for f in self._futures if not f.done()] + [future]
             self._sending[url] = (future, (url, fk), w, version, now, failures)
 
-    def _post(self, url: str, body: dict) -> tuple[bool, float]:
+    def _post(self, url: str, body: dict, watcher: Watcher, version: int) -> tuple[bool, float]:
+        # Other deliveries can occupy all four workers. A stop, seek or outage
+        # while waiting must invalidate this schedule before the request starts.
+        if watcher.hook_version() != version:
+            return False, time.monotonic()
         try:
             response = self.client.post(url, json=body)
             response.raise_for_status()

@@ -39,7 +39,7 @@
     <button type="button" class="btn small ghost" id="clear-filters" hidden>Clear filters</button>
   </div>
   <div class="last-request" id="last-request" role="status" hidden></div>
-  <div id="groups"><p class="empty">Loading…</p></div>
+  <div id="groups"><p class="empty" role="status">Reading your library…</p></div>
 </div>
 {% endblock %}
 {% block scripts %}
@@ -238,6 +238,7 @@ function overview(scope) {
 }
 
 function render() {
+  if (!itemsLoaded) return;  // Typing during the first scan must not show an empty library.
   const q = $("#q").value.trim().toLowerCase();
   const libs = Object.create(null);
   for (const it of ITEMS) (libs[libOf(it)] ||= []).push(it);
@@ -328,7 +329,7 @@ async function load(force = false) {
   loadCatalog(force);
   let r;
   try {
-    r = await api("/api/ui/items?include_quality=false");
+    r = await api("/api/ui/items?include_quality=false&compact=true");
   } catch (e) {
     if (id !== loadId) return;
     $("#mediaerr").hidden = false;
