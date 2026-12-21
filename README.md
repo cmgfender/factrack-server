@@ -364,7 +364,8 @@ source, so all of it can be read and checked.
   use [Report a wrong note](https://github.com/cmgfender/factrack/issues/new?template=wrong-note.yml).
 - **A security problem?** Please report it privately: see [SECURITY.md](https://github.com/cmgfender/factrack-server/blob/main/SECURITY.md).
 - **Anything else:** help@charleschuckcharlie.com for help, info@charleschuckcharlie.com for everything else.
-- **Unraid:** [the Community Apps listing](https://ca.unraid.net/apps/factrack-1cw3r1v1aerls7) links here; the template is [`unraid/factrack.xml`](https://github.com/cmgfender/factrack-server/blob/main/unraid/factrack.xml) and
+- **Unraid:** ask in [the support thread on the Unraid forum](https://forums.unraid.net/topic/201685-support-factrack-trivia-for-the-movies-and-shows-you-already-own-in-any-player/).
+  [The Community Apps listing](https://ca.unraid.net/apps/factrack-1cw3r1v1aerls7) links here; the template is [`unraid/factrack.xml`](https://github.com/cmgfender/factrack-server/blob/main/unraid/factrack.xml) and
   the repository profile is [`ca_profile.xml`](https://github.com/cmgfender/factrack-server/blob/main/ca_profile.xml).
 
 ## License
