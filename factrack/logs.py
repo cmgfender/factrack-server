@@ -91,6 +91,7 @@ def setup(store, level: int = logging.INFO) -> Path:
         for h in list(lg.handlers):
             if getattr(h, "_factrack", False):
                 lg.removeHandler(h)
+                h.close()
         fh = logging.handlers.RotatingFileHandler(path, maxBytes=2_000_000, backupCount=4, encoding="utf-8")
         fh.setFormatter(logging.Formatter(FORMAT))
         fh.addFilter(redact)

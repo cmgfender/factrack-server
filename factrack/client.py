@@ -549,6 +549,41 @@ def _match(text: str, expected: int | None, groups) -> tuple[str, int | None]:
     return "none", None
 
 
+def _one_split_line(text: str, cues: list[dict], singles: _Lines) -> int | None:
+    """Resolve competing fragments only if they form one complete, consecutive line in the whole movie."""
+    words = _words(text)
+    if len(words) < 6 or len(set(words)) < 4:
+        return None
+    hits = []
+    for start, line in singles.candidates(text):
+        if similar(text, line):
+            hits.append(start)
+            if len(hits) > 3:
+                return None
+    if not hits or len(set(hits)) != len(hits):
+        return None
+    hits.sort()
+    i = bisect.bisect_left(cues, hits[0], key=lambda c: c["start_ms"])
+    if len(hits) == 1:
+        # A one- or two-word fragment does not count as a match by itself.
+        runs = [cues[max(0, i - 1):i + 1], cues[i:i + 2]]
+    else:
+        run = cues[i:i + len(hits)]
+        if [c["start_ms"] for c in run] != hits:
+            return None
+        runs = [run]
+    complete = []
+    for run in runs:
+        if run[-1]["start_ms"] - run[0]["start_ms"] > WRONG_LINE_MS:
+            continue
+        if any(not 0 <= b["start_ms"] - a["end_ms"] <= JOIN_GAP_MS for a, b in zip(run, run[1:])):
+            continue
+        fragments = [_words(c["text"]) for c in run]
+        if len(set(fragments)) > 1 and tuple(w for part in fragments for w in part) == words:
+            complete.append(run[0]["start_ms"])
+    return complete[0] if len(complete) == 1 else None
+
+
 def _cue_time(value):
     # Stay in the range where a timestamp can be scaled exactly across clients.
     return _int(value, 0) and value <= 2**53 - 1
@@ -694,6 +729,7 @@ def sync(track: dict, cues: list[dict]) -> tuple[dict, dict]:
     absent: set[int] = set()  # notes with near lines, none of which this copy has: their scene was cut
     by_near: set[int] = set()  # notes matched by one of their near lines rather than their anchor
     short_hits = set()
+    ambiguous = {}
     last = 0  # the latest match's offset (copy time minus reference time), in note order
     for i, n in enumerate(notes):
         a_text = _dict(n.get("anchor")).get("text")
@@ -709,6 +745,15 @@ def sync(track: dict, cues: list[dict]) -> tuple[dict, dict]:
                     kinds.append("none")
                     continue
                 kind, at = _match(text, None if shift is None else ref_ms + shift, groups)
+                # With just one fact, a small fragment of a nearby sentence has no
+                # independent evidence. Require most of that line or an exact split.
+                if kind == "one" and len(notes) == 1 and (j > 0 or not has_anchor) and len(_words(text)) >= 6:
+                    pos = bisect.bisect_left(cues, at, key=lambda c: c["start_ms"])
+                    line = cues[pos]["text"]
+                    if similar(text, line) and 3 * len(_words(line)) <= 2 * len(_words(text)):
+                        kind, at = "many", None
+                if kind == "many" and not found:
+                    ambiguous.setdefault(i, []).append((text, ref_ms))
                 kinds.append(kind)
                 if kind == "one":
                     found[i] = (ref_ms, at)
@@ -776,6 +821,17 @@ def sync(track: dict, cues: list[dict]) -> tuple[dict, dict]:
     offsets = {i: o for i, o in offsets.items() if i not in wrong}
     matched = sorted(offsets)
     uniform = bool(matched) and max(offsets.values()) - min(offsets.values()) <= AGREE_MS
+    # Last resort for an otherwise unverified clock. Never override a good match,
+    # infer a speed or lend this shift to an unrelated scene.
+    if not found and not timing:
+        for i, lines in ambiguous.items():
+            shifts = []
+            for text, ref in lines:
+                at = _one_split_line(text, cues, groups[0])
+                if at is not None and abs(at - ref) <= WINDOW_MS:
+                    shifts.append(at - ref)
+            if shifts and max(shifts) - min(shifts) <= AGREE_MS and notes[i]["start_ms"] + shifts[0] >= 0:
+                offsets[i] = shifts[0]
     kept, hidden = [], []
     for i, n in enumerate(notes):
         if i in offsets:
