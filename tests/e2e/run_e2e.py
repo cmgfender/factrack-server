@@ -302,6 +302,57 @@ def check_first_open(browser, root, shots):
             thread.join(5)
 
 
+def check_settings_updates(browser, shots):
+    """An older dismissal must not hide a new release or a failed settings read."""
+    from factrack.web.updates import HIGHLIGHTS
+    latest = HIGHLIGHTS[0][0]
+    errors = []
+    page = browser.new_page(viewport={"width": 390, "height": 844})
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    try:
+        page.goto(BASE + "/settings")
+        card = page.locator("#whatsnew")
+        expect(card).to_be_visible()
+        expect(card.locator("h2")).to_contain_text(latest)
+        expect(page.locator("#settings-status")).to_have_text("Changes save as you go.")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+        page.screenshot(path=str(shots / "14-settings-updates.png"))
+        page.evaluate("localStorage.setItem('factrack-wn', '0.4.0')")
+        page.route("**/api/ui/settings", lambda r: r.fulfill(status=503, json={"detail": "Busy"}), times=1)
+        page.reload()
+        expect(page.locator("#retry-settings")).to_be_visible()
+        assert page.locator("#settings-form").evaluate("el => el.inert")
+        card.get_by_role("button", name="Got it").click()
+        expect(card).to_be_hidden()
+        assert page.evaluate("localStorage.getItem('factrack-wn')") == latest
+        for api_path in ("media", "usage"):
+            page.route("**/api/ui/" + api_path, lambda r: r.fulfill(status=503, json={"detail": "Busy"}), times=1)
+        page.locator("#retry-settings").click()
+        expect(page.locator("#settings-status")).to_have_text("Changes save as you go.")
+        expect(card).to_be_hidden()
+        assert not page.locator("#settings-form").evaluate("el => el.inert")
+        for button in ("#retry-media", "#retry-usage"):
+            page.locator(button).click()
+            expect(page.locator(button)).to_be_hidden()
+        expect(page.locator("#add-media")).to_be_visible()
+        if len(HIGHLIGHTS) > 1:
+            page.evaluate("v => localStorage.setItem('factrack-wn', v)", HIGHLIGHTS[1][0])
+            page.reload()
+            expect(card).to_be_visible()
+            expect(card.locator("[data-release]:visible")).to_have_count(1)
+        page.add_init_script("""Object.defineProperty(window, "localStorage", {
+            get() { throw new DOMException("Storage blocked", "SecurityError"); }
+        });""")
+        page.reload()
+        expect(card).to_be_visible()
+        card.get_by_role("button", name="Got it").click()
+        expect(card).to_be_hidden()
+        expect(page.locator("#settings-status")).to_have_text("Changes save as you go.")
+        assert not errors, errors
+    finally:
+        page.close()
+
+
 def check_notification_clock(browser):
     """A transient failure must not look like an empty track for the next five minutes."""
     import re
@@ -776,6 +827,8 @@ def main(root: Path) -> None:
         expect(q).to_contain_text("No fact from 1:27:04 to 1:45:07")
         shot("12-quality")
         ok("community tiers show as a small medal in the Library and on the title page, with what the next tier needs")
+        check_settings_updates(browser, shots)
+        ok("Settings shows current changes, remembers dismissal and recovers interrupted reads")
         check_notification_clock(browser)
         ok("a failed notes request recovers and the countdown follows playback speed")
         browser.close()
@@ -784,6 +837,7 @@ def main(root: Path) -> None:
             check_first_open(webkit, root, shots)
             logs.setup(store)
             check_library_filters(webkit, shots)
+            check_settings_updates(webkit, shots)
             check_notification_clock(webkit)
             webkit.close()
             ok("WebKit opens the Library before a slow scan, retains search, and browses 15,065 titles")

@@ -1,17 +1,24 @@
 {% extends "base.html" %}{% set nav = "settings" %}
 {% block body %}
-<h1>Settings</h1><p class="sub">Changes save as you go.</p>
+<h1>Settings</h1>
+<p class="sub" role="status"><span id="settings-status">Loading settings…</span>
+  <button class="btn small" id="retry-settings" type="button" hidden>Try again</button></p>
 <div class="stack">
-  <section class="card stack" id="whatsnew" hidden><div class="row"><h2 class="grow" style="margin:0">New in this version</h2>
-    <button class="btn small" id="wn-hide">Got it</button></div>
-    <ul class="wn">
-      <li><b>Jellyfin, Emby and plain folders</b> of video files work too (experimental). <a href="#media">Where your media is</a>.</li>
-      <li><b>Facts on your phone</b> while anything plays: open Now playing on a phone, or pair an app. <a href="#phones">Phones and tablets</a>.</li>
-      <li><b>New titles within minutes</b>, no Plex Pass or webhook needed.</li>
-      <li><b>Community quality tiers</b> (Bronze to Platinum) show how well checked each title's notes are.</li>
-      <li><b>Check setup</b> says what to fix, any time. <a href="#doctor">Run it</a>.</li>
-    </ul>
+  <section class="card stack" id="whatsnew" aria-labelledby="wn-title" hidden>
+    <div class="row"><h2 class="grow" id="wn-title" style="margin:0">What’s new in {{ highlights[0][0] }}</h2>
+      <button class="btn small" id="wn-hide" type="button">Got it</button></div>
+    {% for release, changes in highlights %}
+    <div data-release="{{ release }}">
+      {% if not loop.first %}<h3 class="hint">Also in {{ release }}</h3>{% endif %}
+      <ul class="wn">
+        {% for title, description, path in changes %}
+        <li><b>{% if path %}<a href="{{ base }}{{ path }}">{{ title }}</a>{% else %}{{ title }}{% endif %}</b> {{ description }}</li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% endfor %}
   </section>
+  <div class="stack" id="settings-form" inert>
   <section class="card stack" id="doctor"><div class="row"><div class="grow"><h2 style="margin:0">Check setup</h2>
     <div class="hint">Checks your media server or folders, subtitles, note repositories and AI settings. Takes a few seconds; uses no AI.</div></div>
     <button class="btn" id="docrun">Check now</button></div>
@@ -85,7 +92,7 @@
   </section>
   <section class="card stack" id="media"><h2>Where your media is</h2>
     <div id="sources" class="stack"><span class="hint">Loading…</span></div>
-    <details id="add-media"><summary class="btn" id="add-summary">Use a different place</summary>
+    <details id="add-media" hidden><summary class="btn" id="add-summary">Use a different place</summary>
       <div class="stack" style="margin-top:12px"><div class="hint" id="add-hint"></div>
         <div id="add-choices" class="stack"></div><div id="add-connect"></div></div></details>
     <div id="hooks" class="stack"></div>
@@ -207,12 +214,40 @@
   </section>
   </div></details>
   <div class="msg" id="msg" hidden></div>
+  </div>
 </div>
 {% endblock %}
 {% block scripts %}
 <script>
+// The update notice is local to this browser and server. It works even
+// when the settings request is slow or the browser blocks storage.
+{
+  const card = $("#whatsnew"), entries = $all("[data-release]", card);
+  const key = BASE ? "factrack-wn:" + BASE : "factrack-wn";
+  let seen;
+  try { seen = localStorage.getItem(key); } catch (e) {}
+  const cutoff = entries.findIndex(entry => entry.dataset.release === seen);
+  entries.forEach((entry, i) => { entry.hidden = cutoff >= 0 && i >= cutoff; });
+  card.hidden = cutoff === 0;
+  $("#wn-hide").onclick = () => {
+    card.hidden = true;
+    try { localStorage.setItem(key, entries[0].dataset.release); } catch (e) {}
+  };
+}
+
 (async () => {
-  const S = await api("/api/ui/settings");
+  let S;
+  try {
+    S = await api("/api/ui/settings");
+    if (!S || typeof S.ui_password_set !== "boolean") throw new Error();
+  } catch (e) {
+    $("#settings-status").textContent = "Couldn’t load your settings. Editing is paused.";
+    $("#retry-settings").hidden = false;
+    $("#retry-settings").onclick = () => location.reload();
+    return;
+  }
+  $("#settings-status").textContent = "Changes save as you go.";
+  $("#settings-form").inert = false;
   const pwState = on => { $("#pw-cur-wrap").hidden = !on; $("#pw-remove").hidden = !on; $("#pw-out").hidden = !on;
     $("#pw-save").textContent = on ? "Change password" : "Set password"; };
   pwState(S.ui_password_set);
@@ -224,8 +259,6 @@
   $("#pw-save").onclick = () => pwSend($("#pw-new").value);
   $("#pw-remove").onclick = () => pwSend("");
   $("#pw-out").onclick = async () => { await api("/api/ui/logout", { method: "POST" }); location.href = "{{ base }}/login"; };
-  try { if (localStorage.getItem("factrack-wn") !== "0.4.0") $("#whatsnew").hidden = false; } catch (e) { $("#whatsnew").hidden = false; }
-  $("#wn-hide").onclick = () => { $("#whatsnew").hidden = true; try { localStorage.setItem("factrack-wn", "0.4.0"); } catch (e) {} };
   // Show only what applies: the fill length with Maximalist, the base URL for providers that need one,
   // web research once there's an AI to do it.
   const fit = () => {
@@ -260,8 +293,19 @@
     }
   }
   async function showSources() {
-    const M = (await api("/api/ui/media")).sources;
     const box = $("#sources");
+    let M;
+    try {
+      M = (await api("/api/ui/media")).sources;
+      if (!Array.isArray(M)) throw new Error();
+    } catch (e) {
+      $("#hooks").replaceChildren();
+      $("#add-media").hidden = true;
+      box.innerHTML = '<div role="alert">Couldn’t load your media connection.</div><button type="button" class="btn small" id="retry-media">Try again</button>';
+      $("#retry-media").onclick = e => { e.currentTarget.disabled = true; showSources(); };
+      return false;
+    }
+    $("#add-media").hidden = false;
     box.innerHTML = M.map(m => `<div class="source stack" data-src="${m.kind}">
       <div class="row"><div class="grow"><h3>${esc(mediaName(m.kind))} ${m.experimental ? EXPERIMENTAL : ""}</h3>
         <span class="hint">${m.kind === "files" ? "Reading " + esc(m.name) : "Connected to " + esc(m.name)} · <span data-count aria-live="polite">${esc(titleCount(m))}</span></span></div>
@@ -304,8 +348,8 @@
     mediaChoices($("#add-choices"), { taken: M.map(m => m.kind), onPick: kind =>
       mediaConnect($("#add-connect"), kind, { onDone: async got => {
         if (got.replaced && got.replaced.length) show($("#msg"), `Switched to ${mediaName(got.kind)}. Factrack no longer reads ${got.replaced.map(mediaName).join(", ")}.`, "ok");
-        $("#add-connect").innerHTML = ""; $("#add-media").open = false; await showSources();
-        if (got.kind !== "files") $(`[data-change=${got.kind}]`).click();  // next: which of its libraries
+        $("#add-connect").innerHTML = ""; $("#add-media").open = false;
+        if (await showSources() && got.kind !== "files") $(`[data-change=${got.kind}]`)?.click();  // next: which of its libraries
       } }) });
     const kinds = M.map(m => m.kind), hook = location.origin + BASE + S.webhook_path;
     $("#hooks").innerHTML = (kinds.includes("plex") ? `<div><label>Plex webhook (optional, needs Plex Pass)</label>
@@ -315,6 +359,7 @@
         <input type="text" readonly value="${esc(hook.replace("/api/v1/plex/webhook?", `/api/v1/media/webhook?kind=${k}&`))}">
         <div class="hint">${k === "jellyfin" ? "Install the Webhook plugin in Jellyfin, add a Generic destination with this address, and tick Item Added."
           : "In Emby, open Settings › Webhooks, add this address, and tick New media added."}</div></div>`).join("");
+    return true;
   }
   showSources();
   $all('input[name="ai_when"]').forEach(r => {
@@ -322,7 +367,13 @@
     r.onchange = async () => { await api("/api/ui/settings", { method: "POST", body: { ai_when: r.value } }); show($("#msg"), "Saved.", "ok"); };
   });
   async function showUsage() {
-    const u = await api("/api/ui/usage");
+    let u;
+    try { u = await api("/api/ui/usage"); }
+    catch (e) {
+      $("#usage").innerHTML = 'Couldn’t load usage. <button type="button" class="btn small" id="retry-usage">Try again</button>';
+      $("#retry-usage").onclick = e => { e.currentTarget.disabled = true; showUsage(); };
+      return;
+    }
     const lim = (n, l) => l ? `${n} of ${l}` : `${n}`;
     const tok = n => n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "k" : String(n);
     $("#usage").innerHTML = `<b>AI usage</b> · today ${lim(u.auto_today, u.daily_limit)} titles on its own` +
