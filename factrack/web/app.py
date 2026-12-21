@@ -1747,11 +1747,23 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     @app.get("/api/v1/plex/{rating_key}/notes")
     def plex_item_notes(rating_key: str, set: str | None = None, level: str | None = None, lang: str | None = None,
-                        source: str | None = None, categories: str | None = None, spoilers: bool | None = None):
+                        source: str | None = None, categories: str | None = None, spoilers: bool | None = None,
+                        version: int | None = None):
         """Notes for one Plex item, already picked and timed to that exact file. The easiest way for a player
         app to show Factrack: it knows the ratingKey of what's playing; the server does the matching."""
         ensure_scanned()
-        return _item_notes(service.items.get(rating_key), set, level, lang, source, categories, spoilers)
+        it = service.items.get(rating_key)
+        return _item_notes(it, set, level, lang, source, categories, spoilers, _notes_video(it, version))
+
+    def _notes_video(it, version: int | None) -> Path | None:
+        if it is None or version is None:
+            return None  # keep the default first available video
+        if it.source == "plex":
+            video = service.plex_version(it, version)
+            if video is None:
+                raise HTTPException(404, "That Plex version is unavailable. Check the file and refresh the library.")
+            return video
+        return _file_version(it, version) if it.source == "files" and version else None
 
     def _item_notes(it, set, level, lang, source, categories, spoilers, video: Path | None = None):
         if it is None or not it.track_key:
@@ -1874,7 +1886,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     @app.get("/api/v1/media/{library}/{item}/notes")
     def media_item_notes(library: str, item: str, set: str | None = None, level: str | None = None,
                          lang: str | None = None, source: str | None = None, categories: str | None = None,
-                         spoilers: bool | None = None, version: int = 0):
+                         spoilers: bool | None = None, version: int | None = None):
         """Notes for one title of a library, picked and already timed to that exact file (SPEC 10). item is Plex's
         ratingKey, Jellyfin's or Emby's item id, or for media folders the file id from /match or /api/v1/media/files."""
         key = _media_key(library, item)
@@ -1882,9 +1894,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         it = service.items.get(key)
         if it is not None and not it.track_key:
             raise HTTPException(404, it.unmatched_reason())
-        # Folder players pass the same zero-based version to stream, subtitles and notes.
-        video = _file_version(it, version) if library == "files" and version else None
-        return _item_notes(it, set, level, lang, source, categories, spoilers, video)
+        return _item_notes(it, set, level, lang, source, categories, spoilers, _notes_video(it, version))
 
     @app.get("/api/v1/media/{library}/{item}/generate")
     def media_generation_status(library: str, item: str):

@@ -188,6 +188,21 @@ def _files(meta: dict) -> list[str]:
             if isinstance(p.get("file"), str) and p["file"] and not optimized_copy(p["file"])]
 
 
+def _version_info(meta: dict) -> dict:
+    """Keep Plex's Media slots stable. Filtering an unavailable or optimized copy must not renumber the rest."""
+    media = meta.get("Media")
+    if not isinstance(media, list):
+        return {}
+    versions = []
+    for entry in media:
+        parts = entry.get("Part") if isinstance(entry, dict) else None
+        files = _files({"Media": [entry]})
+        versions.append(files if isinstance(parts, list) and len(files) == len(parts) else [])
+    if len(versions) == 1 and len(versions[0]) == 1:
+        return {}  # ordinary single file, already in item.files
+    return {"plex_versions": versions}
+
+
 def _lengths(meta: dict) -> dict:
     """Each file's running time in ms, as Plex measured it (a film split into parts needs each part's)."""
     return {p["file"]: p["duration"] for m in _rows(meta, "Media") for p in _rows(m, "Part")
@@ -276,7 +291,7 @@ class PlexServer:
             items.append(PlexItem(
                 rating_key=str(m["ratingKey"]), title=str(m.get("title") or ""), year=_int(m.get("year")), kind="movie",
                 files=_files(m), imdb=ids.get("imdb"), tmdb=_int(ids.get("tmdb")), thumb=m.get("thumb"),
-                extra={"lengths": _lengths(m),
+                extra={"lengths": _lengths(m), **_version_info(m),
                        **({"edition": m["editionTitle"]} if isinstance(m.get("editionTitle"), str) and m["editionTitle"] else {})},
             ))
         return items
@@ -299,7 +314,7 @@ class PlexServer:
                 show_title=show_title, show_imdb=show_ids.get("imdb"), show_tmdb=_int(show_ids.get("tmdb")),
                 show_tvdb=_int(show_ids.get("tvdb")),
                 season=_int(e.get("parentIndex")), episode=_int(e.get("index")), thumb=e.get("thumb"),
-                extra={"lengths": _lengths(e)},
+                extra={"lengths": _lengths(e), **_version_info(e)},
             ))
         return items
 

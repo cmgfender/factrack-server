@@ -243,3 +243,82 @@ def test_repeated_fit_keeps_bounded_history(editions, monkeypatch):
     before = list(service._fits)
     service.bundle_for_item(service.items["extended"])
     assert list(service._fits) == before
+
+
+@pytest.mark.parametrize("route", ["/api/v1/media/plex/7/notes", "/api/v1/plex/7/notes"])
+def test_plex_notes_use_the_explicit_media_version(editions, route, monkeypatch):
+    from factrack.plex import PlexServer
+    service, client, root = editions
+    service.store.update_settings(plex_url="http://plex.test", plex_token="test")
+    paths = [root / name for name in ("short.mkv", "extended.mkv", "silent.mkv")]
+    media = [{"Part": [{"file": str(p)}]} for p in paths]
+    data = {"ratingKey": "7", "title": "Example", "guid": "imdb://tt1234567", "Media": media}
+    monkeypatch.setattr(PlexServer, "_get", lambda *a, **kw: {"Metadata": [data]})
+    item = service.plex().movies("1")[0]
+    service.items = {"7": item}
+
+    def get(version=None):
+        return client.get(route, params={} if version is None else {"version": version})
+
+    for version, start in [(None, 20000), (1, 40000), (0, 20000), (1, 40000), (2, 10000)]:
+        response = get(version)
+        assert response.status_code == 200
+        assert times(response.json()["notes"])["0"] == start
+        assert response.json()["fitted_to_file"] == (version != 2)
+    for version in (-1, 3):
+        assert get(version).status_code == 404
+    paths[0].unlink()
+    assert get(0).status_code == 404
+    assert times(get(1).json()["notes"])["0"] == 40000
+    assert times(get().json()["notes"])["0"] == 40000  # default still uses the first available file
+
+
+def test_plex_episode_version_slots_survive_unavailable_and_optimized_copies(editions, monkeypatch):
+    from factrack.plex import PlexServer
+    service, client, root = editions
+    service.store.update_settings(plex_url="http://plex.test", plex_token="test")
+    media = [{"Part": [{"file": str(root / "Plex Versions" / "small.mkv")}]}, None,
+             {"Part": [{}]}, {"Part": [{"file": str(root / "short.mkv")}]},
+             {"Part": [{"file": str(root / "extended.mkv")}]}]
+    data = {"ratingKey": "7", "title": "Episode", "grandparentRatingKey": "9",
+            "parentIndex": 1, "index": 2, "Media": media}
+    show = {"ratingKey": "9", "title": "Show", "guid": "imdb://tt1234567"}
+    monkeypatch.setattr(PlexServer, "_get", lambda *a, **kw: {"Metadata": [show if kw["type"] == 2 else data]})
+    item = service.plex().episodes("1")[0]
+    service.items = {"7": item}
+    assert len(item.files) == 2
+    route = "/api/v1/media/plex/7/notes?version="
+    for slot in (0, 1, 2):
+        assert client.get(route + str(slot)).status_code == 404
+    assert times(client.get(route + "3").json()["notes"])["0"] == 20000
+    assert times(client.get(route + "4").json()["notes"])["0"] == 40000
+
+
+def test_plex_split_movie_uses_one_slot_and_requires_every_part(editions):
+    from factrack.plex import _version_info
+    service, client, root = editions
+    parts = [root / f"Film - pt{i}.mkv" for i in (1, 2)]
+    for path in parts:
+        path.touch()
+    later = root / "extended.mkv"
+    meta = {"Media": [{"Part": [{"file": str(p)} for p in parts]}, {"Part": [{"file": str(later)}]}]}
+    item = PlexItem("7", "Example", 2026, "movie", [str(p) for p in parts + [later]], imdb="tt1234567",
+                    extra=_version_info(meta))
+    service.items = {"7": item}
+    assert service.plex_version(item, 0) == parts[0]
+    assert service.plex_version(item, 1) == later
+    parts[1].unlink()
+    assert service.plex_version(item, 0) is None
+    assert service.plex_version(item, 1) == later
+
+
+def test_plex_version_on_single_file_and_older_cached_metadata(editions):
+    service, client, root = editions
+    item = PlexItem("7", "Example", 2026, "movie", [str(root / "short.mkv")], imdb="tt1234567")
+    service.items = {"7": item}
+    assert service.plex_version(item, 0) == root / "short.mkv"
+    assert service.plex_version(item, 1) is None
+    item.files.append(str(root / "extended.mkv"))
+    # A flat list from an older scan doesn't say which files are parts and which are editions.
+    assert service.plex_version(item, 1) is None
+    assert service.local_video(item) == root / "short.mkv"
