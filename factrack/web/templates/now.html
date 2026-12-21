@@ -2,7 +2,7 @@
 {% block title %}Now playing · Factrack{% endblock %}
 {% block body %}
 <style>
-.np { max-width: 640px; margin: 0 auto; }
+.np { max-width: 640px; margin: 0 auto; overflow-wrap: anywhere; }
 .np-head { display: flex; gap: 12px; align-items: flex-start; margin-bottom: 14px; }
 .np-head h1 { margin: 2px 0 4px; font-size: clamp(24px, 6vw, 34px); line-height: 1.1; }
 .np-where { color: var(--muted); font-size: 14px; }
@@ -73,12 +73,17 @@ function report(t, s) {
   f.err = diff; return "ease";
 }
 
-let session = null, picked = null, notesFor = null, refreshAt = 0, loadError = false, fitted = null, wake = null;
-try { picked = localStorage.getItem("factrack.now.player"); } catch (e) {}
+let session = null, picked = null, selected = null, notesFor = null, refreshAt = 0, loadError = false, notesFit = null, wake = null;
+const preference = "factrack.now.player" + (BASE ? ":" + BASE : "");
+const screen = s => JSON.stringify([s.id, s.player.id]);
+try { picked = localStorage.getItem(preference); } catch (e) {}
 const body = document.getElementById("np-body");
 function pick(sessions) {
   const mine = sessions.filter(s => s.mine);
-  if (picked) { const s = mine.find(s => s.player && s.player.id === picked); if (s) return { session: s, ask: [] }; }
+  const current = mine.find(s => screen(s) === selected);
+  if (current) return { session: current, ask: [] };
+  const preferred = picked ? mine.filter(s => s.player.id === picked) : [];
+  if (preferred.length === 1) return { session: preferred[0], ask: [] };
   if (mine.length === 1) return { session: mine[0], ask: [] };
   const playing = mine.filter(s => s.state === "playing");
   if (playing.length === 1) return { session: playing[0], ask: [] };
@@ -90,11 +95,13 @@ function disconnect() {
 }
 async function loadNotes(s) {
   const id = ++loadId;
+  if (notesFor !== s.notes_url) notesFit = null;
   notesFor = s.notes_url; refreshAt = Infinity; loadError = false;
   try {
     const r = await api(s.notes_url);
     if (id !== loadId) return;
     f.notes = (r.notes || []).filter(usable).sort((a, b) => a.start_ms - b.start_ms);
+    notesFit = r.fitted_to_file;
     refreshAt = Date.now() + 300000;
     // Refreshes of the same cut preserve history. A cut switch resets it in report().
     if (f.last !== null) startFeed(f.last, new Set(f.seen));
@@ -120,10 +127,11 @@ async function tick() {
   }
   if (r.unavailable) { disconnect(); body.innerHTML = `<div class="np-empty"><h2>Nothing to follow</h2><p>${esc(r.unavailable)}</p></div>`; return; }
   const got = pick(r.sessions || []);
+  // Even with an identical notes URL, another screen can be in a different scene.
+  if (session && got.session && screen(session) !== screen(got.session)) disconnect();
   session = got.session && { ...got.session, reconnecting: Boolean(r.error) };
   if (!session) { disconnect(); draw(got.ask, r.error); return; }
   report(t, session);
-  fitted = session.fitted;
   if (notesFor !== session.notes_url || Date.now() >= refreshAt) loadNotes(session);  // new facts reach the page within 5 minutes
   draw();
 }
@@ -136,8 +144,19 @@ function draw(ask = [], error = null) {
   const wasOpen = !!body.querySelector("details")?.open;
   if (!session) {
     if (ask.length) {
-      body.innerHTML = `<div class="np-empty"><h2>Which screen are you watching?</h2><div class="np-pick">${ask.map(s => `<button class="btn" data-p="${esc(s.player.id)}">${esc(s.player.name || s.player.product || "A player")} · ${esc(s.title)}</button>`).join("")}</div></div>`;
-      body.querySelectorAll("[data-p]").forEach(b => b.onclick = () => { picked = b.dataset.p; try { localStorage.setItem("factrack.now.player", picked); } catch (e) {} tick(); });
+      body.innerHTML = `<div class="np-empty"><h2>Which screen are you watching?</h2><div class="np-pick">${ask.map(s => `<button class="btn">${esc(s.player.name || s.player.product || "A player")} · ${esc(s.title)}</button>`).join("")}</div></div>`;
+      body.querySelectorAll(".np-pick button").forEach((b, i) => b.onclick = () => {
+        // Some servers omit the device ID or reuse it across sessions. The
+        // session is enough for this page. Only remember an unambiguous device.
+        const s = ask[i];
+        selected = screen(s);
+        picked = s.player.id && ask.filter(row => row.player.id === s.player.id).length === 1 ? s.player.id : null;
+        try {
+          if (picked) localStorage.setItem(preference, picked);
+          else localStorage.removeItem(preference);
+        } catch (e) {}
+        tick();
+      });
     } else body.innerHTML = `<div class="np-empty"><h2>${error ? "Reconnecting…" : "Nothing is playing"}</h2><p>${esc(error || "Press play on any screen and this page follows along.")}</p></div>`;
     return;
   }
@@ -147,14 +166,15 @@ function draw(ask = [], error = null) {
   const next = !lost && f.notes.find(n => n.start_ms > pos);
   const ep = session.episode ? `${esc(session.episode.show || "")} · S${session.episode.season ?? "?"} E${session.episode.number ?? "?"} · ` : "";
   const state = lost ? "lost" : f.state;
-  const words = session.reconnecting && !lost ? "Reconnecting…" : { playing: "In sync", paused: "Paused", buffering: "Loading", lost: "Lost the player" }[state];
+  const uncertain = f.notes.length > 0 && (notesFit ?? session.fitted) === false;
+  const words = session.reconnecting && !lost ? "Reconnecting…" : { playing: uncertain ? "Playing" : "In sync", paused: "Paused", buffering: "Loading", lost: "Lost the player" }[state];
   const dur = f.notes.length ? Math.max(...f.notes.map(n => n.start_ms + n.duration_ms)) : 0;
   const seen = f.seen.filter(id => !on || id !== on.id).map(byId).filter(Boolean).reverse();
   const skipped = f.skipped.map(byId).filter(Boolean);
   body.innerHTML = `<div class="np-head"><div class="grow"><div class="np-where">Now playing on ${esc(session.player.name || "your player")}${session.player.product ? " · " + esc(session.player.product) : ""}</div>
       <h1>${ep}${esc(session.title)}</h1><span class="np-sync ${session.reconnecting ? "lost" : state}">${words} · ${fmt(pos)}</span></div></div>
     ${dur ? `<div class="np-bar" aria-hidden="true"><i style="width:${Math.min(100, pos / dur * 100).toFixed(2)}%"></i></div>` : ""}
-    ${fitted === false ? '<div class="np-warn">This copy has no subtitles to line the facts up with, so their times may be a few seconds off.</div>' : ""}
+    ${uncertain ? '<div class="np-warn">Factrack couldn’t verify the timing for this copy. Facts may appear early or late.</div>' : ""}
     ${loadError ? '<div class="np-warn">Couldn’t load the latest facts. Retrying shortly.</div>' : ""}
     ${!f.notes.length && !loadError ? `<div class="np-empty"><p>${refreshAt === Infinity ? "Loading facts…" : "No facts for this title yet."}</p></div>` : ""}
     ${on ? card(on, "np-now") : ""}

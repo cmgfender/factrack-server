@@ -67,7 +67,16 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 
 /* wizard */
 .wizard { display: grid; grid-template-columns: 220px 1fr; gap: 28px; align-items: start; }
-@media (max-width: 800px) { .wizard { grid-template-columns: 1fr; } .steps { display: none; } }
+.wizard > div, .wizard .choice > div { min-width: 0; overflow-wrap: anywhere; }
+.wizard .step-actions { flex-wrap: wrap; gap: 8px; }
+#step-count { display: none; }
+@media (max-width: 800px) {
+  .wizard { grid-template-columns: minmax(0, 1fr); }
+  .steps { display: none; }
+  #step-count { display: block; margin-bottom: 8px; }
+  .wizard .grid2 { grid-template-columns: minmax(0, 1fr); }
+  #try-results .choice .grow { flex-basis: 100%; }
+}
 .steps { list-style: none; padding: 0; margin: 0; position: sticky; top: 90px; }
 .steps li { display: flex; gap: 10px; align-items: center; padding: 8px 0; color: var(--muted); }
 .steps li .n { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 12px;

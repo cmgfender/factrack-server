@@ -171,6 +171,7 @@ class Watcher:
                     self._people[u["id"]] = u.get("name") or self._people.get(u["id"], "")
                 old = self._seen.get(s["id"])
                 if (old is None or old["item"] != s["item"] or old["rate"] != s["rate"]
+                        or old["player"].get("id") != s["player"].get("id")
                         or old.get("media_version") != s.get("media_version")
                         or old["mine"] != s["mine"] or old.get("user") != s.get("user")):
                     changed = True
@@ -227,20 +228,33 @@ class Watcher:
 
     def answer(self, mine_only: bool = True, follow=None) -> dict:
         """SPEC 10.1's now-playing answer: the paired device's own sessions (see follows), newest first."""
-        now = self.clock()
+        # Resolve each visible copy once outside the lock. A seek, profile change or
+        # stop during the lookup must take effect before we send the position.
+        with self._lock:
+            if self._reading:
+                return {"sessions": [], "reading": True}
+            copies = dict.fromkeys((s["item"], s.get("media_version")) for s in self._seen.values()
+                                   if not mine_only or self.follows(s, follow))
+        info = {}
+        for item, slot in copies:
+            fit = self.fitted_for(item) if slot is None else self.fitted_for(item, slot)
+            info[item, slot] = self.key_for(item), fit
+
         with self._lock:
             if self._reading:
                 return {"sessions": [], "reading": True}
             rows = sorted(self._seen.values(), key=lambda s: -s["at"])
+            now = self.clock()
         out = []
         for s in rows:
             mine = self.follows(s, follow)
             if mine_only and not mine:
                 continue
             slot = s.get("media_version")
-            fit = self.fitted_for(s["item"]) if slot is None else self.fitted_for(s["item"], slot)
+            # A newly selected copy gets its own metadata on the next poll.
+            key, fit = info.get((s["item"], slot), (None, None))
             out.append({"id": s["id"], "mine": mine, "player": dict(s["player"]), "library": self.library,
-                        "item": s["item"], "key": self.key_for(s["item"]), "title": s["title"],
+                        "item": s["item"], "key": key, "title": s["title"],
                         "episode": s["episode"], "state": s["state"], "position_ms": self._position(s, now),
                         "age_ms": int((now - s["at"]) * 1000), "rate": s["rate"],
                         "fitted": fit,
