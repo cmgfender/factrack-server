@@ -441,8 +441,11 @@ def main(root: Path) -> None:
                 route.fulfill(json={"notes": [dict(first, text="Second cut", start_ms=0, duration_ms=6000)]})
 
         cut.route("**/test-notes?version=*", facts)
+        cut.route("**/api/ui/now-playing", lambda route: route.fulfill(json={"reading": True, "sessions": []}), times=1)
         with cut.expect_request("**/test-notes?version=0", timeout=10000):
             cut.goto(BASE + "/now", wait_until="domcontentloaded")
+            expect(cut.locator(".np-empty h2")).to_have_text("Reading your Plex library…")
+            ok("Now playing explains a pending first scan while the Plex copy is unknown")
         current["notes_url"] = "/test-notes?version=1"
         expect(cut.locator(".np-now p")).to_have_text("Second cut")
         with cut.expect_event("requestfinished", predicate=lambda req: req.url.endswith("test-notes?version=0")):

@@ -94,6 +94,11 @@ async function tick() {
   if (id < lastPoll) return;
   lastPoll = id;
   const t = performance.now();
+  if (r.reading && !r.error) {
+    disconnect();
+    body.innerHTML = '<div class="np-empty"><h2>Reading your Plex library…</h2><p>Finding the version you’re watching.</p></div>';
+    return;
+  }
   if (r.unavailable) { disconnect(); body.innerHTML = `<div class="np-empty"><h2>Nothing to follow</h2><p>${esc(r.unavailable)}</p></div>`; return; }
   const got = pick(r.sessions || []);
   session = got.session;

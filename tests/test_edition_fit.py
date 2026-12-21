@@ -397,3 +397,84 @@ def test_plex_session_version_requires_a_unique_selection_and_scanned_id():
     assert session_version(item, {"Media": [media[1]]}) is None
     item.extra = {}
     assert session_version(item, {"Media": [media[1]]}) is None
+
+
+@pytest.mark.parametrize("outcome", ["same", "switch", "stop", "empty", "offline"])
+def test_first_plex_session_waits_for_the_first_scan(editions, monkeypatch, outcome):
+    import httpx
+    import json
+    import threading
+    import time
+    from factrack.plex import PlexServer
+
+    service, client, root = editions
+    service.store.update_settings(plex_url="http://plex.test", plex_token="test", setup_complete=True, libraries=["1"])
+    media = [{"id": i, "Part": [{"file": str(root / (name + ".mkv"))}]} for i, name in [(91, "short"), (73, "extended")]]
+    title = {"ratingKey": "7", "type": "movie", "title": "Example", "guid": "imdb://tt1234567", "Media": media}
+    rows = []
+    monkeypatch.setattr(PlexServer, "_get", lambda _, path, *a, **kw:
+                        {"Metadata": list(rows) if path == "/status/sessions" else [title]})
+    service.items = {}
+    entered, resume, finished = threading.Event(), threading.Event(), threading.Event()
+    calls, sent = [], []
+
+    def scan():
+        calls.append("scan")
+        entered.set()
+        try:
+            assert resume.wait(5)
+            if outcome == "offline":
+                raise OSError("library offline")
+            if outcome != "empty":
+                service.items = {"7": service.plex().movies("1")[0]}
+            return len(service.items)
+        finally:
+            finished.set()
+
+    def push(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200)
+
+    monkeypatch.setattr(service, "scan", scan)
+    follow = client.app.state.follow
+    monkeypatch.setattr(follow.devices, "hooks", lambda: [("https://push.example.com/la", None)])
+    follow.client = httpx.Client(transport=httpx.MockTransport(push))
+    watcher = follow.watcher_for()
+    watcher.poll()
+    assert watcher.answer() == {"sessions": []} and not calls
+    rows.append(dict(title, Player={"state": "stopped"}, User={"id": "1"}, Session={"id": "a"}, Media=[media[1]]))
+    watcher.poll()
+    assert watcher.answer() == {"sessions": []} and not calls
+    rows[0]["Player"]["state"] = "playing"
+    try:
+        follow.tick()
+        assert entered.wait(2)
+        for _ in range(3):
+            follow.tick()
+        follow.flush()
+        assert not sent and watcher.answer() == {"sessions": [], "reading": True}
+        assert client.get("/api/ui/now-playing").json().get("reading")
+        if outcome == "stop":
+            rows.clear()
+        elif outcome == "switch":
+            rows[0] = dict(rows[0], Media=[media[0]])
+    finally:
+        resume.set()
+    assert finished.wait(2)
+    for _ in range(100):
+        follow.tick()
+        follow.flush()
+        if sent:
+            break
+        time.sleep(.01)
+    assert calls == ["scan"] and len(sent) == 1
+    if outcome == "stop":
+        assert sent[0] == {"sessions": [], "upcoming": {}}
+        return
+    session = sent[0]["sessions"][0]
+    if outcome in ("offline", "empty"):
+        assert "media_version" not in session and sent[0]["upcoming"]["a"] == []
+        return
+    expected = 0 if outcome == "switch" else 1
+    assert session["media_version"] == expected
+    assert times(sent[0]["upcoming"]["a"])["0"] == [20000, 40000][expected]
