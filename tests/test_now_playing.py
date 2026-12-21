@@ -581,3 +581,38 @@ def test_head_on_the_live_feed_answers_at_once_on_a_real_server(tmp_path):
     finally:
         server.should_exit = True
         t.join(5)
+
+
+def test_late_player_report_never_undoes_newer_playback():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    first = npm.plex_sessions({"Metadata": [plex_row()]})
+    for newer in ([], [plex_row(offset=30_000)], [plex_row(rating_key="99")],
+                  [plex_row(state="paused")], [plex_row(state="buffering")]):
+        for fail in (False, True):
+            entered, release = Event(), Event()
+
+            def fetch():
+                if entered.is_set():
+                    return npm.plex_sessions({"Metadata": newer})
+                entered.set()
+                assert release.wait(6)
+                if fail:
+                    raise httpx.ReadTimeout("late timeout")
+                return first
+
+            # Two reads can start on the same clock tick. Order them independently of time.
+            watcher = npm.Watcher(fetch, "plex", clock=Clock())
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                slow = pool.submit(watcher.poll)
+                try:
+                    assert entered.wait(4)
+                    watcher.poll()
+                    expected, revision = watcher.answer(), watcher.version
+                    assert len(expected["sessions"]) == len(newer)
+                finally:
+                    release.set()
+                assert not slow.result(timeout=4)
+            assert watcher.answer() == expected
+            assert watcher.version == revision and watcher.error is None

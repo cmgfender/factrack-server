@@ -116,6 +116,7 @@ class Watcher:
         self._demand_until = 0.0
         self._last_poll = float("-inf")
         self._reading = False
+        self._poll_started = self._poll_applied = 0
         self._people: dict[str, str] = {}
         self.kicked = threading.Event()
 
@@ -134,20 +135,28 @@ class Watcher:
 
     def poll(self) -> bool:
         """Read the sessions once. True when something changed that a follower must hear at once."""
-        now = self.clock()
+        # The web page, event streams and background watcher may ask at the same time.
+        # Never let an older response undo a stop, change of copy or seek.
+        with self._lock:
+            self._poll_started += 1
+            order, now = self._poll_started, self.clock()
+        failure = None
         try:
             got = self.fetch()
-            self.error = None
         except (httpx.HTTPError, OSError, ValueError) as e:
-            if self.error is None:
-                log.warning("Couldn't read what's playing: %s", e)
-            self.error = "Couldn't reach the media server to see what's playing."
-            # Counted as a look: else every open event stream asked again every half second while the media
-            # server was off, each waiting out its own timeout.
-            self._last_poll = now
-            return False
+            failure = e
         changed = False
         with self._lock:
+            if order < self._poll_applied:
+                return False
+            self._poll_applied = order
+            if failure is not None:
+                if self.error is None:
+                    log.warning("Couldn't read what's playing: %s", failure)
+                self.error = "Couldn't reach the media server to see what's playing."
+                self._last_poll = now  # wait a poll interval before asking an offline server again
+                return False
+            self.error = None
             # None defers a first report until the active Plex copy can be identified.
             # An empty list is different: it is a confirmed stop.
             self._reading = got is None
