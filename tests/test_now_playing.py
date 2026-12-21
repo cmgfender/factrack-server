@@ -265,6 +265,7 @@ def test_a_slow_hook_never_holds_up_following():
 
     class W:
         version, library = 1, "plex"
+        def hook_version(self): return self.version
         def busy(self): return True
         def poll(self): return False
         def answer(self, follow=None): return {"sessions": [{"id": "s1", "item": "1", "state": "paused", "position_ms": 0}]}
@@ -616,3 +617,96 @@ def test_late_player_report_never_undoes_newer_playback():
                 assert not slow.result(timeout=4)
             assert watcher.answer() == expected
             assert watcher.version == revision and watcher.error is None
+
+
+class HookProbe:
+    """Drive the real delivery loop one poll at a time with a fake player and receiver."""
+
+    def __init__(self, monkeypatch):
+        self.clock = Clock()
+        monkeypatch.setattr(npm.time, "monotonic", self.clock)
+        self.rows = [plex_row(offset=10_000)]
+        self.sent, self.reads = [], []
+        self.watcher = npm.Watcher(self.fetch, "plex", clock=self.clock)
+        self.follow = npm.Follow(lambda: self.watcher, self, self.notes, transport=httpx.MockTransport(self.send))
+
+    def fetch(self):
+        if self.rows == "offline":
+            raise httpx.ConnectError("offline")
+        return None if self.rows is None else npm.plex_sessions({"Metadata": self.rows})
+
+    def hooks(self):
+        return [("https://push.example/a", "mine")]
+
+    def send(self, request):
+        self.sent.append(json.loads(request.content))
+        return httpx.Response(204)
+
+    def notes(self, item):
+        self.reads.append(item)
+        return [{"id": "later", "start_ms": 900_000, "duration_ms": 7100}]
+
+    def tick(self, seconds=2):
+        self.clock.t += seconds
+        self.follow.tick()
+        self.follow.flush()
+
+    def close(self):
+        self.follow._pool.shutdown()
+        self.follow.client.close()
+
+
+def test_hooks_wait_for_playback_to_be_confirmed_after_an_outage(monkeypatch):
+    for recovered in ([], [plex_row(state="paused")], [plex_row(offset=30_000)]):
+        p = HookProbe(monkeypatch)
+        try:
+            p.tick()
+            assert p.sent[0]["upcoming"]["s1"] == []
+            p.rows = "offline"
+            p.tick(npm.HOOK_EVERY_S + 1)
+            assert p.watcher.error and len(p.sent) == len(p.reads) == 1
+            p.rows = recovered
+            p.tick()
+            p.tick()
+            assert not p.watcher.error and len(p.sent) == 2
+            assert [(s["state"], s["position_ms"]) for s in p.sent[1]["sessions"]] == [
+                (row["Player"]["state"], row["viewOffset"]) for row in recovered]
+        finally:
+            p.close()
+
+
+def test_hook_discards_notes_superseded_while_they_were_being_fitted(monkeypatch):
+    for change in ([], "offline", None, [plex_row(offset=0)]):
+        p = HookProbe(monkeypatch)
+
+        def notes(item):
+            p.rows = change
+            p.watcher.poll()  # another reader got a newer report during subtitle fitting
+            return []
+
+        try:
+            p.follow.notes_for = notes
+            p.tick()
+            assert not p.sent
+            p.rows = []
+            p.tick()
+            assert len(p.sent) == 1 and p.sent[0]["sessions"] == []
+        finally:
+            p.close()
+
+
+def test_unmoving_player_gets_no_future_notes_and_fresh_playback_resumes_promptly(monkeypatch):
+    p = HookProbe(monkeypatch)
+    p.rows.append(plex_row("77", offset=10_000, session="s2"))
+    try:
+        p.tick()
+        p.reads.clear()
+        p.rows[1]["viewOffset"] = 311_000
+        p.tick(npm.HOOK_EVERY_S + 1)
+        assert len(p.sent[1]["sessions"]) == 2 and p.reads == ["77"]
+        assert not p.sent[1]["upcoming"]["s1"] and p.sent[1]["upcoming"]["s2"][0]["id"] == "later"
+        p.rows[0]["viewOffset"] = 313_000  # fresh, no seek
+        p.tick()
+        assert len(p.sent) == 3 and p.sent[2]["upcoming"]["s1"][0]["id"] == "later"
+    finally:
+        p.close()
