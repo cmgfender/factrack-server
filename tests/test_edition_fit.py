@@ -67,6 +67,41 @@ def test_player_is_independent_of_library_and_request_order(editions, first):
         assert response.json()["fitted_to_file"] == (key != "silent")
 
 
+def test_fit_skips_unplayable_cues_before_merging_and_keeps_the_last_end(editions):
+    _, client, _ = editions
+    path = "/api/v1/tracks/movies/tt1234567/fit?level=heavy"
+
+    def post(lines, source="both"):
+        return client.post(path + "&source=" + source, content=lines, headers={"Content-Type": "text/plain"})
+
+    good = (f"00:00:20,000 --> 00:00:22,000\n{LINES[0]}\n\n"
+            f"00:03:10,000 --> 00:03:12,000\n{LINES[2]}\n\n")
+    for source in ("community", "both"):
+        expected = post(good, source).json()["track"]
+        assert times(expected["notes"]) == {"0": 20000, "2": 190000}
+        for end in ("00:02:00,000", "00:02:49,000"):
+            bad = f"00:02:49,000 --> {end}\n{LINES[1]}\n\n"
+            assert post(bad, source).status_code == 400
+            assert post(good + bad, source).json()["track"] == expected
+        overlap = "00:03:10,200 --> 00:03:10,900\nAnother voice\n\n"
+        late = "00:00:01,000 --> 00:00:02,000\nMusic\n\n"
+        got = post(good + overlap + late, source).json()["track"]
+        assert got["reference"]["runtime_ms"] == 192000
+        assert times(got["notes"]) == times(expected["notes"])
+
+
+def test_fit_keeps_only_the_visible_part_of_webvtt_preroll(editions):
+    _, client, _ = editions
+    path = "/api/v1/tracks/movies/tt1234567/fit?level=heavy&source=community"
+    header = "WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00:30.000,MPEGTS:900000\n\n"
+    before = f"00:00:01.000 --> 00:00:02.000\n{LINES[1]}\n\n"
+    visible = f"00:00:29.000 --> 00:00:31.000\n{LINES[0]}\n\n"
+    assert client.post(path, content=header + before).status_code == 400
+    got = client.post(path, content=header + before + visible).json()["track"]
+    assert times(got["notes"]) == {"0": 0}
+    assert got["reference"]["runtime_ms"] == 1000
+
+
 def test_fit_uses_posted_dialogue(editions):
     service, client, _ = editions
     service.file_dialogue = lambda *args: pytest.fail("must fit the posted dialogue only")

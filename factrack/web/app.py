@@ -38,7 +38,7 @@ from .. import client
 from .. import highlights as highlights_mod
 from ..client import identify as client_identify
 from ..client import (CATEGORIES, CATEGORY_GROUPS, COMMUNITY_REPO, SOURCES, TS_ZERO, contribute_url, note_text,
-                      expand_categories, parse_srt, sync)
+                      expand_categories, fitting_cues, parse_srt, sync)
 from ..compile import LEVELS, SETS
 from ..fill import AMOUNTS, MAXIMALIST, pick
 from ..render import to_srt, to_vtt
@@ -1657,15 +1657,16 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         # other request, so one big subtitle file can't stop the pages and apps answering meanwhile.
         from starlette.concurrency import run_in_threadpool
         cues = await run_in_threadpool(parse_srt, body.decode("utf-8", errors="replace"), ts_zero)
-        if not cues:
-            raise HTTPException(400, "No subtitle lines found: send the copy's dialogue as SubRip or WebVTT text")
         if len(cues) > MAX_FIT_CUES:
             raise HTTPException(413, f"That's {len(cues):,} subtitle lines: send one title's dialogue "
                                      f"(at most {MAX_FIT_CUES:,} lines)")
 
         def fit():
-            _, t = _find_track(track_id, source, cues=cues)
-            return sync(service.playable(t, *_pick(set, level, lang, categories, spoilers)), cues)
+            dialogue = fitting_cues(cues)
+            if not dialogue:
+                raise HTTPException(400, "No subtitle lines found: send the copy's dialogue as SubRip or WebVTT text")
+            _, t = _find_track(track_id, source, cues=dialogue)
+            return sync(service.playable(t, *_pick(set, level, lang, categories, spoilers)), dialogue)
         track, stats = await run_in_threadpool(fit)
         return {"track": track, "stats": stats}
 

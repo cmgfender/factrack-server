@@ -45,3 +45,14 @@ def test_combined_track_shows_both_and_never_overlaps():
     assert during and all(c.text.startswith("<i>") or "ⓘ" in c.text for c in during)
     assert any("Line 24" in c.text and "lighthouse" in c.text for c in during)
     assert "second row 24" in out and "Line 24\nsecond row 24" in out  # original line breaks kept
+
+
+def test_combined_overlap_uses_input_order_and_coalesces_adjacent_lines():
+    from factrack.render import to_combined_srt
+
+    # Two simultaneous lines, an older line listed later and a back-to-back repeat.
+    dialogue = [(2000, 3000, "A"), (2000, 3000, "B"), (1000, 5000, "C"),
+                (5000, 6000, "C"), (8000, 8500, "C")]
+    cues = parse_srt(to_combined_srt({"notes": []}, dialogue))
+    assert [(c.start_ms, c.end_ms, c.text) for c in cues] == [
+        (1000, 2000, "C"), (2000, 3000, "A B C"), (3000, 6000, "C"), (8000, 8500, "C")]

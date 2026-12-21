@@ -571,8 +571,13 @@ SPEEDS = (1.0, 24000 / 25025, 25025 / 24000)  # same speed; film shown at PAL 25
 
 
 def _cue_ok(c) -> bool:
-    return (isinstance(c, dict) and isinstance(c.get("text"), str) and _int(c.get("start_ms"), 0)
-            and _int(c.get("end_ms"), 0))
+    return (isinstance(c, dict) and isinstance(c.get("text"), str) and bool(c["text"].strip())
+            and _cue_time(c.get("start_ms")) and _cue_time(c.get("end_ms")) and c["end_ms"] > c["start_ms"])
+
+
+def fitting_cues(cues: list[dict] | None) -> list[dict]:
+    """Keep parser output in file order. Fit only playable dialogue, in stable time order."""
+    return sorted((c for c in cues or () if _cue_ok(c)), key=lambda c: c["start_ms"])
 
 
 def _timing_fit(notes, cues):
@@ -637,7 +642,7 @@ def sync(track: dict, cues: list[dict]) -> tuple[dict, dict]:
     """
     out = copy.deepcopy(track)
     notes = sorted((n for n in _list(out.get("notes")) if usable(n)), key=lambda n: (n["start_ms"], n["id"]))
-    cues = [c for c in cues or [] if _cue_ok(c)]  # None, or cues that aren't cues, fit nothing
+    cues = fitting_cues(cues)
     groups = _candidates(cues)
     found: dict[int, tuple[int, int]] = {}  # note index -> (anchor time in the reference, time in this copy)
     absent: set[int] = set()  # notes with near lines, none of which this copy has: their scene was cut
@@ -745,7 +750,7 @@ def sync(track: dict, cues: list[dict]) -> tuple[dict, dict]:
         kept.append(n)
     out["notes"] = kept
     if cues:
-        out["reference"] = dict(_dict(out.get("reference")), runtime_ms=cues[-1]["end_ms"])
+        out["reference"] = dict(_dict(out.get("reference")), runtime_ms=max(c["end_ms"] for c in cues))
         out.pop("editions", None)  # its maps start from the reference's clock, which these times no longer are on
     stats = {"notes": len(kept), "anchored": len(offsets), "hidden": hidden, "speed": round(speed, 4)}
     if timing:
@@ -875,14 +880,14 @@ def merge_bundles(own: dict | None, community: dict | None, cues: list[dict] | N
             seen.add(n["id"])
     runtime = _runtime
     if extra and runtime(own) != runtime(community):
-        if not cues:
+        if not any(_cue_ok(c) for c in cues or ()):
             extra = []
         else:
             before = {n["id"]: n["start_ms"] for n in extra}
             fitted, stats = sync(dict(community, notes=extra), cues)
-            # A second fit reads these same anchors. Preserve the spacing of their neighbouring
-            # lines on the new clock when a translated track establishes a different speed.
-            scale = min(SPEEDS, key=lambda sp: abs(sp - stats["speed"])) if stats.get("timing_matches") else 1.0
+            # Another fit reads these anchors. Move every line onto the same clock as the
+            # note, including when matching words (rather than timestamps) identified the speed.
+            scale = min(SPEEDS, key=lambda sp: abs(sp - stats["speed"]))
             extra = []
             for n in fitted["notes"]:
                 n.pop("sync", None)
@@ -917,14 +922,15 @@ def merge_all(bundles: list, cues: list[dict] | None = None) -> dict | None:
     if not bundles:
         return None
     runtime = _runtime
-    cues = [c for c in cues or [] if _cue_ok(c)]
+    cues = fitting_cues(cues)
     if all(runtime(b) == runtime(bundles[0]) for b in bundles) or not cues:
         merged = copy.deepcopy(bundles[0])
         for b in bundles[1:]:
             merged = merge_bundles(merged, b, cues)
         return merged
     base = {k: copy.deepcopy(v) for k, v in bundles[0].items() if k not in ("notes", "official", "rejected", "editions")}
-    base.update(notes=[], official=[], reference=dict(_dict(bundles[0].get("reference")), runtime_ms=cues[-1]["end_ms"]))
+    base.update(notes=[], official=[], reference=dict(_dict(bundles[0].get("reference")),
+                                                      runtime_ms=max(c["end_ms"] for c in cues)))
     merged = base
     for b in bundles:
         merged = merge_bundles(merged, b, cues)
@@ -1237,6 +1243,8 @@ class Session:
     def add_cues(self, cues: list[dict]) -> "Session":
         seen = {(c["start_ms"], c["end_ms"], c["text"]) for c in self.cues}
         for c in cues:  # HLS repeats a cue in every segment it spans
+            if not _cue_ok(c):
+                continue  # pre-roll can be wholly clipped to zero by a timestamp map
             k = (c["start_ms"], c["end_ms"], c["text"])
             if k not in seen:
                 seen.add(k)
@@ -1304,13 +1312,24 @@ def to_combined_srt(track: dict, dialogue: list[dict], prefix: str = DEFAULT_PRE
     """One track with the copy's dialogue (from parse_srt) and the trivia together, never overlapping."""
     events = [(s, e, "t", lines) for s, e, lines in _note_pages(track, prefix, unchecked_label)]
     events += [(c["start_ms"], c["end_ms"], "d", c.get("lines") or [c["text"]]) for c in dialogue or []
-               if _cue_ok(c) and c["end_ms"] > c["start_ms"]]
-    cuts = sorted({t for s, e, _, _ in events for t in (s, e)})
+               if _cue_ok(c)]
+    # Visit each boundary once. Keep the original file order when dialogue overlaps,
+    # even for cues supplied out of time order. An end at t precedes a start at t.
+    edges = sorted((t, opening, i) for i, (s, e, _, _) in enumerate(events) if s < e
+                   for t, opening in ((s, True), (e, False)))
+    visible = set()
     slices: list[list] = []
-    for a, b in zip(cuts, cuts[1:]):
-        active = [ev for ev in events if ev[0] <= a and ev[1] >= b]
-        if not active:
+    for j, (a, opening, i) in enumerate(edges):
+        if opening:
+            visible.add(i)
+        else:
+            visible.discard(i)
+        if not visible or j + 1 == len(edges):
             continue
+        b = edges[j + 1][0]
+        if b == a:
+            continue
+        active = [events[k] for k in sorted(visible)]
         t_lines = [x for ev in active if ev[2] == "t" for x in ev[3]]
         d_lines = [x for ev in active if ev[2] == "d" for x in ev[3]]
         if italic:
