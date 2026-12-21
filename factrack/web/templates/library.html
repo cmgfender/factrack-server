@@ -27,7 +27,7 @@
     <button type="button" class="btn small" id="subtitle-gaps" hidden></button>
   </div>
   <div class="toolbar library-tools">
-    <input type="text" id="q" placeholder="Search titles and shows" aria-label="Search titles and shows">
+    <input type="text" id="q" placeholder="Search" aria-label="Search titles and shows">
     <button type="button" class="btn" id="filter-toggle" aria-expanded="false" aria-controls="more-filters">Filters</button>
     <div id="more-filters">
     <select id="community" aria-label="Filter by community" hidden></select>
@@ -46,8 +46,9 @@
 <script>
 const PAGE = 200;  // drawing thousands of rows at once makes the page slow; more come on request
 const OVERVIEW = [["", "All titles"], ["community", "Community matches"], ["available", "Available to add"], ["ready", "Ready to watch"]];
-const FILTERS = [...OVERVIEW, ["no-subs", "Need subtitles"], ["has", "Has notes"], ["none", "No notes yet"], ["progress", "In progress"],
+const FILTERS = [...OVERVIEW, ["no-subs", "Need subtitles"], ["community-subs", "Matches needing subtitles"], ["has", "Has notes"], ["none", "No notes yet"], ["progress", "In progress"],
   ["attention", "Needs attention"], ["unchecked", "AI, not checked"]];
+const catalogFilters = new Set(["community", "available", "community-subs"]);
 const BUCKET = { ready: "has", review: "has", new: "none", missing: "none", empty: "none", "no-sources": "none",
   error: "attention", skipped: "attention", "no-subs": "attention", queued: "progress", working: "progress" };
 const pref = (k, d) => { try { return localStorage.getItem("lib-" + k) ?? d; } catch (e) { return d; } };
@@ -80,6 +81,7 @@ const number = n => n.toLocaleString();
 const status = it => it.state.status || "new";
 function fits(it, f) {
   if (f === "community") return covered(it);
+  if (f === "community-subs") return covered(it) && status(it) === "no-subs";
   if (f === "available") return covered(it) && ["new", "missing"].includes(status(it));
   if (f === "ready" || f === "no-subs") return status(it) === f;
   if (f === "unchecked") return (it.state.unchecked || 0) > 0;
@@ -193,12 +195,15 @@ function overview(scope) {
   const list = selectedSource === "" ? scope : scope.filter(it => bySource(it, Number(selectedSource)));
   const counts = Object.fromEntries(FILTERS.map(([f]) => [f, number(list.filter(it => fits(it, f)).length)]));
   const label = (k, name) => k === "" && selectedSource !== "" ? "Selected titles" : name;
-  const disabled = k => (k === "community" || k === "available") && unknown;
+  const disabled = k => catalogFilters.has(k) && unknown;
   const gaps = $("#subtitle-gaps");
-  gaps.hidden = !list.some(it => status(it) === "no-subs");
-  gaps.textContent = `${counts["no-subs"]} need${counts["no-subs"] === "1" ? "s" : ""} subtitles`;
-  gaps.setAttribute("aria-pressed", String(filter === "no-subs"));
-  gaps.onclick = () => choose(filter === "no-subs" ? "" : "no-subs");
+  const matched = filter === "community" || filter === "community-subs";
+  const gapFilter = matched ? "community-subs" : "no-subs";
+  const gapCount = counts[gapFilter], singular = gapCount === number(1);
+  gaps.hidden = gapCount === number(0) || !(matched || !filter || filter === "no-subs" || filter === "attention");
+  gaps.textContent = `${gapCount}${matched ? (singular ? " match" : " matches") : ""} need${singular ? "s" : ""} subtitles`;
+  gaps.setAttribute("aria-pressed", String(filter === gapFilter));
+  gaps.onclick = () => choose(filter === gapFilter ? (matched ? "community" : "") : gapFilter);
   $("#counts").innerHTML = OVERVIEW.map(([k, name]) =>
     `<button type="button" data-f="${k}" aria-pressed="${filter === k}" ${disabled(k) ? "disabled" : ""}><strong>${disabled(k) ? "—" : counts[k]}</strong>${label(k, name)}</button>`).join("");
   $("#more-status").innerHTML = FILTERS.map(([k, name]) =>
@@ -210,15 +215,19 @@ function overview(scope) {
   });
   const names = rows => rows.map(s => esc(s.name)).join(", ");
   const explain = {
-    community: "These titles appear in a community catalog. Some still need subtitles.",
+    community: "These titles appear in a community catalog. Choose Available to add to see which tracks you can get.",
+    "community-subs": "These matches need English text subtitles. Choose Subtitle help for the next step.",
     available: "Pick a title to get community notes without using your provider.",
     ready: "Choose the trivia subtitle track in your player.",
     "no-subs": "Add English text subtitles to these titles so Factrack can time the notes."
   };
+  const matchedReady = list.filter(it => covered(it) && status(it) === "ready").length;
+  const hint = counts.community === number(0) ? "Choose a count to see those titles."
+    : `${number(matchedReady)} of ${counts.community} community match${counts.community === number(1) ? "" : "es"} ready. Choose a count to see titles.`;
   let text = catalogError ? "Community lists unavailable. Your library is still accessible."
     : !catalog ? "Checking community catalogs…"
     : !sources.length ? "No communities enabled."
-    : `<b>${sources.length === 1 ? names(sources) : sources.length + " communities"}</b> · ${explain[filter] || "Choose a count to see those titles."}` +
+    : `<b>${sources.length === 1 ? names(sources) : sources.length + " communities"}</b> · ${explain[filter] || hint}` +
       (saved.length ? ` Showing saved listings for ${names(saved)}.` : "") +
       (bad.length ? ` Couldn’t check ${names(bad)}. Matches may be incomplete.` : "");
   if (catalogError || (catalog && (!sources.length || bad.length || saved.length)))
@@ -253,8 +262,9 @@ function render() {
     return (tab ? "" : `<h3 class="libhead">${esc(name)}</h3>`) + (movies.length ? moviesHTML(movies) : "") +
       (eps.length ? showsHTML(eps, libs[name], narrowed && shows <= 5) : "");
   }).join("");
-  const empty = !catalog && !catalogError && ["community", "available"].includes(filter) ? "Checking community catalogs…"
-    : q ? "Nothing matches that search." : filter === "community" ? "No community listings found here. Choose All titles to browse the library."
+  const empty = !catalog && !catalogError && catalogFilters.has(filter) ? "Checking community catalogs…"
+    : q ? "Nothing matches that search." : filter === "community-subs" ? "No community matches need subtitles here."
+    : filter === "community" ? "No community listings found here. Choose All titles to browse the library."
     : filter === "available" ? "No new community tracks to add here. Choose Community matches to see existing listings."
     : "No titles match this filter.";
   $("#groups").innerHTML = html || `<p class="empty">${ITEMS.length ? empty
@@ -310,7 +320,7 @@ async function loadCatalog(force) {
   } finally {
     if (id === catalogId) { loadingCatalog = false; lastCatalog = Date.now(); }
   }
-  if (["community", "available"].includes(filter) && !catalog?.sources.some(s => s.state !== "unavailable")) filter = "";
+  if (catalogFilters.has(filter) && !catalog?.sources.some(s => s.state !== "unavailable")) filter = "";
   if (itemsLoaded) render();
 }
 async function load(force = false) {
