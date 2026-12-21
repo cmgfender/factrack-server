@@ -427,6 +427,31 @@ def main(root: Path) -> None:
         world.sessions[:] = []
         expect(mp.locator(".np-empty h2")).to_have_text("Nothing is playing", timeout=6000)
         ok("Now playing on a phone follows any player through Plex: the fact on screen, pause, and stop")
+        # Same title and player. A late response from a previous cut must never replace the new facts.
+        cut = browser.new_page()
+        current = {"id": "a", "item": "101", "title": "Example", "player": {"id": "tv"},
+                   "mine": True, "position_ms": 1000, "state": "paused", "notes_url": "/test-notes?version=0"}
+        held = []
+        cut.route("**/api/ui/now-playing", lambda route: route.fulfill(json={"sessions": [current]}))
+
+        def facts(route):
+            if route.request.url.endswith("=0"):
+                held.append(route)
+            else:
+                route.fulfill(json={"notes": [dict(first, text="Second cut", start_ms=0, duration_ms=6000)]})
+
+        cut.route("**/test-notes?version=*", facts)
+        with cut.expect_request("**/test-notes?version=0", timeout=10000):
+            cut.goto(BASE + "/now", wait_until="domcontentloaded")
+        current["notes_url"] = "/test-notes?version=1"
+        expect(cut.locator(".np-now p")).to_have_text("Second cut")
+        with cut.expect_event("requestfinished", predicate=lambda req: req.url.endswith("test-notes?version=0")):
+            held[0].fulfill(json={"notes": [dict(first, text="Old cut", start_ms=0, duration_ms=6000)]})
+        cut.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))")
+        expect(cut.locator(".np-now p")).to_have_text("Second cut")
+        cut.close()
+        ok("Now playing reloads a changed cut and ignores the earlier response")
+
         req = httpx.post(BASE + "/api/v1/pair", json={"name": "Charles's iPhone"}).json()
         page.goto(BASE + "/settings")
         approve = page.locator("#pair-waiting").get_by_role("button", name="Approve")

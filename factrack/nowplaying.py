@@ -45,7 +45,7 @@ def _int(v) -> int | None:
 
 # ---------------------------------------------------------------- reading sessions
 
-def plex_sessions(mc: dict) -> list[dict]:
+def plex_sessions(mc: dict, version_for=None) -> list[dict]:
     """Plex's /status/sessions, read with the owner's token, as sessions (SPEC 10.1 members, without timing).
     The owner's own playback is user 1 on their server; Plex Home members and friends have other ids."""
     out = []
@@ -66,6 +66,10 @@ def plex_sessions(mc: dict) -> list[dict]:
                                "product": player.get("product") or ""},
                     "item": str(m.get("ratingKey") or ""), "title": m.get("title") or "", "episode": episode,
                     "state": state, "position_ms": max(0, _int(m.get("viewOffset")) or 0), "rate": 1.0})
+        if version_for:
+            version = version_for(out[-1]["item"], m)
+            if version is not None:
+                out[-1]["media_version"] = version
     return [s for s in out if s["id"] and s["item"]]
 
 
@@ -104,7 +108,7 @@ class Watcher:
     def __init__(self, fetch, library: str, key_for=None, fitted_for=None, clock=time.monotonic):
         self.fetch, self.library, self.clock = fetch, library, clock
         self.key_for = key_for or (lambda item: None)
-        self.fitted_for = fitted_for or (lambda item: None)
+        self.fitted_for = fitted_for or (lambda item, version=None: None)
         self._lock = threading.Lock()
         self._seen: dict[str, dict] = {}  # session id -> session with "at" (when its position last changed)
         self.version = 0                  # goes up whenever a session starts, stops, changes state or jumps
@@ -150,6 +154,7 @@ class Watcher:
                     self._people[u["id"]] = u.get("name") or self._people.get(u["id"], "")
                 old = self._seen.get(s["id"])
                 if (old is None or old["item"] != s["item"] or old["rate"] != s["rate"]
+                        or old.get("media_version") != s.get("media_version")
                         or old["mine"] != s["mine"] or old.get("user") != s.get("user")):
                     changed = True
                     fresh[s["id"]] = dict(s, at=now)
@@ -201,12 +206,17 @@ class Watcher:
             mine = self.follows(s, follow)
             if mine_only and not mine:
                 continue
+            slot = s.get("media_version")
+            fit = self.fitted_for(s["item"]) if slot is None else self.fitted_for(s["item"], slot)
             out.append({"id": s["id"], "mine": mine, "player": dict(s["player"]), "library": self.library,
                         "item": s["item"], "key": self.key_for(s["item"]), "title": s["title"],
                         "episode": s["episode"], "state": s["state"], "position_ms": self._position(s, now),
                         "age_ms": int((now - s["at"]) * 1000), "rate": s["rate"],
-                        "fitted": self.fitted_for(s["item"]),
+                        "fitted": fit,
                         "notes_url": f"/api/v1/media/{self.library}/{s['item']}/notes"})
+            if slot is not None:
+                out[-1]["media_version"] = slot
+                out[-1]["notes_url"] += f"?version={slot}"
         return {"sessions": out}
 
 
@@ -515,7 +525,7 @@ class Follow:
             due[url, fk] = answers[fk]
         if not due:
             return
-        notes: dict[str, list] = {}
+        notes: dict[tuple[str, int | None], list] = {}
         bodies: dict[str, dict] = {}
         for (_, fk), answer in due.items():
             if fk in bodies:
@@ -524,13 +534,14 @@ class Follow:
             for s in answer["sessions"]:
                 if s["state"] != "playing":
                     continue
-                if s["item"] not in notes:
+                item, slot = s["item"], s.get("media_version")
+                if (item, slot) not in notes:
                     try:
-                        notes[s["item"]] = self.notes_for(s["item"]) or []
+                        notes[item, slot] = (self.notes_for(item) if slot is None else self.notes_for(item, slot)) or []
                     except Exception as e:  # no notes for this title: the hook still hears what's playing
                         log.debug("no notes for hook: %s", e)
-                        notes[s["item"]] = []
-                body["upcoming"][s["id"]] = upcoming(notes[s["item"]], s["position_ms"])
+                        notes[item, slot] = []
+                body["upcoming"][s["id"]] = upcoming(notes[item, slot], s["position_ms"])
             bodies[fk] = body
         # Sent alongside, never in this loop: a slow or dead hook (5 s each) must not hold up following for anyone.
         for url, fk in due:

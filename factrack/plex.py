@@ -200,7 +200,29 @@ def _version_info(meta: dict) -> dict:
         versions.append(files if isinstance(parts, list) and len(files) == len(parts) else [])
     if len(versions) == 1 and len(versions[0]) == 1:
         return {}  # ordinary single file, already in item.files
-    return {"plex_versions": versions}
+    ids = [_media_id(m) for m in media]
+    return {"plex_versions": versions, "plex_media_ids": ids}
+
+
+def _media_id(media) -> str | None:
+    value = media.get("id") if isinstance(media, dict) else None
+    if type(value) not in (int, str):
+        return None
+    digits = str(value)
+    return (digits.lstrip("0") or None) if digits.isascii() and digits.isdecimal() else None
+
+
+def session_version(item, session: dict) -> int | None:
+    """Sessions may contain only the active Media entry. Match its id against the full scan, never its position."""
+    ids = item.extra.get("plex_media_ids") if item else None
+    media = session.get("Media")
+    if not isinstance(ids, list) or not isinstance(media, list) or not all(isinstance(m, dict) for m in media):
+        return None
+    selected = [m for m in media if m.get("selected") in (1, "1")]
+    if len(media) == 1 and "selected" not in media[0]:
+        selected = media
+    mid = _media_id(selected[0]) if len(selected) == 1 else None
+    return ids.index(mid) if mid and ids.count(mid) == 1 else None
 
 
 def _lengths(meta: dict) -> dict:
