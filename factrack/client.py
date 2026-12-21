@@ -23,6 +23,7 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import Counter
 
 __all__ = [
     "DIST", "LEVELS", "SETS", "CATEGORIES", "CATEGORY_GROUPS", "expand_categories", "SOURCES", "COMMUNITY_REPO", "title_path", "contribute_url", "fetch_index", "fetch_ratings", "rate_url", "fetch_bundle", "fetch_track", "compile_track",
@@ -580,6 +581,56 @@ def fitting_cues(cues: list[dict] | None) -> list[dict]:
     return sorted((c for c in cues or () if _cue_ok(c)), key=lambda c: c["start_ms"])
 
 
+_CUE_TOLERANCE_MS = 150
+_MAX_LEAD_MS = 1000
+_MAX_STARTS_PER_REF = 8
+
+
+def _clock_alignment(speed, votes):
+    """Use sorted (offset, reference time) votes to find a common subtitle lead-in."""
+    if not votes:
+        return 0, {}
+
+    # Slide a 300 ms window over the offsets, counting each reference once.
+    # Prefer the tighter group on a tie.
+    counts = Counter()
+    left = 0
+    best = (0, 0)
+    for delta, ref in votes:
+        counts[ref] += 1
+        while delta - votes[left][0] > 2 * _CUE_TOLERANCE_MS:
+            old = votes[left][1]
+            counts[old] -= 1
+            if not counts[old]:
+                del counts[old]
+            left += 1
+        low = votes[left][0]
+        rank = (len(counts), -(delta - low))
+        if rank > best:
+            best = rank
+            center = (low + delta) // 2
+
+    def nearest(target):
+        hits = {}
+        for delta, ref in votes:
+            choice = (abs(delta - target), delta)
+            if choice[0] <= _CUE_TOLERANCE_MS and (ref not in hits or choice < hits[ref]):
+                hits[ref] = choice
+        return hits
+
+    # Match again around the median so closely spaced lines keep their own cues.
+    # If two references claim one cue, give it to the closest one.
+    rough = nearest(center)
+    shift = sorted(d for _, d in rough.values())[len(rough) // 2]
+    aligned = {}
+    for ref, (distance, delta) in nearest(shift).items():
+        at = int(ref * speed) + delta
+        choice = (distance, ref, delta)
+        if at not in aligned or choice < aligned[at]:
+            aligned[at] = choice
+    return shift, {ref: delta for _, ref, delta in aligned.values()}
+
+
 def _timing_fit(notes, cues):
     """Translated dialogue can keep the same cue boundaries. Require a clear, widely supported
     clock before changing speed or applying a small offset. Never infer speed from end credits."""
@@ -591,25 +642,25 @@ def _timing_fit(notes, cues):
         return None
 
     def score(speed):
-        # Use distinct reference and local cues. A dense cluster or repeated notes on a single
-        # line must not vote multiple times. Limit the search to small subtitle rounding/lead-ins.
-        hits = {}
+        # The nearest cue before correcting the lead-in may belong to a different line.
+        # Consider all plausible starts, but bound the work for unusually dense feeds.
+        votes = []
         for ref in refs:
-            expected = int(ref * speed)
-            pos = bisect.bisect_left(starts, expected)
-            at = min(starts[max(0, pos - 1):pos + 1], key=lambda t: abs(t - expected))
-            if abs(at - expected) <= 1000:
-                hits[ref] = at - expected
-        if not hits:
-            return 0, speed, 0, {}
-        middle = sorted(hits.values())[len(hits) // 2]
-        agreed = {ref: delta for ref, delta in hits.items() if abs(delta - middle) <= 150}
-        support = len({int(ref * speed) + delta for ref, delta in agreed.items()})
-        return support, speed, middle, agreed
+            base = int(ref * speed)
+            lo = bisect.bisect_left(starts, base - _MAX_LEAD_MS)
+            hi = bisect.bisect_right(starts, base + _MAX_LEAD_MS)
+            if hi - lo <= _MAX_STARTS_PER_REF:
+                votes.extend((at - base, ref) for at in starts[lo:hi])
+        votes.sort()
+
+        shift, agreed = _clock_alignment(speed, votes)
+        other = [(d, ref) for d, ref in votes if abs(d - shift) > _CUE_TOLERANCE_MS]
+        _, rival = _clock_alignment(speed, other)
+        return len(agreed), speed, shift, agreed, len(rival)
 
     best, runner_up, _ = sorted((score(speed) for speed in SPEEDS), key=lambda row: -row[0])
-    count, speed, shift, agreed = best
-    if count < 8 or count * 4 < len(refs) * 3 or count < 2 * runner_up[0]:
+    count, speed, shift, agreed, rival = best
+    if count < 8 or count * 4 < len(refs) * 3 or count < 2 * max(rival, runner_up[0]):
         return None
     primary = {a["cue_start_ms"] for a in anchors if _cue_time(a.get("cue_start_ms"))}
     spread = primary.intersection(agreed)
@@ -617,21 +668,16 @@ def _timing_fit(notes, cues):
         return None
     if (max(spread) - min(spread)) * 5 < (max(primary) - min(primary)) * 4:
         return None  # a partial subtitle feed or a changed cut cannot establish the missing end
-    # Only after the clock is proven, choose individual cues around that clock. A lead-in
-    # can otherwise put the next subtitle closer to the unshifted time than the correct one.
-    aligned = {}
-    for ref in refs:
-        base = int(ref * speed)
-        target = base + shift
-        pos = bisect.bisect_left(starts, target)
-        at = min(starts[max(0, pos - 1):pos + 1], key=lambda t: abs(t - target))
-        if abs(at - target) <= 150 and abs(at - base) <= 1000:
-            # If two references claim one cue, keep only the closest. The other
-            # uses the proven shift instead of snapping to its neighbour's line.
-            choice = (abs(at - target), ref, at - base)
-            if at not in aligned or choice < aligned[at]:
-                aligned[at] = choice
-    return speed, shift, {ref: delta for _, ref, delta in aligned.values()}, len(aligned)
+    # One chance match at the far end of an edit can pass the span test.
+    # Check at least half the primary lines in each outer quarter when there
+    # are enough to distinguish a changed scene from one missing line.
+    ordered = sorted(primary)
+    quarter = (len(ordered) + 3) // 4
+    if quarter >= 3:
+        for edge in (ordered[:quarter], ordered[-quarter:]):
+            if sum(ref in agreed for ref in edge) * 2 < quarter:
+                return None
+    return speed, shift, agreed, count
 
 
 def sync(track: dict, cues: list[dict]) -> tuple[dict, dict]:

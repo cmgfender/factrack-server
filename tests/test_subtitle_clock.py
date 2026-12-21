@@ -219,3 +219,67 @@ def test_translated_dialogue_with_both_names_and_intact_lines(speed):
     assert track == saved
     track["notes"][1]["anchor"]["cue_start_ms"] = []
     assert not client.sync(track, cues)[1].get("timing_matches")
+
+
+@pytest.mark.parametrize("speed", client.SPEEDS)
+@pytest.mark.parametrize("shift", [-940, 940])
+def test_translated_lines_with_a_neighbour_closer_to_the_original_time(speed, shift):
+    track, cues = sample(speed, shift)
+    for n in track["notes"]:
+        n["start_ms"] += 6800
+    for i in range(7):
+        # Brief dialogue beside the correct line, before it on late tracks and after it on early ones.
+        cues[i]["end_ms"] = cues[i]["start_ms"] + 700
+        delta = (60 + i * 74) * (-1 if shift > 0 else 1)
+        at = int(MARKS[i] * speed) + delta
+        cues.append({"start_ms": at, "end_ms": at + 700, "text": "Más diálogo"})
+    saved = copy.deepcopy(track)
+    direct, stats = client.sync(track, cues)
+    assert stats["timing_matches"] == len(MARKS)
+    own = {"reference": {"runtime_ms": 9116158}, "notes": []}
+    merged = client.merge_bundles(own, track, cues[::-1])
+    second, _ = client.sync(merged, cues)
+    stream = client.Session(track).add_cues(cues[:9]).add_cues(cues[6:]).add_cues(cues[::-1])
+    assert stream.stats == stats and stream.track == direct
+    for output in (direct, merged, second):
+        assert [n["start_ms"] for n in output["notes"]] == [int((ref + 6800) * speed) + shift for ref in MARKS]
+        assert all(n["duration_ms"] == int(7100 * speed) for n in output["notes"])
+    assert track == saved
+
+
+@pytest.mark.parametrize("speed", client.SPEEDS)
+def test_two_equally_supported_lead_ins_cannot_prove_a_clock(speed):
+    track, cues = sample(speed, 940)
+    other = sample(speed, -230)[1]
+    fitted, stats = client.sync(track, cues + other + other[::-1])
+    assert not stats.get("timing_matches")
+    assert [n["start_ms"] for n in fitted["notes"]] == MARKS
+
+
+@pytest.mark.parametrize("changed_start", [False, True])
+def test_one_coincidental_line_cannot_prove_a_changed_start_or_end(changed_start):
+    speed = client.SPEEDS[1]
+    track, cues = sample(speed)
+    # A 26 second edit affects the outer quarter of the film. A different line
+    # happens to fall at the original time of the very first or last anchor.
+    changed = range(3) if changed_start else range(9, 12)
+    for i, note in enumerate(track["notes"]):
+        ref = (i + 1) * 90_000
+        note["start_ms"] = note["anchor"]["cue_start_ms"] = ref
+        at = int(ref * speed) - 354
+        cues[i].update(start_ms=at, end_ms=at + 1800)
+        if i == (0 if changed_start else 11):
+            cues.append(dict(cues[i], text="Una frase diferente"))
+        if i in changed:
+            cues[i].update(start_ms=at + 26000, end_ms=at + 27800)
+    fitted, stats = client.sync(track, cues)
+    assert not stats.get("timing_matches")
+    assert fitted["notes"][-1]["start_ms"] == track["notes"][-1]["start_ms"]
+
+
+def test_extremely_dense_starts_do_not_prove_a_speed_change():
+    track, cues = sample(client.SPEEDS[1], 0)
+    dense = [dict(c, start_ms=c["start_ms"] + d) for c in cues[:-1] for d in range(-100, 101, 20)]
+    fitted, stats = client.sync(track, dense)
+    assert not stats.get("timing_matches")
+    assert [n["start_ms"] for n in fitted["notes"]] == MARKS
