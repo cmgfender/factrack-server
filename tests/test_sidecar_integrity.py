@@ -2,6 +2,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest import mock
 
 from factrack.media import sidecar_candidates, viewer_subtitles
 from factrack.config import Store
@@ -32,6 +33,28 @@ class Sidecars(unittest.TestCase):
                        "anchor": {"text": "Clouds are very high today", "cue_start_ms": 8000},
                        "start_ms": 8000, "duration_ms": 5000, "origin": "human", "reviewed": True}]
         })
+
+    def test_refresh_preserves_an_unchanged_file_and_its_receipt(self):
+        bundle = self.store.load_track(self.item.track_key)
+        path, _ = self.service.write_sidecar(self.video, bundle, [])
+        receipt = self.service._receipt(path)
+        with mock.patch("factrack.service.write_replacing", side_effect=AssertionError("unchanged output")):
+            self.service.write_sidecar(self.video, bundle, [])
+        self.assertTrue(receipt.exists())
+        self.assertTrue(self.service._owned(path))
+
+    def test_refresh_without_community_cannot_drop_published_notes(self):
+        bundle = self.store.load_track(self.item.track_key)
+        previous = dict(bundle, notes=[dict(bundle["notes"][0], text="A community edit")])
+        path, _ = self.service.write_sidecar(self.video, previous, [])
+        original = path.read_bytes()
+        self.store.set_state("r", status="ready", notes=1, community_ids=["first"], track_key=self.item.track_key)
+        self.store.update_settings(community_enabled=True)
+        with mock.patch.object(self.service, "community_answered", return_value=False), \
+                mock.patch.object(self.service, "bundle_for_item", return_value=(bundle, [])):
+            self.assertEqual(self.service.rerender_all(), 0)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(self.store.get_state("r")["status"], "ready")
 
     def test_another_multipart_edition_is_written_after_the_first_copy(self):
         parts = [self.root / f"Other-pt{i}.mkv" for i in (1, 2)]

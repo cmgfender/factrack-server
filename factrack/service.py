@@ -39,7 +39,7 @@ from .srt import Cue, read_srt
 from .sync import sync_track
 from .render import legacy_to_combined_srt, legacy_to_srt, to_combined_srt, to_srt
 from .track import build_track, playable, write_replacing
-from .client import SOURCES, TIERS, languages, merge_bundles, quality, cuts, to_cut, unchecked
+from .client import SOURCES, TIERS, languages, merge_bundles, quality, cuts, pick_cut, to_cut, unchecked
 from .client import _number as fk_number, usable as fk_usable
 from . import fill as fill_mod
 
@@ -427,7 +427,7 @@ class Service:
         return len(items)
 
     # Changed whenever an update writes subtitle files differently: titles already sent are written again once.
-    SUBTITLE_FORMAT = "2026-12-19.7"
+    SUBTITLE_FORMAT = "2026-12-21.8"
 
     def _upgrade_subtitles(self) -> None:
         """After an update that changed how subtitle files are written, write every title's files again once, in
@@ -1292,10 +1292,11 @@ class Service:
                             for f in stack])
         return out
 
-    def part_lengths(self, parts: list[Path], rating_key: str | None, own: list[list]) -> list[int] | None:
+    def part_lengths(self, parts: list[Path], rating_key: str | None,
+                     own: list[list] | None = None) -> list[int] | None:
         """Each part's running time in ms: measured from the file, else as the media app measured it, else (only to
         place the parts after it) up to the end of its last line of dialogue. None when a part before the last can't
-        be measured at all, so the parts after it can't be placed."""
+        be measured at all, so the parts after it can't be placed. Without cues, require real lengths for every part."""
         item = self.items.get(rating_key) if rating_key else None
         app = (item.extra.get("lengths") if item else None) or {}
         by_local = {}
@@ -1305,7 +1306,13 @@ class Service:
                 by_local[local] = ms
         out = []
         for i, part in enumerate(parts):
-            n = self._file_length(part) or by_local.get(part)
+            n = self._file_length(part)
+            if not n or n < 0:
+                n = by_local.get(part)
+            if type(n) is not int or n <= 0:
+                if own is None:
+                    return None
+                n = None
             if not n and i < len(parts) - 1 and own[i]:
                 n = max(c.end_ms for c in own[i])
             if not n:
@@ -2239,6 +2246,38 @@ class Service:
         merged = dict(base, notes=sorted(notes, key=lambda n: (n["start_ms"], n["id"])))
         return self.write_sidecar(video, bundle, cues, rating_key=rating_key, previous=previous, fitted=(merged, mine))
 
+    def fit_for_video(self, track: dict, cues, video: Path | None, rating_key: str | None,
+                      *, parts: list[Path] | None = None) -> tuple[dict, dict]:
+        """Time both playback and subtitle files to this copy. Dialogue takes priority over a cut map."""
+        if cues:
+            return sync_track(track, cues)
+        if len(cuts(track)) == 1:  # no alternate timeline, so never open a video to measure it
+            return track, {"notes": len(track["notes"]), "anchored": 0, "hidden": [], "speed": 1}
+        item = self.items.get(rating_key) if rating_key else None
+        if video is None and item is not None:
+            video = self.local_video(item)
+        edition = edition_name(video) if video else None
+        if item and not edition:
+            edition = item.extra.get("edition")
+        if video is None or pick_cut(track, edition) is not None:
+            return to_cut(track, edition)
+
+        # SPEC 6.7 needs the whole movie's runtime. Neither a missing file nor an estimated
+        # part boundary (last cue or one millisecond) can identify a shorter edition.
+        parts = parts or self.parts_of(video, rating_key)
+        if item:
+            known = self._known_parts(rating_key)
+            versions = item.extra.get("plex_versions")
+            if item.source == "plex" and isinstance(versions, list):
+                for files in versions:
+                    if isinstance(files, list) and len(files) > 1 and all(isinstance(f, str) for f in files):
+                        known.append([map_path(f, self.store.settings.path_mappings) for f in files])
+            for group in known + stacked(self._mapped(item), known):
+                if video in group and group != parts:
+                    return to_cut(track, edition)
+        lengths = self.part_lengths(parts, rating_key)
+        return to_cut(track, edition, sum(lengths) if lengths else None)
+
     def write_parts(self, parts: list[Path], bundle: dict, rating_key: str | None,
                     previous: dict | None) -> tuple[Path, dict]:
         """A film in several files: fit the notes once to the whole film (the parts' dialogue end to end), then give
@@ -2254,20 +2293,14 @@ class Service:
         track = self.playable(bundle)
         if lengths is None:
             log.warning("%s: can't measure every part, so only the first part gets notes", parts[0].name)
-            done = self.write_sidecar(parts[0], bundle, own[0], rating_key=rating_key, previous=previous)
+            fit = self.fit_for_video(track, own[0], parts[0], rating_key, parts=parts)
+            done = self.write_sidecar(parts[0], bundle, own[0], rating_key=rating_key, previous=previous, fitted=fit)
             empty = (dict(track, notes=[]), {"notes": 0, "anchored": 0, "hidden": [], "speed": 1})
             for part, cues in zip(parts[1:], own[1:]):
                 self.write_sidecar(part, bundle, cues, rating_key=rating_key, previous=previous, fitted=empty)
             return done
         whole = join_parts(own, lengths)
-        if whole:
-            fitted, stats = sync_track(track, whole)
-        elif cuts(track):
-            item = self.items.get(rating_key) if rating_key else None
-            fitted, stats = to_cut(track, (item.extra.get("edition") if item else None) or edition_name(parts[0]),
-                                   sum(lengths))
-        else:
-            fitted, stats = track, {"notes": len(track["notes"]), "anchored": 0, "hidden": [], "speed": 1}
+        fitted, stats = self.fit_for_video(track, whole, parts[0], rating_key, parts=parts)
         first, at, written = None, 0, set()
         for i, (part, length, cues) in enumerate(zip(parts, lengths, own)):
             last = i == len(parts) - 1
@@ -2292,20 +2325,7 @@ class Service:
                 cues = self.dialogue(video, rating_key)[0]
             except NoSubtitles:
                 cues = []
-        if fitted:
-            fitted, stats = fitted
-        elif cues:
-            fitted, stats = sync_track(self.playable(bundle), cues)
-        else:
-            # No dialogue to fit with: another cut of the film (Theatrical, Extended...) still moves to its own
-            # times, by its edition name or running time (SPEC 6.7). The reference's cut stays as written.
-            track = self.playable(bundle)
-            if cuts(track):
-                item = self.items.get(rating_key) if rating_key else None
-                edition = (item.extra.get("edition") if item else None) or edition_name(video)
-                fitted, stats = to_cut(track, edition, video_duration_ms(video))
-            else:
-                fitted, stats = track, {"notes": len(track["notes"]), "anchored": 0, "hidden": [], "speed": 1}
+        fitted, stats = fitted or self.fit_for_video(self.playable(bundle), cues, video, rating_key)
         dest = video.with_name(f"{video.stem}.{s.sub_lang}.srt")
         outputs = {dest: to_srt(fitted, s.sub_prefix)}
         combined = video.with_name(f"{video.stem}.{s.sub_combined_lang}.srt")
@@ -2342,6 +2362,9 @@ class Service:
                 if path.is_file():
                     self._refuse_to_replace(path)
                     old_digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                    receipt = self._receipt(path)
+                    if old_digest == digest and receipt.is_file() and receipt.read_bytes().split() == [digest.encode()]:
+                        continue  # an upgrade needn't touch unchanged subtitles on a network share
                     self._write_receipt(path, f"{old_digest}\n{digest}")  # either is ours meanwhile
                     write_replacing(path, content)
                 else:
@@ -2405,6 +2428,13 @@ class Service:
         try:
             videos = self.local_videos(item)
             if not videos:
+                return 0
+            # A cold start may have the local layer but no community cache yet. Never
+            # replace a published mix with only its local notes during an outage.
+            if (self.store.settings.notes_source != "server"
+                    and (state.get("community_ids") or state.get("community_print") or state.get("origin") == "community")
+                    and not self.community_answered(item.track_key)):
+                log.warning("%s: keeping existing subtitles until the community is available", key)
                 return 0
             bundle, cues = self.bundle_for_item(item, video=videos[0])
             if not bundle:

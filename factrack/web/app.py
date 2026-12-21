@@ -1787,7 +1787,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if bundle is None:
             raise HTTPException(404, "No track for this title yet")
         track = service.playable(bundle, *_pick(set, level, lang, categories, spoilers))
-        fitted, stats = sync_track(track, cues) if cues else (track, {"notes": len(track["notes"]), "anchored": 0, "hidden": [], "speed": 1})
+        fitted, stats = service.fit_for_video(track, cues, video, it.rating_key)
         as_written = {n["id"]: n for n in track["notes"]}  # contributions carry the times the notes were written on
         repo = store.settings.community_repo or COMMUNITY_REPO
         # Where each note comes from, so a player mixing sources can say so: "community" for a note the community

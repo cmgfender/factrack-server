@@ -541,5 +541,97 @@ class DialogueFiles(unittest.TestCase):
         _check_settings({"plex_url": "http://192.168.1.10:32400"}, None)
 
 
+class PlaybackCuts(_Sample):
+    """Live notes and subtitle files must put the same facts in the same scenes."""
+
+    def prepare(self, names, **extra):
+        from starlette.testclient import TestClient
+        from factrack.web.app import create_app
+
+        videos = [self.root / name for name in names]
+        for v in videos:
+            v.touch()
+        item = PlexItem("7", "Sample", 2026, "movie", list(map(str, videos)), imdb="tt1234567", extra=extra)
+        self.service.items["7"] = item
+        self.store.update_settings(plex_url="http://plex.test", plex_token="test")
+        self.store.save_track(item.track_key, self.bundle)
+        self.client = TestClient(create_app(self.store, self.service, background=False))
+        self.addCleanup(self.client.close)
+        missing = mock.patch.object(self.service, "file_dialogue", side_effect=service_mod.NoSubtitles("none"))
+        missing.start()
+        self.addCleanup(missing.stop)
+        return videos
+
+    def playback(self, route="/api/v1/plex/7/notes"):
+        response = self.client.get(route)
+        self.assertEqual(response.status_code, 200)
+        return response.json()
+
+    def test_selected_cut_agrees_with_subtitles_without_changing_the_reference(self):
+        names = ["Sample {edition-Theatrical}.mkv", "Sample {edition-Extended}.mkv"]
+        short, _ = self.prepare(names, plex_versions=[[str(self.root / n)] for n in names])
+        with mock.patch.object(service_mod, "video_duration_ms", return_value=None) as probe:
+            path, _ = self.service.write_sidecar(short, self.bundle, rating_key="7")
+            for route in ("/api/v1/plex/7/notes", "/api/v1/media/plex/7/notes"):
+                for version in ("", "?version=0"):
+                    data = self.playback(route + version)
+                    self.assertEqual([n["id"] for n in data["notes"]], ["n0", "n2", "n3", "n4"])
+                    self.assertEqual([n["start_ms"] for n in data["notes"]], self.times(path))
+                    self.assertEqual(data["sync"]["hidden"], ["n1"])
+                    self.assertFalse(data["fitted_to_file"])  # a cut map isn't a dialogue match
+                ref = self.playback(route + "?version=1")
+                self.assertEqual([n["start_ms"] for n in ref["notes"]], [n["start_ms"] for n in self.bundle["notes"]])
+            probe.assert_not_called()
+
+    def test_runtime_only_when_the_whole_cut_is_unambiguous(self):
+        video, = self.prepare(["Sample.mkv"])
+        with mock.patch.object(service_mod, "video_duration_ms", return_value=2_400_000) as probe:
+            self.assertEqual(self.playback()["sync"]["hidden"], ["n1"])
+            self.assertEqual(self.playback()["sync"]["hidden"], ["n1"])
+            probe.assert_called_once_with(video)
+        video.write_bytes(b"replaced")
+        with mock.patch.object(service_mod, "video_duration_ms", return_value=3_000_000):
+            self.assertEqual(self.playback()["sync"]["hidden"], [])  # both runtimes plausible
+
+    def test_plex_names_a_missing_part_even_when_the_filenames_do_not(self):
+        names = ["First.mkv", "Last.mkv"]
+        first, last = self.prepare(names, plex_versions=[[str(self.root / n) for n in names]])
+        last.unlink()
+        with mock.patch.object(service_mod, "video_duration_ms", return_value=2_400_000):
+            self.assertEqual(self.playback()["sync"]["hidden"], [])
+            _, stats = self.service.write_sidecar(first, self.bundle, rating_key="7")
+            self.assertEqual(stats["hidden"], [])
+            self.assertEqual(self.client.get("/api/v1/plex/7/notes?version=0").status_code, 404)
+
+    def test_explicit_dialogue_wins_over_the_edition_name(self):
+        self.prepare(["Sample {edition-Theatrical}.mkv"])
+        cues = parse_srt(srt([(n["start_ms"], n["start_ms"] + 1500, line)
+                              for n, line in zip(self.bundle["notes"], LINES)]))
+        with mock.patch.object(self.service, "file_dialogue", return_value=(cues, "dialogue")):
+            data = self.playback()
+            self.assertTrue(data["fitted_to_file"])
+            self.assertEqual([n["start_ms"] for n in data["notes"]], [n["start_ms"] for n in self.bundle["notes"]])
+
+    def test_no_cut_maps_need_no_duration_probe(self):
+        self.bundle.pop("editions")
+        video, = self.prepare(["Sample.mkv"])
+        with mock.patch.object(service_mod, "video_duration_ms", return_value=None) as probe:
+            path, _ = self.service.write_sidecar(video, self.bundle, rating_key="7")
+            self.assertEqual([n["start_ms"] for n in self.playback()["notes"]], self.times(path))
+            probe.assert_not_called()
+
+    def test_split_movie_needs_every_runtime_to_identify_a_cut(self):
+        parts = self.prepare(["Sample - pt1.mkv", "Sample - pt2.mkv"])
+        lengths = self.service.items["7"].extra["lengths"] = {str(parts[0]): 2_400_000}
+        with mock.patch.object(service_mod, "video_duration_ms", return_value=None):
+            _, stats = self.service.write_parts(parts, self.bundle, "7", None)
+            self.assertEqual(stats["hidden"], [])  # pt1 alone looks like the short cut
+            self.assertEqual(self.playback()["sync"]["hidden"], [])
+            lengths.update({str(parts[0]): 1_000_000, str(parts[1]): 1_400_000})
+            _, stats = self.service.write_parts(parts, self.bundle, "7", None)
+            self.assertEqual(stats["hidden"], ["n1"])
+            self.assertEqual(self.playback()["sync"]["hidden"], ["n1"])
+
+
 if __name__ == "__main__":
     unittest.main()
