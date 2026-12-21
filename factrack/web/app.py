@@ -1054,8 +1054,27 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         except httpx.HTTPError as e:
             raise HTTPException(502, f"Plex didn't answer: {e}")
 
+    @app.get("/api/ui/community-matches")
+    def community_matches(suggest: bool = False):
+        """Load separately so an unavailable community never holds up browsing local titles."""
+        ensure_scanned()
+        library = service.items
+        data = service.library_communities({it.track_key for it in library.values() if it.track_key})
+        if suggest:
+            # Offer one per title in setup, preferring titles that don't need a subtitle fix.
+            choices = {}
+            for it in library.values():
+                if it.track_key in data["matches"]:
+                    state = store.get_state(it.rating_key).get("status", "new")
+                    rank = (state != "ready", state in ("no-subs", "error", "skipped"), it.label.casefold())
+                    if it.track_key not in choices or rank < choices[it.track_key][0]:
+                        choices[it.track_key] = (rank, it)
+            best = sorted(choices.values(), key=lambda pair: pair[0])[:6]
+            data["suggestions"] = [service.item_dict(it) for _, it in best]
+        return data
+
     @app.get("/api/ui/items")
-    def items(q: str = "", status: str = "", limit: int = 0):
+    def items(q: str = "", status: str = "", limit: int = 0, include_quality: bool = True):
         """limit > 0 sends only the first `limit` matches; 0 sends all (the Library groups and pages them itself).
         Each title's state carries `unchecked`: its AI notes nobody has checked yet."""
         ensure_scanned()
@@ -1069,7 +1088,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         for it in service.items.values():
             d = service.item_dict(it)
             st = d["state"]
-            if d.get("track_key"):  # the community's tier for it (SPEC 3.8): one cached index read, not a request each
+            if include_quality and d.get("track_key"):  # the Library reads all communities separately
                 tier = service.index_quality(d["track_key"]).get(lang)
                 if tier:
                     d["quality"] = tier

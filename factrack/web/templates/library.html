@@ -2,9 +2,9 @@
 {% block body %}
 <div class="row" style="margin-bottom:18px">
   <div class="grow"><h1>Library</h1><p class="sub" style="margin:0" id="summary">Loading…</p>
-    <p class="hint" style="margin:4px 0 0">Factrack adds trivia to your movies and TV shows as an extra subtitle track. Click a title to read and check its notes.</p></div>
+    <p class="hint" style="margin:4px 0 0">Open a movie or episode to read its notes. Ready titles have a trivia subtitle track.</p></div>
   <button class="btn" id="rescan" title="Added something? This picks it up now instead of at the next scheduled check.">Find new titles</button>
-  <button class="btn primary" id="run-missing" title="Looks for community notes for every title that has none; the AI writes the rest, within your limits in Settings.">Get notes for every title</button>
+  <button class="btn" id="run-missing" title="Looks for community notes for every title that has none; the AI writes the rest, within your limits in Settings.">Get notes for every title</button>
 </div>
 <dialog class="costwarn" id="costwarn" aria-labelledby="cw-title">
   <form method="dialog" class="stack">
@@ -19,11 +19,15 @@
 <div class="card stack" id="firstcheck" hidden style="margin-bottom:18px"></div>
 <div class="card">
   <div class="libtabs" id="libtabs" role="tablist"></div>
-  <div class="toolbar">
+  <div class="overview" id="counts" role="group" aria-label="Library overview"></div>
+  <div class="catalog-info hint" id="catalog-info" role="status">Checking community catalogs…</div>
+  <div class="toolbar library-tools">
     <input type="text" id="q" placeholder="Search titles and shows" aria-label="Search titles and shows">
-    <div class="counts" id="counts"></div>
+    <select id="community" aria-label="Filter by community" hidden></select>
+    <select id="more-status" aria-label="Filter by status"></select>
+    <button type="button" class="btn small ghost" id="clear-filters" hidden>Clear filters</button>
     <label class="sortby">Sort <select id="sort">
-      <option value="az">A to Z</option><option value="year">Newest first</option>
+      <option value="matches">Matches first</option><option value="az">A to Z</option><option value="year">Newest first</option>
       <option value="notes">Most notes</option><option value="attention">Needs attention first</option></select></label>
   </div>
   <div id="groups"><p class="empty">Loading…</p></div>
@@ -32,19 +36,31 @@
 {% block scripts %}
 <script>
 const PAGE = 200;  // drawing thousands of rows at once makes the page slow; more come on request
-const FILTERS = [
-  ["", "All"], ["has", "Has notes"], ["unchecked", "AI, not checked"], ["none", "No notes yet"],
-  ["attention", "Needs attention"], ["progress", "In progress"]];
+const OVERVIEW = [["", "All titles"], ["community", "Community matches"], ["ready", "Ready"], ["no-subs", "Need subtitles"]];
+const FILTERS = [...OVERVIEW, ["has", "Has notes"], ["none", "No notes yet"], ["progress", "In progress"],
+  ["attention", "Needs attention"], ["unchecked", "AI, not checked"]];
 const BUCKET = { ready: "has", review: "has", new: "none", missing: "none", empty: "none", "no-sources": "none",
   error: "attention", skipped: "attention", "no-subs": "attention", queued: "progress", working: "progress" };
 const pref = (k, d) => { try { return localStorage.getItem("lib-" + k) ?? d; } catch (e) { return d; } };
 const keep = (k, v) => { try { localStorage.setItem("lib-" + k, v); } catch (e) {} };
 let ITEMS = [], tab = pref("tab", ""), filter = pref("filter", ""), timer, shown = PAGE;
 const open = new Set();  // shows opened by hand stay open across refreshes
-$("#sort").value = pref("sort", "az");
+let itemsLoaded = false, catalog = null, catalogError = false, loadingCatalog = false, lastCatalog = 0, loadId = 0;
+let selectedSource = "";
+$("#sort").value = pref("sort", "matches");
+if (!FILTERS.some(([f]) => f === filter)) filter = "";
+const hits = it => catalog?.matches[it.track_key] || [];
+const covered = it => hits(it).length > 0;
+const bySource = (it, source) => hits(it).some(hit => hit.source === source);
+const number = n => n.toLocaleString();
 
 const status = it => it.state.status || "new";
-const fits = (it, f) => !f || (f === "unchecked" ? (it.state.unchecked || 0) > 0 : BUCKET[status(it)] === f);
+function fits(it, f) {
+  if (f === "community") return covered(it);
+  if (f === "ready" || f === "no-subs") return status(it) === f;
+  if (f === "unchecked") return (it.state.unchecked || 0) > 0;
+  return !f || BUCKET[status(it)] === f;
+}
 const libOf = it => it.extra.library || (it.kind === "episode" ? "TV shows" : "Movies");
 const matches = (it, q) => !q || it.label.toLowerCase().includes(q) || (it.show_title || "").toLowerCase().includes(q);
 
@@ -55,6 +71,9 @@ function noteCell(it) {
 function action(it) {
   if (!it.track_key) return `<a class="btn small ghost" href="{{ base }}/title/${it.rating_key}" title="${it.source === "files" ? "Factrack couldn't tell which title this file is" : esc(it.app) + " hasn't matched this title"}, so there are no notes to get. Open it to see how to fix that.">${it.source === "files" ? "Fix match" : "How to fix"}</a>`;
   const s = status(it);
+  if (s === "no-subs") return `<a class="btn small" href="{{ base }}/title/${it.rating_key}">Subtitle help</a>`;
+  if (covered(it) && ["new", "missing"].includes(s))
+    return `<button class="btn small" data-run="${it.rating_key}" data-free title="Only check the community. No paid generation.">Get notes · Free</button>`;
   return `<button class="btn small" title="${s === "ready" ? "Look again for new community notes (and AI notes, if allowed)" : "Find notes for this title"}" data-run="${it.rating_key}" ${["queued", "working"].includes(s) ? "disabled" : ""}>${s === "ready" ? "Update" : "Get notes"}</button>`;
 }
 function why(it) {
@@ -66,44 +85,49 @@ function why(it) {
     : it.kind === "episode" ? `No show ID in ${where}` : `No IMDb or TMDB ID in ${where}`;
 }
 function row(it, name) {
-  const w = why(it);
-  return `<tr><td class="t"><a href="{{ base }}/title/${it.rating_key}">${esc(name)}${medal(it.quality)}</a>${w ? `<div class="m">${esc(w)}</div>` : ""}</td>
-    <td>${pill(status(it))}<div class="m clip" title="${esc(it.state.message || "")}">${esc(it.state.message || "")}</div></td>
+  const w = why(it), available = covered(it) && status(it) === "missing";
+  const message = available ? "Community notes available" : it.state.message || "";
+  const unlisted = it.track_key && !covered(it) && catalog?.sources.length && catalog.sources.every(s => s.state === "current");
+  return `<tr><td class="t"><a href="{{ base }}/title/${it.rating_key}">${esc(name)}</a>${unlisted ? '<div class="m">No community match</div>' : communityLine(it, catalog)}${w ? `<div class="m">${esc(w)}</div>` : ""}</td>
+    <td>${pill(available ? "new" : status(it))}${it.state.notes ? `<span class="mobile-notes"> · ${it.state.notes} notes</span>` : ""}<div class="m clip" title="${esc(message)}">${esc(message)}</div></td>
     <td>${noteCell(it)}</td><td style="text-align:right">${action(it)}</td></tr>`;
 }
-const HEAD = `<thead><tr><th>Title</th><th>Status</th><th>Notes</th><th></th></tr></thead>`;
+const HEAD = `<thead><tr><th>Title</th><th>Status</th><th>Track notes</th><th></th></tr></thead>`;
 const attention = its => its.filter(i => BUCKET[status(i)] === "attention").length;
 const noteSum = its => its.reduce((a, i) => a + (i.state.notes || 0), 0);
 function sortList(list, get) {
   const by = $("#sort").value, name = x => get(x).name.toLowerCase();
-  const cmp = { az: (a, b) => name(a).localeCompare(name(b)),
+  const cmp = { matches: (a, b) => get(b).rank - get(a).rank || name(a).localeCompare(name(b)), az: (a, b) => name(a).localeCompare(name(b)),
     year: (a, b) => (get(b).year || 0) - (get(a).year || 0) || name(a).localeCompare(name(b)),
     notes: (a, b) => get(b).notes - get(a).notes || name(a).localeCompare(name(b)),
     attention: (a, b) => get(b).attention - get(a).attention || name(a).localeCompare(name(b)) }[by];
   return list.sort(cmp);
 }
 
+const priority = it => (covered(it) ? 2 : 0) + (status(it) === "ready" ? 1 : 0);
 function moviesHTML(list) {
-  sortList(list, it => ({ name: it.title, year: it.year, notes: it.state.notes || 0, attention: BUCKET[status(it)] === "attention" ? 1 : 0 }));
+  sortList(list, it => ({ name: it.title, rank: priority(it), year: it.year, notes: it.state.notes || 0, attention: BUCKET[status(it)] === "attention" ? 1 : 0 }));
   const page = list.slice(0, shown), left = list.length - page.length;
   return `<table class="items">${HEAD}<tbody>${page.map(it => row(it, it.label)).join("")}</tbody></table>` +
     (left > 0 ? `<div class="more-rows"><button class="btn" data-more>Show ${Math.min(left, PAGE)} more (${left} not shown)</button></div>` : "");
 }
 function showsHTML(list, all, autoOpen) {
-  const shows = {};
+  const shows = Object.create(null);
   for (const it of list) (shows[it.show_title || it.title] ||= []).push(it);
   const names = Object.keys(shows);
-  const totals = {};  // a show's whole count, not just what this filter shows
+  const totals = Object.create(null);  // a show's whole count, not just what this filter shows
   for (const it of all) if (it.kind === "episode") (totals[it.show_title || it.title] ||= []).push(it);
   const rows = names.map(n => ({ n, eps: shows[n], whole: totals[n] || shows[n] }));
-  sortList(rows, r => ({ name: r.n, year: Math.max(...r.whole.map(e => e.year || 0)), notes: noteSum(r.whole), attention: attention(r.whole) }));
+  sortList(rows, r => ({ name: r.n, rank: Math.max(...r.eps.map(priority)), year: Math.max(...r.whole.map(e => e.year || 0)), notes: noteSum(r.whole), attention: attention(r.whole) }));
   return rows.map(({ n, eps, whole }) => {
     const withNotes = whole.filter(e => BUCKET[status(e)] === "has").length, un = whole.reduce((a, e) => a + (e.state.unchecked || 0), 0);
     const bad = attention(whole), busy = whole.filter(e => BUCKET[status(e)] === "progress").length;
+    const matches = whole.filter(covered).length;
     const isOpen = autoOpen || open.has(n);
     return `<details class="show" data-show="${esc(n)}" ${isOpen ? "open" : ""}><summary>
       <span class="sname">${esc(n)}</span>
       <span class="m">${whole.length} episode${whole.length === 1 ? "" : "s"} · ${withNotes} with notes` +
+      (matches ? ` · <span class="match-count">${matches} community match${matches === 1 ? "" : "es"}</span>` : "") +
       (un ? ` · <span class="badge warn">${un} AI, not checked</span>` : "") + (bad ? ` · ${bad} need${bad === 1 ? "s" : ""} attention` : "") +
       (busy ? ` · ${busy} in progress` : "") + `</span>
       <button class="btn small" data-show-run="${esc(n)}" title="Get notes for every episode of this show that has none yet">Get notes for this show</button>
@@ -120,9 +144,52 @@ function episodesHTML(eps) {
   }).join("");
 }
 
+
+function choose(f) {
+  filter = f; keep("filter", f); shown = PAGE; render();
+}
+$("#community").onchange = e => {
+  selectedSource = e.target.value;
+  shown = PAGE; render();
+};
+$("#more-status").onchange = e => choose(e.target.value);
+function overview(scope) {
+  const sources = catalog?.sources || [], select = $("#community");
+  const bad = sources.filter(s => s.state === "unavailable"), saved = sources.filter(s => s.state === "cached");
+  const unknown = !catalog || !sources.length || bad.length === sources.length;
+  select.hidden = sources.length < 2;
+  select.innerHTML = '<option value="">All communities</option>' + sources.map((s, i) =>
+    `<option value="${i}" ${s.state === "unavailable" ? "disabled" : ""}>${esc(s.name)} (${s.state === "unavailable" ? "unavailable" : number(scope.filter(it => bySource(it, i)).length)})</option>`).join("");
+  select.value = selectedSource;
+  const list = selectedSource === "" ? scope : scope.filter(it => bySource(it, Number(selectedSource)));
+  const counts = Object.fromEntries(FILTERS.map(([f]) => [f, number(list.filter(it => fits(it, f)).length)]));
+  const label = (k, name) => k === "" && selectedSource !== "" ? "Selected titles" : name;
+  const disabled = k => k === "community" && unknown;
+  $("#counts").innerHTML = OVERVIEW.map(([k, name]) =>
+    `<button type="button" data-f="${k}" aria-pressed="${filter === k}" ${disabled(k) ? "disabled" : ""}><strong>${disabled(k) ? "—" : counts[k]}</strong>${label(k, name)}</button>`).join("");
+  $("#more-status").innerHTML = FILTERS.map(([k, name]) =>
+    `<option value="${k}" ${disabled(k) ? "disabled" : ""}>${k ? esc(name) : "All statuses"}${disabled(k) ? "" : " (" + counts[k] + ")"}</option>`).join("");
+  $("#more-status").value = filter;
+  $all("[data-f]").forEach(b => b.onclick = () => {
+    choose(b.dataset.f);
+    $("#counts [aria-pressed=true]")?.focus({ preventScroll: true });
+  });
+  const names = rows => rows.map(s => esc(s.name)).join(", ");
+  let text = catalogError ? "Community lists unavailable. Your library is still accessible."
+    : !catalog ? "Checking community catalogs…"
+    : !sources.length ? "No communities enabled."
+    : `<b>${sources.length === 1 ? names(sources) : sources.length + " communities"}</b> · A match means a community lists the title. Ready means your trivia track is available.` +
+      (saved.length ? ` Showing saved listings for ${names(saved)}.` : "") +
+      (bad.length ? ` Couldn’t check ${names(bad)}. Matches may be incomplete.` : "");
+  if (catalogError || (catalog && (!sources.length || bad.length || saved.length)))
+    text += ' <a href="{{ base }}/settings#advanced">Community settings</a>';
+  $("#catalog-info").innerHTML = text;
+  return list;
+}
+
 function render() {
   const q = $("#q").value.trim().toLowerCase();
-  const libs = {};
+  const libs = Object.create(null);
   for (const it of ITEMS) (libs[libOf(it)] ||= []).push(it);
   if (tab && !libs[tab]) tab = "";
   const showCount = its => new Set(its.filter(i => i.kind === "episode").map(i => i.show_title || i.title)).size;
@@ -133,28 +200,36 @@ function render() {
   $all("[data-tab]").forEach(b => b.onclick = () => { tab = b.dataset.tab; keep("tab", tab); shown = PAGE; render(); });
 
   const scope = tab ? libs[tab] : ITEMS;
-  const searched = scope.filter(it => matches(it, q));
-  $("#counts").innerHTML = FILTERS.map(([k, label]) => {
-    const n = searched.filter(it => fits(it, k)).length;
-    return k && !n && filter !== k ? "" : `<button class="pill ${k ? "f-" + k : ""} ${filter === k ? "on" : ""}" data-f="${k}">${label} ${n}</button>`;
-  }).join("");
-  $all("[data-f]").forEach(b => b.onclick = () => { filter = b.dataset.f; keep("filter", filter); shown = PAGE; render(); });
+  $("#clear-filters").hidden = !(tab || filter || q || selectedSource);
+  const searched = overview(scope.filter(it => matches(it, q)));
 
   const list = searched.filter(it => fits(it, filter));
   const groups = tab ? [[tab, list]] : Object.keys(libs).map(n => [n, list.filter(it => libOf(it) === n)]);
-  const narrowed = Boolean(q || filter);
+  const narrowed = Boolean(q || filter || selectedSource);
   const html = groups.filter(([, its]) => its.length).map(([name, its]) => {
     const movies = its.filter(i => i.kind !== "episode"), eps = its.filter(i => i.kind === "episode");
     const shows = new Set(eps.map(e => e.show_title || e.title)).size;
     return (tab ? "" : `<h3 class="libhead">${esc(name)}</h3>`) + (movies.length ? moviesHTML(movies) : "") +
-      (eps.length ? showsHTML(eps, ITEMS, narrowed && shows <= 5) : "");
+      (eps.length ? showsHTML(eps, libs[name], narrowed && shows <= 5) : "");
   }).join("");
-  $("#groups").innerHTML = html || `<p class="empty">${ITEMS.length ? (q ? "Nothing matches that search." : "No titles match this filter.")
+  const empty = !catalog && !catalogError && filter === "community" ? "Checking community catalogs…"
+    : q ? "Nothing matches that search." : filter === "community" ? "No community listings found here. Choose All titles to browse the library."
+    : "No titles match this filter.";
+  $("#groups").innerHTML = html || `<p class="empty">${ITEMS.length ? empty
     : `No titles yet. Press <b>Find new titles</b>. If none show up, <a href="{{ base }}/settings#media">check where your media is</a>.`}</p>`;
   bind(list);
 }
 function bind(list) {
-  $all("[data-run]").forEach(b => b.onclick = async () => { b.disabled = true; await api(`/api/ui/items/${b.dataset.run}/run`, { method: "POST" }); load(); });
+  $all("[data-run]").forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    try {
+      await api(`/api/ui/items/${b.dataset.run}/run${b.hasAttribute("data-free") ? "?community=true" : ""}`, { method: "POST" });
+      load();
+    } catch (e) {
+      b.disabled = false;
+      $("#mediaerr").hidden = false; $("#mediaerr").textContent = "Couldn’t start this title. " + e.message;
+    }
+  });
   $all("[data-more]").forEach(b => b.onclick = () => { shown += PAGE; render(); });
   $all("details.show").forEach(d => d.ontoggle = () => {
     const n = d.dataset.show;
@@ -171,9 +246,38 @@ function bind(list) {
     b.textContent = r.queued ? `Queued ${r.queued}` : "Nothing to get"; setTimeout(load, 1500);
   });
 }
-async function load() {
-  const r = await api("/api/ui/items");
-  ITEMS = r.items;
+
+async function loadCatalog(force) {
+  if (loadingCatalog || (!force && Date.now() - lastCatalog < 55000)) return;
+  loadingCatalog = true;
+  try {
+    const next = await api("/api/ui/community-matches");
+    if (selectedSource !== "" && (catalog?.sources[selectedSource]?.name !== next.sources[selectedSource]?.name ||
+        next.sources[selectedSource]?.state === "unavailable")) selectedSource = "";
+    catalog = next; catalogError = false;
+  } catch (e) {
+    catalog = null; selectedSource = ""; catalogError = true;
+  } finally {
+    loadingCatalog = false; lastCatalog = Date.now();
+  }
+  if (filter === "community" && !catalog?.sources.some(s => s.state !== "unavailable")) filter = "";
+  if (itemsLoaded) render();
+}
+async function load(force = false) {
+  const id = ++loadId;
+  loadCatalog(force);
+  let r;
+  try {
+    r = await api("/api/ui/items?include_quality=false");
+  } catch (e) {
+    if (id !== loadId) return;
+    $("#mediaerr").hidden = false;
+    $("#mediaerr").textContent = "Couldn’t load the library. Trying again shortly.";
+    clearTimeout(timer); timer = setTimeout(tick, 10000);
+    return;
+  }
+  if (id !== loadId) return;
+  ITEMS = r.items; itemsLoaded = true;
   const errs = r.media_errors || [];
   $("#mediaerr").hidden = !errs.length;
   $("#mediaerr").innerHTML = errs.map(e => `${esc(e)} <a href="{{ base }}/settings#media">Settings</a>`).join("<br>");
@@ -184,10 +288,13 @@ async function load() {
   clearTimeout(timer); timer = setTimeout(tick, (r.queue || r.current) ? 2000 : 60000);
 }
 function tick() { if (document.hidden) timer = setTimeout(tick, 5000); else load(); }
+$("#clear-filters").onclick = () => {
+  selectedSource = ""; tab = ""; keep("tab", ""); $("#q").value = ""; choose(""); $("#q").focus();
+};
 let typing;
 $("#q").oninput = () => { clearTimeout(typing); shown = PAGE; typing = setTimeout(render, 150); };
 $("#sort").onchange = () => { keep("sort", $("#sort").value); render(); };
-$("#rescan").onclick = async () => { $("#rescan").disabled = true; try { await api("/api/ui/scan", { method: "POST" }); } finally { $("#rescan").disabled = false; load(); } };
+$("#rescan").onclick = async () => { $("#rescan").disabled = true; try { await api("/api/ui/scan", { method: "POST" }); } finally { $("#rescan").disabled = false; load(true); } };
 const PROVIDERS = { anthropic: "Claude", gemini: "Gemini", openai: "your OpenAI-compatible AI", ollama: "Ollama" };
 // Getting notes for many titles at once can spend real money on the AI: say plainly how much could happen, first.
 async function confirmBulk(query, what) {
@@ -224,9 +331,10 @@ $("#run-missing").onclick = async () => {
     (r.ai_left === null ? "the AI writes the rest (no limit set)." : `the AI writes at most ${r.ai_left} more today, your limit.`);
   setTimeout(load, 3000);
 };
+if (location.hash === "#check") { filter = ""; tab = ""; $("#sort").value = "matches"; }
 load();
 if (location.hash === "#check") (async () => {  // straight after setup: say plainly if anything will stop the first run
-  history.replaceState(null, "", "/");
+  history.replaceState(null, "", location.pathname);
   const box = $("#firstcheck");
   box.hidden = false; box.innerHTML = "<b>Checking your setup…</b>";
   try {

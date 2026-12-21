@@ -188,6 +188,47 @@ table.items .t a { display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orie
   table.items .btn.small { white-space: nowrap; padding-left: 8px; padding-right: 8px; }
 }
 .wn { margin: 0; padding-left: 18px; display: grid; gap: 6px; }
+/* Library overview. Each figure is also a filter. */
+.overview { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.overview button { background: var(--panel-2); border: 1px solid var(--line); border-radius: 12px;
+  padding: 14px 16px; text-align: left; color: var(--muted); font: inherit; font-weight: 600; font-size: 14px; cursor: pointer; }
+.overview strong { display: block; font-size: 28px; font-weight: 700; color: var(--text); line-height: 1.25;
+  letter-spacing: -.03em; margin-bottom: 3px; font-variant-numeric: tabular-nums; }
+.overview button[data-f=ready] strong { color: var(--ok); }
+.overview button[data-f=community] strong { color: var(--accent); }
+.overview button[data-f=no-subs] strong { color: var(--warn); }
+.overview button:hover:not(:disabled) { border-color: var(--muted); }
+.overview button[aria-pressed=true] { border-color: var(--accent); color: var(--text);
+  background: color-mix(in srgb, var(--accent) 9%, var(--panel)); }
+.overview button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.overview button:disabled { cursor: default; }
+.catalog-info { margin: 10px 0 18px; overflow-wrap: anywhere; }
+.catalog-info a { color: var(--text); }
+.library-tools > select { width: auto; max-width: min(100%, 245px); font-size: 14px; }
+.library-tools input { flex: 1 1 205px; }
+.community-line { margin-top: 3px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.community-line > span { display: block; }
+.community-line .medal { margin: 0 5px 0 0; }
+.match-count { color: var(--text); }
+.mobile-notes { display: none; }
+@media (max-width: 760px) {
+  .overview { grid-template-columns: 1fr 1fr; gap: 7px; }
+  .overview button { padding: 10px; font-size: 13px; }
+  .overview strong { font-size: 23px; }
+  .library-tools input { flex-basis: 100%; max-width: none; }
+  .library-tools > select { max-width: 100%; flex: 1 1 140px; }
+  .mobile-notes { display: inline; color: var(--muted); font-size: 12px; }
+}
+@media (max-width: 640px) {
+  table.items, table.items tbody { display: block; }
+  table.items thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  table.items tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 5px 10px;
+    align-items: center; border-bottom: 1px solid var(--line); padding: 12px 0; }
+  table.items tr td { padding: 0; border: none; overflow-wrap: anywhere; }
+  table.items tr td:first-child { grid-column: 1 / -1; }
+  table.items td.t a { -webkit-line-clamp: 3; }
+  table.items td .clip { -webkit-line-clamp: 2; }
+}
 /* Library: one tab per Plex library, shows folded by season */
 .libtabs { display: flex; gap: 4px; flex-wrap: wrap; border-bottom: 1px solid var(--line); margin: -4px 0 16px; }
 .libtabs:empty { display: none; }

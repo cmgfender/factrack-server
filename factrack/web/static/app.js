@@ -71,6 +71,17 @@ function medal(tier, what = "Community notes") {
   const label = `${what}: ${TIER_NAME[tier]}`;
   return `<span class="medal ${tier}" role="img" aria-label="${esc(label)}" title="${esc(label)}"></span>`;
 }
+// A listing is evidence of community coverage, independent of this copy's subtitle status.
+function communityLine(it, catalog) {
+  const hits = catalog?.matches[it.track_key];
+  if (!hits?.length) return "";
+  return '<div class="community-line">' + hits.map(hit => {
+    const repo = catalog.sources[hit.source], count = hit.notes;
+    return `<span>${medal(hit.tier, repo.name)}${esc(repo.name)}` +
+      (count ? ` · ${count} note${count === 1 ? "" : "s"}` : " · Listed") +
+      (repo.state === "cached" ? " (saved list)" : "") + "</span>";
+  }).join("") + "</div>";
+}
 function hms(ms) { const s = Math.floor((ms || 0) / 1000); return `${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`; }
 function pct(x) { return `${Math.round((x || 0) * 100)}%`; }
 function explainNeed(n) {

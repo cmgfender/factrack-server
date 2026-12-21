@@ -96,7 +96,8 @@
     <section class="step card stack" data-s="4">
       <div><h1>Try one title</h1>
       <p class="sub">Pick something you know well so you can judge the notes.</p></div>
-      <input type="text" id="try-q" placeholder="Search your library">
+      <p class="hint" id="try-community" role="status"></p>
+      <input type="text" id="try-q" placeholder="Search your library" aria-label="Search your library">
       <div id="try-results" class="stack"></div>
       <button class="btn small" id="retry-search" hidden>Retry search</button>
       <div class="msg" id="try-msg" hidden></div>
@@ -125,7 +126,7 @@ const URLS = { openai: "https://api.openai.com/v1", ollama: "http://YOUR-UNRAID-
 
 function go(n) {
   if (step === 4) {
-    clearTimeout(tq); searchId++; previewId++;
+    clearTimeout(tq); searchId++; previewId++; catalogId++; lastChoices = null;
     show($("#try-msg"), ""); $("#try-notes").replaceChildren();
   }
   step = n;
@@ -321,13 +322,31 @@ submitStep("#next-3", "#display-msg", async () => {
     notes_level: $("#level").value, notes_set: $("#set").value, ...schedule, sub_combined: $("#combined").checked,
     sub_combined_lang: $("#combined-lang").value.trim() || "mis" } });
   $("#auto-new").defaultChecked = automatic;
-  go(4); search();
+  go(4); loadSuggestions(); search();
 });
 
 // ---- step 5
-let tq, searchId = 0, previewId = 0;
+let tq, searchId = 0, previewId = 0, catalogId = 0, suggestions, lastChoices;
+async function loadSuggestions() {
+  const id = ++catalogId, hint = $("#try-community");
+  suggestions = lastChoices = null;
+  hint.textContent = "Looking for community notes…";
+  try {
+    const r = await api("/api/ui/community-matches?suggest=true");
+    if (id !== catalogId) return;
+    suggestions = r;
+    const n = Object.keys(r.matches).length;
+    hint.textContent = n ? `Your communities list ${n} matching title${n === 1 ? "" : "s"}. Try one below or search your library.`
+      : !r.sources.length ? "No communities enabled. You can still try a title."
+      : r.sources.some(s => s.state !== "current") ? "Some community lists are unavailable. You can still try a title."
+      : "No community matches yet. You can still try a title.";
+    if (lastChoices && !$("#try-results").contains(document.activeElement)) drawChoices();
+  } catch (e) {
+    if (id === catalogId) hint.textContent = "Community lists unavailable. You can still search your library.";
+  }
+}
 $("#try-q").oninput = () => {
-  clearTimeout(tq); searchId++; previewId++;
+  clearTimeout(tq); searchId++; previewId++; lastChoices = null;
   show($("#try-msg"), ""); $("#try-notes").replaceChildren();
   $("#try-results").replaceChildren(); $("#retry-search").hidden = true;
   tq = setTimeout(search, 250);
@@ -335,30 +354,38 @@ $("#try-q").oninput = () => {
 $("#retry-search").onclick = search;
 async function search() {
   const id = ++searchId;
+  lastChoices = null;
   $("#retry-search").hidden = true;
   $("#try-results").textContent = "Searching…";
   let r;
-  try { r = await api("/api/ui/items?limit=6&q=" + encodeURIComponent($("#try-q").value)); }
+  try { r = await api("/api/ui/items?limit=6&include_quality=false&q=" + encodeURIComponent($("#try-q").value)); }
   catch (e) {
     if (id !== searchId) return;
     $("#try-results").textContent = e.message; $("#retry-search").hidden = false;
     return;
   }
   if (id !== searchId) return;
-  $("#try-results").innerHTML = r.items.slice(0, 6).map(it => `<div class="row choice" style="cursor:default">
-    <div class="grow"><b>${esc(it.label)}</b><span>${esc(it.extra.library || "")}</span></div>${pill(it.state.status)}
-    <button class="btn small primary" data-try="${it.rating_key}">Get notes</button></div>`).join("") || `<div class="hint">No matches.</div>`;
-  $all("[data-try]").forEach(b => b.onclick = () => tryOne(b.dataset.try));
+  lastChoices = r.items;
+  drawChoices();
 }
-async function tryOne(key) {
+function drawChoices() {
+  const first = $("#try-q").value.trim() ? [] : suggestions?.suggestions || [];
+  const keys = new Set(first.map(it => it.rating_key));
+  const rows = first.concat(lastChoices.filter(it => !keys.has(it.rating_key)));
+  $("#try-results").innerHTML = rows.slice(0, 6).map(it => `<div class="row choice" style="cursor:default">
+    <div class="grow"><b>${esc(it.label)}</b><span>${esc(it.extra.library || "")}</span>${communityLine(it, suggestions)}</div>${pill(it.state.status)}
+    <button class="btn small primary" data-try="${it.rating_key}">${suggestions?.matches[it.track_key] ? "Get notes · Free" : "Get notes"}</button></div>`).join("") || `<div class="hint">No matches.</div>`;
+  $all("[data-try]").forEach(b => b.onclick = () => tryOne(b.dataset.try, Boolean(suggestions?.matches[rows.find(it => it.rating_key === b.dataset.try)?.track_key])));
+}
+async function tryOne(key, community) {
   const id = ++previewId;
   $("#try-notes").replaceChildren();
   show($("#try-msg"), "Requesting notes…");
-  try { await preview(key, id); }
+  try { await preview(key, id, community); }
   catch (e) { if (id === previewId) show($("#try-msg"), e.message, "bad"); }
 }
-async function preview(key, id) {
-  await api(`/api/ui/items/${key}/run`, { method: "POST" });
+async function preview(key, id, community) {
+  await api(`/api/ui/items/${key}/run${community ? "?community=true" : ""}`, { method: "POST" });
   while (id === previewId) {
     const d = await api(`/api/ui/items/${key}`);
     if (id !== previewId) return;
