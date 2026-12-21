@@ -402,6 +402,61 @@ def check_settings_updates(browser, shots):
         page.close()
 
 
+def check_note_sharing(browser):
+    """Exercise the real editor in a narrow viewport. No note leaves the test server."""
+    from urllib.parse import parse_qs, urlencode, urlparse
+    page = browser.new_page(viewport={"width": 360, "height": 740})
+    failures = []
+    page.on("pageerror", lambda e: failures.append(str(e)))
+    try:
+        page.goto(BASE + "/title/101")
+        card = page.locator("#share-card")
+        expect(card).to_be_visible()
+        expect(card).to_contain_text("GitHub")
+        expect(card).to_contain_text("public")
+        share = page.locator("#share-all")
+        panel = page.locator("#share-links")
+        expect(page.locator("[data-share-one]").first).to_be_visible()
+        page.route("**/api/ui/items/101/share?*", lambda route: route.fulfill(
+            status=409, json={"detail": "These notes have changed. Reload before sharing."}), times=1)
+        share.click()
+        expect(panel).to_contain_text("No notes were submitted")
+        expect(share).to_be_enabled()
+        share.click()
+        links = panel.locator("a")
+        expect(links.first).to_be_visible()
+        items = []
+        for href in links.evaluate_all("links => links.map(a => a.href)"):
+            parts = urlparse(href)
+            params = parse_qs(parts.query)
+            assert parts.netloc == "github.com" and parts.path.endswith("/issues/new")
+            assert params["template"] == ["notes.yml"] and params["imdb"] == ["tt9000001"]
+            assert "labels" not in params and len(href) <= 6500
+            items.extend(json.loads(params["notes"][0]))
+        assert len(items) == page.locator("[data-share-one]").count() and len(items) > 0
+        assert len({n["text"] for n in items}) == len(items)
+
+        oversized = json.dumps([{"text": "long note " * 800}])
+        url = "https://github.com/cmgfender/factrack/issues/new?" + urlencode(
+            {"template": "notes.yml", "notes": oversized, "imdb": "tt9000001"})
+        page.route("**/api/ui/items/101/share?*", lambda r: r.fulfill(json={"links": [url], "notes": 1}), times=1)
+        share.click()
+        expect(panel.locator("textarea")).to_have_value(oversized)
+        assert "notes=" not in panel.locator("a").get_attribute("href")
+        assert card.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+        page.locator("[data-text='0']").fill("This unsaved note must never reach a stale draft.")
+        expect(share).to_be_disabled()
+        expect(links).to_have_count(0)
+        expect(page.locator("a[data-share-one][href]")).to_have_count(0)
+        expect(card).to_contain_text("Save your changes")
+        page.locator("#undo").click()
+        expect(share).to_be_enabled()
+        expect(page.locator("a[data-share-one][href]").first).to_be_visible()
+        assert not failures, failures
+    finally:
+        page.close()
+
+
 def check_screen_selection(browser):
     for device_id in ("", "shared"):
         page = browser.new_page(viewport={"width": 320, "height": 720})
@@ -721,6 +776,7 @@ def main(root: Path) -> None:
         share = page.get_by_role("link", name="Share").first.get_attribute("href")
         q = {k: v[0] for k, v in parse_qs(urlparse(share).query).items()}
         assert share.startswith("https://github.com/cmgfender/factrack/issues/new?"), share
+        assert "labels" not in q
         assert q["template"] == "note.yml" and q["imdb"] == "tt9000001" and q["time"] == "0:00:08", q
         assert q["line"] == "Welcome to Gull Rock, Mr. Hale." and q["quote"].startswith("Principal photography"), q
         ok("Share opens the community's note form already filled in with the note, its moment and its proof")
@@ -735,7 +791,10 @@ def main(root: Path) -> None:
         page.locator("[data-rev='0']").check()
         page.get_by_role("button", name="Save changes").click()
         expect(page.locator("#dirty")).to_contain_text("Saved", timeout=10000)
-        ok("edited a note in my own words, marked it checked, saved")
+        expect(page.locator("a[data-share-one]").first).to_be_visible()
+        updated = page.locator("a[data-share-one]").first.get_attribute("href")
+        assert parse_qs(urlparse(updated).query)["text"] == [first.input_value()]
+        ok("edited a note in my own words, marked it checked, saved and refreshed the GitHub draft")
 
         # 10. Settings
         snapshot = httpx.get(BASE + "/api/ui/media").json()
@@ -910,6 +969,8 @@ def main(root: Path) -> None:
         ok("community tiers show as a small medal in the Library and on the title page, with what the next tier needs")
         check_settings_updates(browser, shots)
         ok("Settings shows current changes, remembers dismissal and recovers interrupted reads")
+        check_note_sharing(browser)
+        ok("GitHub sharing uses saved notes, recovers failed requests and offers a copyable long draft")
         check_screen_selection(browser)
         ok("two screens with a shared or absent device ID keep separate positions and fact history")
         check_notification_clock(browser)
@@ -921,6 +982,7 @@ def main(root: Path) -> None:
             logs.setup(store)
             check_library_filters(webkit, shots)
             check_settings_updates(webkit, shots)
+            check_note_sharing(webkit)
             check_screen_selection(webkit)
             check_notification_clock(webkit)
             webkit.close()

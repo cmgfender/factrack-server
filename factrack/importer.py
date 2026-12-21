@@ -12,7 +12,7 @@ import json
 import re
 import urllib.parse
 
-from .client import _title_key  # the form's ID: tt…, else tmdb-…, else tvdb-… for a show
+from .client import _title_key, contribute_params  # the form's ID: tt…, else tmdb-…, else tvdb-… for a show
 from .generate import reading_time
 from .srt import Cue
 from .track import FORMAT, near_lines
@@ -32,13 +32,16 @@ TRIVIA_SITES = ("imdb.com", "imdb.to", "moviemistakes.com", "trivia.com", "menta
 
 def trivia_site(url) -> bool:
     """True for a link to a trivia site (TRIVIA_SITES), or to one of its subdomains."""
-    host = (urllib.parse.urlsplit(str(url or "").strip()).hostname or "").lower().rstrip(".")
+    try:
+        host = (urllib.parse.urlsplit(str(url or "").strip()).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return False  # a malformed URL is handled as missing proof
     return any(host == d or host.endswith("." + d) for d in TRIVIA_SITES)
 
 
 def only_trivia_sites(sources) -> bool:
     """True when a note has sources and every one is a trivia site, so nothing allowed proves it."""
-    links = [s.get("url") for s in sources or [] if isinstance(s, dict)]
+    links = [s.get("url") for s in sources if isinstance(s, dict)] if isinstance(sources, list) else []
     return bool(links) and all(trivia_site(u) for u in links)
 
 
@@ -113,11 +116,39 @@ def export_notes(bundle: dict) -> str:
 SHARE_URL_MAX = 6500  # browsers and GitHub cope with longer, but some proxies and phones don't
 
 
+def share_proof(note: dict) -> dict | None:
+    """Both community forms accept one proof. Keep all the originals in local notes and exports."""
+    sources = note.get("sources")
+    for s in sources if isinstance(sources, list) else []:
+        if not isinstance(s, dict) or not all(isinstance(s.get(k), str) and s[k].strip() for k in ("name", "url", "quote")):
+            continue
+        try:
+            link = urllib.parse.urlsplit(s["url"].strip())
+        except ValueError:
+            continue
+        if link.scheme in ("https", "http") and link.hostname and not trivia_site(s["url"]):
+            return s
+    return None
+
+
+def _for_form(note: dict) -> dict:
+    proof = share_proof(note)
+    return dict(note, sources=[proof] if proof else [])
+
+
+def share_note_url(note: dict, title: dict, repo: str) -> str:
+    """Open a draft. The issue template itself supplies the label for ordinary contributors."""
+    fields = dict(contribute_params(_for_form(note), title))
+    fields.pop("labels", None)
+    fields["time"] = hms(note["start_ms"])
+    return f"https://github.com/{repo}/issues/new?" + urllib.parse.urlencode(fields)
+
+
 def share_batches(notes: list[dict], bundle: dict, repo: str, runtime_ms: int | None = None) -> list[str]:
     """Links to the community's "Add several notes" form, each filled with as many notes as fit. runtime_ms: the
     running time of this copy, which the notes' times are on (the community records it with a title's first notes)."""
     ep = bundle.get("episode") or None
-    base = {"template": "notes.yml", "labels": "note", "imdb": _title_key(bundle),
+    base = {"template": "notes.yml", "imdb": _title_key(bundle),
             "film": bundle.get("title", ""), "episode": f"S{ep['season']:02}E{ep['episode']:02}" if ep else "",
             "lang": next((n.get("lang") for n in notes if n.get("lang")), "en")}
     if runtime_ms:
@@ -135,7 +166,9 @@ def share_batches(notes: list[dict], bundle: dict, repo: str, runtime_ms: int | 
         return f"https://github.com/{repo}/issues/new?" + urllib.parse.urlencode(q)
 
     for n in sorted(notes, key=lambda n: n["start_ms"]):
-        if batch and len(link(batch + [n])) > SHARE_URL_MAX:
+        n = _for_form(n)
+        # Leave room for the final part number, even with ten or more parts.
+        if batch and len(link(batch + [n], len(notes), len(notes))) > SHARE_URL_MAX:
             links.append(batch)
             batch = []
         batch.append(n)
