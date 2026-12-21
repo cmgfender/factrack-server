@@ -1026,6 +1026,45 @@ class Service:
         self._small[full] = (time.time(), got)
         return got
 
+    def library_communities(self, keys: set[str]) -> dict:
+        """Join the library to each enabled catalog once. Never open a video or fetch individual tracks."""
+        sources, matches, seen = [], {}, set()
+        lang = self.store.settings.notes_lang or "en"
+        for label, url in self.community_sources():
+            if url.rstrip("/") in seen:
+                continue
+            seen.add(url.rstrip("/"))
+            # An unnamed custom community can have a private URL as its fallback name.
+            name = label if label and label != url and "://" not in label else f"Community {len(sources) + 1}"
+            try:
+                paths = self.index_paths(url)
+            except (httpx.InvalidURL, ValueError, TypeError):
+                paths = None
+            with self._cache_lock:
+                entries = self._index_entries.get(url, {})
+                stale = url in self._stale_indexes or self._repo_resting(url)
+                current = self._index.get(url)
+                if current and current[1] is not paths:
+                    paths = current[1]
+            source = len(sources)
+            state = "unavailable" if paths is None else "cached" if stale else "current"
+            sources.append({"name": name, "state": state})
+            if paths is None:
+                continue
+            for key in keys.intersection(paths):
+                entry = entries.get(key, {})
+                count = entry.get("notes")
+                if type(count) is int and count == 0:
+                    continue
+                match = {"source": source}
+                if type(count) is int and 0 < count <= 2**53 - 1:
+                    match["notes"] = count
+                quality = entry.get("quality")
+                if isinstance(quality, dict) and quality.get(lang) in TIERS:
+                    match["tier"] = quality[lang]
+                matches.setdefault(key, []).append(match)
+        return {"sources": sources, "matches": matches}
+
     def index_quality(self, track_key: str) -> dict:
         """The default repository's tiers for a title, {lang: tier}, from its index (one cached request)."""
         sources = self.community_sources()

@@ -21,6 +21,8 @@ as "No linguistic content"), and notes appear on screen. No new app, nothing to 
 [Official site](https://charleschuckcharlie.com/factrack/server) ·
 [Community](https://charleschuckcharlie.com/factrack/community)
 
+**First visit** · Open **Library → Available to add** and pick a title. **No usage** checks existing community notes without using your provider. **Community matches** includes titles already on your server and those that still need English text subtitles. **Ready to watch** shows prepared trivia tracks. The counts overlap and each episode counts separately.
+
 | The Library on your server | A title's notes, each with its proof | Optional: notes on your phone too |
 |---|---|---|
 | ![Library](https://raw.githubusercontent.com/cmgfender/factrack-server/main/unraid/screenshots/1-library.png) | ![Notes with proof](https://raw.githubusercontent.com/cmgfender/factrack-server/main/unraid/screenshots/2-notes-with-proof.png) | ![Now playing](https://raw.githubusercontent.com/cmgfender/factrack-server/main/unraid/screenshots/3-now-playing-phone.png) |
@@ -42,7 +44,7 @@ Built on the open [Factrack standard](https://charleschuckcharlie.com/factrack/s
 ## Run it on Unraid (or any Docker host)
 
 Images are built for amd64 and arm64. `:latest` is the newest [release](https://github.com/cmgfender/factrack-server/releases);
-pin one with its version (`:0.4.30`, or `:0.4` to get its fixes). `:main` follows every change as it's merged, for
+pin one with its version (`:0.4.31`, or `:0.4` to get its fixes). `:main` follows every change as it's merged, for
 trying things out before a release.
 On Unraid, open **Apps**, search for **Factrack** and click **Install**: it's in Community Apps
 ([its listing](https://ca.unraid.net/apps/factrack-1cw3r1v1aerls7); the template is

@@ -111,6 +111,99 @@ def check_folder_restart(browser, root: Path):
             assert not thread.is_alive()
 
 
+def check_library_filters(browser, shots):
+    """First visit without any saved filters. Browsing should never run a job."""
+    page = browser.new_page(viewport={"width": 1140, "height": 820}, color_scheme="dark")
+    page.set_default_timeout(6000)
+    jobs, errors = [], []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.on("request", lambda r: jobs.append(r.url) if r.method == "POST" else None)
+
+    def item(key, title, status, show=None):
+        state = {"status": status}
+        if status == "ready":
+            state["notes"] = 16
+        return {"rating_key": str(key), "kind": "episode" if show else "movie", "track_key": f"key{key}",
+                "label": title, "title": title, "extra": {}, "state": state, "show_title": show,
+                "season": 1, "episode": key, "app": "Plex"}
+
+    movies = [item(1, "Between the Stars", "new"), item(2, "Home in June", "ready"),
+              item(3, "Distant Lights", "no-subs"), item(4, "Northern Shores", "missing"),
+              item(5, "Only on our server", "ready"), item(6, "Pilot", "new", "The Crossing"),
+              item(7, "The Long Walk", "new", "The Crossing")]
+    sources = [{"name": "Cinema Club", "state": "current"}, {"name": "Film Society", "state": "current"}]
+    a, b = {"source": 0, "notes": 42, "tier": "gold"}, {"source": 1, "notes": 20}
+    catalog = {"sources": sources, "matches": {"key1": [a, b], "key2": [a], "key3": [a],
+                                             "key4": [b], "key6": [b]}}
+    page.route("**/api/ui/items?*", lambda r: r.fulfill(json={"items": movies}))
+    page.route("**/api/ui/community-matches", lambda r: r.fulfill(json=catalog))
+    page.goto(BASE + "/")
+    expect(page.locator("#counts strong")).to_have_text(["7", "5", "3", "2"])
+    expect(page.locator("#groups")).to_contain_text("No community match")
+    expect(page.locator("#groups")).to_contain_text("1 community match")
+    expect(page.locator("#groups")).to_contain_text("Cinema Club · 42 notes")
+    expect(page.locator("#groups")).to_contain_text("Film Society · 20 notes")
+    page.screenshot(path=str(shots / "07-first-communities.png"), full_page=True)
+    page.locator("#counts [data-f=available]").click()
+    expect(page.locator("#groups tbody tr")).to_have_count(3)
+    expect(page.locator("#groups button[data-community]")).to_have_count(3)
+    page.locator("#community").select_option("1")
+    page.locator("#q").fill("Crossing")
+    expect(page.locator("#groups tbody tr")).to_have_count(1)
+    expect(page.locator("#groups")).to_contain_text("Pilot")
+    expect(page.locator("#groups")).not_to_contain_text("The Long Walk")
+    page.locator("#clear-filters").click()
+    page.locator("#community").select_option("0")
+    expect(page.locator("#counts strong")).to_have_text(["3", "3", "1", "1"])
+    page.locator("#subtitle-gaps").click()
+    expect(page.locator("#groups tbody tr")).to_have_count(1)
+    expect(page.locator("#groups")).to_contain_text("Distant Lights")
+    page.locator("#clear-filters").click()
+    page.set_viewport_size({"width": 360, "height": 800})
+    page.locator("#counts [data-f=available]").click()
+    page.screenshot(path=str(shots / "07-community-phone.png"), full_page=True)
+    expect(page.locator("#groups button[data-community]").first).to_be_in_viewport()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+    page.locator("#filter-toggle").click()
+    expect(page.locator("#community")).to_be_visible()
+    page.locator("#filter-toggle").click()
+    expect(page.locator("#community")).to_be_hidden()
+    assert not jobs
+
+    def community_only(route):
+        assert route.request.url.endswith("/api/ui/items/1/run?community=true")
+        movies[0]["state"] = {"status": "ready", "notes": 13}
+        route.fulfill(json=movies[0]["state"])
+
+    page.route("**/api/ui/items/*/run?community=true", community_only)
+    page.locator('#groups [data-run="1"]').click()
+    expect(page.locator("#last-request")).to_contain_text("Between the Stars")
+    expect(page.locator("#last-request")).to_contain_text("ready")
+    expect(page.locator('#groups [data-run="1"]')).to_have_count(0)
+    page.locator("#last-request button").click()
+    expect(page.locator("#last-request")).to_be_hidden()
+    assert len(jobs) == 1 and jobs.pop().endswith("?community=true")
+    page.locator("#clear-filters").click()
+    sources[0]["state"] = "cached"
+    sources[1]["state"] = "unavailable"
+    catalog["matches"] = {"key1": [a]}
+    page.reload()
+    expect(page.locator("#catalog-info")).to_contain_text("saved listings")
+    expect(page.locator("#catalog-info")).to_contain_text("Couldn’t check Film Society")
+    expect(page.locator("#groups")).not_to_contain_text("No community match")
+    sources.clear()
+    catalog["matches"] = {}
+    page.reload()
+    expect(page.locator("#catalog-info")).to_contain_text("No communities enabled")
+    expect(page.locator("#counts [data-f=community]")).to_be_disabled()
+    expect(page.locator("#groups")).to_contain_text("Only on our server")
+    movies.clear()
+    page.reload()
+    expect(page.locator("#groups")).to_contain_text("No titles yet")
+    assert not jobs and not errors, (jobs, errors)
+    page.close()
+
+
 def main(root: Path) -> None:
     if (root / "config").exists():
         shutil.rmtree(root / "config")
@@ -277,16 +370,32 @@ def main(root: Path) -> None:
         expect(page.locator("#try-results")).to_contain_text("Index busy")
         page.locator("#retry-search").click()
         expect(page.locator("[data-try]").first).to_be_visible()
+        expect(page.locator("#try-results .choice").first).to_contain_text("Harbor Lights")
+        expect(page.locator("#try-community")).to_contain_text("1 matching title")
+        shot("06a-community-suggestion")
+        ok("a first community match is suggested without starting a job")
         page.locator("#try-q").fill("lighthouse")
         expect(page.locator("[data-try]")).to_have_count(1)
+        prompts = []
+
+        def cancel_request(dialog):
+            prompts.append(dialog.message)
+            dialog.dismiss()
+
+        page.once("dialog", cancel_request)
+        page.get_by_role("button", name="Get notes").first.click()
+        assert "paid credits" in prompts[0] and "Lighthouse" in prompts[0]
+        expect(page.locator("#try-msg")).to_be_hidden()
+        page.once("dialog", lambda dialog: dialog.accept())
         page.get_by_role("button", name="Get notes").first.click()
         expect(page.locator("#try-notes")).to_contain_text("5 notes", timeout=30000)
         shot("06-try-one", full=True)
         ok("made a track for one title from inside the wizard")
-        page.route("**/api/ui/items/*/run",
+        page.route("**/api/ui/items/*/run?community=true",
                    lambda r: r.fulfill(status=503, json={"detail": "Queue full"}), times=1)
         page.locator("#try-q").fill("harbor")
         expect(page.locator("#try-results")).to_contain_text("Harbor Lights")
+        expect(page.locator("#try-results .community-line")).to_contain_text("cmgfender/factrack")
         expect(page.locator("#try-notes")).to_be_empty()
         page.get_by_role("button", name="Get notes").first.click()
         expect(page.locator("#try-msg")).to_contain_text("Queue full")
@@ -302,6 +411,19 @@ def main(root: Path) -> None:
 
         # 7. Library: make the rest
         expect(page.get_by_role("heading", name="Library")).to_be_visible()
+        expect(page.locator("#counts [data-f=community] strong")).to_have_text("1")
+        page.locator("#counts [data-f=community]").click()
+        expect(page.locator("#groups tbody tr")).to_have_count(1)
+        expect(page.locator("#groups [data-community]")).to_contain_text("No usage")
+        expect(page.locator("#groups")).to_contain_text("Harbor Lights")
+        expect(page.locator("#groups .community-line")).to_contain_text("cmgfender/factrack")
+        page.locator("#q").fill("nonsense")
+        expect(page.locator("#groups")).to_contain_text("Nothing matches")
+        page.get_by_role("button", name="Clear filters").click()
+        expect(page.locator("#groups tbody tr")).to_have_count(3)
+        shot("07-first-library")
+        ok("community matches, an empty search and clearing filters before any bulk job")
+        page.locator("#lib-actions summary").click()
         page.get_by_role("button", name="Get notes for every title").click()
         warn = page.locator("#costwarn")
         expect(warn).to_be_visible()
@@ -313,8 +435,18 @@ def main(root: Path) -> None:
         expect(page.locator("#groups")).to_contain_text("No subtitles", timeout=30000)
         expect(page.locator("#groups")).not_to_contain_text("Queued", timeout=30000)
         expect(page.locator("#groups")).not_to_contain_text("Working", timeout=30000)
+        expect(page.locator("#subtitle-gaps")).to_contain_text("1 needs subtitles")
+        page.locator("#subtitle-gaps").click()
+        expect(page.locator("#groups")).to_contain_text("Fogbound")
+        page.locator("#counts [data-f=ready]").click()
+        expect(page.locator("#groups")).not_to_contain_text("Fogbound")
+        expect(page.locator("#groups")).to_contain_text("Harbor Lights")
+        page.get_by_role("button", name="Clear filters").click()
         shot("07-library")
         ok("library shows every title's status")
+
+        check_library_filters(browser, shots)
+        ok("mixed communities, episode filters, no usage, phone layout, saved or offline catalogs and empty state")
 
         # 8. Review page with proof
         page.get_by_role("link", name="The Lighthouse Keeper (1994)").click()
@@ -405,6 +537,15 @@ def main(root: Path) -> None:
         # 11. Phone width
         mobile = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=2)
         mp = mobile.new_page()
+        mp.goto(BASE + "/")
+        expect(mp.locator("#counts [data-f=community] strong")).to_have_text("1")
+        mp.locator("#counts [data-f=community]").click()
+        expect(mp.locator("#groups")).to_contain_text("Harbor Lights")
+        expect(mp.locator("#groups .community-line")).to_be_visible()
+        mp.screenshot(path=str(shots / "10-library-phone.png"), full_page=True)
+        assert mp.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), "library scrolls sideways"
+        mp.get_by_role("button", name="Clear filters").click()
+        ok("library matches can be found and cleared on a phone")
         mp.goto(BASE + "/title/101")
         expect(mp.locator(".note")).to_have_count(5, timeout=10000)
         mp.screenshot(path=str(shots / "10-review-phone.png"))

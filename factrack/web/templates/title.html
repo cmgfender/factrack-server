@@ -3,13 +3,13 @@
 <p><a href="{{ base }}/" class="hint">← Library</a></p>
 <div style="margin-bottom:14px"><h1 id="t">…</h1><p class="sub" style="margin:0" id="meta"></p><div id="quality"></div></div>
 <div class="row" style="margin-bottom:18px">
-  <button class="btn primary" id="get" hidden title="Looks for community notes first (free), then has the AI write some if none exist">Get notes</button>
+  <button class="btn primary" id="get" hidden title="Looks for community notes first without using your provider, then has the AI write some if none exist">Get notes</button>
   <button class="btn primary" id="publish" title="Write this title's subtitle files now and ask your media server to refresh it">Send to Plex</button>
   <button class="btn" id="share-all" hidden title="Opens GitHub with every note of yours the community doesn't have yet, ready to submit">Share my notes</button>
   <button class="btn" id="imp-open" title="Add notes written by you or by any AI chat">Import notes</button>
   <details class="more"><summary class="btn">More</summary>
     <div class="menu">
-      <button class="btn ghost" id="check-comm" title="Look for this title's community notes again (free, never uses the AI)">Check community</button>
+      <button class="btn ghost" id="check-comm" title="Look for this title's community notes again without using your provider">Check community</button>
       <button class="btn ghost" id="more" title="Have the AI look for facts none of the notes covers, and add them. Every note stays.">Find more</button>
       <button class="btn ghost" id="regen" title="Ask the AI for fresh notes. Notes you wrote or imported stay.">Ask the AI again</button>
       <button class="btn ghost" id="bak-open" hidden title="Earlier versions of your notes, saved before the AI rewrote them or an import replaced them">Backups</button>
@@ -125,7 +125,7 @@ async function load() {
   // Only what makes sense for this title: with no notes, Get notes and Check community; with notes, the rest.
   $("#get").hidden = !!T; $("#publish").hidden = !T;
   for (const id of ["#more", "#regen", "#dl"]) $(id).hidden = !T;
-  if (!T) { show($("#msg"), "No notes yet. Press Get notes: it looks for community notes first, which are free, then asks the AI if one is set up.", ""); return; }
+  if (!T) { show($("#msg"), "No notes yet. Get notes checks the community first, then asks your provider if one is set up.", ""); return; }
   show($("#msg"), "");
   try { SUBS = await api(`/api/ui/items/${KEY}/subtitles`); } catch (e) {}
   render();
@@ -282,7 +282,7 @@ $("#save").onclick = async () => {
 const AI_NAMES = { anthropic: "Claude", gemini: "Gemini", openai: "your AI", ollama: "Ollama" };
 $("#get").onclick = async () => {
   const ai = SETTINGS.ai_provider && SETTINGS.ai_provider !== "none" ? AI_NAMES[SETTINGS.ai_provider] || "your AI" : "";
-  if (ai && !confirm(`Get notes for this title? Community notes come first and are free. If the community has none, ${ai} writes them on your own AI account, which costs money. A title you start by hand doesn't count toward your daily limit.`)) return;
+  if (ai && !confirm(`Get notes for this title? Checking the community doesn’t use your provider. If the community has none, ${ai} writes them on your own AI account, which costs money. A title you start by hand doesn't count toward your daily limit.`)) return;
   $("#get").disabled = true;
   try { await api(`/api/ui/items/${KEY}/run`, { method: "POST" }); } finally { $("#get").disabled = false; }
   load(); };

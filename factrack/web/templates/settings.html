@@ -67,7 +67,7 @@
     </div>
     <div class="row"><button class="btn" id="test">Test AI connection</button><div class="msg grow" id="tmsg" hidden></div></div>
     <h3 style="margin:10px 0 0">When the AI writes notes</h3>
-    <div class="hint">Community notes are always fetched first, and they're free. These choices only decide when the AI
+    <div class="hint">Factrack checks community notes first without using your provider. These choices only decide when the AI
       writes notes for titles the community hasn't covered yet, which is what costs money.</div>
     <label class="choice"><input type="radio" name="ai_when" value="new"><div><b>As soon as a title is added</b><span>Notes are ready before anyone presses play. Uses the most AI.</span></div></label>
     <label class="choice"><input type="radio" name="ai_when" value="play"><div><b>The first time someone plays it</b><span>Only titles people actually watch use AI. Notes appear about a minute in. Needs the Plex, Jellyfin or Emby webhook (Plex Pass), or an app such as Factrack for Apple TV, which asks for notes itself.</span></div></label>
@@ -156,7 +156,7 @@
   <details class="card advanced" id="advanced"><summary><b>Advanced settings</b> <span class="hint">Other note repositories, subtitle track names, AI details and the schedule. Most people never need these.</span></summary>
   <div class="stack" style="margin-top:14px">
   <section class="card stack"><h2>Community notes</h2>
-    <p class="hint" style="margin:0">Free notes written and checked by other Factrack users. The defaults work for almost everyone.</p>
+    <p class="hint" style="margin:0">Other Factrack users share their notes here. Checking these communities doesn’t use your provider. The defaults work for almost everyone.</p>
     <label class="choice"><input type="checkbox" data-k="community_enabled"><div><b>Use community notes</b><span>Checked first for every title, before any AI.</span></div></label>
     <div class="grid2">
       <div><label>Community repository (GitHub owner/name)</label><input type="text" data-k="community_repo" placeholder="cmgfender/factrack">
