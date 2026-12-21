@@ -38,10 +38,11 @@ from ..service import NOT_KEPT, LibrarySelectionError, Service, count_unchecked,
 from .. import client
 from .. import highlights as highlights_mod
 from ..client import identify as client_identify
-from ..client import (CATEGORIES, CATEGORY_GROUPS, COMMUNITY_REPO, SOURCES, TS_ZERO, contribute_url, note_text,
+from ..client import (CATEGORIES, CATEGORY_GROUPS, COMMUNITY_REPO, SOURCES, TS_ZERO, note_text,
                       expand_categories, fitting_cues, parse_srt, sync)
 from ..compile import LEVELS, SETS
 from ..fill import AMOUNTS, MAXIMALIST, pick
+from ..importer import SHARE_QUOTE_MAX, SHARE_URL_MAX, share_batches, share_note_url, share_proof
 from ..render import to_srt, to_vtt
 from ..sync import sync_track
 from ..validate import validate_track
@@ -1157,6 +1158,14 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     def usage():
         return store.usage()
 
+    def _share_title(it, bundle: dict) -> dict:
+        """The saved notes belong to this library title even when a source filter hides them."""
+        key = it.track_key.split("/")[1]
+        kind, _, number = key.partition("-")
+        ids = {kind: number} if number else {"imdb": key}
+        episode = {"season": it.season, "episode": it.episode} if it.kind == "episode" else None
+        return dict(bundle, ids=ids, episode=episode, title=bundle.get("title") or it.show_title or it.title)
+
     @app.get("/api/ui/items/{key}")
     def item_detail(key: str):
         ensure_scanned()
@@ -1193,7 +1202,15 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                          else "yours" if n["id"] in unshared else "shared" for n in bundle.get("notes") or []}
             # Ours whose only proof is a trivia site: kept here, but Share is refused (the community won't take it).
             d["trivia_only"] = [n["id"] for n in bundle.get("notes") or [] if only_trivia_sites(n.get("sources"))]
-            d["to_share"] = len(unshared - set(d["trivia_only"]))
+            eligible = {n["id"] for n in bundle.get("notes") or [] if n["id"] in unshared and share_proof(n)}
+            d["to_share"] = len(eligible)
+            d["share_limit"] = SHARE_URL_MAX
+            d["share_quote_limit"] = SHARE_QUOTE_MAX
+            d["proof_needed"] = len(unshared - eligible)
+            title = _share_title(it, bundle)
+            repo = store.settings.community_repo or COMMUNITY_REPO
+            d["share_urls"] = {n["id"]: share_note_url(n, title, repo) for n in bundle.get("notes") or []
+                               if n["id"] in eligible}
         if bundle:
             s = store.settings
             d["levels"] = {lv: [n["id"] for n in service.playable(bundle, level=lv)["notes"]] for lv in AMOUNTS}
@@ -1376,20 +1393,30 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         return result
 
     @app.get("/api/ui/items/{key}/share")
-    def share_links(key: str):
-        """'Share my notes': links that open the community's several-notes form, filled in with every note of
-        ours the community doesn't have yet, split so each link stays short enough for a browser."""
+    def share_links(key: str, rev: str | None = None, note: str | None = None):
+        """Prepare drafts of saved local notes. The page handles oversized single notes by offering a copy."""
         it = service.items.get(key)
         if it is None or not it.track_key:
             raise HTTPException(404)
-        from ..importer import share_batches
-        bundle, cues = service.bundle_for_item(it)
-        notes = service.to_share(it.track_key, cues=cues)
-        bundle = bundle or {}
-        own = store.load_track(it.track_key) or {}  # timed on this copy
+        before = _track_rev(it.track_key)
+        if rev is not None and rev != before:
+            raise HTTPException(409, "These notes have changed. Reload the page before sharing.")
+        bundle, cues = service.bundle_for_item(it, "both")
+        notes = [n for n in service.to_share(it.track_key, cues=cues) if share_proof(n)]
+        if note is not None:
+            notes = [n for n in notes if n["id"] == note]
+        own = store.load_track(it.track_key) or {}
+        if _track_rev(it.track_key) != before:
+            raise HTTPException(409, "These notes have changed. Reload the page before sharing.")
+        bundle = _share_title(it, bundle or own)
         runtime = (own.get("reference") or {}).get("runtime_ms")
-        return {"notes": len(notes), "links": share_batches(notes, bundle, store.settings.community_repo or COMMUNITY_REPO,
-                                                            runtime_ms=runtime)}
+        similar = []
+        links = share_batches(notes, bundle, store.settings.community_repo or COMMUNITY_REPO,
+                              runtime_ms=runtime, similar=similar)
+        result = {"notes": len(notes), "links": links}
+        if similar:
+            result["similar"] = similar
+        return result
 
     @app.get("/api/ui/items/{key}/subtitles")
     def item_subtitles(key: str):
@@ -1802,7 +1829,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         return {"key": it.track_key, "title": it.label, "ids": track.get("ids"), "language": track["language"],
                 "selection": track["selection"], "fitted_to_file": _has_fit(stats), "sync": stats,
                 "notes": [dict({k: v for k, v in n.items() if k != "sync"},
-                               contribute_url=contribute_url(as_written[n["id"]], track, repo),
+                               contribute_url=share_note_url(as_written[n["id"]], track, repo),
                                **{"from": "community" if theirs.get(n["id"], n) == as_written[n["id"]].get("text") else "server"})
                           for n in fitted["notes"]]}
 

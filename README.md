@@ -243,9 +243,12 @@ A title shows two layers, merged each time it's used:
 Community notes lead the ranking, your notes fill the gaps, and a note of yours that says the same thing as a
 community note is left out. On a title's page:
 
-- **Share my notes** opens the community's *Add several notes* form, filled with every note of yours the community
-  doesn't have yet (in a few parts if there are many). A bot checks them and opens one pull request. Once they're
-  merged, they show once and there's nothing left to share. Each note also has its own **Share**.
+- **Share with the community** appears when you have saved notes to contribute. Use **Share on GitHub** beside
+  one note or **Review & share** for the group. Opening a draft sends the note, timing and first eligible proof
+  to GitHub. All sources stay in your local copy. If a proof quote exceeds 400 characters, shorten it to the
+  sentence that backs the note. Check any pair flagged as a possible duplicate. Sign in, review the draft and
+  confirm the licence before submitting. Each part creates a separate issue that may be public. If a draft is too long, copy the supplied
+  text into the **Notes** box. The community checks submissions before adding them.
 - **Import notes** gives you a template to paste into any AI chat, with or without the notes already there. Paste
   its JSON answer back: **Check** shows what's new, what's an update (same id), what's a repeat and what's wrong.
   **Add** merges them into your layer; **Replace** swaps your layer for them (the old one is kept as a backup).
