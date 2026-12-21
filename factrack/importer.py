@@ -114,7 +114,9 @@ def export_notes(bundle: dict) -> str:
 
 
 SHARE_QUOTE_MAX = 400  # community submission limit after whitespace normalization
-SHARE_URL_MAX = 6500  # browsers and GitHub cope with longer, but some proxies and phones don't
+# A signed-out visit encodes this link a second time as GitHub's return_to.
+# Allow for expansion of every %xx to %25xx. A longer redirect can silently lose the draft.
+SHARE_URL_MAX = 4000
 
 
 def share_proof(note: dict) -> dict | None:
@@ -179,14 +181,24 @@ def share_batches(notes: list[dict], bundle: dict, repo: str, runtime_ms: int | 
     if batch:
         links.append(batch)
     if similar is not None:
-        # The community checks earlier entries in each submission. Keep both notes
-        # for review, since even two distinct facts can share enough words to match.
-        from .service import same_note_fact
+        # Once a part is accepted, later parts can also match it. The community checks
+        # the full text first, then word overlap. Compute each word set only once.
+        from .client import _same_words
+        from .service import _near, _words
+        seen = []
         for part, group in enumerate(links, 1):
-            for i, current in enumerate(group):
-                prior = next((p for p in group[:i] if same_note_fact(p, current)), None)
-                if prior:
-                    similar.append({"part": part, "first": hms(prior["start_ms"]), "second": hms(current["start_ms"])})
+            for current in group:
+                text = " ".join(current["text"].split())
+                words = _words(text)
+                for prev_part, prior, prev_text, prev_words in seen:
+                    if text == prev_text or _same_words(words, prev_words, _near(prior, current)):
+                        pair = {"part": part, "first": hms(prior["start_ms"]), "second": hms(current["start_ms"])}
+                        if prev_part != part:
+                            pair["first_part"] = prev_part
+                        similar.append(pair)
+                        break
+                else:
+                    seen.append((part, current, text, words))
     return [link(b, i + 1 if len(links) > 1 else None, len(links)) for i, b in enumerate(links)]
 
 

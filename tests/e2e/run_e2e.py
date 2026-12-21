@@ -431,23 +431,24 @@ def check_note_sharing(browser):
             params = parse_qs(parts.query)
             assert parts.netloc == "github.com" and parts.path.endswith("/issues/new")
             assert params["template"] == ["notes.yml"] and params["imdb"] == ["tt9000001"]
-            assert "labels" not in params and len(href) <= 6500
+            assert "labels" not in params and len(href) <= 4000
             items.extend(json.loads(params["notes"][0]))
         assert len(items) == page.locator("[data-share-one]").count() and len(items) > 0
         assert len({n["text"] for n in items}) == len(items)
 
-        oversized = json.dumps([{"text": "long note " * 800}])
+        oversized = json.dumps([{"text": "long note " * 520}])
         url = "https://github.com/cmgfender/factrack/issues/new?" + urlencode(
             {"template": "notes.yml", "notes": oversized, "imdb": "tt9000001"})
         page.route("**/api/ui/items/101/share?*", lambda r: r.fulfill(json={
-            "links": [url], "notes": 2, "similar": [{"part": 1, "first": "0:00:08.125", "second": "0:02:02.500"}]
+            "links": [url, href], "notes": 2,
+            "similar": [{"first_part": 1, "part": 2, "first": "0:00:08.125", "second": "0:02:02.500"}]
         }), times=1)
         share.click()
         expect(panel.locator("textarea")).to_have_value(oversized)
-        expect(panel).to_contain_text("0:00:08.125")
-        expect(panel).to_contain_text("0:02:02.500")
+        expect(panel).to_contain_text("0:00:08.125 in part 1")
+        expect(panel).to_contain_text("0:02:02.500 in part 2")
         expect(panel).to_contain_text("duplicate")
-        assert "notes=" not in panel.locator("a").get_attribute("href")
+        assert "notes=" not in panel.locator("a").first.get_attribute("href")
         assert card.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
         page.locator("[data-text='0']").fill("This unsaved note must never reach a stale draft.")
         expect(share).to_be_disabled()

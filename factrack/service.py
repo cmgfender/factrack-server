@@ -2926,8 +2926,11 @@ NEAR_MS = 5 * 60_000
 def same_fact(a: str, b: str, near: bool = False) -> bool:
     """Do two notes say the same thing? Most of the shorter note's telling words appear in the other; for two notes
     within five minutes of each other (near), a third of them is enough, which catches paraphrases."""
-    if " ".join(_WORD.findall(a.lower())) == " ".join(_WORD.findall(b.lower())):
-        return True  # the same words, however short
+    # Keep all scripts for exact comparisons. Two different Japanese notes can
+    # otherwise both reduce to an empty string, or just the same year.
+    tokens = re.findall(r"[^\W_]+", a.lower())
+    if a == b or (tokens and tokens == re.findall(r"[^\W_]+", b.lower())):
+        return True
     wa, wb = _words(a), _words(b)
     short = min(len(wa), len(wb))
     if short < 3:
