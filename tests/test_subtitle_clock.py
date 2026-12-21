@@ -195,3 +195,27 @@ def test_three_consistent_short_lines_still_mark_a_real_cut():
     fitted, stats = client.sync(track, cues[:3])
     assert stats["anchored"] == 3
     assert [n["start_ms"] for n in fitted["notes"]] == [ref - 354 for ref in MARKS[:3]]
+
+
+@pytest.mark.parametrize("speed", client.SPEEDS)
+def test_translated_dialogue_with_both_names_and_intact_lines(speed):
+    track, cues = sample(speed, 940)
+    for i, n in enumerate(track["notes"]):
+        line = n["anchor"]
+        line["near"] = [{"cue_start_ms": n["start_ms"], "text": "A missing sentence"}]
+        n["start_ms"] += 6800
+        if i < 3:
+            line["text"] = cues[i + 1]["text"] = f"Name{i}"
+        if i >= 9:
+            line["text"] = cues[i]["text"] = f"Actor{i} enters room{i} carrying prop{i}"
+    saved = copy.deepcopy(track)
+    fitted, stats = client.sync(track, cues)
+    assert stats["timing_matches"] == len(MARKS)
+    own = {"reference": {"runtime_ms": cues[-1]["end_ms"]}, "notes": []}
+    merged = client.merge_bundles(own, track, cues)
+    second, _ = client.sync(merged, cues)
+    for output in [fitted, merged, second]:
+        assert [n["start_ms"] for n in output["notes"]] == [int((ref + 6800) * speed) + 940 for ref in MARKS]
+    assert track == saved
+    track["notes"][1]["anchor"]["cue_start_ms"] = []
+    assert not client.sync(track, cues)[1].get("timing_matches")

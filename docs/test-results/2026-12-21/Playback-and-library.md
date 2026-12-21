@@ -5,3 +5,9 @@
 - A frozen playback position could leave already scheduled facts active until the next five-minute refresh. The first stale report now clears upcoming notes, and a new position restarts them. Paused sessions do not trigger that transition.
 - With four deliveries held open, a fifth could still send a playing update after a stop. It now checks for newer playback information before sending.
 - At double speed the browser displayed a minute until a fact thirty seconds away. It now shows the actual wait while playing and the movie timestamp while paused. A temporary failure loading notes retries without waiting for the regular refresh.
+
+
+## Additional checks
+
+- WebKit retained an automatically expanded show when clearing search. That left 235 visible rows in a 200-row page. The Library now remembers manual expansion separately from filter results and ignores delayed events from replaced rows.
+- With a mix of names, translated lines and unchanged dialogue, 756 of 1,080 generated cases still had incorrect times or missing facts after the first fix. The server now checks for agreement with the longer lines and requires timing evidence for uncertain scenes. All 1,080 passed on retest. The regression tests include a delayed fact, a merge and a second playback fit.
