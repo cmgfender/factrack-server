@@ -311,7 +311,8 @@ def check_notification_clock(browser):
     page.add_init_script("""Object.defineProperty(window, "localStorage", {
         get() { throw new DOMException("Storage blocked", "SecurityError"); }
     });""")
-    page.route("**/api/ui/now-playing", lambda route: route.fulfill(json={"sessions": [current]}))
+    answer = {"sessions": [current]}
+    page.route("**/api/ui/now-playing", lambda route: route.fulfill(json=answer))
     page.route("**/clock-test", lambda route: route.fulfill(json={"notes": [
         {"id": "later", "text": "Future fact", "start_ms": 61000, "duration_ms": 7200}]}))
     page.route("**/clock-test", lambda route: route.fulfill(status=503, json={"detail": "Busy"}), times=1)
@@ -320,6 +321,13 @@ def check_notification_clock(browser):
     expect(page.locator(".np-next")).to_have_text("Next fact at 1:01", timeout=12000)
     current["state"] = "playing"
     expect(page.locator(".np-next")).to_have_text(re.compile(r"Next fact in 0:(30|29|28)"), timeout=6000)
+    answer["error"] = "Offline"
+    expect(page.locator(".np-sync")).to_contain_text("Reconnecting", timeout=6000)
+    answer["sessions"] = []
+    expect(page.locator(".np-empty h2")).to_contain_text("Reconnecting", timeout=6000)
+    answer.clear()
+    answer["sessions"] = [current]
+    expect(page.locator(".np-sync")).to_contain_text("In sync", timeout=6000)
     page.close()
 
 

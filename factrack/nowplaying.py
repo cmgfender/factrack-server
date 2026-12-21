@@ -554,8 +554,11 @@ class Follow:
                 continue
             previous = self._sent.get((url, fk))
             if previous and previous[0] is w and previous[1] == version:
-                if now - previous[2] < HOOK_EVERY_S or not any(
-                        s["state"] == "playing" for s in answers[fk]["sessions"]):
+                # The schedule covers ten minutes of movie time. At double
+                # speed it runs out in five wall minutes, with no margin for
+                # delivery. Refresh for the fastest playing screen in this group.
+                fastest = max((s["rate"] for s in answers[fk]["sessions"] if s["state"] == "playing"), default=0)
+                if not fastest or (now - previous[2]) * max(1, fastest) < HOOK_EVERY_S:
                     continue
             due[url, fk] = answers[fk]
         if not due:

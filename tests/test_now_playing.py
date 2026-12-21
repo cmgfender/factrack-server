@@ -820,3 +820,20 @@ def test_hook_rechecks_receiver_after_slow_fitting(monkeypatch, change):
         assert [body["sessions"] for body in p.sent] == ([] if change == "removed" else [[]])
     finally:
         p.close()
+
+
+@pytest.mark.parametrize("speed,refresh", [(0.5, 300), (1, 300), (1.5, 200), (2, 150), (2.5, 120), (3, 100)])
+def test_playback_speed_cannot_outrun_the_notification_schedule(monkeypatch, speed, refresh):
+    p = HookProbe(monkeypatch)
+    p.watcher.fetch = lambda: [dict(p.fetch()[0], rate=speed)]
+    p.follow.notes_for = lambda item: [{"id": "next", "start_ms": 611000, "duration_ms": 6000}]
+    try:
+        p.tick()
+        assert not p.sent[0]["upcoming"]["s1"]
+        for elapsed in range(2, refresh + 1, 2):
+            p.rows[0]["viewOffset"] = 10000 + int(elapsed * 1000 * speed)
+            p.tick()
+            assert len(p.sent) == (2 if elapsed == refresh else 1)
+        assert [n["id"] for n in p.sent[-1]["upcoming"]["s1"]] == ["next"]
+    finally:
+        p.close()

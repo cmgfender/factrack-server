@@ -120,7 +120,7 @@ async function tick() {
   }
   if (r.unavailable) { disconnect(); body.innerHTML = `<div class="np-empty"><h2>Nothing to follow</h2><p>${esc(r.unavailable)}</p></div>`; return; }
   const got = pick(r.sessions || []);
-  session = got.session;
+  session = got.session && { ...got.session, reconnecting: Boolean(r.error) };
   if (!session) { disconnect(); draw(got.ask, r.error); return; }
   report(t, session);
   fitted = session.fitted;
@@ -138,7 +138,7 @@ function draw(ask = [], error = null) {
     if (ask.length) {
       body.innerHTML = `<div class="np-empty"><h2>Which screen are you watching?</h2><div class="np-pick">${ask.map(s => `<button class="btn" data-p="${esc(s.player.id)}">${esc(s.player.name || s.player.product || "A player")} · ${esc(s.title)}</button>`).join("")}</div></div>`;
       body.querySelectorAll("[data-p]").forEach(b => b.onclick = () => { picked = b.dataset.p; try { localStorage.setItem("factrack.now.player", picked); } catch (e) {} tick(); });
-    } else body.innerHTML = `<div class="np-empty"><h2>Nothing is playing</h2><p>${esc(error || "Press play on any screen and this page follows along.")}</p></div>`;
+    } else body.innerHTML = `<div class="np-empty"><h2>${error ? "Reconnecting…" : "Nothing is playing"}</h2><p>${esc(error || "Press play on any screen and this page follows along.")}</p></div>`;
     return;
   }
   const t = performance.now(), pos = clock(t), lost = f.state === "playing" && t - f.at + f.age > STALE;
@@ -147,12 +147,12 @@ function draw(ask = [], error = null) {
   const next = !lost && f.notes.find(n => n.start_ms > pos);
   const ep = session.episode ? `${esc(session.episode.show || "")} · S${session.episode.season ?? "?"} E${session.episode.number ?? "?"} · ` : "";
   const state = lost ? "lost" : f.state;
-  const words = { playing: "In sync", paused: "Paused", buffering: "Loading", lost: "Lost the player" }[state];
+  const words = session.reconnecting && !lost ? "Reconnecting…" : { playing: "In sync", paused: "Paused", buffering: "Loading", lost: "Lost the player" }[state];
   const dur = f.notes.length ? Math.max(...f.notes.map(n => n.start_ms + n.duration_ms)) : 0;
   const seen = f.seen.filter(id => !on || id !== on.id).map(byId).filter(Boolean).reverse();
   const skipped = f.skipped.map(byId).filter(Boolean);
   body.innerHTML = `<div class="np-head"><div class="grow"><div class="np-where">Now playing on ${esc(session.player.name || "your player")}${session.player.product ? " · " + esc(session.player.product) : ""}</div>
-      <h1>${ep}${esc(session.title)}</h1><span class="np-sync ${state}">${words} · ${fmt(pos)}</span></div></div>
+      <h1>${ep}${esc(session.title)}</h1><span class="np-sync ${session.reconnecting ? "lost" : state}">${words} · ${fmt(pos)}</span></div></div>
     ${dur ? `<div class="np-bar" aria-hidden="true"><i style="width:${Math.min(100, pos / dur * 100).toFixed(2)}%"></i></div>` : ""}
     ${fitted === false ? '<div class="np-warn">This copy has no subtitles to line the facts up with, so their times may be a few seconds off.</div>' : ""}
     ${loadError ? '<div class="np-warn">Couldn’t load the latest facts. Retrying shortly.</div>' : ""}

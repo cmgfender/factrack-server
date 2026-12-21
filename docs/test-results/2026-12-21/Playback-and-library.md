@@ -18,3 +18,9 @@
 - Simulated eight and 32 seconds of subtitle processing. Both notifications had the position from before processing. The sender now reads the in-memory clock just before delivery, drops expired facts and includes facts newly in range. It checks the current receiver and profile too. Tests for removal and profile changes during processing failed before this change and passed afterward.
 - A truncated response could strand Library on its loading message. It now uses the same retry path as a dropped connection. Now Playing can start even when the browser blocks saved preferences.
 - The browser test server could write to a deleted temporary log directory even after a passing check. Restored the main log destination after each temporary server exits.
+
+
+## Playback speed and connection status
+
+- At 2.5× and 3× a fact just beyond the ten-minute window expired before the five-minute update. The next schedule now follows the fastest playing screen selected by that receiver. At 0.5×, 1×, 1.5×, 2×, 2.5× and 3× the next fact arrived on refresh at 300, 300, 200, 150, 120 and 100 seconds respectively.
+- During an outage the browser said “In sync” with a recent cached session and “Nothing is playing” without one. Both now show “Reconnecting…” until the player answers or the clock goes stale. The check also verifies normal playback and a confirmed stop.
