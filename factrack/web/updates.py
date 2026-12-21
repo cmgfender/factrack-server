@@ -6,16 +6,11 @@ who skipped it. Use local links so the card works on an offline server.
 
 HIGHLIGHTS = (
     ("0.5.1", (
-        ("Search the Library sooner.",
-         "Start typing while titles load. If the connection drops, Factrack retries and keeps your search.", "/"),
-        ("Better timing with translated subtitles.",
-         "A character’s name in another scene is less likely to move or hide a fact.", None),
-        ("Now playing follows your speed.",
-         "The countdown adjusts to your playback speed. Pause to see the timestamp of the next fact.", "/now"),
+        ("Faster Library.", "Search while titles load, even on your first visit.", "/"),
+        ("Translated subtitles.", "Facts stay closer to the right scene when names repeat.", None),
+        ("Now playing.", "The countdown follows your playback speed. Pause to see when the next fact appears.", "/now"),
     )),
     ("0.5.0", (
-        ("Find community notes.",
-         "Choose Community matches to see which titles have notes, then Available to add to find new ones. "
-         "Ready to watch shows what you already have.", "/"),
+        ("Community matches.", "See which titles have notes, which you can add and which are ready to watch.", "/"),
     )),
 )

@@ -315,7 +315,9 @@ def check_settings_updates(browser, shots):
         expect(card).to_be_visible()
         expect(card.locator("h2")).to_contain_text(latest)
         expect(page.locator("#settings-status")).to_have_text("Changes save as you go.")
-        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+        for width in (320, 390):
+            page.set_viewport_size({"width": width, "height": 844})
+            assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1")
         page.screenshot(path=str(shots / "14-settings-updates.png"))
         page.evaluate("localStorage.setItem('factrack-wn', '0.4.0')")
         page.route("**/api/ui/settings", lambda r: r.fulfill(status=503, json={"detail": "Busy"}), times=1)

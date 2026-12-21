@@ -188,6 +188,15 @@ table.items .t a { display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orie
   table.items .btn.small { white-space: nowrap; padding-left: 8px; padding-right: 8px; }
 }
 .wn { margin: 0; padding-left: 18px; display: grid; gap: 6px; }
+@media (max-width: 480px) {
+  .top { padding: 10px 12px; gap: 8px; }
+  .top nav { order: 2; width: 100%; flex-wrap: wrap; }
+  .top nav a { padding: 6px 7px; font-size: 14px; }
+  .top .server { overflow-wrap: anywhere; }
+  main:has(#settings-form) { padding: 16px 12px 48px; }
+  #whatsnew, #settings-form > .card { padding: 14px; }
+  #settings-form { overflow-wrap: anywhere; }
+}
 .last-request { display: flex; align-items: center; gap: 10px; overflow-wrap: anywhere;
   background: var(--panel-2); margin-bottom: 14px; padding: 10px 14px; border-radius: 10px; }
 .last-request a { font-weight: 600; }
