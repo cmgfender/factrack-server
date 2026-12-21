@@ -27,6 +27,7 @@ POLL_S = 2.0            # how often the media server's sessions are read while s
 IDLE_AFTER_S = 90       # stop reading them this long after the last device asked
 JUMP_MS = 1_500         # a report this far from where the clock had it is a seek (SPEC 10.2)
 HOOK_EVERY_S = 300      # a hook hears at least this often while something plays
+STALE_MS = 30_000       # same limit as the Now Playing page for an unchanged playing position
 UPCOMING_MS = 600_000   # a hook gets the notes this far ahead
 PAIR_TTL_S = 300        # a pairing code lasts this long
 MAX_PENDING = 5
@@ -180,7 +181,10 @@ class Watcher:
                     continue
                 # A report can be up to one poll old when it's read, so a seek is a bigger difference than that.
                 jumped = abs(s["position_ms"] - self._position(old, now)) > JUMP_MS + POLL_S * 1000
-                changed = changed or jumped or s["state"] != old["state"]
+                # A fresh reading after a frozen player must restart notifications even
+                # if the new position happens to agree with the projected clock.
+                resumed = old["state"] == "playing" and (now - old["at"]) * 1000 > STALE_MS
+                changed = changed or jumped or resumed or s["state"] != old["state"]
                 fresh[s["id"]] = dict(s, at=now)  # its position is as of now
             if set(fresh) != set(self._seen):
                 changed = True
@@ -195,6 +199,11 @@ class Watcher:
         if s["state"] != "playing":
             return s["position_ms"]
         return s["position_ms"] + int((now - s["at"]) * 1000 * s["rate"])
+
+    def hook_version(self) -> int | None:
+        """Only a confirmed report may trigger notifications. An outage is not a stop."""
+        with self._lock:
+            return None if self.error or self._reading else self.version
 
     def people(self) -> dict[str, str]:
         """Everyone seen playing since the server started: user id -> name (kept in memory only)."""
@@ -519,7 +528,9 @@ class Follow:
             return
         # Each hook hears what its own device follows ("mine", "everyone" or chosen people), as that device's
         # event stream does: a phone following one household member's profile must not be sent the owner's.
-        version = w.version
+        version = w.hook_version()
+        if version is None:
+            return
         now = time.monotonic()
         answers: dict[str, dict] = {}
         due: dict[tuple[str, str], dict] = {}
@@ -554,6 +565,11 @@ class Follow:
             for s in answer["sessions"]:
                 if s["state"] != "playing":
                     continue
+                if s["age_ms"] > STALE_MS:
+                    # Keep the session and its age, but don't schedule facts from a
+                    # clock the player has stopped updating. Other sessions are live.
+                    body["upcoming"][s["id"]] = []
+                    continue
                 item, slot = s["item"], s.get("media_version")
                 if (item, slot) not in notes:
                     try:
@@ -563,6 +579,10 @@ class Follow:
                         notes[item, slot] = []
                 body["upcoming"][s["id"]] = upcoming(notes[item, slot], s["position_ms"])
             bodies[fk] = body
+        # Fitting notes can take long enough for another poll to report a stop, a
+        # seek or a lost connection. Leave delivery pending for the next tick.
+        if w.hook_version() != version:
+            return
         # Sent alongside, never in this loop: a slow or dead hook (5 s each) must not hold up following for anyone.
         for url, fk in due:
             if url in self._sending:
