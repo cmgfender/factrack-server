@@ -430,10 +430,17 @@ def normalize(text: str) -> list[str]:
     return list(_words(text))
 
 
-@functools.lru_cache(maxsize=1 << 16)
+_ASCII_WORD = re.compile("[a-z0-9]+")
+
+
+# Enough for a long film's single lines and pairs without retaining many previous films.
+@functools.lru_cache(maxsize=1 << 14)
 def _words(text: str) -> tuple[str, ...]:
     # Fitting compares each note's lines with every dialogue line near it, so the same line is read many times.
-    s = text.lower().translate(_FOLD)
+    s = text.lower()
+    if s.isascii():
+        return tuple(_ASCII_WORD.findall(s))
+    s = s.translate(_FOLD)
     return tuple("".join((f" {ch} " if is_wide(ch) else ch) if ch.isalnum() else " " for ch in s).split())
 
 
@@ -473,11 +480,51 @@ NEAR_MIN_WORDS = 2  # a one-word near line is never tried
 ANYWHERE_MIN_WORDS = 3  # a line looked for in the whole copy needs this many words
 
 
-def _candidates(cues: list[dict]) -> list[list[tuple[int, str]]]:
+class _Lines:
+    """Narrow the search without changing similar(). Build the pair index only if single cues fail."""
+    def __init__(self, lines):
+        self.lines = lines
+        self.by_word = None
+
+    def candidates(self, text):
+        query = _words(text)
+        if not query:
+            return
+        if len(self.lines) < 32 or len(self.lines) > 20000:
+            yield from self.lines
+            return
+        if self.by_word is None:
+            self.by_word = {}
+            self.short = {}
+            for i, (_, line) in enumerate(self.lines):
+                words = _words(line)
+                if len(words) < 3:
+                    self.short.setdefault(words, []).append(i)
+                else:
+                    # Keep repeated occurrences. Even "no no no" can be an exact match.
+                    for word in words:
+                        self.by_word.setdefault(word, []).append(i)
+        if len(query) < 3:
+            # One or two words can match only a whole, identical normalized line.
+            for i in self.short.get(query, ()):
+                yield self.lines[i]
+            return
+        # For two lines of at least three words, every similarity rule requires at least
+        # three shared occurrences. This is an upper bound. similar() still decides.
+        counts = {}
+        for word in set(query):
+            for i in self.by_word.get(word, ()):
+                count = counts.get(i, 0) + 1
+                counts[i] = count
+                if count == 3:
+                    yield self.lines[i]
+
+
+def _candidates(cues: list[dict]) -> list[_Lines]:
     singles = [(c["start_ms"], c["text"]) for c in cues]
     pairs = [(a["start_ms"], a["text"] + " " + b["text"]) for a, b in zip(cues, cues[1:])
              if b["start_ms"] - a["end_ms"] <= JOIN_GAP_MS]
-    return [singles, pairs]
+    return [_Lines(singles), _Lines(pairs)]
 
 
 def _match(text: str, expected: int | None, groups) -> tuple[str, int | None]:
@@ -488,12 +535,16 @@ def _match(text: str, expected: int | None, groups) -> tuple[str, int | None]:
     repeated line like "Zihuatanejo." can't pin a moment), or ("none", None).
     """
     for group in groups:
-        hits = {start for start, line in group
-                if (expected is None or abs(start - expected) <= WINDOW_MS) and similar(text, line)}
-        if len(hits) == 1:
-            return "one", hits.pop()
-        if hits:
-            return "many", None
+        hit = None
+        for start, line in group.candidates(text):
+            if expected is not None and abs(start - expected) > WINDOW_MS:
+                continue
+            if similar(text, line):
+                if hit is not None and hit != start:
+                    return "many", None
+                hit = start
+        if hit is not None:
+            return "one", hit
     return "none", None
 
 

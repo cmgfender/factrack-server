@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import traceback
+import zlib
 from collections import OrderedDict
 from dataclasses import asdict
 from pathlib import Path
@@ -52,6 +53,37 @@ MORE_NOTES = 15  # the most notes one Find more adds
 
 
 NOT_KEPT = object()  # Service.kept_bundle: nothing kept for that title that is still right
+
+
+def _pack(bundle):
+    """The repository and merged caches hold JSON. Keep large results compact between playback requests."""
+    if bundle is None:
+        return None
+    return zlib.compress(json.dumps(bundle, separators=(",", ":")).encode(), 1)
+
+
+def _unpack(data):
+    return json.loads(zlib.decompress(data)) if isinstance(data, bytes) else data
+
+
+def title_row(key: str, bundle: dict | None) -> dict | None:
+    if not bundle or not bundle.get("notes"):
+        return None
+    return {"id": key, "title": bundle.get("title"), "ids": bundle.get("ids"), "languages": languages(bundle),
+            "notes": len(bundle["notes"]), "official": len(bundle.get("official", []))}
+
+
+class _Kept:
+    def __init__(self, key, source, bundle):
+        # The highlights page reuses local bundles by identity. A list of hundreds of community
+        # titles only needs their summaries. Reading a list should never unpack all their notes.
+        self.data = copy.deepcopy(bundle) if source == "server" else _pack(bundle)
+        self.row = copy.deepcopy(title_row(key, bundle))
+
+    def read(self, *, private=False):
+        if private and isinstance(self.data, dict):
+            return copy.deepcopy(self.data)
+        return _unpack(self.data)
 
 
 class _Queue(queue.Queue):
@@ -133,12 +165,15 @@ class Service:
         self.web_address_ok = web_sources.public_address  # only pages on the public internet
         self.llm_factory = llm_factory or self._llm_from_settings
         self.items: dict[str, PlexItem] = {}
+        # Reuse one lookup across the many titles in a list. Keep all copies in scan order.
+        self._title_groups = None
+        self._match_revision = 0
         self.index_loaded = False  # A successful scan can legitimately return no titles.
         self.libraries: list[dict] = []
         self.queue: _Queue = _Queue()
         self.current: str | None = None
         self._worker: threading.Thread | None = None
-        self._community: dict[str, tuple[float, dict | None]] = {}
+        self._community: dict[tuple[str, str], tuple[float, bytes | None, str]] = {}
         self._fits: OrderedDict[bytes, bytes] = OrderedDict()
         self._fit_lock = threading.Lock()
         self._bundles: dict[tuple, tuple] = {}  # (track key, source) -> (what it depends on, when, bundle)
@@ -286,6 +321,7 @@ class Service:
                 self.connection_revision = secrets.token_hex(12)
                 self.index_loaded = False
                 self.items, self.libraries, self.scan_errors = {}, [], {}
+                self._title_groups = None
                 self._resume.clear()
             return [source for source in active if source != kind] if not disconnect else []
 
@@ -362,6 +398,7 @@ class Service:
     def _apply_scan(self, sources: list[str], libraries: list[dict], items: dict[str, PlexItem],
                     errors: dict[str, str]) -> int:
         self.items, self.libraries, self.scan_errors = items, libraries, errors
+        self._title_groups = None
         self.index_loaded = True
         resume, self._resume = [k for k in self._resume if k in items], set()
         for key in resume:  # interrupted by a restart (see __init__): the community's notes again, never the AI
@@ -523,6 +560,8 @@ class Service:
                 more = folders_mod.to_item(Path(path), found, root, n)
                 more.extra["library"] = new.extra["library"]
                 self.items[more.rating_key] = more
+        self._match_revision += 1
+        self._title_groups = None
 
     def own_sidecars(self, item: PlexItem) -> list[Path]:
         """Our subtitle files beside a title's videos, in either track's code."""
@@ -1033,7 +1072,7 @@ class Service:
         # "No notes for this title" is kept only a few minutes: newly published notes take a while to reach
         # GitHub's servers, and a title shouldn't stay without them for an hour because it was checked too early.
         if hit and time.time() - hit[0] < (self.COMMUNITY_CACHE_S if hit[1] is not None else self.MISSING_CACHE_S):
-            return hit[1]
+            return _unpack(hit[1])
         try:
             bundle = self.fetch_community(track_key, url)
         except CommunityDown as e:
@@ -1041,11 +1080,11 @@ class Service:
             # could even send it to the AI. Use what we had, and try again next time.
             log.warning("Couldn't read community notes: %s", e)
             self.community_down = time.time()
-            return hit[1] if hit else None
+            return _unpack(hit[1]) if hit else None
         # The third part says what the notes are, so reading the same notes again doesn't count as a change (a change
         # means fitting the title to its dialogue again).
         version = hashlib.sha256(json.dumps(bundle, sort_keys=True, default=str).encode()).hexdigest() if bundle else ""
-        self._community[(url, track_key)] = (time.time(), bundle, version)
+        self._community[(url, track_key)] = (time.time(), _pack(bundle), version)
         return bundle
 
     def _community_version(self, url: str, track_key: str):
@@ -1271,16 +1310,30 @@ class Service:
                 part.replace(dest)
             return cues
 
+    def title_groups(self) -> dict[str, list[PlexItem]]:
+        """Group once per library snapshot. A fresh scan replaces items, a folder rematch edits it in place."""
+        items, revision = self.items, self._match_revision
+        cached = self._title_groups
+        if cached is not None and cached[0] is items and cached[1] == len(items) and cached[2] == revision:
+            return cached[3]
+        snapshot = tuple(items.values())
+        groups: dict[str, list[PlexItem]] = {}
+        for item in snapshot:
+            if key := item.track_key:
+                groups.setdefault(key, []).append(item)
+        if items is self.items and revision == self._match_revision:
+            self._title_groups = (items, len(snapshot), revision, groups)
+        return groups
+
     def dialogue_for(self, track_key: str) -> list:
         """Representative dialogue for title-only requests. Never use it for a known item or file."""
-        for item in self.items.values():
-            if item.track_key == track_key:
-                video = self.local_video(item)
-                if video:
-                    try:
-                        return self.dialogue(video, item.rating_key)[0]
-                    except NoSubtitles:
-                        return []
+        for item in self.title_groups().get(track_key, ()):
+            video = self.local_video(item)
+            if video:
+                try:
+                    return self.dialogue(video, item.rating_key)[0]
+                except NoSubtitles:
+                    return []
         return []
 
     def item_dialogue(self, item: PlexItem, video: Path | None = None) -> list:
@@ -1314,16 +1367,17 @@ class Service:
         key = self._bundle_key(track_key, source, path)
         hit = self._bundles.get((track_key, source))
         if hit and hit[0] == key and stale_ok:
-            # The title list only reads it: no copy (copying every title's notes was most of the list's time).
+            # The caller can use the previous version until the refresh finishes.
             if time.time() - hit[1] >= self.BUNDLE_CACHE_S:
                 self._refresh_later(track_key, source)
-            return hit[2]
+            return hit[2].read()
         if hit and hit[0] == key and time.time() - hit[1] < self.BUNDLE_CACHE_S:
-            return copy.deepcopy(hit[2])
+            return hit[2].read(private=True)
         out = self._bundle_for(track_key, source)
         # The community fetch inside may have refreshed its cache: key on what it holds now.
         community = tuple((url, self._community_version(url, track_key)) for _, url in self.community_sources())
-        self._bundles[(track_key, source)] = ((track_key, source, key[2], key[3], community), time.time(), copy.deepcopy(out))
+        cached = _Kept(track_key, source, out)
+        self._bundles[(track_key, source)] = ((track_key, source, key[2], key[3], community), time.time(), cached)
         return out
 
     def _recheck_indexes(self) -> None:
@@ -1342,9 +1396,9 @@ class Service:
         community = tuple((url, self._community_version(url, track_key)) for _, url in self.community_sources())
         return (track_key, source, self._stamp(path), self._stamp(path.with_suffix(".layer")), community)
 
-    def kept_bundle(self, track_key: str, source: str):
+    def kept_bundle(self, track_key: str, source: str, *, summary: bool = False):
         """The kept bundle for a title if what it was built from hasn't changed, however old (built again in the
-        background once its few minutes are up), else NOT_KEPT. Never builds: for answering the title list at once.
+        background once its few minutes are up), else NOT_KEPT. With summary=True, no note data is decoded.
         Read it, never change it."""
         try:
             path = self.store.track_path(track_key)
@@ -1357,7 +1411,7 @@ class Service:
             return NOT_KEPT
         if time.time() - hit[1] >= self.BUNDLE_CACHE_S:
             self._refresh_later(track_key, source)
-        return hit[2]
+        return hit[2].row if summary else hit[2].read()
 
     def list_print(self, track_key: str, source: str) -> str | None:
         """What a title's row in the title list depends on, in a form that survives a restart: this server's own

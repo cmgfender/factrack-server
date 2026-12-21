@@ -33,13 +33,13 @@ from .. import media as media_mod
 from ..llm import AI_DEFAULTS, ai_mismatch, explain as explain_ai_error, replacement_model
 from ..config import TRACK_KEY, Store
 from ..logs import version as _version
-from ..service import NOT_KEPT, LibrarySelectionError, Service, count_unchecked
+from ..service import NOT_KEPT, LibrarySelectionError, Service, count_unchecked, title_row
 from .. import client
 from .. import highlights as highlights_mod
 from ..client import identify as client_identify
 from ..client import (CATEGORIES, CATEGORY_GROUPS, COMMUNITY_REPO, SOURCES, TS_ZERO, contribute_url, note_text,
                       expand_categories, parse_srt, sync)
-from ..compile import LEVELS, SETS, languages
+from ..compile import LEVELS, SETS
 from ..fill import AMOUNTS, MAXIMALIST, pick
 from ..render import to_srt, to_vtt
 from ..sync import sync_track
@@ -1442,7 +1442,6 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             return track
         return client.to_cut(track, edition, duration_ms)[0]
 
-    list_rows: dict[tuple, tuple] = {}  # (title, source) -> (the bundle it was worked out from, its row)
     # The last list built in full, per source, kept on disk so the first list after a restart needn't wait for
     # every title to be built again (about 16 s on a real library). A saved row is used only while its title's
     # notes and its community index entry are what they were when it was saved, and only until this start's
@@ -1502,56 +1501,44 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if source != "server":
             # Library titles the community has notes for. Not every title in the library: checking each of tens of
             # thousands of episodes that have none was most of the list's time on a big library.
-            library = {it.track_key for it in service.items.values() if it.track_key}
+            library = service.title_groups().keys()
             if quick and not service.items:  # the libraries aren't read yet since the start
                 library = set(saved.get(source) or {})
             listed = community_listed()
             keys |= library if listed is None else library & listed
         out, rows, partial = [], {}, False
         for key in sorted(keys):
-            if quick:
-                b = service.kept_bundle(key, source)
-                if b is NOT_KEPT:
-                    row = None
-                    kept = (saved.get(source) or {}).get(key)
-                    if kept and kept.get("print") and kept["print"] == service.list_print(key, source):
-                        row = dict(kept["row"])
-                    elif source != "server" and service.may_have_community_notes(key) and \
-                            (e := service.index_entry(key)) is not None:
-                        if not (isinstance(e.get("notes"), int) and e["notes"] > 0):
-                            continue
-                        row = {"id": key, "title": e.get("title"), "ids": e.get("ids"),
-                               "languages": sorted(x for x in e.get("languages") or [] if isinstance(x, str)),
-                               "notes": e["notes"], "official": e.get("official") if isinstance(e.get("official"), int)
-                               else 0}
-                    if row is not None:  # else neither says: built now, as before
-                        partial = True
-                        q = service.index_quality(key)
-                        if q:
-                            row["quality"] = q
-                        out.append(row)
+            row = service.kept_bundle(key, source, summary=True)
+            if quick and row is NOT_KEPT:
+                row = None
+                kept = (saved.get(source) or {}).get(key)
+                if kept and kept.get("print") and kept["print"] == service.list_print(key, source):
+                    row = dict(kept["row"])
+                elif source != "server" and service.may_have_community_notes(key) and \
+                        (e := service.index_entry(key)) is not None:
+                    if not (isinstance(e.get("notes"), int) and e["notes"] > 0):
                         continue
-            else:
-                b = NOT_KEPT
-            if b is NOT_KEPT:
+                    row = {"id": key, "title": e.get("title"), "ids": e.get("ids"),
+                           "languages": sorted(x for x in e.get("languages") or [] if isinstance(x, str)),
+                           "notes": e["notes"], "official": e.get("official") if isinstance(e.get("official"), int)
+                           else 0}
+                if row is not None:  # else neither says: built now, as before
+                    partial = True
+                    q = service.index_quality(key)
+                    if q:
+                        row["quality"] = q
+                    out.append(row)
+                    continue
+                row = NOT_KEPT
+            if row is NOT_KEPT:
                 try:
-                    b = service.bundle_for(key, source, stale_ok=True)
+                    row = title_row(key, service.bundle_for(key, source, stale_ok=True))
                 except KeyError:  # a saved file whose name isn't a title id
                     continue
-            if b and b.get("notes"):
-                # Worked out once per built bundle: reading every note's languages was most of the list's time.
-                kept = list_rows.get((key, source))
-                if kept and kept[0] is b:
-                    row = dict(kept[1])
-                else:
-                    row = {"id": key, "title": b.get("title"), "ids": b.get("ids"), "languages": languages(b),
-                           "notes": len(b.get("notes", [])), "official": len(b.get("official", []))}
-                    list_rows[(key, source)] = (b, dict(row))
-                rows[key] = (service.list_print(key, source), dict(row))
-                q = service.index_quality(key)  # the default repository's tiers (SPEC 3.8), never our own notes
-                if q:
-                    row["quality"] = q
-                out.append(row)
+            if row:
+                rows[key] = (service.list_print(key, source), row)
+                q = service.index_quality(key)  # add current tiers without changing the stored row
+                out.append(dict(row, quality=q) if q else row)
         if partial:
             build_list_later(source)
         else:
@@ -1570,16 +1557,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             listed |= paths
         return frozenset(listed)
 
-    def warm_track_list():
-        """After a start, build every title once in the background, so the first app to ask isn't kept waiting."""
+    def startup_library():
+        """Restore library metadata and interrupted work. A viewer may never request the full list of notes."""
         time.sleep(5)
-        if store.settings.setup_complete:
-            for source in dict.fromkeys((store.settings.notes_source, "server")):  # "server": what the Apple TV asks
-                with lists_lock:
-                    if source in building:
-                        continue
-                    building.add(source)
-                build_list(source)
+        ensure_scanned(patience=None)
 
     shown_highlights: dict = {}  # key -> (the bundle they were worked out from, its highlights)
 
@@ -2558,7 +2539,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     if background:
         threading.Thread(target=_scheduler, args=(store, service), daemon=True).start()
         follow.start()
-        threading.Thread(target=warm_track_list, daemon=True, name="warm-track-list").start()
+        threading.Thread(target=startup_library, daemon=True, name="startup-library").start()
         threading.Thread(target=_community_watcher, args=(store, service), daemon=True, name="community-watch").start()
         threading.Thread(target=_library_watcher, args=(store, service), daemon=True, name="library-watch").start()
     return app
