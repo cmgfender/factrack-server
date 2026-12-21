@@ -20,3 +20,15 @@ In a read-only library snapshot, 14 of 42 titles had draft candidates. Two overl
 All 117 remaining individual drafts and all 23 batches passed the community intake in temporary directories. Batch intake kept 116 notes and skipped one as a possible duplicate. The two distinct notes had similar wording within five minutes. The server now flags that pair by time before submission. Its warning identified exactly the note the receiver skipped. Both remain in the draft for review.
 
 These counts come from local runs of the receiving code with empty title folders. The live repository can have additional matches or later changes.
+
+## Sign-in and contributions in several parts
+
+On a signed-out visit, GitHub redirected a 5,425-character draft to a plain login page. The draft was missing from the return link. Four synthetic drafts between 5,425 and 6,500 characters reproduced the loss. Factrack now budgets 4,000 characters for each link because encoding it again for sign-in makes it longer. Oversized single notes still offer a copyable Notes field. All four shortened links returned the complete draft in the sign-in URL and the login page loaded for each. The requests used fictional data and stopped before authentication.
+
+Two unrelated Japanese notes could be flagged as the same fact because both texts reduced to zero English words. The exact comparison now keeps letters from every script. Sharing compares the full text and the community's word overlap rules across parts. It shows both part numbers when a pair spans two drafts.
+
+Both new checks failed before the change. All eight focused tests passed after it. The community reader processed 36 synthetic notes in 18 parts in forward, reverse and shuffled order with exact times, text, language, category, origin, spoiler flags and proof. Retrying one part and one individual note changed no saved files in any order. The same checks passed with longer proof split into 36 parts.
+
+In a fresh replay of the 42-title snapshot, all 117 individual drafts and 34 shorter parts passed. The longest link had 3,905 characters. Loading the parts in sequence into the same temporary directory exposed a second potential duplicate across parts. Both forward and reverse order retained 115 notes, with two skipped and no invalid title folders. The warnings identified both pairs. In the cross-part case, reversing the order changed which one was kept. The earlier isolated batch check could only detect repeats within each part. No original notes were edited or contributions posted.
+
+The preceding [sharing change](https://github.com/cmgfender/factrack-server/pull/130) also passed 628 tests, 10 subtests, 52 browser checks, the container smoke checks and the [merged image build](https://github.com/cmgfender/factrack-server/actions/runs/50922440949).

@@ -3,14 +3,14 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 from starlette.testclient import TestClient
 
 from factrack.config import Store
 from factrack.importer import SHARE_URL_MAX, export_notes, share_batches, share_note_url, share_proof
 from factrack.plex import PlexItem
-from factrack.service import Service
+from factrack.service import Service, same_fact
 from factrack.web.app import create_app
 
 
@@ -66,6 +66,34 @@ class ShareForms(unittest.TestCase):
         link, = share_batches([b, a], self.bundle, "group/notes", similar=similar)
         self.assertEqual(similar, [{"part": 1, "first": "0:00:08.125", "second": "0:02:02.500"}])
         self.assertEqual([n["text"] for n in json.loads(fields(link)["notes"])], [a["text"], b["text"]])
+
+    def test_sign_in_budget_and_duplicate_across_parts(self):
+        # A signed-out visit wraps the whole link in the login page's return_to.
+        proof = dict(self.proof, quote="海" * 220)
+        a = dict(self.note, sources=[proof], text="The harbour lighthouse tower opened before the railway.")
+        b = dict(a, id="b", start_ms=122500, text="The harbour lighthouse tower closed after the storm.")
+        similar = []
+        links = share_batches([b, a], self.bundle, "group/notes", similar=similar)
+        self.assertEqual(len(links), 2)
+        self.assertEqual([json.loads(fields(link)["notes"])[0]["text"] for link in links], [a["text"], b["text"]])
+        self.assertEqual(similar, [{"first_part": 1, "part": 2, "first": "0:00:08.125", "second": "0:02:02.500"}])
+        self.assertLessEqual(SHARE_URL_MAX, 4000)
+        for link in links:
+            login = "https://github.com/login?return_to=" + quote(link, safe="")
+            self.assertLessEqual(len(login), 7000)
+            self.assertEqual(parse_qs(urlsplit(login).query)["return_to"], [link])
+
+    def test_distinct_non_latin_notes_are_not_flagged_as_empty_matches(self):
+        a = dict(self.note, text="港の灯台は秋に完成した。")
+        b = dict(self.note, text="船は冬に到着した。", id="b", start_ms=120000)
+        similar = []
+        share_batches([a, b], self.bundle, "group/notes", similar=similar)
+        self.assertEqual(similar, [])
+        self.assertFalse(same_fact(a["text"], b["text"]))
+        self.assertFalse(same_fact("港の灯台は2008年に完成。", "船は2008年に到着。"))
+        self.assertTrue(same_fact(a["text"], a["text"].rstrip("。")))
+        share_batches([a, dict(b, text=a["text"])], self.bundle, "group/notes", similar=similar)
+        self.assertEqual(len(similar), 1)
 
     def test_batch_preserves_every_note_across_two_digit_part_numbers(self):
         notes = [dict(self.note, id=str(i), text="é" * 240 + str(i), start_ms=i * 120000) for i in range(45)]

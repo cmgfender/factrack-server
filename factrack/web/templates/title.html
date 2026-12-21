@@ -388,10 +388,11 @@ async function prepareShare(note) {
       return;
     }
     const repo = SETTINGS.community_repo || "cmgfender/factrack";
+    const moment = (time, part) => `<b>${esc(time)}</b>` + (r.links.length > 1 ? " in part " + esc(String(part)) : "");
     const warnings = (r.similar || []).map(pair =>
-      `<p class="msg">${r.links.length > 1 ? "Part " + esc(String(pair.part)) + ". " : ""}Check the notes at <b>${esc(pair.first)}</b> and <b>${esc(pair.second)}</b>. Both are in the draft, but the community may skip the second as a duplicate. If they describe different facts, make the distinction clear before submitting.</p>`).join("");
+      `<p class="msg">Check the notes at ${moment(pair.first, pair.first_part || pair.part)} and ${moment(pair.second, pair.part)}. Both are included, but the community may skip one as a duplicate. If they describe different facts, make the distinction clear before submitting.</p>`).join("");
     box.innerHTML = `<p><b>${r.notes} ${r.notes === 1 ? "note" : "notes"} for ${esc(repo)}</b></p>${warnings}
-      <p class="hint">Sign in to GitHub and review ${r.links.length > 1 ? "each part separately" : "the draft"}. Check the timing, spoiler setting and proof. Confirm the licence, then submit ${r.links.length > 1 ? "each part once" : "the issue"}. The community reviews submissions before adding them.</p>
+      <p class="hint">Sign in to GitHub and review ${r.links.length > 1 ? "each part separately" : "the draft"}. If sign-in takes you to the GitHub home page, open the draft again here. Check the timing, spoiler setting and proof. Confirm the licence, then submit ${r.links.length > 1 ? "each part once" : "the issue"}. The community reviews submissions before adding them.</p>
       <div class="row">${r.links.map((link, i) => draftLink(link, i, r.links.length)).join("")}</div>`;
     box.querySelectorAll("[data-copy-part]").forEach(btn => btn.onclick = async () => {
       const field = btn.previousElementSibling;
