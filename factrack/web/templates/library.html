@@ -1,10 +1,12 @@
 {% extends "base.html" %}{% set nav = "library" %}
 {% block body %}
-<div class="row" style="margin-bottom:18px">
+<div class="row lib-top">
   <div class="grow"><h1>Library</h1><p class="sub" style="margin:0" id="summary">Loading…</p>
-    <p class="hint" style="margin:4px 0 0">Open a movie or episode to read its notes. Ready titles have a trivia subtitle track.</p></div>
+  </div>
+  <details class="more" id="lib-actions"><summary class="btn">Library actions</summary><div class="menu">
   <button class="btn" id="rescan" title="Added something? This picks it up now instead of at the next scheduled check.">Find new titles</button>
   <button class="btn" id="run-missing" title="Looks for community notes for every title that has none; the AI writes the rest, within your limits in Settings.">Get notes for every title</button>
+  </div></details>
 </div>
 <dialog class="costwarn" id="costwarn" aria-labelledby="cw-title">
   <form method="dialog" class="stack">
@@ -16,11 +18,14 @@
   </form>
 </dialog>
 <div class="msg bad" id="mediaerr" hidden style="margin-bottom:18px"></div>
-<div class="card stack" id="firstcheck" hidden style="margin-bottom:18px"></div>
-<div class="card">
+<div id="firstcheck" hidden></div>
+<div class="card library-card">
   <div class="libtabs" id="libtabs" role="tablist"></div>
   <div class="overview" id="counts" role="group" aria-label="Library overview"></div>
-  <div class="catalog-info hint" id="catalog-info" role="status">Checking community catalogs…</div>
+  <div class="catalog-summary">
+    <div class="catalog-info hint" id="catalog-info" role="status">Checking community catalogs…</div>
+    <button type="button" class="btn small" id="subtitle-gaps" hidden></button>
+  </div>
   <div class="toolbar library-tools">
     <input type="text" id="q" placeholder="Search titles and shows" aria-label="Search titles and shows">
     <select id="community" aria-label="Filter by community" hidden></select>
@@ -36,8 +41,8 @@
 {% block scripts %}
 <script>
 const PAGE = 200;  // drawing thousands of rows at once makes the page slow; more come on request
-const OVERVIEW = [["", "All titles"], ["community", "Community matches"], ["ready", "Ready"], ["no-subs", "Need subtitles"]];
-const FILTERS = [...OVERVIEW, ["has", "Has notes"], ["none", "No notes yet"], ["progress", "In progress"],
+const OVERVIEW = [["", "All titles"], ["community", "Community matches"], ["available", "Available to add"], ["ready", "Ready to watch"]];
+const FILTERS = [...OVERVIEW, ["no-subs", "Need subtitles"], ["has", "Has notes"], ["none", "No notes yet"], ["progress", "In progress"],
   ["attention", "Needs attention"], ["unchecked", "AI, not checked"]];
 const BUCKET = { ready: "has", review: "has", new: "none", missing: "none", empty: "none", "no-sources": "none",
   error: "attention", skipped: "attention", "no-subs": "attention", queued: "progress", working: "progress" };
@@ -57,6 +62,7 @@ const number = n => n.toLocaleString();
 const status = it => it.state.status || "new";
 function fits(it, f) {
   if (f === "community") return covered(it);
+  if (f === "available") return covered(it) && ["new", "missing"].includes(status(it));
   if (f === "ready" || f === "no-subs") return status(it) === f;
   if (f === "unchecked") return (it.state.unchecked || 0) > 0;
   return !f || BUCKET[status(it)] === f;
@@ -73,7 +79,7 @@ function action(it) {
   const s = status(it);
   if (s === "no-subs") return `<a class="btn small" href="{{ base }}/title/${it.rating_key}">Subtitle help</a>`;
   if (covered(it) && ["new", "missing"].includes(s))
-    return `<button class="btn small" data-run="${it.rating_key}" data-free title="Only check the community. No paid generation.">Get notes · Free</button>`;
+    return `<button class="btn small" data-run="${it.rating_key}" data-community title="Uses existing community notes without calling your provider.">Get notes <small>No usage</small></button>`;
   return `<button class="btn small" title="${s === "ready" ? "Look again for new community notes (and AI notes, if allowed)" : "Find notes for this title"}" data-run="${it.rating_key}" ${["queued", "working"].includes(s) ? "disabled" : ""}>${s === "ready" ? "Update" : "Get notes"}</button>`;
 }
 function why(it) {
@@ -85,11 +91,11 @@ function why(it) {
     : it.kind === "episode" ? `No show ID in ${where}` : `No IMDb or TMDB ID in ${where}`;
 }
 function row(it, name) {
-  const w = why(it), available = covered(it) && status(it) === "missing";
-  const message = available ? "Community notes available" : it.state.message || "";
+  const w = why(it), available = fits(it, "available");
+  const message = available ? "" : it.state.message || "";
   const unlisted = it.track_key && !covered(it) && catalog?.sources.length && catalog.sources.every(s => s.state === "current");
   return `<tr><td class="t"><a href="{{ base }}/title/${it.rating_key}">${esc(name)}</a>${unlisted ? '<div class="m">No community match</div>' : communityLine(it, catalog)}${w ? `<div class="m">${esc(w)}</div>` : ""}</td>
-    <td>${pill(available ? "new" : status(it))}${it.state.notes ? `<span class="mobile-notes"> · ${it.state.notes} notes</span>` : ""}<div class="m clip" title="${esc(message)}">${esc(message)}</div></td>
+    <td>${available ? '<span class="pill available">Available to add</span>' : pill(status(it))}${it.state.notes ? `<span class="mobile-notes"> · ${it.state.notes} notes</span>` : ""}<div class="m clip" title="${esc(message)}">${esc(message)}</div></td>
     <td>${noteCell(it)}</td><td style="text-align:right">${action(it)}</td></tr>`;
 }
 const HEAD = `<thead><tr><th>Title</th><th>Status</th><th>Track notes</th><th></th></tr></thead>`;
@@ -164,7 +170,12 @@ function overview(scope) {
   const list = selectedSource === "" ? scope : scope.filter(it => bySource(it, Number(selectedSource)));
   const counts = Object.fromEntries(FILTERS.map(([f]) => [f, number(list.filter(it => fits(it, f)).length)]));
   const label = (k, name) => k === "" && selectedSource !== "" ? "Selected titles" : name;
-  const disabled = k => k === "community" && unknown;
+  const disabled = k => (k === "community" || k === "available") && unknown;
+  const gaps = $("#subtitle-gaps");
+  gaps.hidden = !list.some(it => status(it) === "no-subs");
+  gaps.textContent = `${counts["no-subs"]} need${counts["no-subs"] === "1" ? "s" : ""} subtitles`;
+  gaps.setAttribute("aria-pressed", String(filter === "no-subs"));
+  gaps.onclick = () => choose(filter === "no-subs" ? "" : "no-subs");
   $("#counts").innerHTML = OVERVIEW.map(([k, name]) =>
     `<button type="button" data-f="${k}" aria-pressed="${filter === k}" ${disabled(k) ? "disabled" : ""}><strong>${disabled(k) ? "—" : counts[k]}</strong>${label(k, name)}</button>`).join("");
   $("#more-status").innerHTML = FILTERS.map(([k, name]) =>
@@ -175,10 +186,16 @@ function overview(scope) {
     $("#counts [aria-pressed=true]")?.focus({ preventScroll: true });
   });
   const names = rows => rows.map(s => esc(s.name)).join(", ");
+  const explain = {
+    community: "These titles appear in a community catalog. Some still need subtitles.",
+    available: "Pick a title to get community notes without using your provider.",
+    ready: "Choose the trivia subtitle track in your player.",
+    "no-subs": "Add English text subtitles to these titles so Factrack can time the notes."
+  };
   let text = catalogError ? "Community lists unavailable. Your library is still accessible."
     : !catalog ? "Checking community catalogs…"
     : !sources.length ? "No communities enabled."
-    : `<b>${sources.length === 1 ? names(sources) : sources.length + " communities"}</b> · A match means a community lists the title. Ready means your trivia track is available.` +
+    : `<b>${sources.length === 1 ? names(sources) : sources.length + " communities"}</b> · ${explain[filter] || "Choose a count to see those titles."}` +
       (saved.length ? ` Showing saved listings for ${names(saved)}.` : "") +
       (bad.length ? ` Couldn’t check ${names(bad)}. Matches may be incomplete.` : "");
   if (catalogError || (catalog && (!sources.length || bad.length || saved.length)))
@@ -212,8 +229,9 @@ function render() {
     return (tab ? "" : `<h3 class="libhead">${esc(name)}</h3>`) + (movies.length ? moviesHTML(movies) : "") +
       (eps.length ? showsHTML(eps, libs[name], narrowed && shows <= 5) : "");
   }).join("");
-  const empty = !catalog && !catalogError && filter === "community" ? "Checking community catalogs…"
+  const empty = !catalog && !catalogError && ["community", "available"].includes(filter) ? "Checking community catalogs…"
     : q ? "Nothing matches that search." : filter === "community" ? "No community listings found here. Choose All titles to browse the library."
+    : filter === "available" ? "No new community tracks to add here. Choose Community matches to see existing listings."
     : "No titles match this filter.";
   $("#groups").innerHTML = html || `<p class="empty">${ITEMS.length ? empty
     : `No titles yet. Press <b>Find new titles</b>. If none show up, <a href="{{ base }}/settings#media">check where your media is</a>.`}</p>`;
@@ -221,9 +239,10 @@ function render() {
 }
 function bind(list) {
   $all("[data-run]").forEach(b => b.onclick = async () => {
+    if (!b.hasAttribute("data-community") && !allowProvider({{ settings.ai_provider | tojson }}, b.closest("tr").querySelector(".t a").textContent)) return;
     b.disabled = true;
     try {
-      await api(`/api/ui/items/${b.dataset.run}/run${b.hasAttribute("data-free") ? "?community=true" : ""}`, { method: "POST" });
+      await api(`/api/ui/items/${b.dataset.run}/run${b.hasAttribute("data-community") ? "?community=true" : ""}`, { method: "POST" });
       load();
     } catch (e) {
       b.disabled = false;
@@ -260,7 +279,7 @@ async function loadCatalog(force) {
   } finally {
     loadingCatalog = false; lastCatalog = Date.now();
   }
-  if (filter === "community" && !catalog?.sources.some(s => s.state !== "unavailable")) filter = "";
+  if (["community", "available"].includes(filter) && !catalog?.sources.some(s => s.state !== "unavailable")) filter = "";
   if (itemsLoaded) render();
 }
 async function load(force = false) {
@@ -281,8 +300,9 @@ async function load(force = false) {
   const errs = r.media_errors || [];
   $("#mediaerr").hidden = !errs.length;
   $("#mediaerr").innerHTML = errs.map(e => `${esc(e)} <a href="{{ base }}/settings#media">Settings</a>`).join("<br>");
-  const has = ITEMS.filter(it => BUCKET[status(it)] === "has").length;
-  $("#summary").textContent = `${ITEMS.length} title${ITEMS.length === 1 ? "" : "s"} · ${has} with trivia` + (r.queue || r.current ? ` · ${r.queue + (r.current ? 1 : 0)} in progress` : "");
+  const episodes = ITEMS.filter(it => it.kind === "episode").length, movies = ITEMS.length - episodes;
+  $("#summary").textContent = [movies && `${number(movies)} movie${movies === 1 ? "" : "s"}`,
+    episodes && `${number(episodes)} episode${episodes === 1 ? "" : "s"}`].filter(Boolean).join(" · ") + (r.queue || r.current ? ` · ${r.queue + (r.current ? 1 : 0)} in progress` : "");
   render();
   // Check often only while something is being made; otherwise once a minute, and not while the tab is hidden.
   clearTimeout(timer); timer = setTimeout(tick, (r.queue || r.current) ? 2000 : 60000);
@@ -294,7 +314,10 @@ $("#clear-filters").onclick = () => {
 let typing;
 $("#q").oninput = () => { clearTimeout(typing); shown = PAGE; typing = setTimeout(render, 150); };
 $("#sort").onchange = () => { keep("sort", $("#sort").value); render(); };
-$("#rescan").onclick = async () => { $("#rescan").disabled = true; try { await api("/api/ui/scan", { method: "POST" }); } finally { $("#rescan").disabled = false; load(true); } };
+document.addEventListener("click", e => {
+  if (!$("#lib-actions").contains(e.target)) $("#lib-actions").open = false;
+});
+$("#rescan").onclick = async () => { $("#lib-actions").open = false; $("#rescan").disabled = true; try { await api("/api/ui/scan", { method: "POST" }); } finally { $("#rescan").disabled = false; load(true); } };
 const PROVIDERS = { anthropic: "Claude", gemini: "Gemini", openai: "your OpenAI-compatible AI", ollama: "Ollama" };
 // Getting notes for many titles at once can spend real money on the AI: say plainly how much could happen, first.
 async function confirmBulk(query, what) {
@@ -303,8 +326,8 @@ async function confirmBulk(query, what) {
   const ai = PROVIDERS[p.provider] || p.provider, tok = p.tokens_per_title;
   const noLimit = p.ai_on && p.ai_left === null;
   let body = `<p>Factrack will look for notes for <b>${p.titles} title${p.titles === 1 ? "" : "s"}</b> ${esc(what)}.
-    Community notes come first and are free.</p>`;
-  if (!p.ai_on) body += `<p>No AI is set up, so only free community notes are used. Titles the community hasn't covered stay without notes.</p>`;
+    Community notes come first and don’t use your provider.</p>`;
+  if (!p.ai_on) body += `<p>Only community notes will be used. No provider usage. Titles the community hasn't covered stay without notes.</p>`;
   else {
     body += `<div class="warnbox${noLimit ? " big" : ""}"><b>${noLimit ? "This could cost a lot." : "This uses your AI and costs money."}</b>
       <p>For every title the community hasn't covered, ${esc(ai)} writes the notes on your own AI account, and you pay for it.
@@ -325,26 +348,30 @@ async function confirmBulk(query, what) {
   return new Promise(res => d.addEventListener("close", () => res(d.returnValue === "go"), { once: true }));
 }
 $("#run-missing").onclick = async () => {
+  $("#lib-actions").open = false;
   if (!await confirmBulk("", "in your library")) return;
   const r = await api("/api/ui/run-missing", { method: "POST" });
   $("#summary").textContent = `Queued ${r.queued} titles. Community notes come first; ` +
     (r.ai_left === null ? "the AI writes the rest (no limit set)." : `the AI writes at most ${r.ai_left} more today, your limit.`);
   setTimeout(load, 3000);
 };
-if (location.hash === "#check") { filter = ""; tab = ""; $("#sort").value = "matches"; }
+if (location.hash === "#check") {
+  filter = ""; tab = ""; keep("tab", ""); keep("filter", ""); $("#sort").value = "matches";
+}
 load();
 if (location.hash === "#check") (async () => {  // straight after setup: say plainly if anything will stop the first run
   history.replaceState(null, "", location.pathname);
   const box = $("#firstcheck");
-  box.hidden = false; box.innerHTML = "<b>Checking your setup…</b>";
+  box.hidden = false; box.textContent = "Checking your setup…";
   try {
     const r = await api("/api/ui/doctor", { method: "POST" });
     const bad = r.checks.filter(c => c.status !== "ok");
-    box.innerHTML = `<div><b>${esc(r.summary)}</b></div>` + (bad.length ? `<ul class="checks">` + bad.map(c =>
+    box.innerHTML = `<details ${bad.some(c => c.status === "fail") ? "open" : ""}><summary>Setup · ${esc(r.summary)}</summary>` +
+      (bad.length ? `<ul class="checks">` + bad.map(c =>
       `<li class="${esc(c.status)}"><span class="mk">${c.status === "fail" ? "✕" : "!"}</span><div><b>${esc(c.name)}</b> ${esc(c.detail)}` +
       (c.fix ? `<div class="hint">${esc(c.fix)}</div>` : "") + `</div></li>`).join("") + "</ul>" : "") +
       `<div class="hint"><a href="{{ base }}/settings#check">See every check</a> (also under Settings) · ` +
-      `<a href="{{ base }}/api/ui/diagnostics" download>Download diagnostics</a> to send if something's wrong</div>`;
+      `<a href="{{ base }}/api/ui/diagnostics" download>Download diagnostics</a> to send if something's wrong</div></details>`;
   } catch (e) { box.innerHTML = `<b>Couldn't run the setup check:</b> ${esc(e.message || e)}`; }
 })();
 </script>

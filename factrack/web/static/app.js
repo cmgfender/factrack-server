@@ -71,6 +71,13 @@ function medal(tier, what = "Community notes") {
   const label = `${what}: ${TIER_NAME[tier]}`;
   return `<span class="medal ${tier}" role="img" aria-label="${esc(label)}" title="${esc(label)}"></span>`;
 }
+// Only manual requests can fall back to the configured provider.
+function allowProvider(provider, title) {
+  if (!provider || provider === "none") return true;
+  const cost = provider === "ollama" ? "This runs on your own server." : "This may use paid credits.";
+  return confirm(`Get notes for “${title}”? If the community has none, your provider can write them. ${cost} A manual request bypasses your daily limit.`);
+}
+
 // A listing is evidence of community coverage, independent of this copy's subtitle status.
 function communityLine(it, catalog) {
   const hits = catalog?.matches[it.track_key];
@@ -78,7 +85,7 @@ function communityLine(it, catalog) {
   return '<div class="community-line">' + hits.map(hit => {
     const repo = catalog.sources[hit.source], count = hit.notes;
     return `<span>${medal(hit.tier, repo.name)}${esc(repo.name)}` +
-      (count ? ` · ${count} note${count === 1 ? "" : "s"}` : " · Listed") +
+      (count ? ` · ${count} note${count === 1 ? "" : "s"}` : " · Community match") +
       (repo.state === "cached" ? " (saved list)" : "") + "</span>";
   }).join("") + "</div>";
 }
