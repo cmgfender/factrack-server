@@ -126,3 +126,21 @@ def test_a_real_dialogue_match_still_handles_an_added_scene():
     fitted, stats = client.sync(track, cues)
     assert stats["anchored"] == len(MARKS) and not stats.get("timing_matches")
     assert [n["start_ms"] for n in fitted["notes"]] == [c["start_ms"] for c in cues[:-1]]
+
+
+@pytest.mark.parametrize("speed", client.SPEEDS)
+@pytest.mark.parametrize("shift", [-800, 999])
+@pytest.mark.parametrize("missing", [False, True])
+def test_close_translated_cues_use_the_confirmed_lead_in(speed, shift, missing):
+    track, cues = sample(speed, shift)
+    # Two overlapping lines are only 140 ms apart. The second line may be missing.
+    second = track["notes"][5]["start_ms"] + 140
+    track["notes"][6]["start_ms"] = track["notes"][6]["anchor"]["cue_start_ms"] = second
+    cues[6]["start_ms"] = int(second * speed) + shift
+    cues[6]["end_ms"] = cues[6]["start_ms"] + 2100
+    expected = [c["start_ms"] for c in cues[:-1]]
+    if missing:
+        del cues[6]
+    fitted, stats = client.sync(track, cues)
+    assert [n["start_ms"] for n in fitted["notes"]] == expected
+    assert stats["timing_matches"] == len(MARKS) - missing

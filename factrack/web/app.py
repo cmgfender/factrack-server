@@ -492,8 +492,6 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                                "url": url or f"https://raw.githubusercontent.com/{repo}/dist",
                                "enabled": e.get("enabled", True) is not False})
             changes["community_extra"] = extras
-        if any(k.startswith("community_") for k in changes):
-            service._community.clear()  # forget bundles fetched from the old place
         changes.pop("ai_api_keys", None), changes.pop("ai_profiles", None)  # kept by the server, not set directly
         provider = changes.get("ai_provider", store.settings.ai_provider)
         if provider not in AI_DEFAULTS:
@@ -525,6 +523,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             changes["ai_model"] = new  # a retired model would only fail: save its replacement instead
         before = {k: getattr(store.settings, k) for k in RENDER_KEYS}
         store.update_settings(**changes)
+        if any(k.startswith("community_") for k in changes):
+            service.forget_community(None)
         log.info("Settings changed: %s", ", ".join(
             f"{k}=(hidden)" if k in ("plex_token", "ai_api_key", "github_token", "ai_api_keys") else f"{k}={changes[k]!r}"
             for k in changes))
