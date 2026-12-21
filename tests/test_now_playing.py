@@ -6,6 +6,7 @@ import json
 import time
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from factrack import nowplaying as npm
@@ -276,7 +277,8 @@ def test_a_slow_hook_never_holds_up_following():
     def slow(request):
         gate.wait(5)
         return httpx.Response(200)
-    f = npm.Follow(lambda: W(), D(), lambda item: [], transport=httpx.MockTransport(slow))
+    watcher = W()
+    f = npm.Follow(lambda: watcher, D(), lambda item: [], transport=httpx.MockTransport(slow))
     t0 = _time.monotonic()
     f.tick()
     W.version = 2
@@ -777,3 +779,44 @@ def test_waiting_hook_does_not_send_a_schedule_after_stop():
         release.set()
         follow._pool.shutdown()
         follow.client.close()
+
+
+@pytest.mark.parametrize("elapsed", [8, 32])
+def test_hook_uses_delivery_time_after_slow_fitting(monkeypatch, elapsed):
+    p = HookProbe(monkeypatch)
+
+    def slow_notes(item):
+        p.clock.t += elapsed
+        return [{"id": "expired", "start_ms": 11000, "duration_ms": 4000},
+                {"id": "next", "start_ms": 616000, "duration_ms": 5000}]
+
+    p.follow.notes_for = slow_notes
+    try:
+        p.tick()
+        body, = p.sent
+        session, = body["sessions"]
+        assert session["age_ms"] == elapsed * 1000
+        assert session["position_ms"] == 10000 + elapsed * 1000
+        assert [n["id"] for n in body["upcoming"]["s1"]] == (["next"] if elapsed == 8 else [])
+    finally:
+        p.close()
+
+
+@pytest.mark.parametrize("change", ["removed", "profile"])
+def test_hook_rechecks_receiver_after_slow_fitting(monkeypatch, change):
+    p = HookProbe(monkeypatch)
+    hooks = p.hooks()
+    p.hooks = lambda: hooks
+
+    def slow_notes(item):
+        hooks[:] = [] if change == "removed" else [(hooks[0][0], ["7"])]
+        return []
+
+    p.follow.notes_for = slow_notes
+    try:
+        p.tick()
+        assert not p.sent
+        p.tick()
+        assert [body["sessions"] for body in p.sent] == ([] if change == "removed" else [[]])
+    finally:
+        p.close()

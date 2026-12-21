@@ -5,7 +5,10 @@ async function api(path, opts = {}) {
   if (o.body && typeof o.body !== "string") { o.body = JSON.stringify(o.body); o.headers["Content-Type"] = "application/json"; }
   const r = await fetch(path.startsWith("/") ? (window.BASE || "") + path : path, o);
   let data = null;
-  try { data = await r.json(); } catch (e) {}
+  try { data = await r.json(); } catch (e) {
+    // An interrupted success must reach the page's retry logic, too.
+    if (r.ok && r.status !== 204) throw new Error("The server response was incomplete. Please try again.");
+  }
   if (!r.ok) {
     const error = new Error((data && data.detail) || `${r.status} ${r.statusText}`);
     error.status = r.status;

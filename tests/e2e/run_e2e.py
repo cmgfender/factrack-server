@@ -22,6 +22,7 @@ from playwright.sync_api import expect, sync_playwright
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from factrack import logs  # noqa: E402
 from factrack.compile import compile_track  # noqa: E402
 from factrack.config import Store  # noqa: E402
 from factrack.render import to_srt  # noqa: E402
@@ -284,6 +285,15 @@ def check_first_open(browser, root, shots):
                 expect(page.locator("#counts strong").first).to_have_text("15,065", timeout=12000)
                 expect(page.locator("#groups tbody tr")).to_have_count(200)
                 print("Library with 15,065 entries, width", width, "ms to rows", page.evaluate("Math.round(performance.now())"))
+            # A dropped response can have good headers but an incomplete body.
+            page.route("**/api/ui/items?*compact=true", lambda route: route.fulfill(
+                status=200, content_type="application/json", body='{"items":['), times=1)
+            page.reload(wait_until="domcontentloaded")
+            expect(page.locator("#mediaerr")).to_contain_text("Trying again")
+            page.locator("#q").fill("Title 15064")
+            expect(page.locator("#groups tbody tr")).to_have_count(1, timeout=20000)
+            expect(page.locator("#groups")).to_contain_text("Title 15064")
+            expect(page.locator("#mediaerr")).to_be_hidden()
             assert not errors and service.queue.empty(), errors
         finally:
             release.set()
@@ -298,6 +308,9 @@ def check_notification_clock(browser):
     page = browser.new_page()
     current = {"id": "screen", "item": "1", "title": "Example", "player": {"id": "tv"},
                "mine": True, "position_ms": 1000, "state": "paused", "notes_url": "/clock-test", "rate": 2}
+    page.add_init_script("""Object.defineProperty(window, "localStorage", {
+        get() { throw new DOMException("Storage blocked", "SecurityError"); }
+    });""")
     page.route("**/api/ui/now-playing", lambda route: route.fulfill(json={"sessions": [current]}))
     page.route("**/clock-test", lambda route: route.fulfill(json={"notes": [
         {"id": "later", "text": "Future fact", "start_ms": 61000, "duration_ms": 7200}]}))
@@ -345,6 +358,7 @@ def main(root: Path) -> None:
         exe = os.environ.get("CHROMIUM_PATH")
         browser = pw.chromium.launch(executable_path=exe) if exe else pw.chromium.launch()
         check_folder_restart(browser, root)
+        logs.setup(store)  # The temporary app replaced the process-wide log destination.
         ok("saved folders after a restart, password retry and independent discovery schedules")
         ctx = browser.new_context(viewport={"width": 1280, "height": 860}, device_scale_factor=2)
         ctx.route("https://app.plex.tv/**", lambda r: r.fulfill(status=200, body="<h1>Plex sign-in (simulated)</h1>",
@@ -760,7 +774,9 @@ def main(root: Path) -> None:
         if os.environ.get("CHECK_WEBKIT"):
             webkit = pw.webkit.launch()
             check_first_open(webkit, root, shots)
+            logs.setup(store)
             check_library_filters(webkit, shots)
+            check_notification_clock(webkit)
             webkit.close()
             ok("WebKit opens the Library before a slow scan, retains search, and browses 15,065 titles")
 

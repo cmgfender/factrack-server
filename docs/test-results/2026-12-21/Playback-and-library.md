@@ -11,3 +11,10 @@
 
 - WebKit retained an automatically expanded show when clearing search. That left 235 visible rows in a 200-row page. The Library now remembers manual expansion separately from filter results and ignores delayed events from replaced rows.
 - With a mix of names, translated lines and unchanged dialogue, 756 of 1,080 generated cases still had incorrect times or missing facts after the first fix. The server now checks for agreement with the longer lines and requires timing evidence for uncertain scenes. All 1,080 passed on retest. The regression tests include a delayed fact, a merge and a second playback fit.
+
+
+## Follow-up tests
+
+- Simulated eight and 32 seconds of subtitle processing. Both notifications had the position from before processing. The sender now reads the in-memory clock just before delivery, drops expired facts and includes facts newly in range. It checks the current receiver and profile too. Tests for removal and profile changes during processing failed before this change and passed afterward.
+- A truncated response could strand Library on its loading message. It now uses the same retry path as a dropped connection. Now Playing can start even when the browser blocks saved preferences.
+- The browser test server could write to a deleted temporary log directory even after a passing check. Restored the main log destination after each temporary server exits.

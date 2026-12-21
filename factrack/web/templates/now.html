@@ -73,7 +73,8 @@ function report(t, s) {
   f.err = diff; return "ease";
 }
 
-let session = null, picked = localStorage.getItem("factrack.now.player"), notesFor = null, refreshAt = 0, loadError = false, fitted = null, wake = null;
+let session = null, picked = null, notesFor = null, refreshAt = 0, loadError = false, fitted = null, wake = null;
+try { picked = localStorage.getItem("factrack.now.player"); } catch (e) {}
 const body = document.getElementById("np-body");
 function pick(sessions) {
   const mine = sessions.filter(s => s.mine);

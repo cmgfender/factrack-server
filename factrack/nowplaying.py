@@ -561,18 +561,9 @@ class Follow:
         if not due:
             return
         notes: dict[tuple[str, int | None], list] = {}
-        bodies: dict[str, dict] = {}
-        for (_, fk), answer in due.items():
-            if fk in bodies:
-                continue
-            body = dict(answer, upcoming={})
-            for s in answer["sessions"]:
-                if s["state"] != "playing":
-                    continue
-                if s["age_ms"] > STALE_MS:
-                    # Keep the session and its age, but don't schedule facts from a
-                    # clock the player has stopped updating. Other sessions are live.
-                    body["upcoming"][s["id"]] = []
+        for fk in dict.fromkeys(fk for _, fk in due):
+            for s in answers[fk]["sessions"]:
+                if s["state"] != "playing" or s["age_ms"] > STALE_MS:
                     continue
                 item, slot = s["item"], s.get("media_version")
                 if (item, slot) not in notes:
@@ -581,8 +572,6 @@ class Follow:
                     except Exception as e:  # no notes for this title: the hook still hears what's playing
                         log.debug("no notes for hook: %s", e)
                         notes[item, slot] = []
-                body["upcoming"][s["id"]] = upcoming(notes[item, slot], s["position_ms"])
-            bodies[fk] = body
         # Fitting notes can take long enough for another poll to report a stop, a
         # seek or a lost connection. Leave delivery pending for the next tick.
         if w.hook_version() != version:
@@ -593,14 +582,23 @@ class Follow:
                 continue
             retry = self._retry.get((url, fk))
             failures = retry[3] if retry and retry[0] is w and retry[1] == version else 0
-            future = self._pool.submit(self._post, url, bodies[fk], w, version)
+            future = self._pool.submit(self._post, url, fk, w, version, notes)
             self._futures = [f for f in self._futures if not f.done()] + [future]
             self._sending[url] = (future, (url, fk), w, version, now, failures)
 
-    def _post(self, url: str, body: dict, watcher: Watcher, version: int) -> tuple[bool, float]:
-        # Other deliveries can occupy all four workers. A stop, seek or outage
-        # while waiting must invalidate this schedule before the request starts.
-        if watcher.hook_version() != version:
+    def _post(self, url: str, fk: str, watcher: Watcher, version: int, notes: dict) -> tuple[bool, float]:
+        # Fitting and waiting for a worker both take time. Read the current clock
+        # from memory at delivery, without another poll or another subtitle fit.
+        follow = json.loads(fk)
+        body = dict(watcher.answer(follow=follow), upcoming={})
+        for s in body["sessions"]:
+            if s["state"] == "playing":
+                track = notes.get((s["item"], s.get("media_version")), [])
+                body["upcoming"][s["id"]] = ([] if s["age_ms"] > STALE_MS
+                                              else upcoming(track, s["position_ms"]))
+        # A stop, seek, outage or change of receiver can invalidate queued work.
+        if (self._stop.is_set() or self.watcher_for() is not watcher or (url, follow) not in self.devices.hooks()
+                or watcher.hook_version() != version):
             return False, time.monotonic()
         try:
             response = self.client.post(url, json=body)
