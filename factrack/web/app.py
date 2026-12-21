@@ -24,6 +24,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from fastapi.templating import Jinja2Templates
 
 from . import auth
+from .updates import HIGHLIGHTS
 
 from .. import plex as plexmod
 from .. import folders as folders_mod
@@ -90,15 +91,24 @@ class _BasePath:
     strips it: a request that still carries it has it taken off, so the app inside always sees its own paths. Links,
     redirects, the API docs and the pairing address add the sub-path back (BASE in create_app)."""
 
+    # Browsers also ask for these conventional root URLs without following
+    # the links in <head>. Reuse the static handlers, including their cache.
+    _icons = {"/favicon.ico": "/static/favicon.png",
+              "/apple-touch-icon.png": "/static/icon.png",
+              "/apple-touch-icon-precomposed.png": "/static/icon.png"}
+
     def __init__(self, app, base: str):
         self.app, self.base = app, base
 
     async def __call__(self, scope, receive, send):
-        if self.base and scope["type"] in ("http", "websocket"):
+        if scope["type"] in ("http", "websocket"):
             path = scope.get("path", "")
-            if path == self.base or path.startswith(self.base + "/"):
-                rest = path[len(self.base):] or "/"
-                scope = {**scope, "path": rest, "raw_path": rest.encode()}
+            if self.base and (path == self.base or path.startswith(self.base + "/")):
+                path = path[len(self.base):] or "/"
+            if scope.get("method") in ("GET", "HEAD"):
+                path = self._icons.get(path, path)
+            if path != scope["path"]:
+                scope = {**scope, "path": path, "raw_path": path.encode()}
         return await self.app(scope, receive, send)
 
 
@@ -395,7 +405,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     @app.get("/settings", response_class=HTMLResponse)
     def settings_page(request: Request):
-        return page(request, "settings.html")
+        return page(request, "settings.html", highlights=HIGHLIGHTS)
 
     @app.get("/title/{key}", response_class=HTMLResponse)
     def title_page(request: Request, key: str):
