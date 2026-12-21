@@ -1177,7 +1177,7 @@ class Service:
             # Its editions map from the first repository's copy, which these times are no longer on.
             base = {k: v for k, v in bundles[0].items() if k not in ("notes", "official", "rejected", "editions")}
             base.update(notes=[], official=[], reference=dict(bundles[0].get("reference") or {},
-                                                              runtime_ms=dialogue[-1]["end_ms"]))
+                                                              runtime_ms=max(c["end_ms"] for c in dialogue)))
         else:
             bundles = bundles if own is not None else bundles[1:]
         # Item requests cannot use a title-only result. Reuse the expensive fit only for

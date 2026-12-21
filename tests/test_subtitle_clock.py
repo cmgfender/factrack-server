@@ -144,3 +144,43 @@ def test_close_translated_cues_use_the_confirmed_lead_in(speed, shift, missing):
     fitted, stats = client.sync(track, cues)
     assert [n["start_ms"] for n in fitted["notes"]] == expected
     assert stats["timing_matches"] == len(MARKS) - missing
+
+
+@pytest.mark.parametrize("speed", client.SPEEDS[1:])
+@pytest.mark.parametrize("near_only", [False, True])
+def test_speed_conversion_preserves_an_intentional_delay_through_a_second_fit(speed, near_only):
+    track, _ = sample()
+    cues = []
+    for i, n in enumerate(track["notes"]):
+        base = n["start_ms"]
+        n["start_ms"] += 6800
+        spoken = f"Actor{i} enters room{i} carrying prop{i}"
+        n["anchor"]["text"] = spoken
+        if near_only:
+            spoken = f"Voice{i} asks person{i} about place{i}"
+            n["anchor"]["near"] = [{"text": spoken, "cue_start_ms": base + 2300}]
+            base += 2300
+        at = int(base * speed) - 354
+        cues.append(dict(text=spoken, start_ms=at, end_ms=at + 2100))
+    before = copy.deepcopy(track)
+    own = {"reference": {"runtime_ms": cues[-1]["end_ms"]}, "notes": []}
+    fitted, stats = client.sync(track, cues)
+    merged = client.merge_bundles(own, track, cues)
+    final, second = client.sync(merged, cues)
+    assert stats["anchored"] == len(MARKS) and second["speed"] == 1
+    for output in (fitted, merged, final):
+        assert [n["start_ms"] for n in output["notes"]] == [int((x + 6800) * speed) - 354 for x in MARKS]
+        assert all(n["duration_ms"] == int(7100 * speed) for n in output["notes"])
+    assert track == before
+
+
+def test_invalid_segments_do_not_start_a_session_or_restore_a_cut_scene():
+    track, cues = sample()
+    session = client.Session(track)
+    invalid = [None, {}, *[dict(c, end_ms=c["start_ms"]) for c in cues]]
+    session.add_cues(invalid)
+    assert not session.cues and not session.fitted and session.track == track
+    own = {"reference": {"runtime_ms": 125000}, "notes": []}
+    assert not client.merge_bundles(own, track, invalid)["notes"]
+    session.add_cues(cues)
+    assert session.fitted and session.stats["timing_matches"] == len(MARKS)
