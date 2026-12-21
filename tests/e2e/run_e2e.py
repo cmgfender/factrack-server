@@ -161,9 +161,28 @@ def check_library_filters(browser, shots):
     page.locator("#clear-filters").click()
     page.set_viewport_size({"width": 360, "height": 800})
     page.locator("#counts [data-f=available]").click()
+    page.screenshot(path=str(shots / "07-community-phone.png"), full_page=True)
     expect(page.locator("#groups button[data-community]").first).to_be_in_viewport()
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
-    page.screenshot(path=str(shots / "07-community-phone.png"), full_page=True)
+    page.locator("#filter-toggle").click()
+    expect(page.locator("#community")).to_be_visible()
+    page.locator("#filter-toggle").click()
+    expect(page.locator("#community")).to_be_hidden()
+    assert not jobs
+
+    def community_only(route):
+        assert route.request.url.endswith("/api/ui/items/1/run?community=true")
+        movies[0]["state"] = {"status": "ready", "notes": 13}
+        route.fulfill(json=movies[0]["state"])
+
+    page.route("**/api/ui/items/*/run?community=true", community_only)
+    page.locator('#groups [data-run="1"]').click()
+    expect(page.locator("#last-request")).to_contain_text("Between the Stars")
+    expect(page.locator("#last-request")).to_contain_text("ready")
+    expect(page.locator('#groups [data-run="1"]')).to_have_count(0)
+    page.locator("#last-request button").click()
+    expect(page.locator("#last-request")).to_be_hidden()
+    assert len(jobs) == 1 and jobs.pop().endswith("?community=true")
     page.locator("#clear-filters").click()
     sources[0]["state"] = "cached"
     sources[1]["state"] = "unavailable"

@@ -188,6 +188,9 @@ table.items .t a { display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orie
   table.items .btn.small { white-space: nowrap; padding-left: 8px; padding-right: 8px; }
 }
 .wn { margin: 0; padding-left: 18px; display: grid; gap: 6px; }
+.last-request { display: flex; align-items: center; gap: 10px; overflow-wrap: anywhere;
+  background: var(--panel-2); margin-bottom: 14px; padding: 10px 14px; border-radius: 10px; }
+.last-request a { font-weight: 600; }
 .lib-top { margin-bottom: 16px; }
 .lib-top .grow { flex: 1 1 auto; }
 .lib-top .menu { left: auto; right: 0; min-width: 238px; }
@@ -224,7 +227,9 @@ table.items .t a { display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orie
 .overview button:disabled { cursor: default; }
 .catalog-info { overflow-wrap: anywhere; }
 .catalog-info a { color: var(--text); }
-.library-tools > select { width: auto; max-width: min(100%, 245px); font-size: 14px; }
+#filter-toggle { display: none; }
+#more-filters { display: contents; }
+#more-filters > select { width: auto; max-width: min(100%, 245px); font-size: 14px; }
 .library-tools input { flex: 1 1 205px; }
 .community-line { margin-top: 3px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .community-line > span { display: block; }
@@ -235,7 +240,17 @@ table.items .t a { display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orie
   .overview { grid-template-columns: 1fr 1fr; gap: 7px; }
   .overview button { padding: 10px; font-size: 13px; }
   .overview strong { font-size: 23px; }
-  .library-tools input { flex-basis: 100%; max-width: none; }
+  .library-tools input { flex: 1 1 120px; min-width: 0; max-width: none; }
+  #filter-toggle { display: inline-flex; }
+  #filter-toggle[aria-expanded=true] { border-color: var(--accent); }
+  #filter-toggle[aria-expanded=false] + #more-filters { display: none; }
+  #more-filters { display: grid; width: 100%; gap: 8px; }
+  #more-filters select { width: 100%; max-width: none; }
+  .library-card .libtabs { flex-wrap: nowrap; overflow-x: auto; margin-bottom: 10px; }
+  .library-card .libtabs button { flex: none; }
+  .library-card .libtabs .n { display: none; }
+  .library-card .catalog-summary { margin: 8px 0; }
+  .library-card .catalog-info { font-size: 12px; }
   main:has(.library-card) { padding: 15px 12px 48px; }
   .library-card { padding: 12px; }
   .lib-top h1 { font-size: 22px; margin: 0; }
@@ -245,8 +260,7 @@ table.items .t a { display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orie
   .library-card .sortby { margin: 0; }
   .library-card .sortby select { font-size: 13px; max-width: 148px; }
   .library-card .library-tools { gap: 7px; }
-  .library-card .library-tools > select, .library-card .sortby select { padding: 8px; }
-  .library-card .library-tools > select { min-width: 0; }
+  .library-card #more-filters select { padding: 8px; min-width: 0; }
   .library-card #clear-filters { order: 2; }
   .library-card .libhead { margin-top: 12px; }
   .top:has(+ main .library-card) { padding: 10px 12px; gap: 8px; }

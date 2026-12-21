@@ -92,3 +92,55 @@ def test_no_url_fallback_or_double_counting_and_no_fake_note_counts(tmp_path):
     assert url not in r.text and len(r.json()["sources"]) == 1
     assert r.json()["matches"] == {"movies/tt1": [{"source": 0}], "movies/tt2": [{"source": 0}]}
     assert requests == ["/two/index.json"]
+
+
+def test_slow_catalog_does_not_hold_up_local_browsing(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    c, service, _, _ = library(tmp_path)
+    started, release = Event(), Event()
+
+    def slow(request):
+        started.set()
+        assert release.wait(10)
+        return httpx.Response(200, json={"format": "factrack-index/0.2", "titles": []})
+
+    service.http_transport = httpx.MockTransport(slow)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = pool.submit(c.get, "/api/ui/community-matches")
+        assert started.wait(5)
+        try:
+            local = pool.submit(c.get, "/api/ui/items?include_quality=false")
+            assert local.result(timeout=5).json()["matching"] == 12
+            assert not pending.done()
+        finally:
+            release.set()
+        assert pending.result(timeout=5).json()["matches"] == {}
+
+
+def test_community_action_when_listing_disappears_never_calls_provider_or_fill(tmp_path):
+    from threading import Event
+    from factrack.srt import Cue
+
+    c, s, entries, _ = library(tmp_path)
+    entries["one"] = [{"path": "movies/tt1", "notes": 14}]
+    assert c.get("/api/ui/community-matches").json()["matches"]["movies/tt1"]
+    entries["one"].clear()
+    s.INDEX_CACHE_S = 0
+    s.store.update_settings(ai_when="new", ai_provider="anthropic")
+    s.local_videos = lambda item: [tmp_path / "film.mkv"]
+    s.dialogue = lambda *a: ([Cue(1, 1000, 3000, "Dialogue", ["Dialogue"])], "sidecar")
+    calls, finished = [], Event()
+    s.llm_factory = lambda *a, **kw: calls.append("provider")
+    s._maybe_fill = lambda key: calls.append("fill")
+    complete = s.queue.task_done
+
+    def done():
+        complete()
+        finished.set()
+
+    s.queue.task_done = done
+    assert c.post("/api/ui/items/1/run?community=true").status_code == 200
+    assert finished.wait(6)
+    assert not calls and s.store.get_state("1")["status"] == "missing"

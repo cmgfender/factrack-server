@@ -28,13 +28,17 @@
   </div>
   <div class="toolbar library-tools">
     <input type="text" id="q" placeholder="Search titles and shows" aria-label="Search titles and shows">
+    <button type="button" class="btn" id="filter-toggle" aria-expanded="false" aria-controls="more-filters">Filters</button>
+    <div id="more-filters">
     <select id="community" aria-label="Filter by community" hidden></select>
     <select id="more-status" aria-label="Filter by status"></select>
-    <button type="button" class="btn small ghost" id="clear-filters" hidden>Clear filters</button>
     <label class="sortby">Sort <select id="sort">
       <option value="matches">Matches first</option><option value="az">A to Z</option><option value="year">Newest first</option>
       <option value="notes">Most notes</option><option value="attention">Needs attention first</option></select></label>
+    </div>
+    <button type="button" class="btn small ghost" id="clear-filters" hidden>Clear filters</button>
   </div>
+  <div class="last-request" id="last-request" role="status" hidden></div>
   <div id="groups"><p class="empty">Loading…</p></div>
 </div>
 {% endblock %}
@@ -50,8 +54,22 @@ const pref = (k, d) => { try { return localStorage.getItem("lib-" + k) ?? d; } c
 const keep = (k, v) => { try { localStorage.setItem("lib-" + k, v); } catch (e) {} };
 let ITEMS = [], tab = pref("tab", ""), filter = pref("filter", ""), timer, shown = PAGE;
 const open = new Set();  // shows opened by hand stay open across refreshes
-let itemsLoaded = false, catalog = null, catalogError = false, loadingCatalog = false, lastCatalog = 0, loadId = 0;
-let selectedSource = "";
+let itemsLoaded = false, catalog = null, catalogError = false, loadingCatalog = false, lastCatalog = 0, loadId = 0, catalogId = 0;
+let selectedSource = "", lastRequest = null;
+function showRequest() {
+  const box = $("#last-request");
+  const it = lastRequest && ITEMS.find(it => it.rating_key === lastRequest);
+  box.hidden = !it;
+  if (!it) return;
+  const state = status(it);
+  const text = state === "ready" ? "Your trivia track is ready."
+    : state === "no-subs" ? "Add English text subtitles, then try again."
+    : state === "missing" ? it.state.message || "No community notes found."
+    : STATUS[state] || "Checking…";
+  box.innerHTML = `<div class="grow"><a href="{{ base }}/title/${encodeURIComponent(it.rating_key)}">${esc(it.label)}</a> · ${esc(text)}</div>
+    <button type="button" class="btn small ghost">Dismiss</button>`;
+  $("button", box).onclick = () => { lastRequest = null; box.hidden = true; };
+}
 $("#sort").value = pref("sort", "matches");
 if (!FILTERS.some(([f]) => f === filter)) filter = "";
 const hits = it => catalog?.matches[it.track_key] || [];
@@ -154,6 +172,10 @@ function episodesHTML(eps) {
 function choose(f) {
   filter = f; keep("filter", f); shown = PAGE; render();
 }
+$("#filter-toggle").onclick = e => {
+  const button = e.currentTarget;
+  button.setAttribute("aria-expanded", String(button.getAttribute("aria-expanded") !== "true"));
+};
 $("#community").onchange = e => {
   selectedSource = e.target.value;
   shown = PAGE; render();
@@ -163,6 +185,7 @@ function overview(scope) {
   const sources = catalog?.sources || [], select = $("#community");
   const bad = sources.filter(s => s.state === "unavailable"), saved = sources.filter(s => s.state === "cached");
   const unknown = !catalog || !sources.length || bad.length === sources.length;
+  if (selectedSource !== "" && sources.length < 2) selectedSource = "";
   select.hidden = sources.length < 2;
   select.innerHTML = '<option value="">All communities</option>' + sources.map((s, i) =>
     `<option value="${i}" ${s.state === "unavailable" ? "disabled" : ""}>${esc(s.name)} (${s.state === "unavailable" ? "unavailable" : number(scope.filter(it => bySource(it, i)).length)})</option>`).join("");
@@ -200,6 +223,7 @@ function overview(scope) {
       (bad.length ? ` Couldn’t check ${names(bad)}. Matches may be incomplete.` : "");
   if (catalogError || (catalog && (!sources.length || bad.length || saved.length)))
     text += ' <a href="{{ base }}/settings#advanced">Community settings</a>';
+  if (selectedSource !== "") text = `<b>${esc(sources[selectedSource].name)}</b> · ` + text;
   $("#catalog-info").innerHTML = text;
   return list;
 }
@@ -242,7 +266,11 @@ function bind(list) {
     if (!b.hasAttribute("data-community") && !allowProvider({{ settings.ai_provider | tojson }}, b.closest("tr").querySelector(".t a").textContent)) return;
     b.disabled = true;
     try {
-      await api(`/api/ui/items/${b.dataset.run}/run${b.hasAttribute("data-community") ? "?community=true" : ""}`, { method: "POST" });
+      const result = await api(`/api/ui/items/${b.dataset.run}/run${b.hasAttribute("data-community") ? "?community=true" : ""}`, { method: "POST" });
+      lastRequest = b.dataset.run;
+      const item = ITEMS.find(it => it.rating_key === lastRequest);
+      if (item) item.state = result;
+      showRequest();
       load();
     } catch (e) {
       b.disabled = false;
@@ -267,17 +295,20 @@ function bind(list) {
 }
 
 async function loadCatalog(force) {
-  if (loadingCatalog || (!force && Date.now() - lastCatalog < 55000)) return;
+  if (!force && (loadingCatalog || Date.now() - lastCatalog < 55000)) return;
+  const id = ++catalogId;
   loadingCatalog = true;
   try {
     const next = await api("/api/ui/community-matches");
+    if (id !== catalogId) return;
     if (selectedSource !== "" && (catalog?.sources[selectedSource]?.name !== next.sources[selectedSource]?.name ||
         next.sources[selectedSource]?.state === "unavailable")) selectedSource = "";
     catalog = next; catalogError = false;
   } catch (e) {
+    if (id !== catalogId) return;
     catalog = null; selectedSource = ""; catalogError = true;
   } finally {
-    loadingCatalog = false; lastCatalog = Date.now();
+    if (id === catalogId) { loadingCatalog = false; lastCatalog = Date.now(); }
   }
   if (["community", "available"].includes(filter) && !catalog?.sources.some(s => s.state !== "unavailable")) filter = "";
   if (itemsLoaded) render();
@@ -296,7 +327,7 @@ async function load(force = false) {
     return;
   }
   if (id !== loadId) return;
-  ITEMS = r.items; itemsLoaded = true;
+  ITEMS = r.items; itemsLoaded = true; showRequest();
   const errs = r.media_errors || [];
   $("#mediaerr").hidden = !errs.length;
   $("#mediaerr").innerHTML = errs.map(e => `${esc(e)} <a href="{{ base }}/settings#media">Settings</a>`).join("<br>");
@@ -309,6 +340,7 @@ async function load(force = false) {
 }
 function tick() { if (document.hidden) timer = setTimeout(tick, 5000); else load(); }
 $("#clear-filters").onclick = () => {
+  $("#filter-toggle").setAttribute("aria-expanded", "false");
   selectedSource = ""; tab = ""; keep("tab", ""); $("#q").value = ""; choose(""); $("#q").focus();
 };
 let typing;

@@ -1110,7 +1110,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     @app.post("/api/ui/items/{key}/run")
     def run_item(key: str, regenerate: bool = False, fill: bool = False, more: bool = False, community: bool = False):
-        """community=true only looks at the community's notes (free, never the AI)."""
+        """community=true only checks community notes and never calls your provider."""
         if key not in service.items:
             raise HTTPException(404)
         service.enqueue(key, "community" if community else "regenerate" if regenerate else "fill-manual" if fill
@@ -1119,7 +1119,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     @app.post("/api/ui/run-missing")
     def run_missing(library: str = "", show: str = "", preview: bool = False):
-        """Every title without notes (or only those in one Plex library, or one show): community notes first (free);
+        """Every title without notes (or only those in one Plex library, or one show): community notes first, with no provider usage,
         the AI only within your limits. preview=true queues nothing and says what it would do and could cost."""
         keys = [key for key, it in service.items.items()
                 if not (library and it.extra.get("library") != library or show and it.show_title != show)
