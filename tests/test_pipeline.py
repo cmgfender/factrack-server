@@ -2681,22 +2681,28 @@ def test_the_media_roots_fence_cant_be_moved_from_a_page(tmp_path):
 
 def test_many_status_changes_reach_the_disk_together(tmp_path, monkeypatch):
     """state.json (every title's status, megabytes on a big library) isn't written whole for each change."""
-    import time as _t
+    from threading import Event
+
     from factrack.config import Store
     store = Store(tmp_path)
     store.STATE_WRITE_S = 0.2
     writes = []
+    committed = Event()
     real = Store._write_text
-    monkeypatch.setattr(Store, "_write_text", staticmethod(lambda p, t, private=False: (writes.append(p.name if p.parent == tmp_path else "other"), real(p, t, private))))
+
+    def record_write(p, t, private=False):
+        if p != tmp_path / "state.json":
+            return real(p, t, private)
+        writes.append(p)
+        real(p, t, private)
+        committed.set()  # the atomic replacement has finished, even on a busy disk
+
+    monkeypatch.setattr(Store, "_write_text", staticmethod(record_write))
     for i in range(50):
         store.set_state(str(i), status="queued", progress=0)
-    assert writes.count("state.json") == 0  # not yet
-    for _ in range(100):
-        if "state.json" in writes:
-            break
-        _t.sleep(0.02)
-    _t.sleep(0.1)
-    assert writes.count("state.json") == 1
+    assert not writes  # batched, not synchronous
+    assert committed.wait(timeout=5)
+    assert len(writes) == 1
     assert len(Store(tmp_path).state) == 50
     store.set_state("1", status="ready")
     store.flush_state()  # at exit
