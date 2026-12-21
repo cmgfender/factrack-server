@@ -322,3 +322,78 @@ def test_plex_version_on_single_file_and_older_cached_metadata(editions):
     # A flat list from an older scan doesn't say which files are parts and which are editions.
     assert service.plex_version(item, 1) is None
     assert service.local_video(item) == root / "short.mkv"
+
+
+def test_live_plex_sessions_keep_each_cut_separate(editions, monkeypatch):
+    import json
+    import time
+    import httpx
+    from factrack.plex import PlexServer
+
+    service, client, root = editions
+    service.store.update_settings(plex_url="http://plex.test", plex_token="test")
+    media = [{"id": i, "Part": [{"file": str(root / (name + ".mkv"))}]}
+             for i, name in [(91, "short"), (73, "extended"), (42, "silent")]]
+    data = {"ratingKey": "7", "type": "movie", "title": "Example", "guid": "imdb://tt1234567", "Media": media}
+    rows = [dict(data, Player={"state": "playing"}, User={"id": "1"}, Session={"id": sid},
+                 Media=[{"id": str(mid)}]) for sid, mid in [("a", 91), ("b", 73), ("c", 73), ("d", 42)]]
+    monkeypatch.setattr(PlexServer, "_get", lambda _, path, *a, **kw:
+                        {"Metadata": rows if path == "/status/sessions" else [data]})
+    service.items = {"7": service.plex().movies("1")[0]}
+    follow = client.app.state.follow
+    monkeypatch.setattr(follow.devices, "hooks", lambda: [("https://push.example.com/la", None)])
+    sent = []
+
+    def push(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200)
+
+    follow.client = httpx.Client(transport=httpx.MockTransport(push))
+    follow.tick()
+    follow.flush()
+    assert len(sent) == 1
+    body = sent[0]
+    expected = {"a": 20000, "b": 40000, "c": 40000, "d": 10000}
+    assert {sid: times(notes).get("0") for sid, notes in body["upcoming"].items()} == expected
+    assert "short.mkv" not in json.dumps(body) and "Media" not in json.dumps(body)
+    for s in body["sessions"]:
+        slot = {"a": 0, "b": 1, "c": 1, "d": 2}[s["id"]]
+        assert s["media_version"] == slot
+        assert s["notes_url"] == f"/api/v1/media/plex/7/notes?version={slot}"
+        assert times(client.get(s["notes_url"]).json()["notes"])["0"] == expected[s["id"]]
+
+    watcher = follow.watcher_for()
+    for _ in range(200):
+        fits = {s["id"]: s["fitted"] for s in watcher.answer()["sessions"]}
+        if None not in fits.values():
+            break
+        time.sleep(.01)
+    assert fits == {"a": True, "b": True, "c": True, "d": False}
+    # Same session, item, position and state. A change of cut must still send an update immediately.
+    rows[0]["Media"] = [media[0], dict(media[1], selected=True)]
+    follow.tick()
+    follow.flush()
+    assert len(sent) == 2 and times(sent[1]["upcoming"]["a"])["0"] == 40000
+    rows[0]["Media"] = media  # no selection: keep the legacy unscoped URL
+    follow.tick()
+    follow.flush()
+    restored = next(s for s in sent[2]["sessions"] if s["id"] == "a")
+    assert "media_version" not in restored and restored["notes_url"] == "/api/v1/media/plex/7/notes"
+
+
+def test_plex_session_version_requires_a_unique_selection_and_scanned_id():
+    from factrack.plex import _version_info, session_version
+    media = [{"id": "9", "Part": [{"file": "/Plex Versions/optimized.mkv"}]},
+             {"id": 17, "Part": [{"file": "/movie.mkv"}]}]
+    item = PlexItem("7", "Example", 2026, "movie", ["/movie.mkv"], extra=_version_info({"Media": media}))
+    assert session_version(item, {"Media": [{"id": "17"}]}) == 1
+    assert session_version(item, {"Media": [{"id": 9}]}) == 0
+    assert session_version(item, {"Media": [dict(media[1], selected="1"), media[0]]}) == 1
+    assert session_version(None, {"Media": media}) is None
+    for entries in [None, [], media, [None], [{"id": True}], [{"id": 19}], [{"id": 17, "selected": 0}],
+                    [dict(m, selected=True) for m in media]]:
+        assert session_version(item, {"Media": entries}) is None
+    item.extra["plex_media_ids"] = ["17", "17"]
+    assert session_version(item, {"Media": [media[1]]}) is None
+    item.extra = {}
+    assert session_version(item, {"Media": [media[1]]}) is None

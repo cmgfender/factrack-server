@@ -36,7 +36,7 @@
 {
 // SPEC 10.2, as the reference libraries do it: jump past 1.5 s, ease smaller differences over 2 s, hold on pause.
 const JUMP = 1500, EASE = 2000, STALE = 30000;
-const f = { item: null, state: "stopped", rate: 1, pos: 0, at: 0, err: 0, last: null, seen: [], skipped: [], notes: [] };
+const f = { url: null, state: "stopped", rate: 1, pos: 0, at: 0, err: 0, last: null, seen: [], skipped: [], notes: [] };
 const usable = n => n && typeof n.start_ms === "number" && typeof n.duration_ms === "number" && n.duration_ms > 0 && typeof n.text === "string";
 function clock(t) {
   if (f.state !== "playing") return f.pos;
@@ -53,7 +53,7 @@ function move(to, jumped) {
 }
 function report(t, s) {
   const pos = s.position_ms, rate = s.rate || 1;
-  if (s.item !== f.item) { Object.assign(f, { item: s.item, state: s.state, rate, pos, at: t, err: 0, last: null, seen: [], skipped: [], notes: [] }); startFeed(pos); return "start"; }
+  if (s.notes_url !== f.url) { Object.assign(f, { url: s.notes_url, state: s.state, rate, pos, at: t, err: 0, last: null, seen: [], skipped: [], notes: [] }); startFeed(pos); return "start"; }
   const lost = f.state === "playing" && t - f.at > STALE, before = clock(t); move(before, false);
   const diff = pos - before, changed = s.state !== f.state;
   Object.assign(f, { state: s.state, rate, pos, at: t });
@@ -72,27 +72,35 @@ function pick(sessions) {
   if (playing.length === 1) return { session: playing[0], ask: [] };
   return { session: null, ask: playing.length ? playing : mine };
 }
+let loadId = 0, pollId = 0, lastPoll = 0;
+function disconnect() {
+  session = null; f.url = notesFor = null; ++loadId;
+}
 async function loadNotes(s) {
-  notesFor = s.item; notesAt = Date.now();
+  const id = ++loadId;
+  notesFor = s.notes_url; notesAt = Date.now();
   try {
     const r = await api(s.notes_url);
-    if (notesFor !== s.item) return;
+    if (id !== loadId) return;
     f.notes = (r.notes || []).filter(usable).sort((a, b) => a.start_ms - b.start_ms);
     const p = f.last; if (p !== null) startFeed(p);
-  } catch (e) { f.notes = []; }
+  } catch (e) { if (id !== loadId) return; f.notes = []; }
   draw();
 }
 async function tick() {
+  const id = ++pollId;
   let r;
   try { r = await api("/api/ui/now-playing"); } catch (e) { r = { sessions: [], error: e.message }; }
+  if (id < lastPoll) return;
+  lastPoll = id;
   const t = performance.now();
-  if (r.unavailable) { session = null; body.innerHTML = `<div class="np-empty"><h2>Nothing to follow</h2><p>${esc(r.unavailable)}</p></div>`; return; }
+  if (r.unavailable) { disconnect(); body.innerHTML = `<div class="np-empty"><h2>Nothing to follow</h2><p>${esc(r.unavailable)}</p></div>`; return; }
   const got = pick(r.sessions || []);
   session = got.session;
-  if (!session) { f.item = null; draw(got.ask, r.error); return; }
+  if (!session) { disconnect(); draw(got.ask, r.error); return; }
   report(t, session);
   fitted = session.fitted;
-  if (notesFor !== session.item || Date.now() - notesAt > 300000) loadNotes(session);  // new facts reach the page within 5 minutes
+  if (notesFor !== session.notes_url || Date.now() - notesAt > 300000) loadNotes(session);  // new facts reach the page within 5 minutes
   draw();
 }
 const byId = id => f.notes.find(n => n.id === id);

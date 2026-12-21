@@ -2266,7 +2266,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     devices = np_mod.Devices(store.root)
     app.state.devices = devices
     watchers: dict[tuple, np_mod.Watcher] = {}
-    fitted_cache: dict[str, tuple[bool | None, float]] = {}  # item key -> (fitted to that copy's dialogue, when)
+    fitted_cache: dict[tuple[str, int | None], tuple[bool | None, float]] = {}  # item key -> (fitted to that copy's dialogue, when)
     FITTED_RECHECK_S = 600  # subtitles may have been added or replaced since
 
     def _np_key(source: str, item: str) -> str:
@@ -2275,11 +2275,11 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     def _has_fit(stats):
         return bool(stats.get("anchored") or stats.get("timing_matches"))
 
-    def _fitted(source: str, item: str):
+    def _fitted(source: str, item: str, version: int | None = None):
         """Whether this copy's notes are fitted to its dialogue: found out once per title, in the background
         (reading a file's subtitles can take a while), and None until then."""
         key = _np_key(source, item)
-        cache_key = store.state_key(key)
+        cache_key = (store.state_key(key), version)
         hit = fitted_cache.get(cache_key)
         if hit is not None and time.monotonic() - hit[1] < FITTED_RECHECK_S:
             return hit[0]
@@ -2292,7 +2292,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             it = service.items.get(key)
             ok = False
             if it is not None:
-                video = service.local_video(it)
+                video = service.plex_version(it, version) if version is not None else service.local_video(it)
                 if video:
                     from ..media import NoSubtitles
                     try:
@@ -2321,7 +2321,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if w is None:
             if src == "plex":
                 server = service.plex()
-                fetch = lambda: np_mod.plex_sessions(server._get("/status/sessions"))
+                def fetch():
+                    return np_mod.plex_sessions(server._get("/status/sessions"),
+                                                lambda item, row: plexmod.session_version(service.items.get(item), row))
                 listen = server
             else:
                 server = service.media_server(src)
@@ -2331,7 +2333,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             def key_for(item, src=src):
                 it = service.items.get(_np_key(src, item))
                 return it.track_key if it is not None else None
-            w = np_mod.Watcher(fetch, src, key_for=key_for, fitted_for=lambda item, src=src: _fitted(src, item))
+            w = np_mod.Watcher(fetch, src, key_for=key_for,
+                               fitted_for=lambda item, version=None: _fitted(src, item, version))
             watchers.clear()
             watchers[sig] = w
             if listen is not None and background:
@@ -2339,10 +2342,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                                  args=(listen.client, w, lambda w=w, sig=sig: watchers.get(sig) is w)).start()
         return w
 
-    def _hook_notes(item: str) -> list[dict]:
+    def _hook_notes(item: str, version: int | None = None) -> list[dict]:
         w = watcher_for()
         try:
-            return media_item_notes(w.library, item)["notes"] if w else []
+            return media_item_notes(w.library, item, version=version)["notes"] if w else []
         except HTTPException:
             return []
 
