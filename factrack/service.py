@@ -650,6 +650,24 @@ class Service:
         folder (Jellyfin and Emby list one as a title) is left out: no player reads a subtitle file beside it."""
         return [p for p in self._mapped(item) if p.is_file()]
 
+    def plex_version(self, item: PlexItem, version: int) -> Path | None:
+        """Resolve a zero-based Plex Media slot against the scanned files, before filtering unavailable copies."""
+        versions = item.extra.get("plex_versions")
+        if versions is None and len(item.files) == 1:
+            versions = [item.files]
+        if not isinstance(versions, list) or not 0 <= version < len(versions):
+            return None
+        files = versions[version]
+        if not isinstance(files, list) or not files or any(f not in item.files for f in files):
+            return None
+        mapped = [map_path(f, self.store.settings.path_mappings) for f in files]
+        if not all(p.is_file() for p in mapped):
+            return None
+        # A split movie must be timed from its first part, with the whole stack available.
+        if self.parts_of(mapped[0], item.rating_key) != mapped:
+            return None
+        return mapped[0]
+
     def _ours(self, path: Path) -> bool:
         """A subtitle file this server wrote, whatever it's called (a combined track coded "eng" is still ours)."""
         return self._receipt(path).exists() or self._owned(path)
