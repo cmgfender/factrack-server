@@ -8,7 +8,7 @@ from urllib.parse import parse_qs, urlsplit
 from starlette.testclient import TestClient
 
 from factrack.config import Store
-from factrack.importer import SHARE_URL_MAX, export_notes, share_batches, share_note_url
+from factrack.importer import SHARE_URL_MAX, export_notes, share_batches, share_note_url, share_proof
 from factrack.plex import PlexItem
 from factrack.service import Service
 from factrack.web.app import create_app
@@ -46,11 +46,26 @@ class ShareForms(unittest.TestCase):
         self.assertTrue(entry["spoiler"])
         self.assertEqual(len(json.loads(export_notes(self.bundle))["notes"][0]["sources"]), 3)
 
+    def test_overlong_quotes_are_kept_locally_and_another_source_can_qualify(self):
+        long = dict(self.proof, quote="é" * 401)
+        exact = dict(self.proof, quote="é" * 400)
+        self.assertIsNone(share_proof(dict(self.note, sources=[long])))
+        self.assertEqual(share_proof(dict(self.note, sources=[long, exact])), exact)
+        self.assertEqual(len(long["quote"]), 401)
+
     def test_bad_or_incomplete_proof_cannot_hide_a_later_valid_source(self):
         bad = [dict(self.proof, url="https://[broken"), dict(self.proof, quote=" ")]
         note = dict(self.note, sources=[*bad, self.proof])
         self.assertEqual(fields(share_note_url(note, self.bundle, "group/notes"))["quote"], self.proof["quote"])
         self.assertNotIn("url", fields(share_note_url(dict(note, sources=1), self.bundle, "group/notes")))
+
+    def test_draft_warns_about_similar_facts_without_deleting_either(self):
+        a = dict(self.note, text="The harbour lighthouse tower opened before the railway.")
+        b = dict(self.note, id="b", text="The harbour lighthouse tower closed after the storm.", start_ms=122500)
+        similar = []
+        link, = share_batches([b, a], self.bundle, "group/notes", similar=similar)
+        self.assertEqual(similar, [{"part": 1, "first": "0:00:08.125", "second": "0:02:02.500"}])
+        self.assertEqual([n["text"] for n in json.loads(fields(link)["notes"])], [a["text"], b["text"]])
 
     def test_batch_preserves_every_note_across_two_digit_part_numbers(self):
         notes = [dict(self.note, id=str(i), text="é" * 240 + str(i), start_ms=i * 120000) for i in range(45)]
@@ -67,11 +82,16 @@ class ShareForms(unittest.TestCase):
             svc = Service(store)
             item = PlexItem("7", "Ferry", 2026, "episode", [], show_tvdb=1234, season=1, episode=2)
             svc.items["7"] = item
-            store.save_track(item.track_key, dict(self.bundle, ids={}))
+            blocked = dict(self.note, id="b", text="A different fact.", start_ms=180000,
+                           sources=[dict(self.proof, quote="z" * 401)])
+            store.save_track(item.track_key, dict(self.bundle, ids={}, notes=[self.note, blocked], official=["a", "b"]))
             with TestClient(create_app(store, svc, background=False)) as c:
                 data = c.get("/api/ui/items/7").json()
                 self.assertEqual(data["to_share"], 1)
+                self.assertEqual(data["proof_needed"], 1)
+                self.assertNotIn("b", data["share_urls"])
                 draft = c.get("/api/ui/items/7/share", params={"rev": data["track_rev"]}).json()
+                self.assertEqual(draft["notes"], 1)
                 for link in (data["share_urls"]["a"], draft["links"][0]):
                     q = fields(link)
                     self.assertEqual((q["imdb"], q["episode"]), ("tvdb-1234", "S01E02"))

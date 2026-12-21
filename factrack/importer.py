@@ -113,6 +113,7 @@ def export_notes(bundle: dict) -> str:
                       indent=2, ensure_ascii=False)
 
 
+SHARE_QUOTE_MAX = 400  # community submission limit after whitespace normalization
 SHARE_URL_MAX = 6500  # browsers and GitHub cope with longer, but some proxies and phones don't
 
 
@@ -122,6 +123,8 @@ def share_proof(note: dict) -> dict | None:
     for s in sources if isinstance(sources, list) else []:
         if not isinstance(s, dict) or not all(isinstance(s.get(k), str) and s[k].strip() for k in ("name", "url", "quote")):
             continue
+        if len(" ".join(s["quote"].split())) > SHARE_QUOTE_MAX:
+            continue  # never truncate evidence to make a submission pass
         try:
             link = urllib.parse.urlsplit(s["url"].strip())
         except ValueError:
@@ -144,7 +147,8 @@ def share_note_url(note: dict, title: dict, repo: str) -> str:
     return f"https://github.com/{repo}/issues/new?" + urllib.parse.urlencode(fields)
 
 
-def share_batches(notes: list[dict], bundle: dict, repo: str, runtime_ms: int | None = None) -> list[str]:
+def share_batches(notes: list[dict], bundle: dict, repo: str, runtime_ms: int | None = None,
+                  *, similar: list | None = None) -> list[str]:
     """Links to the community's "Add several notes" form, each filled with as many notes as fit. runtime_ms: the
     running time of this copy, which the notes' times are on (the community records it with a title's first notes)."""
     ep = bundle.get("episode") or None
@@ -174,6 +178,15 @@ def share_batches(notes: list[dict], bundle: dict, repo: str, runtime_ms: int | 
         batch.append(n)
     if batch:
         links.append(batch)
+    if similar is not None:
+        # The community checks earlier entries in each submission. Keep both notes
+        # for review, since even two distinct facts can share enough words to match.
+        from .service import same_note_fact
+        for part, group in enumerate(links, 1):
+            for i, current in enumerate(group):
+                prior = next((p for p in group[:i] if same_note_fact(p, current)), None)
+                if prior:
+                    similar.append({"part": part, "first": hms(prior["start_ms"]), "second": hms(current["start_ms"])})
     return [link(b, i + 1 if len(links) > 1 else None, len(links)) for i, b in enumerate(links)]
 
 

@@ -128,6 +128,7 @@ async function load() {
   $("#share-card").hidden = !D.to_share || !T || !D.track_key;
   if (D.to_share) {
     $("#share-summary").textContent = `${D.to_share} saved ${D.to_share === 1 ? "note is" : "notes are"} ready. GitHub receives the text, timing and first eligible proof when you open a draft. Submitting creates an issue that may be public.`;
+    if (D.proof_needed) $("#share-summary").textContent += ` ${D.proof_needed} ${D.proof_needed === 1 ? "note needs" : "notes need"} a proof update before sharing.`;
     $("#share-all").textContent = `Review & share (${D.to_share})`;
   }
   APP = D.app === "your player" ? "Your player" : D.app; $("#publish").textContent = D.send_label;
@@ -346,7 +347,12 @@ function resetShare() {
 function shareAction(n) {
   const url = D.share_urls?.[n.id];
   if (unsaved) return "";
-  if (!url) return '<span class="hint">Add a source name, link and proof quote to share this note.</span>';
+  if (!url) {
+    const tooLong = Array.isArray(n.sources) && n.sources.some(s =>
+      [...String(s?.quote || "").trim().replace(/\s+/g, " ")].length > D.share_quote_limit);
+    return tooLong ? `<span class="hint">To share, shorten the proof quote to ${D.share_quote_limit} characters or fewer.</span>`
+      : '<span class="hint">Add a source name, link and proof quote to share this note.</span>';
+  }
   if (url.length > D.share_limit)
     return `<button class="btn small" data-share-one="${esc(n.id)}">Share on GitHub</button>`;
   return `<a class="btn small" data-share-one="${esc(n.id)}" href="${esc(url)}" target="_blank" rel="noopener noreferrer"
@@ -382,7 +388,9 @@ async function prepareShare(note) {
       return;
     }
     const repo = SETTINGS.community_repo || "cmgfender/factrack";
-    box.innerHTML = `<p><b>${r.notes} ${r.notes === 1 ? "note" : "notes"} for ${esc(repo)}</b></p>
+    const warnings = (r.similar || []).map(pair =>
+      `<p class="msg">${r.links.length > 1 ? "Part " + esc(String(pair.part)) + ". " : ""}Check the notes at <b>${esc(pair.first)}</b> and <b>${esc(pair.second)}</b>. Both are in the draft, but the community may skip the second as a duplicate. If they describe different facts, make the distinction clear before submitting.</p>`).join("");
+    box.innerHTML = `<p><b>${r.notes} ${r.notes === 1 ? "note" : "notes"} for ${esc(repo)}</b></p>${warnings}
       <p class="hint">Sign in to GitHub and review ${r.links.length > 1 ? "each part separately" : "the draft"}. Check the timing, spoiler setting and proof. Confirm the licence, then submit ${r.links.length > 1 ? "each part once" : "the issue"}. The community reviews submissions before adding them.</p>
       <div class="row">${r.links.map((link, i) => draftLink(link, i, r.links.length)).join("")}</div>`;
     box.querySelectorAll("[data-copy-part]").forEach(btn => btn.onclick = async () => {

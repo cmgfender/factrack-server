@@ -439,9 +439,14 @@ def check_note_sharing(browser):
         oversized = json.dumps([{"text": "long note " * 800}])
         url = "https://github.com/cmgfender/factrack/issues/new?" + urlencode(
             {"template": "notes.yml", "notes": oversized, "imdb": "tt9000001"})
-        page.route("**/api/ui/items/101/share?*", lambda r: r.fulfill(json={"links": [url], "notes": 1}), times=1)
+        page.route("**/api/ui/items/101/share?*", lambda r: r.fulfill(json={
+            "links": [url], "notes": 2, "similar": [{"part": 1, "first": "0:00:08.125", "second": "0:02:02.500"}]
+        }), times=1)
         share.click()
         expect(panel.locator("textarea")).to_have_value(oversized)
+        expect(panel).to_contain_text("0:00:08.125")
+        expect(panel).to_contain_text("0:02:02.500")
+        expect(panel).to_contain_text("duplicate")
         assert "notes=" not in panel.locator("a").get_attribute("href")
         assert card.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
         page.locator("[data-text='0']").fill("This unsaved note must never reach a stale draft.")

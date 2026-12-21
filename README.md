@@ -245,8 +245,9 @@ community note is left out. On a title's page:
 
 - **Share with the community** appears when you have saved notes to contribute. Use **Share on GitHub** beside
   one note or **Review & share** for the group. Opening a draft sends the note, timing and first eligible proof
-  to GitHub. All your sources stay in the local copy. Sign in, review the draft and confirm the licence before
-  submitting. Each part creates a separate issue that may be public. If a draft is too long, copy the supplied
+  to GitHub. All sources stay in your local copy. If a proof quote exceeds 400 characters, shorten it to the
+  sentence that backs the note. Check any pair flagged as a possible duplicate. Sign in, review the draft and
+  confirm the licence before submitting. Each part creates a separate issue that may be public. If a draft is too long, copy the supplied
   text into the **Notes** box. The community checks submissions before adding them.
 - **Import notes** gives you a template to paste into any AI chat, with or without the notes already there. Paste
   its JSON answer back: **Check** shows what's new, what's an update (same id), what's a repeat and what's wrong.

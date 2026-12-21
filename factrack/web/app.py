@@ -42,7 +42,7 @@ from ..client import (CATEGORIES, CATEGORY_GROUPS, COMMUNITY_REPO, SOURCES, TS_Z
                       expand_categories, fitting_cues, parse_srt, sync)
 from ..compile import LEVELS, SETS
 from ..fill import AMOUNTS, MAXIMALIST, pick
-from ..importer import SHARE_URL_MAX, share_batches, share_note_url, share_proof
+from ..importer import SHARE_QUOTE_MAX, SHARE_URL_MAX, share_batches, share_note_url, share_proof
 from ..render import to_srt, to_vtt
 from ..sync import sync_track
 from ..validate import validate_track
@@ -1205,6 +1205,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             eligible = {n["id"] for n in bundle.get("notes") or [] if n["id"] in unshared and share_proof(n)}
             d["to_share"] = len(eligible)
             d["share_limit"] = SHARE_URL_MAX
+            d["share_quote_limit"] = SHARE_QUOTE_MAX
+            d["proof_needed"] = len(unshared - eligible)
             title = _share_title(it, bundle)
             repo = store.settings.community_repo or COMMUNITY_REPO
             d["share_urls"] = {n["id"]: share_note_url(n, title, repo) for n in bundle.get("notes") or []
@@ -1408,8 +1410,13 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             raise HTTPException(409, "These notes have changed. Reload the page before sharing.")
         bundle = _share_title(it, bundle or own)
         runtime = (own.get("reference") or {}).get("runtime_ms")
-        return {"notes": len(notes), "links": share_batches(notes, bundle, store.settings.community_repo or COMMUNITY_REPO,
-                                                            runtime_ms=runtime)}
+        similar = []
+        links = share_batches(notes, bundle, store.settings.community_repo or COMMUNITY_REPO,
+                              runtime_ms=runtime, similar=similar)
+        result = {"notes": len(notes), "links": links}
+        if similar:
+            result["similar"] = similar
+        return result
 
     @app.get("/api/ui/items/{key}/subtitles")
     def item_subtitles(key: str):
