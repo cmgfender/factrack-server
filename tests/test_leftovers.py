@@ -642,6 +642,24 @@ def test_a_folder_deleted_while_its_facts_are_written_is_said_plainly(home, capl
     assert state["status"] == "error" and "moved or deleted" in state["message"]
 
 
+def test_a_folder_deleted_during_a_display_change_is_said_plainly_too(home, caplog, monkeypatch):
+    import logging
+    import shutil
+    key = next(k for k, it in home.svc.items.items() if it.title.startswith("Film 1"))
+    folder = home.film(1).parent
+    real = home.svc.write_sidecar
+
+    def gone_first(video, *args, **kwargs):
+        if video.parent == folder:
+            shutil.rmtree(folder, ignore_errors=True)
+        return real(video, *args, **kwargs)
+    monkeypatch.setattr(home.svc, "write_sidecar", gone_first)
+    with caplog.at_level(logging.INFO, logger="factrack"):
+        home.set(notes_level="heavy", sub_prefix="* ")
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert "moved or deleted" in home.store.get_state(key)["message"]
+
+
 def test_a_second_copy_added_and_removed_does_not_bring_back_what_the_title_said_before(home):
     """Two copies in one folder are one title, known by whichever comes first. Adding "Film 1 - 4K.mkv" gave it a
     new id and left the old entry behind. With the 4K copy removed again, the old entry came back: Ready, with the

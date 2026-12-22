@@ -2946,6 +2946,8 @@ class Service:
             if {p for p in files if p.is_file()} != had:
                 self.refresh_in_app(item)
         except Exception as exc:  # one bad title shouldn't stop the rest
+            if self._folder_went(key, exc):
+                return 0
             message = str(exc) if isinstance(exc, FileExistsError) else "Check subtitle files and storage permissions."
             message = disk_trouble(exc) or message  # the same sentence Get facts gives
             self.store.set_state(key, status="error", message="Subtitle update failed. Existing subtitles may be outdated. " + message)
@@ -3071,12 +3073,7 @@ class Service:
                 if key not in self.items:
                     self._left_library(key)
                     continue
-                if isinstance(e, FileNotFoundError) and self._beside_video(key, e.filename):
-                    # Its folder was deleted or renamed while its files were being written: no fault of the server's,
-                    # so one line and no traceback. The next look at the library finds where it went.
-                    log.warning("%s: its video's folder went away while its facts were written", self.items[key].label)
-                    self.store.set_state(key, status="error", message="This title's folder was moved or deleted while "
-                                         "its facts were being written. Scan the library, then press Get facts.")
+                if self._folder_went(key, e):
                     continue
                 log.error("processing %s failed: %s", key, traceback.format_exc())
                 plain = isinstance(e, (RuntimeError, httpx.HTTPError, OSError)) and str(e)
@@ -3095,6 +3092,16 @@ class Service:
             return bool(path) and Path(str(path)).parent in {v.parent for v in self._mapped(self.items[key])}
         except (KeyError, OSError, ValueError):
             return False
+
+    def _folder_went(self, key: str, exc: Exception) -> bool:
+        """A title's folder was deleted or renamed while its files were being written: no fault of the server's, so
+        one line and no traceback. The next look at the library finds where it went. True when that is what failed."""
+        if not (isinstance(exc, FileNotFoundError) and self._beside_video(key, exc.filename)):
+            return False
+        log.warning("%s: its video's folder went away while its facts were written", self.items[key].label)
+        self.store.set_state(key, status="error", message="This title's folder was moved or deleted while its facts "
+                             "were being written. Scan the library, then press Get facts.")
+        return True
 
     def _left_library(self, key: str) -> None:
         """A title that left the library while it waited its turn (its video renamed or deleted, or removed from
