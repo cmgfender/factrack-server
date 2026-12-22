@@ -2999,7 +2999,7 @@ def _words(text: str) -> set[str]:
 
 
 # The community has nothing and there's no AI to ask: say what a person can do, not what failed.
-NOTHING_YET = ("No facts yet. Nobody has added this title to the community. You can add the first ones yourself, or "
+NOTHING_YET = ("Nobody has added this title to the community yet. You can add the first ones yourself, or "
                "set up an AI in Settings to write them.")
 
 # How a title's status line says where its notes came from.

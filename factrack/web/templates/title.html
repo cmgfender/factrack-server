@@ -228,15 +228,17 @@ async function load() {
   // One name for one action: Get facts until this title's files exist, the send button once they do (or wait for review).
   const made = T && (["ready", "review", "empty"].includes(D.state.status) || D.state.sidecar);
   $("#get").hidden = !!made; $("#publish").hidden = !made;
-  $("#get").textContent = D.state.status === "missing" && !T ? "Check again" : "Get facts";
+  $("#get").textContent = D.state.status === "missing" && !T ? "Check again" : ["no-subs", "error"].includes(D.state.status) ? "Try again" : "Get facts";
   for (const id of ["#more", "#regen", "#dl"]) $(id).hidden = !T;
   if (!T) {
     const ai = SETTINGS.ai_provider !== "none";
     if (D.state.status !== "missing" || ai)
       show($("#msg"), ai ? "No facts yet. Get facts checks the community first, which is free, then asks your AI." : "No facts yet. Get facts checks the community, which is free.");
     else {
+      $("#meta").innerHTML = pill("missing");  // the box below says it, with links
+      $("#watch").hidden = true;
       show($("#msg"), " ");
-      $("#msg").innerHTML = `<b>No facts yet.</b> Nobody has added this title to the community. Factrack checks again by itself. To add the first ones, press <b>Import facts</b>, or read
+      $("#msg").innerHTML = `Nobody has added this title to the community yet. ${SETTINGS.nightly_scan ? "Factrack checks again by itself. " : ""}To add the first ones, press <b>Import facts</b>, or read
         <a href="https://github.com/cmgfender/factrack/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">how to contribute</a>. An AI can also write them: <a href="{{ base }}/settings#ai">set one up in Settings</a>.`;
     }
     return;
@@ -503,7 +505,7 @@ function showWatch() {
   const text = first !== null ? `The first fact appears about ${fmt(first)} in.${chosen.length > 1 ? ` ${chosen.length} in all.` : ""}`
     : ready ? "No facts match your settings, so none will appear. Change the amount or kinds in Settings."
     : st === "no-subs" ? "Facts can’t appear for this title yet. Your copy needs English text subtitles, so Factrack knows when to show each one."
-    : T ? `These facts won’t appear until you press ${$("#publish").hidden ? "Get facts" : D.send_label}.`
+    : T ? `These facts won’t appear until you press ${$("#publish").hidden ? $("#get").textContent : D.send_label}.`
     : st === "missing" ? "Nothing will appear for this title yet, because it has no facts."
     : "Nothing will appear for this title yet. Press Get facts first.";
   show($("#watch-note"), text, first !== null ? "ok" : "");
