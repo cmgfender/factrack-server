@@ -5,18 +5,28 @@
 <div class="row" id="title-actions" style="margin-bottom:18px">
   <button class="btn primary" id="get" hidden title="Looks for community notes first without using your provider, then has the AI write some if none exist">Get notes</button>
   <button class="btn primary" id="publish" title="Write this title's subtitle files now and ask your media server to refresh it">Send to Plex</button>
-  <button class="btn" id="imp-open" title="Add notes written by you or by any AI chat">Import notes</button>
+  <button class="btn" id="imp-open" aria-expanded="false" aria-controls="imp">Import notes</button>
   <details class="more"><summary class="btn">More</summary>
     <div class="menu">
-      <button class="btn ghost" id="check-comm" title="Look for this title's community notes again without using your provider">Check community</button>
-      <button class="btn ghost" id="more" title="Have the AI look for facts none of the notes covers, and add them. Every note stays.">Find more</button>
-      <button class="btn ghost" id="regen" title="Get new drafts. Notes you wrote, imported or checked stay.">Ask the AI again</button>
+      <button class="btn ghost" id="check-comm">Check community<small>No provider usage</small></button>
+      <button class="btn ghost" id="more">Find more<small>Keep every note and look for new facts</small></button>
+      <button class="btn ghost danger" id="regen"><span>Replace unchecked drafts</span><small>Older unchecked edits may be lost</small></button>
       <button class="btn ghost" id="bak-open" hidden title="Earlier versions of your notes, saved before the AI rewrote them or an import replaced them">Backups</button>
       <a class="btn ghost" id="dl" download title="Every note as a Factrack JSON file">Download all notes</a>
     </div>
   </details>
 </div>
-<div class="msg" id="msg" hidden></div>
+<div class="msg" id="msg" role="status" hidden></div>
+<dialog class="costwarn" id="change-confirm" aria-labelledby="change-question" aria-describedby="change-detail">
+  <form method="dialog" class="stack">
+    <h2 id="change-question"></h2>
+    <p id="change-detail"></p>
+    <div class="row">
+      <button class="btn" value="cancel" autofocus>Keep current notes</button>
+      <button class="btn danger primary" id="change-accept" value="confirm"></button>
+    </div>
+  </form>
+</dialog>
 <section class="card stack" id="share-card" hidden style="margin-bottom:18px" aria-labelledby="share-title">
   <div class="row">
     <div style="flex:1 1 285px;min-width:0">
@@ -42,23 +52,32 @@
 <details class="howto" style="margin-bottom:18px"><summary>How do I see these notes while watching?</summary>
   <div class="trackhelp" data-lang="{{ settings.sub_lang }}" data-combined-lang="{{ settings.sub_combined_lang }}" data-combined="{{ 'true' if settings.sub_combined else 'false' }}"></div></details>
 <div class="card stack" id="bak-card" hidden style="margin-bottom:18px"><h2>Backups</h2>
-  <p class="hint" style="margin:0">Your notes as they were before the AI rewrote them or an import replaced them. Restoring one keeps what's there now as
-    another backup, so you can always go back.</p><div id="bak-list"></div></div>
+  <p class="hint" style="margin:0">Restore a previous set of local notes. Factrack saves your current set as a backup first.</p>
+  <div id="bak-list"></div></div>
 <div class="card stack" id="imp" hidden style="margin-bottom:18px">
-  <h2>Import notes</h2>
-  <p class="hint" style="margin:0">1. Copy the template and give it to any AI chat (or write notes yourself).
-    2. Paste its JSON answer here. 3. Check it, then add the notes to this title. Each note needs a time or a line of
-    dialogue, and a source with a quote that proves it. Imported notes stay on this server until you choose to share them on GitHub.</p>
-  <div class="row" style="flex-wrap:wrap"><button class="btn small" id="imp-copy">Copy blank template</button>
-    <button class="btn small" id="imp-copy-notes" title="The template plus every note shown now, with ids, so the AI can fix them and add new ones without repeats">Copy template with current notes</button>
-    <button class="btn small" id="imp-export" title="Just the notes shown now, in the same format">Copy current notes</button>
-    <span class="hint" id="imp-copied"></span></div>
-  <textarea id="imp-text" rows="10" placeholder='{"notes": [{"time": "0:12:34", "text": "…", "source": {"name": "…", "url": "https://…", "quote": "…"}}]}'
-    spellcheck="false" style="font-family:ui-monospace,monospace;font-size:13px"></textarea>
-  <div class="row"><button class="btn" id="imp-check">Check</button>
+  <h2 id="imp-heading" tabindex="-1">Import notes</h2>
+  <p class="hint" style="margin:0">Paste your notes and check them before saving. Each note needs a time or a line of dialogue, a source link and a supporting quote. Sharing on GitHub is a separate step.</p>
+  <details class="howto" id="imp-tools"><summary>Need a template or a copy of your notes?</summary>
+    <p class="hint">Start with a blank template or include this title’s notes to correct them. Keep the IDs of notes you want to update.</p>
+    <div class="row"><button class="btn small" id="imp-copy">Copy blank template</button>
+      <button class="btn small" id="imp-copy-notes">Copy template with current notes</button>
+      <button class="btn small" id="imp-export">Copy current notes</button></div>
+    <p class="hint" id="imp-copied" role="status"></p>
+    <textarea id="imp-manual" readonly hidden rows="4" aria-label="Text to copy manually"></textarea>
+  </details>
+  <div><label for="imp-text">Paste notes in JSON format</label>
+    <textarea id="imp-text" rows="5" placeholder='{"notes": [{"time": "0:12:34", "text": "…", "source": {"name": "…", "url": "https://…", "quote": "…"}}]}'
+      spellcheck="false" style="font-family:ui-monospace,monospace;font-size:13px"></textarea></div>
+  <button class="btn primary" id="imp-check" disabled>Check notes</button>
+  <div id="imp-out" role="status"></div>
+  <div id="imp-actions" hidden>
     <button class="btn primary" id="imp-add" disabled>Add to my notes</button>
-    <button class="btn" id="imp-replace" disabled title="Your current notes for this title are kept in a backup file">Replace my notes</button></div>
-  <div id="imp-out"></div>
+    <details id="imp-advanced" class="howto" hidden>
+      <summary>Replace all local notes instead</summary>
+      <p class="hint">This sets aside all local notes for this title, including checked notes. You can review the totals before deciding.</p>
+      <button class="btn danger" id="imp-replace" disabled>Review replacement</button>
+    </details>
+  </div>
 </div>
 <div class="card" id="editor" hidden>
   <div class="row"><h2 class="grow" id="notes-h">Notes</h2><button class="btn small" id="add" title="Write a note of your own at a moment you choose">Add a note</button></div>
@@ -98,8 +117,9 @@ const rejectedNotes = () => (T.rejected || []).filter(r => !restored.has(r));
 let busy = false, unsaved = false, hideBar, nextPoll, savedText = new Map();
 let refreshBackups = false, backupRequest = 0;
 function lockControls() {
-  $all("#title-actions button").forEach(b => b.disabled = busy || unsaved);
-  $all("#title-actions, #fix, #bak-card, #imp, #fill").forEach(el => el.toggleAttribute("inert", busy || unsaved));
+  const locked = busy || unsaved || ["queued", "working"].includes(D?.state.status);
+  $all("#title-actions button").forEach(b => b.disabled = locked);
+  $all("#title-actions, #fix, #bak-card, #imp, #fill").forEach(el => el.toggleAttribute("inert", locked));
   $all("#editor, #rej-card, #share-card").forEach(el => el.toggleAttribute("inert", busy));
   $("#save").disabled = $("#undo").disabled = busy;
   if (unsaved) $(".more").open = false;
@@ -108,11 +128,20 @@ function lockControls() {
 function titleAction(action, allowEdits = false) {
   return async (...args) => {
     if (busy || (unsaved && !allowEdits)) return;
+    const trigger = args[0]?.currentTarget;
     busy = true;
     lockControls();
     try { await action(...args); }
     catch (e) { show($("#msg"), e.message, "bad"); }
-    finally { busy = false; lockControls(); }
+    finally {
+      busy = false;
+      lockControls();
+      if (trigger && document.activeElement === document.body) {
+        const menu = trigger.closest(".more");
+        const target = menu && !menu.open ? menu.querySelector("summary") : trigger;
+        target.focus({ preventScroll: true });
+      }
+    }
   };
 }
 const useMatch = titleAction(async body => {
@@ -145,8 +174,13 @@ async function load() {
     $("#editor").hidden = $("#rej-card").hidden = $("#share-card").hidden = true;
     throw new Error("Couldn't refresh this title. Reload the page to try again. " + e.message);
   }
-  if (D.track_rev !== previousRevision && $("#imp-text").value && !$("#imp-add").disabled) {
-    $("#imp-add").disabled = $("#imp-replace").disabled = true;
+  if (D.track_rev !== previousRevision) {
+    ++copyRequest;
+    $("#imp-manual").hidden = true;
+    $("#imp-copied").textContent = "";
+  }
+  if (D.track_rev !== previousRevision && checkedPaste) {
+    clearPreview();
     $("#imp-out").textContent = "The notes changed. Check your paste again before importing.";
   }
   T = D.track;
@@ -164,6 +198,7 @@ async function load() {
   }).catch(() => { $("#quality").innerHTML = ""; });  // no repository grades it: nothing to show
   if (["queued", "working"].includes(D.state.status)) {
     refreshBackups = true;
+    show($("#msg"), "Updating this title. The notes and actions will return automatically.");
     nextPoll = setTimeout(reload, 1500);
     return;
   }
@@ -219,9 +254,14 @@ function render() {
   const LV = D.levels || {}, CH = D.choice || {};
   const lvl = (CH.level || "medium"), lvlName = lvl.replace(/^./, c => c.toUpperCase());
   $("#notes-h").textContent = `Notes (${T.notes.length})`;
-  $("#more").hidden = !T.notes.length;  // Find more is for a title that already has notes
+  const canGenerate = SETTINGS.ai_provider !== "none";
+  $("#more").hidden = !canGenerate || !T.notes.length;
+  $("#regen").hidden = !canGenerate;
+  $("#regen span").textContent = T.notes.length ? "Replace unchecked drafts" : "Create new drafts";
+  $("#regen small").hidden = !T.notes.length;
+  $("#regen").classList.toggle("danger", !!T.notes.length);
   const G = D.gaps || [], mins = Math.max(1, Math.round((D.fill_every_s || 120) / 60));
-  const gapLine = !G.length ? "" : lvl === "maximalist"
+  const gapLine = !G.length || !canGenerate ? "" : lvl === "maximalist"
     ? ` <b>${G.length} stretch${G.length > 1 ? "es" : ""}</b> (shaded) go ${mins}+ minutes without a note. <a href="#" id="fill">Fill the gaps</a> has the AI write notes for them, with proof.`
     : ` ${G.length} stretch${G.length > 1 ? "es" : ""} (shaded) go ${mins}+ minutes without a note. The Maximalist amount fills them.`;
   $("#levels-hint").innerHTML = `${esc(APP)} shows <b>${(LV[lvl] || []).length} of these ${T.notes.length}</b>, because your amount is set to ${esc(lvlName)} `
@@ -285,7 +325,7 @@ function render() {
         ${(D.trivia_only || []).includes(n.id) && (from === "yours" || !D.from) ? `<span class="hint" title="The community doesn't accept IMDb or other trivia sites as proof. Change the proof to a source like Wikipedia to share it.">Can't share: its only proof is a trivia site</span>`
           : from === "yours" ? shareAction(n) : ""}
         <button class="btn small danger" data-del="${i}" title="${from === "community" ? "Hide this community note on your server only" : "Remove this note (nothing is lost until you save)"}">${from === "community" ? "Hide" : "Delete"}</button></div></div>`;
-  }).join("") || `<div class="empty">No notes yet. Press <b>Add a note</b>, <b>Import notes</b>, or More › Ask the AI again.</div>`;
+  }).join("") || `<div class="empty">No notes yet. Press <b>Add a note</b>, <b>Import notes</b>, or check the community from <b>More</b>.</div>`;
   $all("button[data-share-one]").forEach(el => el.onclick = () => prepareShare(el.dataset.shareOne));
   $all("[data-text]").forEach(el => el.oninput = () => { T.notes[+el.dataset.text].text = el.value; dirty(); });
   $all("[data-time]").forEach(el => el.onchange = () => { const ms = parseTime(el.value);
@@ -380,14 +420,29 @@ $("#check-comm").onclick = titleAction(async () => {
   $(".more").open = false;
   await api(`/api/ui/items/${KEY}/run?community=true`, { method: "POST" }); await load();
 });
+function confirmChange(question, detail, action) {
+  const dialog = $("#change-confirm");
+  $("#change-question").textContent = question;
+  $("#change-detail").textContent = detail;
+  $("#change-accept").textContent = action;
+  dialog.returnValue = "cancel";
+  return new Promise(resolve => {
+    dialog.onclose = () => resolve(dialog.returnValue === "confirm");
+    dialog.showModal();
+  });
+}
+const usage = SETTINGS.ai_provider === "ollama" ? "This runs on your Ollama server." : "This uses your provider and may cost money.";
 $("#more").onclick = titleAction(async () => {
   $(".more").open = false;
-  if (!confirm("Have the AI look for facts none of these notes covers, and add them? This uses AI credits. Every note stays where it is.")) return;
+  if (!confirm(`Look for new facts and keep every existing note? ${usage}`)) return;
   await api(`/api/ui/items/${KEY}/run?more=true`, { method: "POST" }); await load();
 });
 $("#regen").onclick = titleAction(async () => {
   $(".more").open = false;
-  if (!confirm("Replace unchecked drafts with new notes? This uses AI credits. Notes you wrote, imported or checked stay, along with saved corrections Factrack can identify. Older unchecked edits may be replaced. You can restore the previous notes from Backups.")) return;
+  const replace = T.notes.length > 0;
+  const detail = replace ? "Notes you wrote, imported or checked stay. Older unchecked edits may be replaced. Choose Find more to keep every note. You can restore the previous set from Backups. " : "";
+  if (!await confirmChange(replace ? "Replace unchecked drafts?" : "Create new drafts?",
+      detail + usage, replace ? "Replace drafts" : "Create drafts")) return;
   await api(`/api/ui/items/${KEY}/run?regenerate=true`, { method: "POST" });
   refreshBackups = true;
   await load();
@@ -416,15 +471,39 @@ async function loadBackups() {
 }
 loadBackups();
 $("#bak-open").onclick = () => { $(".more").open = false; $("#bak-card").hidden = !$("#bak-card").hidden; };
-$("#imp-open").onclick = () => { $("#imp").hidden = !$("#imp").hidden; if (!$("#imp").hidden) $("#imp-text").focus(); };
+$("#imp-open").onclick = () => {
+  const panel = $("#imp");
+  panel.hidden = !panel.hidden;
+  $("#imp-open").setAttribute("aria-expanded", String(!panel.hidden));
+  if (!panel.hidden) {
+    $("#imp-heading").focus({ preventScroll: true });
+    panel.scrollIntoView({ block: "start" });
+  }
+};
+let copyRequest = 0;
 async function copyText(url, what) {
-  try { const r = await fetch(BASE + url); const t = await r.text();
+  const id = ++copyRequest, field = $("#imp-manual"), status = $("#imp-copied");
+  field.hidden = true;
+  status.textContent = "Preparing text…";
+  try {
+    const r = await fetch(BASE + url), t = await r.text();
+    if (id !== copyRequest) return;
     if (!r.ok) { let d = t; try { d = JSON.parse(t).detail; } catch (e) {} throw new Error(d); }
-    try { await navigator.clipboard.writeText(t); $("#imp-copied").textContent = `Copied ${what}.`; }
-    catch (e) { $("#imp-text").value = t; $("#imp-copied").textContent = "Your browser blocked copying, so it's in the box below: copy it from there."; }
-  } catch (e) { $("#imp-copied").textContent = e.message; } }
-$("#imp-copy").onclick = () => copyText(`/api/ui/items/${KEY}/import-template`, "the template. Paste it into your AI chat");
-$("#imp-copy-notes").onclick = () => copyText(`/api/ui/items/${KEY}/import-template?with_notes=true`, "the template with the current notes. Paste it into your AI chat");
+    try {
+      await navigator.clipboard.writeText(t);
+      if (id === copyRequest) status.textContent = `Copied ${what}.`;
+    } catch {
+      if (id !== copyRequest) return;
+      status.textContent = "Copy the selected text below. Your pasted notes are unchanged.";
+      field.hidden = false;
+      field.value = t;
+      field.focus();
+      field.select();
+    }
+  } catch (e) { if (id === copyRequest) status.textContent = e.message; }
+}
+$("#imp-copy").onclick = () => copyText(`/api/ui/items/${KEY}/import-template`, "the template");
+$("#imp-copy-notes").onclick = () => copyText(`/api/ui/items/${KEY}/import-template?with_notes=true`, "the template with your notes");
 $("#imp-export").onclick = () => copyText(`/api/ui/items/${KEY}/export`, "the current notes");
 let shareRequest = 0;
 function resetShare() {
@@ -501,28 +580,94 @@ async function prepareShare(note) {
   }
 }
 $("#share-all").onclick = () => prepareShare();
-$("#imp-text").oninput = () => { $("#imp-add").disabled = $("#imp-replace").disabled = true; $("#imp-out").innerHTML = ""; };
+let checkedPaste = null;
+function clearPreview() {
+  checkedPaste = null;
+  $("#imp-check").disabled = !$("#imp-text").value.trim();
+  $("#imp-check").classList.add("primary");
+  $("#imp-add").disabled = $("#imp-replace").disabled = true;
+  $("#imp-actions").hidden = true;
+  $("#imp-advanced").open = false;
+  $("#imp-out").replaceChildren();
+}
+$("#imp-text").oninput = clearPreview;
+function noteCount(n) { return n + (n === 1 ? " note" : " notes"); }
+function importSummary(r, applied) {
+  const list = (items, f) => items.length ? `<ul>${items.map(f).join("")}</ul>` : "";
+  const summary = applied ? `Added ${r.notes.length} and updated ${r.updates.length}` : `${r.notes.length} new, ${r.updates.length} updated`;
+  return `<p><b>${summary} of ${r.total}</b>` +
+    (r.unchanged.length ? ` · ${r.unchanged.length} unchanged` : "") +
+    (r.duplicates.length ? ` · ${r.duplicates.length} repeats skipped` : "") +
+    (r.problems.length ? ` · ${r.problems.length} with problems skipped` : "") + "</p>" +
+    (r.warning ? `<p class="msg bad">Notes saved. Subtitles may be out of date. ${esc(r.warning)}</p>` : "") +
+    (r.problems.length ? list(r.problems, p => `<li>${p.n ? `Note ${p.n}` : "The paste"}${p.text ? ` (“${esc(p.text)}”)` : ""}: ${esc(p.why)}</li>`) : "") +
+    (r.duplicates.length ? list(r.duplicates, d => `<li>Already here · Note ${d.n} (“${esc(d.text)}”)</li>`) : "") +
+    (r.timed_to ? `<p class="hint">Timed to ${esc(r.timed_to)}.</p>` : "");
+}
 async function importNotes(apply, mode = "add") {
-  const out = $("#imp-out");
-  if (apply && mode === "replace" && !confirm("Replace this title's notes with the imported ones? The current notes go to a backup file. Community notes are not affected.")) return;
+  const out = $("#imp-out"), field = $("#imp-text"), text = field.value, rev = D.track_rev;
+  if (apply && (checkedPaste?.text !== text || checkedPaste.rev !== rev)) {
+    clearPreview();
+    out.textContent = "Check your paste again before importing.";
+    return;
+  }
+  const send = save => api(`/api/ui/items/${KEY}/import`, { method: "POST", body: { text, mode, apply: save, rev } });
   try {
-    const r = await api(`/api/ui/items/${KEY}/import`, { method: "POST", body: { text: $("#imp-text").value, mode, apply, rev: D.track_rev } });
-    const list = (items, f) => items.length ? `<ul>${items.map(f).join("")}</ul>` : "";
-    out.innerHTML = `<p><b>${apply ? (r.applied ? `Added ${r.notes.length} and updated ${r.updates.length}` : "Nothing changed") : `${r.notes.length} new, ${r.updates.length} updated`}</b> of ${r.total}` +
-      (r.unchanged.length ? ` · ${r.unchanged.length} unchanged` : "") +
-      (r.duplicates.length ? ` · ${r.duplicates.length} repeat a note already here (skipped)` : "") +
-      (r.problems.length ? ` · ${r.problems.length} with problems (skipped)` : "") + "</p>" +
-      (r.warning ? `<p class="msg bad">Notes saved. Subtitles may be out of date. ${esc(r.warning)}</p>` : "") +
-      (r.timed_to ? `<p class="hint" style="margin:0">Each note is pinned to a line of dialogue from ${esc(r.timed_to)} (${r.lines} lines read).</p>` : "") +
-      (r.problems.length ? "<p class='hint'>Problems:</p>" + list(r.problems, p => `<li>${p.n ? `Note ${p.n}` : "The paste"}${p.text ? ` (“${esc(p.text)}”)` : ""}: ${esc(p.why)}</li>`) : "") +
-      (r.duplicates.length ? "<p class='hint'>Already here:</p>" + list(r.duplicates, d => `<li>Note ${d.n}: “${esc(d.text)}”</li>`) : "");
-    $("#imp-add").disabled = $("#imp-replace").disabled = apply || !(r.notes.length || r.updates.length);
-    if (apply && r.applied) {
-      $("#imp-text").value = "";
-      if (mode === "replace") refreshBackups = true;
-      await load();
+    if (!apply) {
+      clearPreview();
+      out.textContent = "Checking your notes…";
     }
-  } catch (e) { out.innerHTML = `<p class="msg bad">${esc(e.message)}</p>`; }
+    if (apply && mode === "replace") {
+      // A note that repeats a local fact in Add mode can be new in Replace mode.
+      const preview = await send(false);
+      const count = preview.notes.length + preview.updates.length;
+      if (preview.problems.length || !count || !preview.local_count) {
+        clearPreview();
+        out.innerHTML = '<p class="msg bad">Nothing replaced. Check the notes below and try again.</p>' + importSummary(preview, false);
+        return;
+      }
+      const skipped = preview.total - count;
+      const detail = `This replaces ${preview.local_count} local ${preview.local_count === 1 ? "note" : "notes"} for ${D.label}, including checked notes. ` +
+        (skipped ? `${noteCount(skipped)} will be skipped. ` : "") +
+        "Community notes stay. You can restore your previous set from More → Backups.";
+      if (!await confirmChange(`Replace local notes with ${noteCount(count)}?`, detail, "Replace local notes")) return;
+    }
+    if (apply) out.textContent = "Saving notes…";
+    const r = await send(apply);
+    clearPreview();
+    out.innerHTML = importSummary(r, r.applied);
+    if (r.applied && mode === "replace") {
+      out.insertAdjacentHTML("afterbegin", '<p class="msg ok">Local notes replaced. Your previous set is in More → Backups.</p>');
+    }
+    if (apply) {
+      if (!r.applied) {
+        out.insertAdjacentHTML("afterbegin", '<p class="msg">Nothing changed. Check your paste again.</p>');
+        return;
+      }
+      if (!r.problems.length) field.value = "";
+      $("#imp-check").disabled = !field.value.trim();
+      if (mode === "replace") refreshBackups = true;
+      try { await load(); }
+      catch (e) { out.insertAdjacentHTML("beforeend", `<p class="msg bad">Notes saved. ${esc(e.message)}</p>`); }
+      return;
+    }
+    const add = r.notes.length, update = r.updates.length;
+    if (!add && !update) {
+      out.insertAdjacentHTML("afterbegin", `<p>${r.problems.length ? "Fix the problems below and check again." : "These notes are already here."}</p>`);
+      return;
+    }
+    checkedPaste = { text, rev };
+    $("#imp-check").classList.remove("primary");
+    $("#imp-actions").hidden = false;
+    $("#imp-add").disabled = false;
+    $("#imp-add").textContent = update ? (add ? `Add ${add} and update ${update}` : `Update ${noteCount(update)}`) : `Add ${noteCount(add)}`;
+    const hint = r.problems.length ? "You can save the valid notes now. Fix the problems before replacing the whole set." : "Nothing saved yet. All other notes stay.";
+    out.insertAdjacentHTML("beforeend", `<p class="hint">${hint}</p>`);
+    $("#imp-advanced").hidden = $("#imp-replace").disabled = !r.local_count || !!r.problems.length;
+  } catch (e) {
+    clearPreview();
+    out.innerHTML = `<p class="msg bad">${esc(e.message)}</p>`;
+  }
 }
 $("#imp-check").onclick = titleAction(() => importNotes(false));
 $("#imp-add").onclick = titleAction(() => importNotes(true, "add"));

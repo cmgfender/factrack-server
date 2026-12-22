@@ -1398,7 +1398,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         shown = (service.bundle_for(it.track_key, cues=cues) or {}).get("notes") or []
         existing = shown if mode == "add" else [n for n in shown if n["id"] not in own_ids]
         result = parse(text, cues, existing, store.settings.notes_lang, cues[-1].end_ms if cues else 0)
-        result.update(applied=False, timed_to=where, lines=len(cues))
+        result.update(applied=False, timed_to=where, lines=len(cues), local_count=len(own_ids))
+        # Never replace the whole local set with just the rows that passed validation.
+        if mode == "replace" and result["problems"]:
+            return result
         if not apply or not (result["notes"] or result["updates"]):
             return result
         title = it.show_title if it.kind == "episode" else it.title

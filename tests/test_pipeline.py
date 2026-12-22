@@ -714,6 +714,38 @@ def _import_setup(tmp_path):
     return store, svc, TestClient(create_app(store, svc, background=False)), video
 
 
+def test_incomplete_replacement_leaves_current_notes_and_subtitles_alone(tmp_path):
+    import json
+
+    store, _, client, video = _import_setup(tmp_path)
+    url, key = "/api/ui/items/7/import", "movies/tt0000007"
+    src = {"name": "Museum", "url": "https://example.org/bell",
+           "quote": "A museum provided the original brass bell for the production."}
+    first = {"time": "0:10:00", "text": "A museum lent a brass bell to the film crew.", "source": src}
+    new = {"time": "0:20:00", "text": "The storm was made with rain towers and two wind machines.",
+           "source": dict(src, quote="Rain towers and two wind machines made the storm.")}
+    assert client.post(url, json={"text": json.dumps([first]), "apply": True}).json()["applied"]
+    saved = store.load_track(key)
+    subtitle = video.with_suffix(".zxx.srt")
+    before = subtitle.read_bytes()
+    broken = json.dumps([new, {"time": "0:30:00", "text": "This line is missing proof."}])
+    attempted = client.post(url, json={"text": broken, "mode": "replace", "apply": True}).json()
+    assert attempted["problems"] and not attempted["applied"]
+    assert store.load_track(key) == saved and not store.backups(key)
+    assert subtitle.read_bytes() == before
+
+    # Adding to the title and replacing the local copy can have different totals.
+    whole = json.dumps([first, new])
+    add = client.post(url, json={"text": whole}).json()
+    replace = client.post(url, json={"text": whole, "mode": "replace"}).json()
+    assert len(add["notes"]) == 1 and add["local_count"] == 1
+    assert len(replace["notes"]) == 2 and replace["local_count"] == 1
+    assert not replace["applied"] and store.load_track(key) == saved
+    added = client.post(url, json={"text": broken, "apply": True}).json()
+    assert added["applied"] and len(added["problems"]) == 1
+    assert len(store.load_track(key)["notes"]) == 2 and not store.backups(key)
+
+
 def test_pasted_json_notes_are_checked_then_added(tmp_path):
     import json
     store, svc, c, video = _import_setup(tmp_path)
