@@ -740,3 +740,21 @@ def test_a_film_in_parts_with_no_year_in_its_name_is_one_film_under_its_own_name
         ("Harry Potter and the Deathly Hallows Part 1", 1), ("Harry Potter and the Deathly Hallows Part 2", 1),
         ("Heat (1995)", 2), ("Some Film", 2), ("The Wizard of Oz", 2)]
     assert "Some Film" in [t["title"] for t in todo]  # and looked up by the film's name, not "Some Film cd1"
+
+
+def test_the_ai_badge_counts_the_facts_the_title_shows(home):
+    """A title showing 2 of its 4 facts said "4 AI, not checked" beside the 2."""
+    ai = dict(origin="ai", reviewed=False)
+    notes = [dict(_note(f"n{i}", f"Fact number {i} about this film."), start_ms=1000 + i * 20_000, **ai) for i in range(4)]
+    for note in notes:
+        del note["anchor"]  # timed by the clock, 20 seconds apart
+    bundle = home.repo.bundles["movies/tt0000001"]
+    bundle.update(notes=notes, official=[n["id"] for n in notes])
+    home.svc.forget_community(None)
+    home.set(notes_level="maximalist")
+    home.day()
+    st = home.state(1)
+    assert st["status"] == "ready" and st["notes"] == st["unchecked"] == 4
+    home.set(notes_level="light")
+    st = home.state(1)
+    assert 0 < st["notes"] < 4 and st["unchecked"] == st["notes"]

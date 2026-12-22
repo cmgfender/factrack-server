@@ -454,7 +454,7 @@ class Service:
         return len(items)
 
     # Changed whenever an update writes subtitle files differently: titles already sent are written again once.
-    SUBTITLE_FORMAT = "2026-12-22.9"
+    SUBTITLE_FORMAT = "2026-12-22.10"  # .10: each title's count of unchecked AI facts is of the facts it shows
 
     UPGRADE_RETRY_S = 600  # titles the rewrite couldn't reach are tried again at a later scan, this far apart
 
@@ -2403,7 +2403,8 @@ class Service:
                       track_key=item.track_key,  # which title the files hold: a match fixed later is noticed
                       files=list(item.files),  # and beside which video files: an upgraded copy is noticed
                       stamp=self.copy_stamp(item),  # and what they were fitted to: one saved over the old is too
-                      unchecked=count_unchecked(track), community_print=self.community_print(item.track_key),
+                      unchecked=sync.get("unchecked", count_unchecked(track)),
+                      community_print=self.community_print(item.track_key),
                       community_ids=self.community_ids(item.track_key), sidecar=str(srt), sync=sync, message=msg,
                       finished=time.time(), progress=1)  # not the last step's 0.57 on a finished title
         if where:
@@ -2716,6 +2717,9 @@ class Service:
             except NoSubtitles:
                 cues = []
         fitted, stats = fitted or self.fit_for_video(self.playable(bundle), cues, video, rating_key)
+        # Of the facts shown, how many the AI wrote and nobody checked: the Library's badge counts these. It counted
+        # every fact the title has, so a title showing 13 facts said "17 AI, not checked".
+        stats = {**stats, "unchecked": sum(1 for n in fitted.get("notes") or [] if isinstance(n, dict) and unchecked(n))}
         dest = video.with_name(f"{video.stem}.{s.sub_lang}.srt")
         outputs = {dest: to_srt(fitted, s.sub_prefix)}
         combined = video.with_name(f"{video.stem}.{s.sub_combined_lang}.srt")
@@ -2957,7 +2961,7 @@ class Service:
         shown, total = stats["notes"], len(bundle.get("notes", []))
         # The same status line as Send to Plex: where the notes came from and what this copy leaves out stay.
         self.store.set_state(key, status="ready" if shown else "empty", notes=shown, available=total, sync=stats,
-                             sidecar=str(srt), unchecked=count_unchecked(bundle), track_key=item.track_key, files=list(item.files),
+                             sidecar=str(srt), unchecked=stats.get("unchecked", count_unchecked(bundle)), track_key=item.track_key, files=list(item.files),
                              stamp=self.copy_stamp(item),
                              message=showing(shown, total, s.notes_level, self.store.get_state(key).get("origin"),
                                              len(stats.get("hidden") or [])))

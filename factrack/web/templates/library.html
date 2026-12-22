@@ -161,7 +161,8 @@ function showsHTML(list, all, autoOpen) {
       (matches ? ` · <span class="match-count">${matches} community match${matches === 1 ? "" : "es"}</span>` : "") +
       (un ? ` · <span class="badge warn">${un} AI, not checked</span>` : "") + (bad ? ` · ${bad} need${bad === 1 ? "s" : ""} attention` : "") +
       (busy ? ` · ${busy} in progress` : "") + `</span>
-      <button class="btn small" data-show-run="${esc(n)}" title="Get facts for every episode of this show that has none yet">Get facts for this show</button>
+      ` + (withNotes + busy < whole.length ?  // (every episode has facts or is getting them: nothing to offer)
+      `<button class="btn small" data-show-run="${esc(n)}" title="Get facts for every episode of this show that has none yet">Get facts for this show</button>` : "") + `
       </summary><div class="eps">${isOpen ? episodesHTML(eps) : ""}</div></details>`;
   }).join("");
 }
