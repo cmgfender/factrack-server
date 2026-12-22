@@ -2461,7 +2461,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         w.wanted()
         if time.monotonic() - w._last_poll >= np_mod.POLL_S:
             w.poll()
-        out = w.answer(follow=(device or {}).get("follow"))
+        out = w.answer(for_browser=True) if device is None else w.answer(follow=device.get("follow"))
         if w.error:
             out["error"] = w.error
         return out

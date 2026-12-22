@@ -655,7 +655,12 @@ def check_notification_clock(browser):
     page.goto(BASE + "/now")
     expect(page.locator(".np-warn")).to_contain_text("Retrying")
     expect(page.locator(".np-next")).to_have_text("Next fact at 1:01", timeout=12000)
-    current["state"] = "playing"
+    current.update(state="playing", waiting_for_position=True)
+    expect(page.locator(".np-sync")).to_contain_text("Syncing…", timeout=6000)
+    expect(page.locator(".np-next")).to_have_text("Next fact at 1:01")
+    current.pop("waiting_for_position")
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    expect(page.locator(".np-sync")).to_contain_text("In sync", timeout=6000)
     expect(page.locator(".np-next")).to_have_text(re.compile(r"Next fact in 0:(30|29|28)"), timeout=6000)
     answer["error"] = "Offline"
     expect(page.locator(".np-sync")).to_contain_text("Reconnecting", timeout=6000)
@@ -1029,7 +1034,9 @@ def main(root: Path) -> None:
                                          "machineIdentifier": "atv"}}]
         mp.goto(BASE + "/now")
         expect(mp.locator(".np-now p")).to_have_text(first["text"], timeout=10000)
-        expect(mp.locator(".np-sync")).to_contain_text("In sync")
+        expect(mp.locator(".np-sync")).to_contain_text("Syncing…")
+        world.sessions[0]["viewOffset"] += 2000
+        expect(mp.locator(".np-sync")).to_contain_text("In sync", timeout=7000)
         mp.screenshot(path=str(shots / "10b-now-playing-phone.png"))
         assert mp.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), "now playing scrolls sideways"
         world.sessions[0]["Player"]["state"] = "paused"

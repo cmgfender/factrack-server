@@ -62,6 +62,42 @@ class Clock:
         return self.t
 
 
+def test_browser_waits_for_a_fresh_position_after_joining_plex_mid_playback():
+    clock = Clock()
+    row = plex_row(offset=100000)
+    w = npm.Watcher(lambda: npm.plex_sessions({"Metadata": [row]}), "plex", clock=clock)
+
+    def browser():
+        w.poll()
+        return w.answer(for_browser=True)["sessions"][0]
+
+    # The position may already be five seconds old when the watcher starts.
+    assert browser()["waiting_for_position"]
+    assert "waiting_for_position" not in w.answer()["sessions"][0]
+    clock.t += 4
+    estimate = browser()
+    assert estimate["waiting_for_position"] and estimate["position_ms"] == 104000
+    clock.t += 1
+    row["viewOffset"] = 110000
+    fresh = browser()
+    assert "waiting_for_position" not in fresh and fresh["position_ms"] == 110000
+    clock.t += 2
+    assert "waiting_for_position" not in browser()
+
+    # The same screen can still be playing when someone opens the page after an idle gap.
+    clock.t += 120
+    row["viewOffset"] = 230000
+    assert browser()["waiting_for_position"]
+    clock.t += 2
+    row["Player"]["state"] = "paused"
+    paused = browser()
+    assert "waiting_for_position" not in paused and paused["position_ms"] == 230000
+    row["Player"]["state"] = "playing"
+    assert "waiting_for_position" not in browser()
+    row["Player"]["machineIdentifier"] = "another-screen"
+    assert browser()["waiting_for_position"]
+
+
 def test_the_position_runs_on_between_reports_and_a_seek_is_news():
     clock, now = Clock(), {"rows": [plex_row(offset=100_000)]}
     w = npm.Watcher(lambda: npm.plex_sessions({"Metadata": now["rows"]}), "plex", key_for=lambda i: "movies/tt0099785",
@@ -195,7 +231,9 @@ def test_a_paired_phone_sees_what_any_player_is_playing(tmp_path):
     assert "access-control-allow-origin" not in {k.lower() for k in r.headers}
     assert "access-control-allow-origin" in {k.lower() for k in c.get("/api/v1/tracks", headers={"Origin": "https://x.example"}).headers}
     # The owner's own page sees it too, without pairing.
-    assert c.get("/api/ui/now-playing").json()["sessions"][0]["title"] == "Home Alone"
+    screen = c.get("/api/ui/now-playing").json()["sessions"][0]
+    assert screen["title"] == "Home Alone" and screen["waiting_for_position"]
+    assert "waiting_for_position" not in s[0]
     assert c.get("/now").status_code == 200
     # Removing the phone ends its access.
     dev = c.get("/api/ui/devices").json()["devices"][0]
