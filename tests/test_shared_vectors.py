@@ -184,7 +184,7 @@ FIT = json.loads((SHARED / "fit.json").read_text(encoding="utf-8"))
 
 @pytest.mark.parametrize("c", FIT["sync"], ids=lambda c: c["name"])
 def test_fit_sync_vectors(c):
-    track, stats = fk.sync(c["track"], c["cues"])
+    track, stats = fk.sync(c["track"], c["cues"], c.get("edition"), c.get("duration_ms"))
     assert stats == c["expected"]["stats"] and track == c["expected"]["track"]
 
 
