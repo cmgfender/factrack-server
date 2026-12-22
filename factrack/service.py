@@ -958,7 +958,13 @@ class Service:
         such video again, one after another, which on a large library held everything else up for a long time.
         (Plex, Jellyfin and Emby can get subtitles of their own, so their titles are always looked at again.)"""
         stamp = self.store.get_state(key).get("nosubs_stamp")
-        return item.source == "files" and bool(stamp) and self.copy_stamp(item) == stamp
+        return item.source == "files" and bool(stamp) and self._no_subs_stamp(item) == stamp
+
+    def _no_subs_stamp(self, item: PlexItem) -> str | None:
+        """The files as they are, and this version: a later version may read subtitles this one can't."""
+        from .logs import version
+        stamp = self.copy_stamp(item)
+        return f"{version()} {stamp}" if stamp else None
 
     def copy_stamp(self, item: PlexItem) -> str | None:
         """What a title's notes were fitted to: each video file (its size and time) and the subtitle files beside it
@@ -3091,7 +3097,7 @@ class Service:
                     if self.store.get_state(key).get("status") == "no-subs":
                         # What was beside the video when no subtitles were found: the scheduled check looks again
                         # only once that changes (see scheduled_no_subs_same).
-                        self.store.set_state(key, nosubs_stamp=self.copy_stamp(self.items[key]))
+                        self.store.set_state(key, nosubs_stamp=self._no_subs_stamp(self.items[key]))
             except Exception as e:  # keep the worker alive, show the error on the item
                 if key not in self.items:
                     self._left_library(key)
