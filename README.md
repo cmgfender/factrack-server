@@ -39,7 +39,34 @@ as "No linguistic content"), and notes appear on screen. No new app, nothing to 
 
 Also: Light, Medium or Heavy amounts, spoilers off for first-time viewers, and **Now playing** on any phone.
 Built on the open [Factrack standard](https://charleschuckcharlie.com/factrack/standard); the
-[Apple TV app](https://charleschuckcharlie.com/factrack) is coming soon.
+[Apple TV app](#the-apple-tv-app) is in beta.
+
+## The Apple TV app
+
+![A fact on screen over a film in the Factrack Apple TV app](docs/apple-tv/fact-card.jpg)
+
+Subtitles put Factrack in any player. The Apple TV app shows how good it can get when a player is built around it:
+facts as pop-up cards over your own library, the proof one press away, every fact for a title in one place, and a tab
+for finding something to watch by its facts.
+
+| Pause to see the facts around you | Open a fact for its proof |
+|---|---|
+| ![Paused, with the facts just before and coming up](docs/apple-tv/paused.jpg) | ![The Facts panel with a fact, its quote and a code to open the source](docs/apple-tv/proof.jpg) |
+
+<sub>Screenshots from the app's own tests, playing Night of the Living Dead (1968).</sub>
+
+**[Try the beta on TestFlight](https://testflight.apple.com/join/gxu6gt4T)**. It works with the community's facts on their own, or with
+this server too.
+
+It's meant to be an awesome way to watch, and it isn't the only way. Factrack is an open standard, so anyone can build
+their own app, for any screen, and make it better than ours. Start with the
+[open standard](https://github.com/cmgfender/factrack), the
+[ready-made libraries](https://github.com/cmgfender/factrack#show-factrack-in-your-app), the
+[open-source Swift player](https://github.com/cmgfender/factrack-player), or
+[this server's API](#for-app-developers).
+
+The Apple TV app is a separate app with a subscription, which helps pay for Factrack's development. This server, the
+standard and the community's facts stay free.
 
 ## Run it on Unraid (or any Docker host)
 
@@ -341,7 +368,7 @@ Text English subtitles for each title: a `.srt` next to the video, a text track 
 Picture-based (PGS) subtitles from Blu-ray rips can't be read.
 
 **Is there an Apple TV app?**
-Yes. [Factrack for Apple TV](https://charleschuckcharlie.com/factrack) shows notes as pop-ups over your Plex library.
+Yes, in beta. [Factrack for Apple TV](#the-apple-tv-app) shows notes as pop-ups over your Plex library.
 It's a separate app with a subscription, also when you use your own server. The server itself works with any player.
 
 **Is it free?**
