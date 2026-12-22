@@ -447,6 +447,8 @@ class PlexHome(Home):
                  "Media": [{"Part": [{"file": m["file"]}]}]} for key, m in self.listed.items()]}})
         if path == "/":
             return httpx.Response(200, json={"MediaContainer": {"friendlyName": "Tower", "machineIdentifier": "m"}})
+        if path.endswith("/refresh") and getattr(self, "refresh_fails", False):
+            return httpx.Response(500)
         return httpx.Response(200 if path.endswith("/refresh") else 404, json={"MediaContainer": {}})
 
     def boot(self):
@@ -546,3 +548,12 @@ def test_a_paired_device_that_cannot_be_read_does_not_break_the_rest(tmp_path):
     assert [d["name"] for d in again.listing()] == ["Phone"]
     assert again.check("Bearer nothing") is None
     assert len(list(tmp_path.glob("devices.json.broken-*"))) == 1  # kept once, to put them back by hand
+
+
+def test_the_status_line_reads_as_two_sentences_when_plex_does_not_answer(plex_home):
+    """It read "from the community Plex didn't answer when asked..." with nothing between the two."""
+    plex_home.set(community_enabled=False)
+    plex_home.refresh_fails = True
+    plex_home.set(community_enabled=True)
+    message = plex_home.state(1)["message"]
+    assert "from the community. Plex didn't answer" in message

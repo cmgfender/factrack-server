@@ -2368,7 +2368,7 @@ class Service:
         hidden = len(sync["hidden"])
         msg = showing(shown, total, s.notes_level, origin, hidden)
         if not refreshed:
-            msg += f" {item.app} didn't answer when asked to look for the new subtitles, so they show after its next scan."
+            msg += f". {item.app} didn't answer when asked to look for the new subtitles, so they show after its next scan."
         log.info("%s: %s", item.label, msg)
         fields = dict(status="ready" if shown else "empty", origin=origin, notes=shown, available=total,
                       track_key=item.track_key,  # which title the files hold: a match fixed later is noticed
