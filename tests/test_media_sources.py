@@ -583,6 +583,158 @@ def test_a_video_without_subtitle_files_offers_none(tmp_path):
     assert c.get(f"/api/v1/media/files/{fid}/subtitles").json() == {"subtitles": []}
 
 
+def _editing_title(tmp_path):
+    media, store, svc, client = folder_app(tmp_path)
+    _video(media, "Movies/Lighthouse (1994) {imdb-tt0111161}/Lighthouse.mkv")
+    client.post("/api/ui/folders", json={"folders": [str(media / "Movies")]})
+    key = next(iter(svc.items))
+    track = svc.items[key].track_key
+    assert track == "movies/tt0111161"
+    store.save_track(track, _bundle())
+    return store, svc, client, track, f"/api/ui/items/{key}"
+
+
+def test_simultaneous_saves_keep_the_first_commit(tmp_path, monkeypatch):
+    """Hold one request in validation while a second tab finishes its save."""
+    import copy
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    store, _, c, key, url = _editing_title(tmp_path)
+    opened = c.get(url).json()
+    late, winner = (copy.deepcopy(opened["track"]) for _ in range(2))
+    late["notes"][0]["text"] = "This draft stayed open while another tab saved."
+    winner["notes"][0]["text"] = "The keeper was played by a local fisherman."
+    endpoint = url + "/track?rev=" + opened["track_rev"]
+    entered, resume = threading.Event(), threading.Event()
+    validate = appmod.validate_track
+
+    def pause_first(draft):
+        if draft["notes"][0]["text"] == late["notes"][0]["text"]:
+            entered.set()
+            assert resume.wait(15)
+        return validate(draft)
+
+    monkeypatch.setattr(appmod, "validate_track", pause_first)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(c.put, endpoint, json=late)
+        try:
+            assert entered.wait(10)
+            assert c.put(endpoint, json=winner).status_code == 200
+        finally:
+            resume.set()
+        assert first.result().status_code == 409
+    assert store.load_track(key)["notes"][0]["text"] == winner["notes"][0]["text"]
+
+
+def test_edit_during_page_load_never_gives_old_text_a_new_revision(tmp_path, monkeypatch):
+    store, svc, c, key, url = _editing_title(tmp_path)
+    read = svc.bundle_for_item
+    changed = _bundle()
+    changed["notes"][0]["text"] = "The keeper was played by a local fisherman."
+
+    def edit_while_loading(*a, **kw):
+        result = read(*a, **kw)
+        monkeypatch.setattr(svc, "bundle_for_item", read)
+        store.save_track(key, changed)
+        return result
+
+    monkeypatch.setattr(svc, "bundle_for_item", edit_while_loading)
+    opened = c.get(url).json()
+    if opened["track"]["notes"][0]["text"] != changed["notes"][0]["text"]:
+        result = c.put(url + "/track?rev=" + opened["track_rev"], json=opened["track"])
+        assert result.status_code == 409
+    assert store.load_track(key) == changed
+
+
+def test_stale_page_cannot_hide_new_community_notes_or_revive_hidden_ones(tmp_path, monkeypatch):
+    store, svc, c, key, url = _editing_title(tmp_path)
+    community = _bundle()
+    community["notes"][0].update(id="c1", start_ms=70000, text="The boat belonged to a fisherman from Maine.")
+    community["official"] = ["c1"]
+    monkeypatch.setattr(svc, "community_bundles", lambda k: [community])
+    opened = c.get(url).json()
+    assert len(opened["track"]["notes"]) == 2
+    endpoint = url + "/track?rev=" + opened["track_rev"]
+    store.save_layer(key, {"hidden": ["c1"]})
+    assert c.put(endpoint, json=opened["track"]).status_code == 409
+    assert store.load_layer(key)["hidden"] == ["c1"]
+    hidden = c.get(url).json()
+    community["notes"].append(dict(community["notes"][0], id="c2", text="The museum provided the lamp."))
+    community["official"].append("c2")
+    assert c.put(url + "/track?rev=" + hidden["track_rev"], json=hidden["track"]).status_code == 409
+    assert store.load_layer(key)["hidden"] == ["c1"]
+
+
+@pytest.mark.parametrize("previous", [{}, {"hidden": ["older"]}])
+def test_failed_local_save_does_not_hide_community_notes(tmp_path, monkeypatch, previous):
+    store, svc, c, key, url = _editing_title(tmp_path)
+    layer = store.track_path(key).with_suffix(".layer")
+    if previous:
+        layer.write_text(json.dumps(previous) + "\n")
+    community = _bundle()
+    community["notes"][0].update(id="c1", start_ms=70000, text="The boat belonged to a fisherman from Maine.")
+    community["official"] = ["c1"]
+    monkeypatch.setattr(svc, "community_bundles", lambda k: [community])
+    opened = c.get(url).json()
+    assert len(opened["track"]["notes"]) == 2
+    draft = _bundle()
+    draft["notes"][0]["text"] = "The lamp came from a museum in Maine."
+
+    def full(*args, **kwargs):
+        raise OSError("Disk full")
+
+    monkeypatch.setattr(store, "save_track", full)
+    response = c.put(url + "/track?rev=" + opened["track_rev"], json=draft)
+    assert response.status_code == 503 and "storage space" in response.json()["detail"]
+    assert store.load_track(key) == _bundle()
+    assert store.load_layer(key) == previous
+    if previous:
+        assert layer.read_bytes() == (json.dumps(previous) + "\n").encode()
+    else:
+        assert not layer.exists()
+    assert not list(store.track_path(key).parent.glob(".layer-*"))
+
+
+def test_failed_track_flush_preserves_notes_and_cleans_up(tmp_path, monkeypatch):
+    import os
+    store = Store(tmp_path / "config")
+    key = "movies/tt0111161"
+    store.save_track(key, _bundle())
+    path = store.track_path(key)
+    original = path.read_bytes()
+
+    def full(fd):
+        raise OSError("Disk full")
+
+    monkeypatch.setattr(os, "fsync", full)
+    with pytest.raises(OSError, match="Disk full"):
+        store.save_track(key, dict(_bundle(), title="Failed edit"))
+    assert path.read_bytes() == original
+    assert not list(path.parent.glob("*.tmp"))
+
+
+def test_stale_import_and_restore_do_not_replace_the_newer_save(tmp_path):
+    store, _, c, key, url = _editing_title(tmp_path)
+    store.backup_track(key)
+    backup = store.backups(key)[0]["id"]
+    rev = c.get(url).json()["track_rev"]
+    newer = _bundle()
+    newer["notes"][0]["text"] = "The newer edit must survive."
+    store.save_track(key, newer)
+    text = json.dumps([{"time": "0:00:11", "text": "The storm was filmed off the coast of Maine.",
+                        "source": {"name": "Museum", "url": "https://example.org/story",
+                                   "quote": "The storm was filmed in Maine in 1999."}}])
+    result = c.post(url + "/import", json={"text": text, "apply": True, "mode": "replace", "rev": rev})
+    assert result.status_code == 409
+    assert c.post(url + "/restore", params={"backup": backup, "rev": rev}).status_code == 409
+    assert store.load_track(key) == newer
+    assert len(store.backups(key)) == 1
+    current = c.get(url).json()["track_rev"]
+    assert c.post(url + "/restore", params={"backup": backup, "rev": current}).status_code == 200
+    assert store.load_track(key) == _bundle()
+
+
 def test_saving_an_old_page_cant_wipe_out_notes_written_since(tmp_path):
     """The title page opened before the AI finished (or in another tab): its save is refused with a reason, rather
     than replacing the new notes. A page that reloaded after saving can save again."""

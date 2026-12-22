@@ -173,6 +173,8 @@ class Store:
         except OSError as e:  # the commonest first-run trouble on a NAS: say what to change, not a traceback
             raise ConfigNotWritable(self.root, e) from e
         self._lock = threading.RLock()
+        # Bound memory even in large libraries. Only the final disk operations need these locks.
+        self._track_locks = [threading.RLock() for _ in range(128)]
         self.settings = self._load_settings()
         state = self._read_json(self.root / "state.json", {})
         self.state: dict[str, dict] = {k: v for k, v in state.items() if isinstance(v, dict)}
@@ -349,6 +351,10 @@ class Store:
         return self.state.get(self.state_key(rating_key), {})
 
     # tracks, stored in the same layout as the community repo
+    def track_lock(self, track_key: str):
+        """Serialize commits to the same notes, including different copies of one movie."""
+        return self._track_locks[hash(track_key) % len(self._track_locks)]
+
     def track_path(self, track_key: str) -> Path:
         """Where a title's own notes live. Only keys shaped like the ones Plex items make (movies/tt0111161,
         movies/tmdb-550, tv/tt0903747/s01e02) are accepted, so no request can reach a file outside tracks/."""
@@ -364,10 +370,24 @@ class Store:
         return as_bundle(t) if isinstance(t, dict) and t else None
 
     def save_track(self, track_key: str, track: dict) -> Path:
-        p = self.track_path(track_key)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        self._write_json(p, track)
-        return p
+        with self.track_lock(track_key):
+            p = self.track_path(track_key)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            self._write_json(p, track)
+            return p
+
+    def replace_if_current(self, track_key: str, expected: dict | None, updated: dict | None, *, backup=False) -> bool:
+        """Never write a background result over an edit made while it was being prepared."""
+        with self.track_lock(track_key):
+            if self.load_track(track_key) != expected:
+                return False
+            if backup and expected is not None:
+                self.backup_track(track_key)
+            if updated is None:
+                self.delete_track(track_key)
+            else:
+                self.save_track(track_key, updated)
+            return True
 
     KEEP_BACKUPS = 20
 
@@ -393,33 +413,72 @@ class Store:
 
     def restore_backup(self, track_key: str, backup_id: str) -> None:
         """Put a backup back as this title's notes. What's there now becomes a backup first, so this can be undone."""
-        if not backup_id.isdigit():
-            raise ValueError("unknown backup")
-        p = self.track_path(track_key)
-        b = p.with_suffix(f".{backup_id}.bak")
-        if not b.exists():
-            raise FileNotFoundError(backup_id)
-        data = self._read_json(b, None)
-        if not isinstance(data, dict):
-            raise ValueError("that backup can't be read")
-        if p.exists():
-            import shutil
-            shutil.copy2(p, _new_backup(p))
-        self.save_track(track_key, data)
+        with self.track_lock(track_key):
+            if not backup_id.isdigit():
+                raise ValueError("unknown backup")
+            p = self.track_path(track_key)
+            b = p.with_suffix(f".{backup_id}.bak")
+            if not b.exists():
+                raise FileNotFoundError(backup_id)
+            data = self._read_json(b, None)
+            if not isinstance(data, dict):
+                raise ValueError("that backup can't be read")
+            if p.exists():
+                import shutil
+                shutil.copy2(p, _new_backup(p))
+            self.save_track(track_key, data)
 
     def delete_track(self, track_key: str) -> None:
-        p = self.track_path(track_key)
-        if p.exists():
-            p.rename(_new_backup(p))
+        with self.track_lock(track_key):
+            p = self.track_path(track_key)
+            if p.exists():
+                p.rename(_new_backup(p))
 
     def load_layer(self, track_key: str) -> dict:
         """What this server changed about a title's community notes: {"hidden": [note ids]}."""
-        return self._read_json(self.track_path(track_key).with_suffix(".layer"), None) or {}
+        with self.track_lock(track_key):
+            return self._read_json(self.track_path(track_key).with_suffix(".layer"), None) or {}
 
     def save_layer(self, track_key: str, layer: dict) -> None:
-        p = self.track_path(track_key).with_suffix(".layer")
-        p.parent.mkdir(parents=True, exist_ok=True)
-        self._write_json(p, layer)
+        with self.track_lock(track_key):
+            p = self.track_path(track_key).with_suffix(".layer")
+            p.parent.mkdir(parents=True, exist_ok=True)
+            self._write_json(p, layer)
+
+    def save_edits(self, track_key: str, track: dict | None, layer: dict) -> None:
+        """Commit the hidden IDs and local notes together, undoing the layer if the note write fails."""
+        with self.track_lock(track_key):
+            previous = self.load_layer(track_key)
+            changed = previous.get("hidden", []) != layer.get("hidden", [])
+            path = self.track_path(track_key).with_suffix(".layer")
+            rollback = None
+            try:
+                if changed and path.exists():
+                    # Prepare the old bytes while space is still available. Rename them
+                    # back without another data write if the disk fills during the save.
+                    import tempfile
+                    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".layer-", delete=False) as tmp:
+                        rollback = Path(tmp.name)
+                        tmp.write(path.read_bytes())
+                        os.fchmod(tmp.fileno(), path.stat().st_mode & 0o777)
+                if changed:
+                    self.save_layer(track_key, layer)
+                try:
+                    if track is None:
+                        self.delete_track(track_key)
+                    else:
+                        self.save_track(track_key, track)
+                except OSError:
+                    if rollback:
+                        # Keep the recovery file if even renaming it fails.
+                        recovery, rollback = rollback, None
+                        recovery.replace(path)
+                    elif changed:
+                        path.unlink(missing_ok=True)
+                    raise
+            finally:
+                if rollback:
+                    rollback.unlink(missing_ok=True)
 
     def all_tracks(self) -> dict[str, Path]:
         base = self.root / "tracks"
@@ -527,13 +586,17 @@ class Store:
         """Write the whole file or nothing: a power cut mid-save leaves the old file, never half a file."""
         tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")  # no two writers share one
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600 if private else 0o644)
-        if private:
-            os.fchmod(fd, 0o600)  # also when an old temp file was left with wider rights
-        with open(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-            f.flush()
-            os.fsync(f.fileno())
-        tmp.replace(path)
+        try:
+            with open(fd, "w", encoding="utf-8") as f:
+                if private:
+                    os.fchmod(fd, 0o600)  # also when an old temp file was left with wider rights
+                f.write(text)
+                f.flush()
+                os.fsync(f.fileno())
+            tmp.replace(path)
+        except OSError:
+            tmp.unlink(missing_ok=True)
+            raise
 
 
 def _new_backup(p: Path) -> Path:

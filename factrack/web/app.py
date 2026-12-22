@@ -12,6 +12,7 @@ import os
 import re
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path, PurePosixPath
 
@@ -1187,9 +1188,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         d = service.item_dict(it)
         # The editor always shows your layer, even with Source set to community only, so saving never drops it.
         view = "server" if store.settings.notes_source == "server" else "both"
+        # Read the revision first. A write during fitting must never give old text a newer revision.
+        d["track_rev"] = _track_rev(it.track_key) if it.track_key else ""
         bundle, cues = service.bundle_for_item(it, view)
         d["track"] = bundle
-        d["track_rev"] = _track_rev(it.track_key) if it.track_key else ""
         if bundle:  # where each note comes from, so the page can label it and offer Share only for ours
             theirs = set(service.community_ids(it.track_key))
             from ..service import checked_wins
@@ -1230,12 +1232,13 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         return store.backups(it.track_key) if it.track_key else []
 
     @app.post("/api/ui/items/{key}/restore")
-    def item_restore(key: str, backup: str):
+    def item_restore(key: str, backup: str, rev: str | None = None):
         it = service.items.get(key)
         if it is None or not it.track_key:
             raise HTTPException(404)
         try:
-            store.restore_backup(it.track_key, backup)
+            with _commit(key, it.track_key, rev):
+                store.restore_backup(it.track_key, backup)
         except FileNotFoundError:
             raise HTTPException(404, "That backup is gone.")
         except ValueError as e:
@@ -1254,22 +1257,49 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             return {"warning": state.get("message") or "The subtitle file could not be updated."}
         return {}
 
-    def _track_rev(track_key: str) -> str:
-        """Which saved version of this server's own notes a page opened, so a save can't wipe out notes written
-        since (the AI finishing a run, or another tab)."""
+    def _view_stamp(track_key):
+        # Community reads may use the network. Keep them outside the local commit lock.
+        source = store.settings.notes_source
+        return source, service.community_print(track_key) if source != "server" else ""
+
+    def _track_rev(track_key: str, view=None) -> str:
+        """Identify the title and all the notes the editor could hide or change."""
         import hashlib
-        own = store.load_track(track_key)
-        return hashlib.sha256(json.dumps(own, sort_keys=True).encode()).hexdigest()[:16] if own else "none"
+        view = view or _view_stamp(track_key)
+        with store.track_lock(track_key):
+            snapshot = (track_key, store.load_track(track_key), store.load_layer(track_key), view)
+        return hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode()).hexdigest()[:16]
+
+    def _check_revision(before, rev):
+        if rev and before != rev:
+            raise HTTPException(409, "These notes changed after you opened them. Copy any edits you want to keep, "
+                                     "then reload the title and try again.")
+
+    @contextmanager
+    def _commit(key, track_key, expected):
+        """Validate and fit before entering. Recheck the snapshot and commit in one critical section."""
+        view = _view_stamp(track_key)
+        with store.track_lock(track_key):
+            current = service.items.get(key)
+            if not current or current.track_key != track_key:
+                raise HTTPException(409, "This title changed. Reload it before saving.")
+            _check_revision(_track_rev(track_key, view), expected)
+            try:
+                yield
+            except FileNotFoundError:
+                raise
+            except OSError as e:
+                log.exception("Could not save notes for %s", key)
+                raise HTTPException(503, "Couldn’t save the notes. Check storage space and permissions, then try again.") from e
 
     @app.put("/api/ui/items/{key}/track")
     def save_track(key: str, track: dict = Body(...), rev: str | None = None):
         it = service.items.get(key)
         if it is None or not it.track_key:
             raise HTTPException(404)
-        if rev and rev != _track_rev(it.track_key):
-            raise HTTPException(409, "These notes changed after you opened them (the AI wrote more, or another tab "
-                                     "saved), so your changes weren't saved over them. Copy anything you typed, "
-                                     "then press Undo changes to see the notes as they are now.")
+        track_key = it.track_key
+        before = _track_rev(track_key)
+        _check_revision(before, rev)
         from ..track import as_bundle
         notes = track.get("notes")
         if not isinstance(notes, list) or not all(isinstance(n, dict) and isinstance(n.get("id"), str)
@@ -1283,10 +1313,14 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         problems = validate_track({k: v for k, v in track.items() if k != "rejected"})
         if problems:
             raise HTTPException(400, "; ".join(problems[:5]))
-        if store.settings.notes_source == "server":
-            store.save_track(it.track_key, track)
-        else:  # the page shows community notes too: keep only what's ours, and hide what was deleted
-            service.save_edits(it.track_key, track, cues=service.item_dialogue(it))
+        layer = None
+        if store.settings.notes_source != "server":
+            track, layer = service.prepare_edits(track_key, track, cues=service.item_dialogue(it))
+        with _commit(key, track_key, before):
+            if layer is None:
+                store.save_track(track_key, track)
+            else:
+                store.save_edits(track_key, track, layer)
         result = {"ok": True}
         if service.local_video(it):
             result.update(_publish_saved(key, origin="edited"))
@@ -1353,7 +1387,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if len(text) > 2_000_000:
             raise HTTPException(413, "That's too much to paste at once (2 MB at most).")
         it, cues, where = _import_context(key)
-        own = store.load_track(it.track_key)
+        track_key = it.track_key
+        before = _track_rev(track_key) if apply or body.get("rev") else None
+        _check_revision(before, body.get("rev"))
+        own = store.load_track(track_key)
         own_ids = {n["id"] for n in (own or {}).get("notes") or []}
         shown = (service.bundle_for(it.track_key, cues=cues) or {}).get("notes") or []
         existing = shown if mode == "add" else [n for n in shown if n["id"] not in own_ids]
@@ -1383,9 +1420,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         problems = validate_track({k: v for k, v in track.items() if k != "rejected"})
         if problems:
             raise HTTPException(400, "; ".join(problems[:5]))
-        if own is not None and mode == "replace":
-            store.backup_track(it.track_key)  # keep the active copy until the atomic save succeeds
-        store.save_track(it.track_key, track)
+        with _commit(key, track_key, before):
+            if own is not None and mode == "replace":
+                store.backup_track(track_key)
+            store.save_track(track_key, track)
         log.info("%s: imported %d new and %d updated notes (%s); %d repeats, %d with problems", it.label,
                  len(result["notes"]), len(result["updates"]), mode, len(result["duplicates"]), len(result["problems"]))
         result.update(_publish_saved(key, cues=cues, origin="imported", where=where))

@@ -1675,8 +1675,8 @@ class Service:
                                                         if i in {n.get("id") for n in keep}])
         return community_first(merged, bundles) if own is not None else merged
 
-    def save_edits(self, track_key: str, posted: dict, cues=None) -> dict:
-        """Save what someone did in the editor, which shows both layers: only notes written here, and community
+    def prepare_edits(self, track_key: str, posted: dict, cues=None) -> tuple[dict | None, dict]:
+        """Prepare both layers before the revision check. Only notes written here, and community
         notes they changed, go into this server's layer; community notes they deleted are hidden here. Notes of
         ours the view leaves out (because the community now has the same fact, usually after we shared it) stay."""
         shown = self.bundle_for(track_key, "both", cues) or {}
@@ -1695,7 +1695,6 @@ class Service:
         layer = self.store.load_layer(track_key)
         layer["hidden"] = sorted((set(layer.get("hidden", [])) | {i for i in was if i in theirs and i not in posted_ids})
                                  - posted_ids)
-        self.store.save_layer(track_key, layer)
         ids = {n["id"] for n in keep}
         order = [i for i in posted.get("official") or [] if i in ids]
         order += [i for i in (own or {}).get("official") or [] if i in ids and i not in order]
@@ -1712,10 +1711,8 @@ class Service:
         if posted.get("reference"):
             track["reference"] = posted["reference"]
         if not keep and not (own or {}).get("generated"):
-            self.store.delete_track(track_key)  # nothing of our own left: just the community's notes
-            return track
-        self.store.save_track(track_key, track)
-        return track
+            return None, layer  # nothing of our own left: just the community's notes
+        return track, layer
 
     def drop_old_copies(self, track_key: str) -> dict | None:
         """Remove notes saved here that are unchanged copies of the community's, so they follow the community
@@ -1728,13 +1725,11 @@ class Service:
         keep = [n for n in own.get("notes") or [] if not (n.get("id") in theirs and _same_note(n, theirs[n["id"]], timing=True))]
         if len(keep) == len(own.get("notes") or []):
             return own
-        if not keep:
-            self.store.delete_track(track_key)
-            return None
         ids = {n["id"] for n in keep}
-        own = dict(own, notes=keep, official=[i for i in own.get("official") or [] if i in ids])
-        self.store.save_track(track_key, own)
-        return own
+        updated = dict(own, notes=keep, official=[i for i in own.get("official") or [] if i in ids]) if keep else None
+        if not self.store.replace_if_current(track_key, own, updated):
+            return self.store.load_track(track_key)
+        return updated
 
     def to_share(self, track_key: str, cues=None, include_trivia: bool = False) -> list[dict]:
         """This server's own notes the community doesn't have yet: written here, not a community note's id, and
@@ -1824,6 +1819,15 @@ class Service:
             return f"Waiting: the AI has written {s.ai_monthly_limit} titles this month, your monthly limit."
         return None
 
+    def _newer_notes(self, rating_key: str) -> dict:
+        """Keep a newer save and any publish result it already produced."""
+        current = self.store.get_state(rating_key)
+        status = current.get("status")
+        if status in (None, "queued", "working"):
+            status = "review"
+        return self.store.set_state(rating_key, status=status, progress=1, live=None, finished=time.time(),
+                                    message="Notes changed while this was running. Kept the newer version.")
+
     def process(self, rating_key: str, force_generate: bool = False, trigger: str = "manual") -> dict:
         item = self.items.get(rating_key)
         if item is None:
@@ -1861,13 +1865,14 @@ class Service:
         if cues is None:
             return st(rating_key, status="no-subs", message=str(missing) + " " + no_subs_help(item))
 
-        track = None if force_generate else self.store.load_track(item.track_key)
+        original = self.store.load_track(item.track_key)
+        track = None if force_generate else original
         origin = "saved"
         if track is not None and not track.get("generated"):
             # Servers before 0.3 saved a copy of the community's notes. Notes the AI wrote here are never removed,
             # even once shared: checked_wins only changes which copy is shown (they may be all a title has when
             # the community is switched off, set aside, or drops them later).
-            track = self.drop_old_copies(item.track_key)
+            track = original = self.drop_old_copies(item.track_key)
         if track is None and not force_generate:
             st(rating_key, message="Checking community tracks")
             asked = time.time()
@@ -1910,8 +1915,7 @@ class Service:
             # the AI is told to skip those facts, and anything that still repeats one is dropped below.
             have = [n for b in self.community_bundles(item.track_key) for n in b.get("notes") or [] if isinstance(n, dict)]
             if force_generate:
-                old = self.store.load_track(item.track_key) or {}
-                have += [n for n in old.get("notes") or [] if n.get("origin") != "ai" or str(n.get("id", "")).startswith("imp-")]
+                have += [n for n in (original or {}).get("notes") or [] if n.get("origin") != "ai" or str(n.get("id", "")).startswith("imp-")]
             episode = {"season": item.season, "episode": item.episode} if item.kind == "episode" else None
 
             def bundle(notes, ranked_ids=None):
@@ -1943,8 +1947,13 @@ class Service:
                     accepted, rejected = accepted + got, rejected + bad + repeats
                     ranks.append(([n.id for n in sorted(got, key=lambda n: n.id)], budget))
                     covered.append(span)
-                    if len(parts) > 1 and i < len(parts) - 1:  # show these now: the viewer may be watching already
-                        self.store.save_track(item.track_key, bundle(accepted, interleave([r for r, _ in ranks])))
+                    if not force_generate and i < len(parts) - 1:  # show these now: the viewer may be watching already
+                        partial = bundle(accepted, interleave([r for r, _ in ranks]))
+                        if not self.store.replace_if_current(item.track_key, original, partial):
+                            self.store.add_usage(time=time.time(), key=rating_key, title=item.label, calls=model.calls,
+                                                 chars=model.chars, manual=trigger == "manual", model=model.model)
+                            return self._newer_notes(rating_key)
+                        original = partial
                         st(rating_key, progress=round(base + step, 2),
                            live={"notes": len(accepted), "covered": covered, "parts": len(parts), "done": i + 1},
                            message=f"{len(accepted)} notes ready from {clock(span[0])} to {clock(span[1])}. "
@@ -1967,9 +1976,10 @@ class Service:
                                  chars=model.chars, manual=trigger == "manual", model=model.model)
 
             if force_generate:  # Regenerate replaces only the AI's earlier notes: yours, imports and edits stay
-                track = self._keep_yours(item.track_key, track)
-        # Keep the bundle exactly as written (the shared reference); only the subtitle file is fitted to this copy.
-        self.store.save_track(item.track_key, track)
+                track = self._keep_yours(item.track_key, track, original)
+            if not self.store.replace_if_current(item.track_key, original, track, backup=force_generate):
+                return self._newer_notes(rating_key)
+        # An ordinary refresh only publishes. Rewriting its earlier snapshot here could undo a newer edit.
         if origin == "generated" and not s.auto_publish:
             total = len(track.get("notes", []))
             return st(rating_key, status="review", progress=1, live=None, origin=origin, notes=0, available=total,
@@ -1980,13 +1990,11 @@ class Service:
         # scheduled check or a setting rewrites the subtitles.
         return self.publish(rating_key, cues=cues, origin=None if origin == "saved" else origin, where=where, cue_video=video)
 
-    def _keep_yours(self, track_key: str, fresh: dict) -> dict:
+    def _keep_yours(self, track_key: str, fresh: dict, old: dict | None) -> dict:
         """Regenerate: the new AI notes, plus every note of the old layer the AI didn't write last time (written
         here, imported, or an edit of a community note). The old layer is kept as a backup file."""
-        old = self.store.load_track(track_key)
         if not old:
             return fresh
-        self.store.backup_track(track_key)
         theirs = self.community_ids(track_key)
         keep = [n for n in old.get("notes") or [] if n.get("origin") != "ai" or n.get("id") in theirs
                 or str(n.get("id", "")).startswith("imp-")]
@@ -2637,7 +2645,7 @@ class Service:
                       + " needs this title's subtitles. Press Get notes first.")
         every = s.fill_every_s * 1000
         spans = [(cues[0].start_ms, max(c.end_ms for c in cues))] if finding else self.gaps_for(item.track_key, cues)
-        own = self.store.load_track(item.track_key)
+        own = original = self.store.load_track(item.track_key)
         task = "Finding more" if finding else "Filling the gaps"
 
         def done(note: str = "", origin: str = "saved") -> dict:
@@ -2647,7 +2655,9 @@ class Service:
 
         if not spans and not finding:
             if own is not None:
-                self.store.save_track(item.track_key, dict(own, filled={"every_s": s.fill_every_s, "at": int(time.time())}))
+                marked = dict(own, filled={"every_s": s.fill_every_s, "at": int(time.time())})
+                if not self.store.replace_if_current(item.track_key, original, marked):
+                    return self._newer_notes(rating_key)
             return done(f"No stretch of dialogue goes {s.fill_every_s // 60 or 1}+ minutes without a note")
         model = self.llm_factory()
         if model is None:
@@ -2719,7 +2729,8 @@ class Service:
         own = dict(own, notes=notes, official=list(own.get("official") or []) + [n["id"] for n in fresh["notes"]],
                    generated=own.get("generated") or fresh["generated"],
                    **({} if finding else {"filled": {"every_s": s.fill_every_s, "at": int(time.time())}}))
-        self.store.save_track(item.track_key, own)
+        if not self.store.replace_if_current(item.track_key, original, own):
+            return self._newer_notes(rating_key)
         log.info("%s: %s added %d notes (%d dropped, %d repeats)", item.label, task.lower(), len(got), len(bad),
                  len(repeats))
         where_ = "" if finding else " for the empty stretches"
