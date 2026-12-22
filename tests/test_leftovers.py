@@ -557,3 +557,54 @@ def test_the_status_line_reads_as_two_sentences_when_plex_does_not_answer(plex_h
     plex_home.set(community_enabled=True)
     message = plex_home.state(1)["message"]
     assert "from the community. Plex didn't answer" in message
+
+
+def test_a_title_that_leaves_while_it_waits_is_skipped_without_an_error(home, caplog):
+    """Queued, then its video renamed and the folders read again before its turn: a traceback in the log."""
+    import logging
+    key = next(k for k, it in home.svc.items.items() if it.title.startswith("Film 1"))
+    home.store.set_state(key, status="queued", message="Waiting", before="ready")  # as enqueue() leaves it
+    _upgrade(home, 1, "Film 1 1080p")
+    home.svc.scan()
+    with caplog.at_level(logging.INFO, logger="factrack"):
+        home.svc._triggers[key] = "community"  # and now its turn comes
+        home.svc.queue.put(key)
+        home.idle()
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert home.store.get_state(key).get("status") == "ready"
+    home.svc.scan()  # and the next look at the folders knows the new name as the same title
+    home.idle()
+    assert home.state(1)["status"] == "ready" and "Film 1 1080p.zxx.srt" in home.srt()
+
+
+def test_a_video_renamed_while_its_title_was_worked_on_is_known_again(home):
+    """Worked on just as its video was renamed: "Can't see the video file", and the new name was a title never
+    seen. It had files before, so it is the same title under its new name."""
+    key = next(k for k, it in home.svc.items.items() if it.title.startswith("Film 1"))
+    home.set(nightly_scan=False, community_updates=False)
+    _upgrade(home, 1, "Film 1 1080p")
+    home.svc.enqueue(key, "community")  # before the folders are read again
+    home.idle()
+    assert home.store.get_state(key)["status"] == "error"
+    home.svc.scan()
+    home.idle()
+    assert home.state(1)["status"] == "ready" and "Film 1 1080p.zxx.srt" in home.srt()
+    assert "Film 1.zxx.srt" not in home.srt() and len(home.store.state) == 2
+
+
+def test_a_video_deleted_and_replaced_a_scan_later_keeps_its_facts(home):
+    """Radarr removes the old file, the folders are read, and the better copy arrives after."""
+    home.set(nightly_scan=False, community_updates=False)
+    old = home.film(1)
+    sub = old.with_name("Film 1.en.srt").read_text(encoding="utf-8")
+    old.unlink()
+    old.with_name("Film 1.en.srt").unlink()
+    home.svc.scan()
+    home.idle()
+    assert home.srt() == ["Film 2.mis.srt", "Film 2.zxx.srt"]
+    old.with_name("Film 1 2160p.mkv").write_bytes(b"better video")
+    old.with_name("Film 1 2160p.en.srt").write_text(sub, encoding="utf-8")
+    home.svc.scan()
+    home.idle()
+    assert home.srt() == ["Film 1 2160p.mis.srt", "Film 1 2160p.zxx.srt", "Film 2.mis.srt", "Film 2.zxx.srt"]
+    assert len(home.store.state) == 2

@@ -702,7 +702,8 @@ class Service:
                             log.warning("Couldn't remove %s: %s", p, e)
             done.append(key)
         if done:
-            self.store.set_states({key: {"sidecar": None, "files": []} for key in done})
+            # (which videos it had stays known: one that comes back under another name is the same title again)
+            self.store.set_states({key: {"sidecar": None} for key in done})
         if removed:
             log.info("Removed %d subtitle file%s left beside videos that are gone", removed, "" if removed == 1 else "s")
 
@@ -808,8 +809,10 @@ class Service:
             return
         gone: dict[tuple, list[str]] = {}
         for key, st in list(self.store.state.items()):
+            # (ready, or worked on just as its video changed: an error, with the files it had written before)
             if (not key.startswith("file-") or key in items or not isinstance(st, dict)
-                    or st.get("status") not in ("ready", "empty") or not isinstance(st.get("files"), list)):
+                    or not isinstance(st.get("files"), list) or not (st.get("status") in ("ready", "empty") or (
+                        st.get("sidecar") and st.get("status") in ("no-subs", "error")))):
                 continue
             files = [f for f in st["files"] if isinstance(f, str)]
             if files and (st.get("track_key"), part(key)) in fresh and not any(os.path.lexists(f) for f in files):
@@ -3016,6 +3019,9 @@ class Service:
                 trigger = self._triggers.pop(key, None)
                 if trigger is None:  # a stale entry: never treat it as a press of the button (no AI limits)
                     continue
+                if key not in self.items:
+                    self._left_library(key)
+                    continue
                 if trigger in ("manual", "regenerate"):  # you pressed a button: look at the community afresh
                     item = self.items.get(key)
                     if item and item.track_key:
@@ -3036,6 +3042,9 @@ class Service:
                 if self._display_change[0] != changes and key in self.items:  # a display setting changed meanwhile
                     self._rerender(key, self.items[key], self._display_change[1] or vars(self.store.settings).copy())
             except Exception as e:  # keep the worker alive, show the error on the item
+                if key not in self.items:
+                    self._left_library(key)
+                    continue
                 log.error("processing %s failed: %s", key, traceback.format_exc())
                 plain = isinstance(e, (RuntimeError, httpx.HTTPError, OSError)) and str(e)
                 if disk_trouble(e):
@@ -3046,6 +3055,17 @@ class Service:
             finally:
                 self.current = None
                 self.queue.task_done()
+
+    def _left_library(self, key: str) -> None:
+        """A title that left the library while it waited its turn (its video renamed or deleted, or removed from
+        the media app, and a scan since): there is nothing to work on. It logged a Python traceback and was marked
+        as an error. What it showed before stays, so a video that only changed its name is known again."""
+        st = self.store.get_state(key)
+        if st.get("status") in ("queued", "working"):
+            before = st.get("before") or "new"
+            self.store.set_state(key, status=before, live=None, progress=1, message=st.get("retry_message") or (
+                "Its video left the library before its facts were looked at."))
+        log.info("%s is no longer in the library; skipped", key)
 
     # ---- Maximalist: fill the empty stretches ----
     def gaps_for(self, track_key: str, cues=None) -> list[tuple[int, int]]:
