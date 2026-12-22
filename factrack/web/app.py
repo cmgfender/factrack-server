@@ -2989,7 +2989,8 @@ def run_scheduled(store: Store, service: Service) -> list[str]:
         elif (s.nightly_scan or s.community_updates) and status in ("no-subs", "error") and item.track_key:
             # subtitles often arrive after the film (Bazarr, or Plex's subtitle search, as the title's page says), and
             # an error is often fixed meanwhile (a folder mapping, a full disk, the AI provider back up)
-            trigger = "nightly" if s.nightly_scan else "community"
+            if not (status == "no-subs" and service.scheduled_no_subs_same(key, item)):
+                trigger = "nightly" if s.nightly_scan else "community"
         elif status in ("ready", "empty") and item.track_key and service.copy_changed(key, item):
             # a better copy saved over the old one, or new or re-synced subtitles: fit again, never asking the AI
             trigger = "community"

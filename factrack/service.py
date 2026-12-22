@@ -952,6 +952,14 @@ class Service:
         """A subtitle file this server wrote, whatever it's called (a combined track coded "eng" is still ours)."""
         return self._receipt(path).exists() or self._owned(path)
 
+    def scheduled_no_subs_same(self, key: str, item: PlexItem) -> bool:
+        """In media folders, subtitles can only come as a file beside the video or inside a new video file. With
+        neither changed since no subtitles were found, looking again finds none: every scheduled check read every
+        such video again, one after another, which on a large library held everything else up for a long time.
+        (Plex, Jellyfin and Emby can get subtitles of their own, so their titles are always looked at again.)"""
+        stamp = self.store.get_state(key).get("nosubs_stamp")
+        return item.source == "files" and bool(stamp) and self.copy_stamp(item) == stamp
+
     def copy_stamp(self, item: PlexItem) -> str | None:
         """What a title's notes were fitted to: each video file (its size and time) and the subtitle files beside it
         and in its Subs folder, other than ours. None while a video can't be seen (a sleeping share): nothing to
@@ -3077,6 +3085,10 @@ class Service:
                     # A language code changed while this title waited its turn: the change passed it by (it was
                     # busy), and a title that ends without files (no subtitles) kept its old ones under the old code.
                     self._retire_old_files(self.items[key])
+                    if self.store.get_state(key).get("status") == "no-subs":
+                        # What was beside the video when no subtitles were found: the scheduled check looks again
+                        # only once that changes (see scheduled_no_subs_same).
+                        self.store.set_state(key, nosubs_stamp=self.copy_stamp(self.items[key]))
             except Exception as e:  # keep the worker alive, show the error on the item
                 if key not in self.items:
                     self._left_library(key)

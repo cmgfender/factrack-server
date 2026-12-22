@@ -758,3 +758,19 @@ def test_the_ai_badge_counts_the_facts_the_title_shows(home):
     home.set(notes_level="light")
     st = home.state(1)
     assert 0 < st["notes"] < 4 and st["unchecked"] == st["notes"]
+
+
+def test_a_title_without_subtitles_is_looked_at_again_only_when_something_beside_it_changed(home):
+    """Every scheduled check read every video without subtitles again; on a large library that took a long time."""
+    sub = home.film(1).with_name("Film 1.en.srt")
+    text = sub.read_text(encoding="utf-8")
+    sub.unlink()
+    home.day()
+    assert home.state(1)["status"] == "no-subs"
+    home.svc.scan()
+    queued = appmod.run_scheduled(home.store, home.svc)
+    home.idle()
+    assert queued == []
+    sub.write_text(text, encoding="utf-8")  # Bazarr brings the subtitles
+    home.day()
+    assert home.state(1)["status"] == "ready"
