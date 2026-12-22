@@ -1168,6 +1168,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         episode = {"season": it.season, "episode": it.episode} if it.kind == "episode" else None
         return dict(bundle, ids=ids, episode=episode, title=bundle.get("title") or it.show_title or it.title)
 
+    def _editor_source():
+        # Keep local notes available for editing and copying, even with community-only playback.
+        return "server" if store.settings.notes_source == "server" else "both"
+
     @app.get("/api/ui/items/{key}")
     def item_detail(key: str):
         ensure_scanned()
@@ -1187,8 +1191,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             except Exception:
                 log.warning("Community check failed for %s", key, exc_info=True)
         d = service.item_dict(it)
-        # The editor always shows your layer, even with Source set to community only, so saving never drops it.
-        view = "server" if store.settings.notes_source == "server" else "both"
+        view = _editor_source()
         # Read the revision first. A write during fitting must never give old text a newer revision.
         d["track_rev"] = _track_rev(it.track_key) if it.track_key else ""
         bundle, cues = service.bundle_for_item(it, view)
@@ -1216,8 +1219,14 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                                if n["id"] in eligible}
         if bundle:
             s = store.settings
-            d["levels"] = {lv: [n["id"] for n in service.playable(bundle, level=lv)["notes"]] for lv in AMOUNTS}
-            d["choice"] = {"set": s.notes_set, "level": s.notes_level, "lang": s.notes_lang}
+            # The editor retains local edits even when playback uses only the community originals.
+            playback = bundle
+            if s.notes_source == "community":
+                playback, _ = service.bundle_for_item(it, "community", cues=cues)
+            d["levels"] = {lv: [n["id"] for n in service.playable(playback, level=lv)["notes"]] if playback else []
+                           for lv in AMOUNTS}
+            d["choice"] = {"set": s.notes_set, "level": s.notes_level, "lang": s.notes_lang,
+                           "source": s.notes_source}
             # Stretches of dialogue with no note for fill_every_s: what Maximalist would fill (shaded on the timeline).
             d["gaps"] = service.gaps_for(it.track_key, cues=cues) if it.track_key else []
             d["fill_every_s"] = s.fill_every_s
@@ -1361,7 +1370,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         from ..importer import template
         it, cues, where = _import_context(key)
         title = it.show_title if it.kind == "episode" else it.title
-        existing = service.bundle_for(it.track_key, cues=cues) if with_notes else None
+        existing = service.bundle_for(it.track_key, _editor_source(), cues=cues) if with_notes else None
         return template(title or it.label, (it.track_key or "/").split("/")[1],
                         cues[-1].end_ms if cues else 0, store.settings.notes_lang, existing)
 
@@ -1372,7 +1381,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         it = service.items.get(key)
         if it is None or not it.track_key:
             raise HTTPException(404)
-        bundle, _ = service.bundle_for_item(it)
+        bundle, _ = service.bundle_for_item(it, _editor_source())
         return export_notes(bundle or {"notes": []})
 
     @app.post("/api/ui/items/{key}/import")
@@ -1395,7 +1404,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         _check_revision(before, body.get("rev"))
         own = store.load_track(track_key)
         own_ids = {n["id"] for n in (own or {}).get("notes") or []}
-        shown = (service.bundle_for(it.track_key, cues=cues) or {}).get("notes") or []
+        shown = (service.bundle_for(it.track_key, _editor_source(), cues=cues) or {}).get("notes") or []
         existing = shown if mode == "add" else [n for n in shown if n["id"] not in own_ids]
         result = parse(text, cues, existing, store.settings.notes_lang, cues[-1].end_ms if cues else 0)
         result.update(applied=False, timed_to=where, lines=len(cues), local_count=len(own_ids))

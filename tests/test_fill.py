@@ -215,6 +215,50 @@ def test_importing_a_correction_keeps_timing_and_survives_regeneration(tmp_path,
     assert store.load_track(key)["notes"] == [saved]
 
 
+@pytest.mark.parametrize("source", ["community", "server", "both"])
+def test_editor_previews_the_playback_source_without_losing_local_notes(tmp_path, monkeypatch, source):
+    store, svc, c, _ = _setup(tmp_path, monkeypatch)
+    store.update_settings(notes_source=source)
+    _own(store, [120000])
+    key = "movies/tt0000007"
+    local = store.load_track(key)
+
+    # Community only with no match must not claim the local note is selected.
+    page = c.get("/api/ui/items/7").json()
+    assert page["track"]["notes"] == local["notes"]
+    assert page["levels"][MAXIMALIST] == ([] if source == "community" else ["n01"])
+    assert page["choice"]["source"] == source
+
+    public = dict(local["notes"][0], id="pier", text="The wooden pier was built for the shoot.",
+                  anchor={"text": "Line number 12 here.", "cue_start_ms": 720000},
+                  reviewed=True, start_ms=720000)
+    community = dict(local, official=["pier"], notes=[public])
+    monkeypatch.setattr(svc, "community_bundles", lambda key: [community])
+    page = c.get("/api/ui/items/7").json()
+    assert {n["id"] for n in page["track"]["notes"]} == ({"n01"} if source == "server" else {"n01", "pier"})
+    playing, _ = svc.bundle_for_item(svc.items["7"])
+    for level, ids in page["levels"].items():
+        assert ids == [n["id"] for n in svc.playable(playing, level=level)["notes"]]
+    assert set(page["levels"][MAXIMALIST]) == {
+        "community": {"pier"}, "server": {"n01"}, "both": {"n01", "pier"}}[source]
+    assert store.load_track(key) == local
+
+
+def test_copy_and_check_use_the_editor_even_with_community_only_playback(tmp_path, monkeypatch):
+    store, _, c, _ = _setup(tmp_path, monkeypatch)
+    store.update_settings(notes_source="community")
+    _own(store, [120000])
+    original = store.load_track("movies/tt0000007")
+    url = "/api/ui/items/7"
+    page = c.get(url).json()
+    copied = c.get(url + "/export").json()
+    assert [n["id"] for n in copied["notes"]] == ["n01"]
+    assert copied["notes"][0]["text"] in c.get(url + "/import-template?with_notes=true").text
+    preview = c.post(url + "/import", json={"text": json.dumps(copied), "rev": page["track_rev"]}).json()
+    assert len(preview["unchanged"]) == 1 and not preview["notes"] and not preview["updates"]
+    assert store.load_track("movies/tt0000007") == original
+
+
 def test_fill_writes_only_for_empty_stretches_and_keeps_every_note(tmp_path, monkeypatch):
     store, svc, c, service_mod = _setup(tmp_path, monkeypatch)
     _own(store, [m * 60_000 for m in range(2, 31, 2)])  # notes up to 0:30, nothing after
