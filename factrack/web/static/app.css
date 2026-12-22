@@ -111,8 +111,8 @@ table.items .m { color: var(--muted); font-size: 13px; }
   cursor: pointer; }
 .timeline .tick.unreviewed { background: var(--muted); }
 .timeline .gap { position: absolute; top: 3px; bottom: 3px; border-radius: 4px; background: var(--muted); opacity: .18; }
-.note { display: grid; grid-template-columns: 92px 1fr auto; gap: 14px; padding: 14px 0; border-top: 1px solid var(--line); }
-.note .time input { width: 92px; text-align: center; font-variant-numeric: tabular-nums; padding: 7px; }
+.note { display: grid; grid-template-columns: 132px minmax(0, 1fr) auto; gap: 14px; padding: 14px 0; border-top: 1px solid var(--line); }
+.note .time input { width: 132px; text-align: center; font-variant-numeric: tabular-nums; padding: 7px; }
 .note .ctx { color: var(--muted); font-size: 13px; margin: 6px 0 0; font-style: italic; }
 .note .src { font-size: 13px; margin-top: 6px; color: var(--muted); }
 .note .actions { display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
@@ -181,7 +181,6 @@ details.howto[open] > summary { margin-bottom: 8px; }
 .savebar .grow { flex: 1; } .savebar.done #dirty { color: #1a7f37; }
 @media (max-width: 640px) {
   .note { grid-template-columns: 1fr; gap: 8px; }
-  .note .time input { width: 120px; }
   .note .actions { flex-direction: row; flex-wrap: wrap; align-items: center; }
 }
 .savebar[hidden], .guide[hidden] { display: none; }

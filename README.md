@@ -254,8 +254,9 @@ community note is left out. On a title's page:
   **Add** merges them into your layer; **Replace** swaps your layer for them (the old one is kept as a backup).
 - **Send to Plex** writes the subtitle files now. With *Send new AI notes to Plex automatically* off in Settings,
   new AI notes wait there as *Ready to review*.
-- **More > Ask the AI again** asks the AI for fresh notes for this title, after a confirm. Only the AI's earlier notes are
-  replaced; notes you wrote or imported, and your edits, stay.
+- **More > Ask the AI again** replaces unchecked drafts. Factrack keeps notes you wrote, imported or checked and
+  corrections saved since the server began recording edits. Older unchecked corrections may look like untouched drafts.
+  Use **Find more** to keep every note, or **Backups** to restore a previous version.
 - **More > Backups** lists earlier versions of your notes (saved before the AI rewrites them or an import replaces them). **Restore** puts one
   back and keeps the current notes as another backup.
 

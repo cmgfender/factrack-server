@@ -26,7 +26,8 @@ function parseTime(t) {  // 1:23:45, 83:45, 83m, 1h23m, 1h 23m 45s
   const s = String(t).trim().toLowerCase();
   const u = s.match(/^(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?\s*(?:(\d+(?:\.\d+)?)\s*s)?$/);
   if (u && (u[1] || u[2] || u[3])) return Math.round(((+u[1] || 0) * 3600 + (+u[2] || 0) * 60 + (+u[3] || 0)) * 1000);
-  const p = s.split(":").map(Number); if (!s || p.length > 3 || p.some(isNaN)) return null;
+  if (!/^\d+(?::[0-5]?\d){0,2}(?:[.,]\d+)?$/.test(s)) return null;
+  const p = s.replace(",", ".").split(":").map(Number);
   return Math.round(p.reduce((a, v) => a * 60 + v, 0) * 1000); }
 const STATUS = { new: "Not started", queued: "Queued", working: "Working", ready: "Ready", review: "Ready to review", missing: "No track yet",
   empty: "No notes", "no-subs": "No subtitles", "no-sources": "No sources", error: "Error", skipped: "Skipped" };

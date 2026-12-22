@@ -98,6 +98,123 @@ def test_background_work_keeps_edits_made_while_waiting(tmp_path, monkeypatch, t
     assert "changed" in result["message"]
 
 
+@pytest.mark.parametrize("source", ["server", "both"])
+def test_regeneration_preserves_review_and_saved_corrections(tmp_path, monkeypatch, source):
+    from factrack.generate import Note
+    from factrack.validate import validate_track
+
+    store, svc, c, module = _setup(tmp_path, monkeypatch)
+    key = "movies/tt0000007"
+    store.update_settings(notes_source=source)
+    _own(store, [m * 60000 for m in (2, 6, 12, 17, 25, 33)])
+    own = store.load_track(key)
+    own["notes"][5].update(origin="human", text="A viewer recognized the pier in this scene.")
+    store.save_track(key, own)
+    opened = c.get("/api/ui/items/7").json()
+    draft = opened["track"]
+    draft["notes"][0]["reviewed"] = True
+    draft["notes"][1]["text"] = "A local fishing boat carried the crew to the island."
+    draft["notes"][2]["sources"][0]["url"] = "https://example.org/proof"
+    draft["notes"][3]["start_ms"] += 450
+    response = c.put("/api/ui/items/7/track?rev=" + opened["track_rev"], json=draft)
+    assert response.status_code == 200, response.text
+    preserved = {n["id"]: n for n in draft["notes"] if n["id"] != "n05"}
+    old = store.load_track(key)
+    prompts = []
+
+    def generate(model, label, lines, sources, **kwargs):
+        prompts.append(kwargs["covered"])
+        src = type("Source", (), {"proof": lambda self, e: {"name": "Museum", "url": "https://example.org/sets",
+                    "quote": "Several parts of the entire station were built from wood."}})()
+        return [Note(id=nid, cue=lines[i], start_ms=lines[i].start_ms, quote="", source=src, evidence="", text=text)
+                for nid, i, text in [("n01", 39, "A wooden railway station was built for filming."),
+                                     ("n06", 49, "A brass bell stood at the north end of the platform.")]], []
+
+    monkeypatch.setattr(module, "generate_notes", generate)
+    for _ in range(2):
+        svc.process("7", force_generate=True)
+        saved = store.load_track(key)
+        by_id = {n["id"]: n for n in saved["notes"]}
+        assert all(by_id.get(i) == n for i, n in preserved.items())
+        assert len(by_id) == len(saved["notes"]) == len(saved["official"]) == 7
+        assert saved["official"][:5] == list(preserved)
+        assert {n["text"] for n in preserved.values()} <= set(prompts[-1])
+        assert not validate_track(saved)
+        exported = c.get("/api/v1/tracks/" + key + "/bundle").json()
+        assert "edited_ids" not in exported["generated"]
+        assert [n["text"] for n in saved["notes"] if n["id"] not in preserved] == [
+            "A wooden railway station was built for filming.", "A brass bell stood at the north end of the platform."]
+    backups = store.backups(key)
+    store.restore_backup(key, backups[-1]["id"])
+    assert store.load_track(key) == old
+
+
+@pytest.mark.parametrize("action", ["edit", "import", "download"])
+def test_gap_fill_allows_further_edits_imports_and_downloads(tmp_path, monkeypatch, action):
+    from factrack.validate import validate_track
+
+    store, svc, c, module = _setup(tmp_path, monkeypatch)
+    key = "movies/tt0000007"
+    _own(store, [120000])
+    monkeypatch.setattr(module, "generate_notes", lambda *a, **kw: ([], []))
+    svc.fill("7")
+    marker = store.load_track(key)["filled"]
+    opened = c.get("/api/ui/items/7").json()
+    if action == "edit":
+        draft = opened["track"]
+        draft["notes"][0]["reviewed"] = True
+        r = c.put("/api/ui/items/7/track?rev=" + opened["track_rev"], json=draft)
+        assert r.status_code == 200, r.text
+        assert store.load_track(key)["notes"][0]["reviewed"]
+    elif action == "import":
+        text = json.dumps([{"time": "0:25:00", "text": "The harbour set was built on a studio lot.",
+                            "source": {"name": "Museum", "url": "https://example.org/lot",
+                                       "quote": "The film unit built a replica of the harbour."}}])
+        r = c.post("/api/ui/items/7/import", json={"text": text, "rev": opened["track_rev"], "apply": True})
+        assert r.status_code == 200 and r.json()["applied"], r.text
+    else:
+        bundle = c.get("/api/v1/tracks/" + key + "/bundle").json()
+        assert not validate_track(bundle)
+    assert store.load_track(key)["filled"] == marker
+    svc._maybe_fill("7")
+    assert "7" not in svc._triggers
+
+
+@pytest.mark.parametrize("change", ["url", "second_proof", "milliseconds", "duration"])
+def test_importing_a_correction_keeps_timing_and_survives_regeneration(tmp_path, monkeypatch, change):
+    from factrack.importer import export_note
+
+    store, svc, c, module = _setup(tmp_path, monkeypatch)
+    key = "movies/tt0000007"
+    _own(store, [120000])
+    own = store.load_track(key)
+    original = own["notes"][0]
+    original.update(start_ms=120125, duration_ms=13750, author="Museum", spoiler=True, lang="fr")
+    original["sources"].append(dict(original["sources"][0], name="Museum", url="https://example.org/old"))
+    store.save_track(key, own)
+    paste = export_note(original)
+    same = c.post("/api/ui/items/7/import", json={"text": json.dumps([paste]), "apply": True}).json()
+    assert len(same["unchanged"]) == 1 and not same["applied"]
+    assert store.load_track(key) == own
+    if change == "milliseconds":
+        paste["time"] = "0:02:00.375"
+    elif change == "duration":
+        paste["duration_ms"] = 11500
+    else:
+        paste["sources"][int(change == "second_proof")]["url"] = "https://example.org/verified"
+    result = c.post("/api/ui/items/7/import", json={"text": json.dumps([paste]), "apply": True})
+    assert result.status_code == 200 and result.json()["applied"], result.text
+    saved = store.load_track(key)["notes"][0]
+    assert saved["duration_ms"] == (11500 if change == "duration" else 13750)
+    assert saved["start_ms"] == (120375 if change == "milliseconds" else 120125)
+    assert saved["sources"] == paste["sources"]
+    assert saved["lang"] == "fr" and saved["author"] == "Museum" and saved["spoiler"]
+    assert saved["origin"] == "ai" and not saved["reviewed"]
+    monkeypatch.setattr(module, "generate_notes", lambda *a, **kw: ([], []))
+    svc.process("7", force_generate=True)
+    assert store.load_track(key)["notes"] == [saved]
+
+
 def test_fill_writes_only_for_empty_stretches_and_keeps_every_note(tmp_path, monkeypatch):
     store, svc, c, service_mod = _setup(tmp_path, monkeypatch)
     _own(store, [m * 60_000 for m in range(2, 31, 2)])  # notes up to 0:30, nothing after

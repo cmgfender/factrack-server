@@ -468,14 +468,15 @@ def check_editor_recovery(browser):
     page = browser.new_page(viewport={"width": 360, "height": 740})
     errors, dialogs, puts = [], [], []
     page.on("pageerror", lambda e: errors.append(str(e)))
-    def confirm_second(dialog):
+
+    def confirm_after_first(dialog):
         dialogs.append(dialog.message)
-        if len(dialogs) == 2:
+        if len(dialogs) > 1:
             dialog.accept()
         else:
             dialog.dismiss()
 
-    page.on("dialog", confirm_second)
+    page.on("dialog", confirm_after_first)
     item = "**/api/ui/items/101"
     samples = [{"id": "one", "text": "The harbour was a set.", "start_ms": 8125, "duration_ms": 10800},
                {"id": "two", "text": "A different scene.", "start_ms": 32000, "duration_ms": 13800}]
@@ -500,6 +501,15 @@ def check_editor_recovery(browser):
         expect(page.locator("#rej-card")).to_be_hidden()
         page.locator("#notes [data-del='0']").click()
         expect(page.locator("#rej-card")).to_be_visible()
+        timing = page.locator("[data-time='0']")
+        expect(timing).to_have_value("0:08.125")
+        timing.fill("0:08.375")
+        timing.press("Tab")
+        expect(timing).to_have_value("0:08.375")
+        timing.fill("0::")
+        timing.press("Tab")
+        expect(page.locator("#msg")).to_contain_text("original time is unchanged")
+        expect(timing).to_have_value("0:08.375")
         edit = "An edited harbour note."
         field.fill(edit)
         expect(page.locator("#publish")).to_be_disabled()
@@ -513,7 +523,7 @@ def check_editor_recovery(browser):
         save.evaluate("el => el.click()")
         assert len(puts) == 1 and puts[0].request.url.endswith("?rev=original")
         posted = puts[0].request.post_data_json
-        assert posted["notes"][0]["text"] == edit
+        assert posted["notes"][0]["text"] == edit and posted["notes"][0]["start_ms"] == 8375
         assert posted["notes"][1] == samples[1]
         assert posted["rejected"] == data["track"]["rejected"]
         puts[0].fulfill(status=409, json={"detail": "A different tab saved."})
@@ -555,6 +565,23 @@ def check_editor_recovery(browser):
         expect(page.locator("#imp-add")).to_be_disabled()
         expect(page.locator("#imp-replace")).to_be_disabled()
         assert len(dialogs) == 2 and not errors, errors
+
+        # The new backup is created when the queued work finishes, after the first read.
+        page.route(item + "/run?*", lambda r: r.fulfill(json={"status": "queued"}))
+        backups = [{"id": "1766000000", "time": 1766000000, "notes": 1}]
+        page.route(item + "/backups", lambda r: r.fulfill(json=backups))
+
+        def completed(route):
+            backups.insert(0, {"id": "1766000123", "time": 1766000123, "notes": 2})
+            route.fulfill(json=dict(data, track_rev="regenerated"))
+
+        page.route(item, completed, times=1)
+        page.route(item, lambda r: r.fulfill(json=dict(data, state={"status": "queued"})), times=1)
+        page.locator(".more summary").click()
+        page.locator("#regen").click()
+        expect(page.locator("#bak-list button")).to_have_count(2, timeout=9000)
+        expect(page.locator("#bak-open")).to_have_text("Backups (2)")
+        assert len(dialogs) == 3 and "Older unchecked edits" in dialogs[-1] and not errors, errors
     finally:
         page.close()
 

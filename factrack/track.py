@@ -96,6 +96,42 @@ def build_track(
     }
 
 
+def public_bundle(track: dict) -> dict:
+    """Keep local scheduling, rejected drafts and edit history out of the shared format."""
+    out = {k: v for k, v in track.items() if k not in ("filled", "rejected")}
+    generated = out.get("generated")
+    if isinstance(generated, dict) and "edited_ids" in generated:
+        out["generated"] = {k: v for k, v in generated.items() if k != "edited_ids"}
+    return out
+
+
+def edited_ids(track: dict) -> set[str]:
+    """Older bundles have no edit record. Ignore malformed extension data."""
+    generated = track.get("generated")
+    ids = generated.get("edited_ids") if isinstance(generated, dict) else None
+    return {i for i in ids if isinstance(i, str)} if isinstance(ids, list) else set()
+
+
+def record_edits(previous: dict | None, track: dict) -> None:
+    """Keep corrections with their local backup without changing origin or review status."""
+    previous = previous or {}
+    track.pop("filled", None)
+    if "filled" in previous:
+        track["filled"] = previous["filled"]
+    generated = previous.get("generated")
+    if not isinstance(generated, dict):
+        return
+    old = {n["id"]: n for n in previous.get("notes") or []}
+    edited = edited_ids(previous)
+    ids = [n["id"] for n in track["notes"] if n.get("origin") == "ai"
+           and (n["id"] in edited or old.get(n["id"]) != n)]
+    track["generated"] = dict(generated)
+    if ids:
+        track["generated"]["edited_ids"] = sorted(ids)
+    else:
+        track["generated"].pop("edited_ids", None)
+
+
 def as_bundle(track: dict) -> dict:
     """Upgrade an older factrack/0.1 track (or a compiled 0.2 track) to a bundle. Bundles pass through."""
     if track.get("format") == FORMAT:

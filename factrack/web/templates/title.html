@@ -10,7 +10,7 @@
     <div class="menu">
       <button class="btn ghost" id="check-comm" title="Look for this title's community notes again without using your provider">Check community</button>
       <button class="btn ghost" id="more" title="Have the AI look for facts none of the notes covers, and add them. Every note stays.">Find more</button>
-      <button class="btn ghost" id="regen" title="Ask the AI for fresh notes. Notes you wrote or imported stay.">Ask the AI again</button>
+      <button class="btn ghost" id="regen" title="Get new drafts. Notes you wrote, imported or checked stay.">Ask the AI again</button>
       <button class="btn ghost" id="bak-open" hidden title="Earlier versions of your notes, saved before the AI rewrote them or an import replaced them">Backups</button>
       <a class="btn ghost" id="dl" download title="Every note as a Factrack JSON file">Download all notes</a>
     </div>
@@ -96,6 +96,7 @@ function fixMatch() {
 const restored = new Map();
 const rejectedNotes = () => (T.rejected || []).filter(r => !restored.has(r));
 let busy = false, unsaved = false, hideBar, nextPoll, savedText = new Map();
+let refreshBackups = false, backupRequest = 0;
 function lockControls() {
   $all("#title-actions button").forEach(b => b.disabled = busy || unsaved);
   $all("#title-actions, #fix, #bak-card, #imp, #fill").forEach(el => el.toggleAttribute("inert", busy || unsaved));
@@ -161,7 +162,15 @@ async function load() {
     $("#quality").innerHTML = (r.repositories || []).map((repo, i) =>  // the default repository is "the community" everywhere on this server
       qualityLine(i === 0 ? { ...repo, name: "Community" } : repo, SETTINGS.notes_lang || "en")).join("");
   }).catch(() => { $("#quality").innerHTML = ""; });  // no repository grades it: nothing to show
-  if (["queued", "working"].includes(D.state.status)) { nextPoll = setTimeout(reload, 1500); return; }
+  if (["queued", "working"].includes(D.state.status)) {
+    refreshBackups = true;
+    nextPoll = setTimeout(reload, 1500);
+    return;
+  }
+  if (refreshBackups) {
+    refreshBackups = false;
+    await loadBackups();
+  }
   $("#share-card").hidden = !D.to_share || !T || !D.track_key;
   if (D.to_share) {
     $("#share-summary").textContent = `${D.to_share} saved ${D.to_share === 1 ? "note is" : "notes are"} ready. GitHub receives the text, timing and first eligible proof when you open a draft. Submitting creates an issue that may be public.`;
@@ -198,6 +207,10 @@ function pinLine(ms) {
   if (before && ms - before.start_ms <= 30000) return before;
   const after = SUBS.find(c => c.start_ms > ms);
   return after && after.start_ms - ms <= 30000 ? after : null;
+}
+function noteTime(ms) {
+  const fraction = ms % 1000;
+  return fmt(ms - fraction) + (fraction ? "." + String(fraction).padStart(3, "0") : "");
 }
 function render() {
   $("#editor").hidden = false;
@@ -244,7 +257,7 @@ function render() {
     const shownAt = ["Light", "Medium", "Heavy"].filter(l => (LV[l.toLowerCase()] || []).includes(n.id));
     const from = (D.from || {})[n.id];
     return `<div class="note ${n.reviewed || from === "community" || from === "shared" ? "" : "todo"}" id="note-${i}">
-      <div class="time"><label class="lbl" for="tm-${i}">Shows at</label><input type="text" id="tm-${i}" value="${fmt(n.start_ms)}" data-time="${i}" title="Type a time like 1:23:45 or 83m"></div>
+      <div class="time"><label class="lbl" for="tm-${i}">Shows at</label><input type="text" id="tm-${i}" value="${noteTime(n.start_ms)}" data-time="${i}" title="Type a time like 1:23:45.250 or 83m"></div>
       <div><div class="badges">${from === "community" ? (n.reviewed ? `<span class="badge ok">✓ Checked by the community</span>` : `<span class="badge">Waiting for the community to check it</span>`)
           : from === "shared" ? `<span class="badge">Waiting for the community to check it</span>`
           : n.reviewed ? `<span class="badge ok">✓ Checked</span>` : `<span class="badge todo">Needs checking</span>`}
@@ -276,9 +289,14 @@ function render() {
   $all("button[data-share-one]").forEach(el => el.onclick = () => prepareShare(el.dataset.shareOne));
   $all("[data-text]").forEach(el => el.oninput = () => { T.notes[+el.dataset.text].text = el.value; dirty(); });
   $all("[data-time]").forEach(el => el.onchange = () => { const ms = parseTime(el.value);
-    if (ms === null) { el.value = fmt(T.notes[+el.dataset.time].start_ms); return; }
-    const n = T.notes[+el.dataset.time], l = pinLine(ms);
-    if (!l) { el.value = fmt(n.start_ms); return show($("#msg"), SUBS.length ? `Nobody speaks within 30 seconds of ${fmt(ms)}, so the note can't be pinned there. Pick a time near some dialogue.` : "This title's dialogue isn't available, so notes can't be moved.", "bad"); }
+    const n = T.notes[+el.dataset.time];
+    if (!Number.isSafeInteger(ms) || ms < 0) {
+      el.value = noteTime(n.start_ms);
+      return show($("#msg"), "Enter a time such as 1:23:45.250 or 83m. The original time is unchanged.", "bad");
+    }
+    if (ms === n.start_ms) { el.value = noteTime(ms); show($("#msg"), ""); return; }
+    const l = pinLine(ms);
+    if (!l) { el.value = noteTime(n.start_ms); return show($("#msg"), SUBS.length ? `Nobody speaks within 30 seconds of ${fmt(ms)}, so the note can't be pinned there. Pick a time near some dialogue.` : "This title's dialogue isn't available, so notes can't be moved.", "bad"); }
     n.start_ms = ms; n.anchor = { text: l.text, cue_start_ms: l.start_ms }; show($("#msg"), ""); dirty(); render(); });
   const proofField = (attr, field) => $all(`[data-${attr}]`).forEach(el => el.oninput = () => {
     const n = T.notes[+el.dataset[attr]]; n.sources = n.sources && n.sources.length ? n.sources : [{ name: "", url: "", quote: "" }];
@@ -369,7 +387,10 @@ $("#more").onclick = titleAction(async () => {
 });
 $("#regen").onclick = titleAction(async () => {
   $(".more").open = false;
-  if (!confirm("Have the AI write new notes for this title? This uses AI credits. Only the notes the AI wrote before are replaced: notes you wrote or imported, and your edits, stay. A backup of the old notes is kept.")) return; await api(`/api/ui/items/${KEY}/run?regenerate=true`, { method: "POST" }); await load();
+  if (!confirm("Replace unchecked drafts with new notes? This uses AI credits. Notes you wrote, imported or checked stay, along with saved corrections Factrack can identify. Older unchecked edits may be replaced. You can restore the previous notes from Backups.")) return;
+  await api(`/api/ui/items/${KEY}/run?regenerate=true`, { method: "POST" });
+  refreshBackups = true;
+  await load();
 });
 $("#publish").onclick = titleAction(async () => {
   show($("#msg"), D.source === "files" ? "Writing the subtitle files…" : `Sending to ${APP}…`);
@@ -378,7 +399,9 @@ $("#publish").onclick = titleAction(async () => {
   show($("#msg"), r.message, r.status === "ready" ? "ok" : "bad");
 });
 async function loadBackups() {
-  const list = await api(`/api/ui/items/${KEY}/backups`).catch(() => []);
+  const request = ++backupRequest;
+  const list = await api(`/api/ui/items/${KEY}/backups`).catch(() => null);
+  if (request !== backupRequest || !list) return;
   $("#bak-open").hidden = !list.length; $("#bak-open").textContent = `Backups (${list.length})`;
   $("#bak-list").innerHTML = list.map(b => `<div class="row" style="padding:6px 0;border-top:1px solid var(--line)">
     <div class="grow">${esc(new Date(b.time * 1000).toLocaleString())} · ${b.notes} notes</div>
@@ -494,7 +517,11 @@ async function importNotes(apply, mode = "add") {
       (r.problems.length ? "<p class='hint'>Problems:</p>" + list(r.problems, p => `<li>${p.n ? `Note ${p.n}` : "The paste"}${p.text ? ` (“${esc(p.text)}”)` : ""}: ${esc(p.why)}</li>`) : "") +
       (r.duplicates.length ? "<p class='hint'>Already here:</p>" + list(r.duplicates, d => `<li>Note ${d.n}: “${esc(d.text)}”</li>`) : "");
     $("#imp-add").disabled = $("#imp-replace").disabled = apply || !(r.notes.length || r.updates.length);
-    if (apply && r.applied) { $("#imp-text").value = ""; await load(); }
+    if (apply && r.applied) {
+      $("#imp-text").value = "";
+      if (mode === "replace") refreshBackups = true;
+      await load();
+    }
   } catch (e) { out.innerHTML = `<p class="msg bad">${esc(e.message)}</p>`; }
 }
 $("#imp-check").onclick = titleAction(() => importNotes(false));
