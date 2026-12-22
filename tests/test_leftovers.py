@@ -529,3 +529,20 @@ def test_a_body_that_is_not_text_is_a_bad_request(tmp_path):
     for path in ("/api/ui/login", "/api/ui/settings", "/api/ui/folders"):
         r = c.post(path, content=b"\xff\xfe")
         assert r.status_code == 422 and "UTF-8" in r.json()["detail"], path
+
+
+def test_a_paired_device_that_cannot_be_read_does_not_break_the_rest(tmp_path):
+    """devices.json edited by hand or cut short: one entry that wasn't whole failed Settings' list of devices."""
+    import json as _json
+    from factrack.nowplaying import Devices
+    devices = Devices(tmp_path)
+    devices.decide(devices.start("Phone")["request"], True)
+    data = _json.loads(devices.path.read_text(encoding="utf-8"))
+    data["devices"] += [{"token_sha256": 5}, {"token_sha256": "ab"},
+                        {"token_sha256": "cd", "id": 1, "name": None, "created": "x", "hooks": "no"}]
+    devices.path.write_text(_json.dumps(data), encoding="utf-8")
+    for _ in range(3):
+        again = Devices(tmp_path)
+    assert [d["name"] for d in again.listing()] == ["Phone"]
+    assert again.check("Bearer nothing") is None
+    assert len(list(tmp_path.glob("devices.json.broken-*"))) == 1  # kept once, to put them back by hand

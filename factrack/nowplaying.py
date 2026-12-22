@@ -291,18 +291,37 @@ class Devices:
         self.invites: dict[str, float] = {}  # sha256 of a QR invite -> when it runs out
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
-            self.devices = [d for d in data.get("devices", []) if isinstance(d, dict) and d.get("token_sha256")]
+            listed = [d for d in data.get("devices", []) if isinstance(d, dict) and d.get("token_sha256")]
+            self.devices = [d for d in listed if self._whole(d)]
+            if len(self.devices) != len(listed):
+                # (one entry that isn't whole failed the Settings page's list of devices, and every device's requests)
+                log.error("devices.json holds %d paired device(s) that can't be read; they are left out, and a copy "
+                          "of the file is kept next to it as .broken", len(listed) - len(self.devices))
+                self._keep_broken()
         except FileNotFoundError:
             self.devices = []
         except (OSError, ValueError, AttributeError, RecursionError) as e:
             # Damaged: keep a copy before the next pairing writes over it, so paired phones can be put back by hand.
             log.error("devices.json can't be read (%s); a copy is kept next to it as .broken", e)
-            try:
-                import shutil
-                shutil.copy2(self.path, self.path.with_name(f"devices.json.broken-{int(time.time())}"))
-            except OSError:
-                pass
+            self._keep_broken()
             self.devices = []
+
+    @staticmethod
+    def _whole(d: dict) -> bool:
+        """A paired device as this server wrote it (the file may have been edited by hand, or cut short)."""
+        hooks = d.setdefault("hooks", [])
+        return (isinstance(d["token_sha256"], str) and isinstance(d.get("id"), str) and bool(d["id"])
+                and isinstance(d.get("name"), str) and isinstance(d.get("created"), int)
+                and isinstance(d.get("last_seen"), (int, type(None))) and isinstance(hooks, list)
+                and all(isinstance(h, dict) and isinstance(h.get("id"), str) and isinstance(h.get("url"), str)
+                        for h in hooks))
+
+    def _keep_broken(self) -> None:
+        try:
+            import shutil
+            shutil.copy2(self.path, self.path.with_name(f"devices.json.broken-{int(self.path.stat().st_mtime)}"))
+        except OSError:
+            pass
 
     def _save(self) -> None:
         tmp = self.path.with_suffix(".tmp")
