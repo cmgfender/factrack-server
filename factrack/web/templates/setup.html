@@ -5,7 +5,7 @@
   <ol class="steps" id="steps">
     <li data-s="0"><span class="n">1</span>Where your media is</li>
     <li data-s="1"><span class="n">2</span>Libraries</li>
-    <li data-s="2"><span class="n">3</span>Where trivia comes from</li>
+    <li data-s="2"><span class="n">3</span>Where facts come from</li>
     <li data-s="3"><span class="n">4</span>How it shows up</li>
     <li data-s="4"><span class="n">5</span>Try one title</li>
   </ol>
@@ -30,7 +30,7 @@
     <!-- 2: Libraries -->
     <section class="step card stack" data-s="1">
       <div><h1 id="lib-h">Pick libraries</h1>
-      <p class="sub" id="lib-sub">Factrack reads each title's subtitles and writes a trivia subtitle file next to the video, so it needs to see the same files your media server does.</p></div>
+      <p class="sub" id="lib-sub">Factrack reads each title's subtitles and writes a subtitle file with the facts next to the video, so it needs to see the same files your media server does.</p></div>
       <div id="libs" class="stack"><div class="hint">Loading libraries…</div></div>
       <div class="msg" id="lib-msg" role="alert" hidden></div>
       <button class="btn" id="retry-libs" hidden>Retry</button>
@@ -39,13 +39,13 @@
 
     <!-- 3: Source -->
     <section class="step card stack" data-s="2">
-      <div><h1>Where trivia comes from</h1>
-      <p class="sub">Factrack checks community tracks first without using your provider. AI only fills in titles nobody has made a track for yet.</p></div>
-      <label class="choice"><input type="radio" name="ai" value="none"><div><b>Community tracks only</b><span>No usage. No provider to set up. Titles without a community track are skipped.</span></div></label>
+      <div><h1>Where facts come from</h1>
+      <p class="sub">People write and check facts together, and share them for free. Factrack always looks there first. If you like, an AI can write facts for titles nobody has covered yet.</p></div>
+      <label class="choice"><input type="radio" name="ai" value="none"><div><b>Community facts only</b><span>Free. Nothing to set up. Titles nobody has covered yet are skipped.</span></div></label>
       <label class="choice"><input type="radio" name="ai" value="anthropic"><div><b>Claude (Anthropic)</b><span>Requires an Anthropic API key. Cost depends on the model and the title.</span></div></label>
       <label class="choice"><input type="radio" name="ai" value="gemini"><div><b>Gemini (Google)</b><span>Paste a key from Google AI Studio (aistudio.google.com).</span></div></label>
       <label class="choice"><input type="radio" name="ai" value="openai"><div><b>Any OpenAI-compatible API</b><span>OpenAI, OpenRouter, LM Studio, vLLM and others.</span></div></label>
-      <label class="choice"><input type="radio" name="ai" value="ollama"><div><b>Ollama on your network</b><span>Uses a model running on your network. Review the notes before sharing them.</span></div></label>
+      <label class="choice"><input type="radio" name="ai" value="ollama"><div><b>Ollama on your network</b><span>Uses a model running on your network. Review the facts before sharing them.</span></div></label>
       <div id="ai-fields" class="stack" hidden>
         <div class="grid2">
           <div><label for="ai-model">Model</label><input type="text" id="ai-model"><div class="hint" id="ai-model-hint"></div></div>
@@ -76,25 +76,26 @@
           </select>
           <input type="text" id="sub-lang-custom" aria-label="Custom subtitle language code" placeholder="e.g. tlh" hidden style="margin-top:8px">
           <div class="hint">Players label subtitle tracks by language, so pick a code you never use for real subtitles.</div></div>
-        <div><label for="sub-prefix">Prefix on each note</label><input type="text" id="sub-prefix">
-          <div class="hint">Makes trivia easy to tell apart from dialogue.</div></div>
-        <div><label for="combined-lang">Code for the dialogue + trivia track</label><input type="text" id="combined-lang"></div>
+        <div><label for="sub-prefix">Prefix on each fact</label><input type="text" id="sub-prefix">
+          <div class="hint">Makes facts easy to tell apart from dialogue.</div></div>
+        <div><label for="combined-lang">Code for the dialogue + facts track</label><input type="text" id="combined-lang"></div>
       </div>
       </details>
       <div class="grid2">
-        <div><label for="level">How many notes</label><select id="level">
+        <div><label for="level">How many facts</label><select id="level">
           <option value="light">Light (12+ min apart)</option>
           <option value="medium">Medium (about 5 min)</option>
           <option value="heavy">Heavy (all that fit)</option>
           <option value="maximalist">Maximalist</option></select>
           <div class="hint" id="level-help" role="status"></div></div>
-        <div><label for="set">Which notes</label><select id="set">
+        <div><label for="set">Which facts</label><select id="set">
           <option value="official">Ranked if available</option>
           <option value="all">Include unchecked</option></select>
-          <div class="hint" id="set-help">Without a ranking, all eligible notes can appear. Unchecked generated notes carry a warning.</div></div>
+          <div class="hint" id="set-help">Without a ranking, all eligible facts can appear. Unchecked generated facts carry a warning.</div></div>
       </div>
-      <label class="choice"><input type="checkbox" id="combined"><div><b>Also make a "dialogue + trivia" track</b><span>One track with the dialogue subtitles and the notes together, so you don't have to choose.</span></div></label>
-      <label class="choice"><input type="checkbox" id="auto-new"><div><b>Get notes for new titles automatically</b><span>Plex, Jellyfin and Emby are asked every 10 minutes whether a title arrived; media folders are looked at once a day at 3 AM (change when in Settings).</span></div></label>
+      <label class="choice"><input type="checkbox" id="spoilers"><div><b>Show facts that give away the story</b><span>Leave this off if anyone here will be watching something for the first time. You can change it in Settings.</span></div></label>
+      <label class="choice"><input type="checkbox" id="combined"><div><b>Also make a "dialogue + facts" track</b><span>One track with the dialogue subtitles and the facts together, so you don't have to choose.</span></div></label>
+      <label class="choice"><input type="checkbox" id="auto-new"><div><b>Get facts for new titles automatically</b><span>Plex, Jellyfin and Emby are asked every 10 minutes whether a title arrived; media folders are looked at once a day at 3 AM (change when in Settings).</span></div></label>
       <div class="msg" id="display-msg" role="alert" hidden></div>
       <div class="step-actions"><button class="btn ghost" data-back>Back</button><button class="btn primary" id="next-3">Continue</button></div>
     </section>
@@ -102,13 +103,14 @@
     <!-- 5: Try -->
     <section class="step card stack" data-s="4">
       <div><h1>Try one title</h1>
-      <p class="sub">This step is optional. Preview existing notes or try a title you know. You can also finish setup now.</p></div>
+      <p class="sub">This step is optional. Preview existing facts or try a title you know. You can also finish setup now.</p></div>
       <p class="hint" id="try-community" role="status"></p>
       <input type="text" id="try-q" placeholder="Search your library" aria-label="Search your library">
       <div id="try-results" class="stack"></div>
       <button class="btn small" id="retry-search" hidden>Retry search</button>
       <div class="msg" id="try-msg" role="status" hidden></div>
       <div id="try-notes"></div>
+      <label class="choice" id="add-all-row" hidden><input type="checkbox" id="add-all"><div><b id="add-all-title"></b><span id="add-all-help"></span></div></label>
       <div class="stack" id="pw-box">
         <div><label for="pw-new">Password for these pages (recommended)</label>
         <input type="password" id="pw-new" autocomplete="new-password" placeholder="At least 8 characters"></div>
@@ -185,6 +187,7 @@ async function init() {
   $("#pw-box").hidden = !!S.ui_password_set; $("#sub-prefix").value = S.sub_prefix; $("#level").value = S.notes_level; $("#set").value = S.notes_set;
   $("#auto-new").checked = $("#auto-new").defaultChecked = S.sources[0]?.kind === "files" ? S.nightly_scan : S.auto_new_media;
   displayOptions();
+  $("#spoilers").checked = S.setup_complete && S.notes_spoilers;  // off until someone asks for them
   $("#combined").checked = S.sub_combined; $("#combined-lang").value = S.sub_combined_lang; updatePreview();
   go(0);
 }
@@ -240,8 +243,8 @@ async function loadLibs() {
   const files = source.kind === "files";
   $("#lib-h").textContent = files ? "Your folders" : "Pick libraries";
   $("#lib-sub").textContent = files
-    ? "Factrack reads each video's subtitles and writes a trivia subtitle file next to it, where your players find it."
-    : "Factrack reads each title's subtitles and writes a trivia subtitle file next to the video, so it needs to see the same files your media server does.";
+    ? "Factrack reads each video's subtitles and writes a subtitle file with the facts next to it, where your players find it."
+    : "Factrack reads each title's subtitles and writes a subtitle file with the facts next to the video, so it needs to see the same files your media server does.";
   panel.innerHTML = `<div class="stack"><b>${esc(mediaName(source.kind))}</b>
     ${source.experimental ? EXPERIMENTAL : ""}<div class="stack" data-libs><div class="hint">Loading…</div></div></div>`;
   const list = $("[data-libs]", panel);
@@ -323,7 +326,7 @@ function displayOptions() {
   const max = $("#level").value === "maximalist";
   $("#set").disabled = max;
   $("#level-help").textContent = max
-    ? "Includes unchecked notes that fit your filters and timing." + (S.ai_provider === "none" ? "" : " Filling gaps can use your provider and counts toward your limits.")
+    ? "Includes unchecked facts that fit your filters and timing." + (S.ai_provider === "none" ? "" : " Filling gaps can use your AI and counts toward your limits.")
     : "You can change the amount in Settings.";
   $("#set-help").hidden = max;
 }
@@ -343,9 +346,10 @@ submitStep("#next-3", "#display-msg", async () => {
   const schedule = !S.setup_complete || automatic !== $("#auto-new").defaultChecked
     ? { nightly_scan: automatic, auto_new_media: automatic } : {};
   const saved = await api("/api/ui/settings", { method: "POST", body: { sub_lang: lang || "zxx", sub_prefix: $("#sub-prefix").value,
-    notes_level: $("#level").value, notes_set: $("#set").value, ...schedule, sub_combined: $("#combined").checked,
+    notes_level: $("#level").value, notes_set: $("#set").value, ...schedule, sub_combined: $("#combined").checked, notes_spoilers: $("#spoilers").checked,
     sub_combined_lang: $("#combined-lang").value.trim() || "mis" } });
   $("#auto-new").defaultChecked = automatic;
+  Object.assign(S, saved); $("#add-all").checked = automatic;
   Object.assign(window.WATCH, { lang: saved.sub_lang, combinedLang: saved.sub_combined_lang, combined: saved.sub_combined, prefix: saved.sub_prefix });
   go(4); loadSuggestions(); search();
 });
@@ -355,13 +359,14 @@ let tq, searchId = 0, previewId = 0, catalogId = 0, suggestions, lastChoices;
 async function loadSuggestions() {
   const id = ++catalogId, hint = $("#try-community");
   suggestions = lastChoices = null;
-  hint.textContent = "Looking for community notes…";
+  hint.textContent = "Looking for community facts…";
   try {
     const r = await api("/api/ui/community-matches?suggest=true");
     if (id !== catalogId) return;
     suggestions = r;
     const n = Object.keys(r.matches).length;
-    hint.textContent = n ? `${n} matching title${n === 1 ? "" : "s"} in your communities. “No usage” means your provider won’t be called.`
+    offerAll(r.waiting || 0);
+    hint.textContent = n ? `${n} of your titles ${n === 1 ? "has" : "have"} facts from the community, free.`
       : !r.sources.length ? "No communities enabled. You can still try a title."
       : r.sources.some(s => s.state !== "current") ? "Some community lists are unavailable. You can still try a title."
       : "No community matches yet. You can still try a title.";
@@ -369,6 +374,16 @@ async function loadSuggestions() {
   } catch (e) {
     if (id === catalogId) hint.textContent = "Community lists unavailable. You can still search your library.";
   }
+}
+// Without this, titles already in the library sit empty until the first scheduled check, with nothing to say so.
+function offerAll(n) {
+  $("#add-all-row").hidden = !n;
+  if (!n) { $("#add-all").checked = false; return; }
+  const h = S.schedule_hour ?? 3, at = `${h % 12 || 12} ${h < 12 ? "AM" : "PM"}`;
+  $("#add-all-title").textContent = n === 1 ? "Add facts to 1 matching title when I finish" : `Add facts to all ${n} matching titles when I finish`;
+  $("#add-all-help").textContent = "Free, and runs in the background. " + (S.nightly_scan
+    ? `If you leave this off, Factrack adds them at its next check (${S.schedule_every_h === 24 ? `every day at ${at}` : "see Schedule in Settings"}).`
+    : "If you leave this off, add them yourself from the Library.");
 }
 $("#try-q").oninput = () => {
   clearTimeout(tq); searchId++; previewId++; lastChoices = null;
@@ -409,14 +424,14 @@ function drawChoices() {
     const ready = ["ready", "review"].includes(status);
     const pending = ["queued", "working"].includes(status);
     const match = suggestions?.matches[it.track_key]?.length;
-    const action = ready ? "Preview notes" : pending ? "Check progress" : "Get notes";
+    const action = ready ? "Preview facts" : pending ? "Check progress" : "Get facts";
     const hint = it.lookup === "searching" ? "Looking up this title. Search again in a moment."
       : it.source === "files" ? "Finish setup, then use Fix match in the Library."
       : `Check this title’s match in ${esc(it.app || "your media server")}.`;
     return `<div class="row choice" style="cursor:default">
       <div class="grow"><b>${esc(it.label)}</b><span>${esc(it.extra.library || "")}</span>${communityLine(it, suggestions)}</div>
       ${it.track_key ? `${pill(status)}
-        <button class="btn small primary" data-try="${esc(it.rating_key)}" ${ready || pending ? "data-preview" : match ? "data-community" : ""}>${action}${match && !ready && !pending ? " <small>No usage</small>" : ""}</button>`
+        <button class="btn small primary" data-try="${esc(it.rating_key)}" ${ready || pending ? "data-preview" : match ? "data-community" : ""}>${action}${match && !ready && !pending ? " <small>Free</small>" : ""}</button>`
         : `<div class="hint">${hint}</div>`}</div>`;
   }).join("") || `<div class="hint">${empty}</div>`;
   $all("[data-try]", results).forEach(b => {
@@ -434,7 +449,7 @@ async function tryOne(key, community, previewOnly) {
   if (requesting.has(key)) return;
   const id = ++previewId;
   $("#try-notes").replaceChildren();
-  show($("#try-msg"), previewOnly ? "Loading notes…" : "Requesting notes…");
+  show($("#try-msg"), previewOnly ? "Loading facts…" : "Requesting facts…");
   try { await preview(key, id, community, previewOnly); }
   catch (e) { if (id === previewId) show($("#try-msg"), e.message, "bad"); }
 }
@@ -457,9 +472,9 @@ async function preview(key, id, community, previewOnly) {
     show($("#try-msg"), [STATUS[st] || st, d.state.message].filter(Boolean).join(" · "), ["ready"].includes(st) ? "ok" : ["error", "no-subs", "no-sources", "missing", "skipped"].includes(st) ? "bad" : "");
     if (!["queued", "working"].includes(st)) {
       const how = st === "ready" ? `<div class="msg ok" id="try-watch"><b>To see them:</b> finish setup, then ${esc(watchLine(d.title || "it")).replace(/^P/, "p")}</div>` : "";
-      if (d.track) $("#try-notes").innerHTML = how + `<div class="card stack"><b>${d.track.notes.length} ${d.track.notes.length === 1 ? "note" : "notes"}</b>` +
+      if (d.track) $("#try-notes").innerHTML = how + `<div class="card stack"><b>${d.track.notes.length} ${d.track.notes.length === 1 ? "fact" : "facts"}</b>` +
         d.track.notes.slice(0, 5).map(n => `<div><span class="pill">${fmt(n.start_ms)}</span> ${esc(n.text)}</div>`).join("") +
-        `<a class="btn small" href="{{ base }}/title/${key}">Review all notes</a></div>`;
+        `<a class="btn small" href="{{ base }}/title/${key}">Review all facts</a></div>`;
       return;
     }
     await new Promise(r => setTimeout(r, 1500));
@@ -471,7 +486,7 @@ submitStep("#finish", "#finish-msg", async () => {
     await api("/api/ui/password", { method: "POST", body: { new: pw } });
     $("#pw-new").value = ""; $("#pw-box").hidden = true;
   }
-  await api("/api/ui/setup/finish", { method: "POST" });
+  await api("/api/ui/setup/finish" + ($("#add-all").checked ? "?add_facts=true" : ""), { method: "POST" });
   location = "{{ base }}/#check";
 });
 init();

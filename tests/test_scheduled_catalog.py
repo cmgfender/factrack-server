@@ -46,7 +46,7 @@ def test_schedule_skips_extraction_for_catalog_misses(tmp_path, policy):
         state = store.get_state(key)
         assert state["status"] == "missing" and state["progress"] == 1
         assert "subtitles" in state["message"].lower()
-        assert ("Get notes" in state["message"]) == (policy == "ask")
+        assert ("Get facts" in state["message"]) == (policy == "ask")
     assert not run_scheduled(store, service)
     service.enqueue("2", "manual")
     assert service._triggers["2"] == "manual"
@@ -153,7 +153,7 @@ def test_default_without_a_provider_explains_how_to_get_notes(tmp_path):
     store, service, _ = setup_library(tmp_path)
     store.update_settings(ai_provider="none")
     assert run_scheduled(store, service) == ["1"]
-    assert "provider" in store.get_state("2")["message"]
+    assert "set up an AI" in store.get_state("2")["message"]
 
 
 def test_previous_failure_reason_survives_an_interrupted_retry(tmp_path):

@@ -27,8 +27,8 @@ import httpx
 from . import llm as llm_mod
 from .config import Store
 from .generate import generate_notes
-from .media import (NoSubtitles, edition_name, find_dialogue, glob_escape, stacked, unplaced_parts,
-                    video_duration_ms)
+from .media import (NoSubtitles, edition_name, embedded_text_streams, find_dialogue, glob_escape, sidecar_candidates,
+                    stacked, unplaced_parts, video_duration_ms)
 from .plex import PlexItem, PlexServer, _files, _rows, map_path, media_app, optimized_copy, plex_subtitle_streams
 from .jellyfin import KINDS as SERVER_KINDS, MediaServer
 from . import folders as folders_mod
@@ -39,7 +39,7 @@ from .srt import Cue, read_srt
 from .sync import sync_track
 from .render import legacy_to_combined_srt, legacy_to_srt, to_combined_srt, to_srt
 from .track import build_track, edited_ids, playable, write_replacing
-from .client import SOURCES, TIERS, languages, merge_bundles, quality, cuts, pick_cut, to_cut, unchecked
+from .client import COMMUNITY_REPO, SOURCES, TIERS, languages, merge_bundles, quality, cuts, pick_cut, to_cut, unchecked
 from .client import _number as fk_number, usable as fk_usable
 from . import fill as fill_mod
 
@@ -110,14 +110,14 @@ class _Queue(queue.Queue):
 
 
 _DISK_TROUBLE = {
-    errno.ENOSPC: "The disk is full: couldn't write to {where}. Free some space, then press Get notes.",
-    errno.EDQUOT: "The disk quota is used up: couldn't write to {where}. Free some space, then press Get notes.",
+    errno.ENOSPC: "The disk is full: couldn't write to {where}. Free some space, then press Get facts.",
+    errno.EDQUOT: "The disk quota is used up: couldn't write to {where}. Free some space, then press Get facts.",
     errno.EROFS: "{where} is read-only. Factrack writes a subtitle file next to each video: make the Media path "
-                 "read/write (on Unraid, the template's Media path without :ro), then press Get notes.",
+                 "read/write (on Unraid, the template's Media path without :ro), then press Get facts.",
     errno.EACCES: "Factrack isn't allowed to write to {where}. Give its user (PUID/PGID, 99:100 on Unraid) write "
-                  "access to your media folders, then press Get notes.",
+                  "access to your media folders, then press Get facts.",
     errno.ENAMETOOLONG: "A video's file name in {where} is too long to put a subtitle file beside it (a file name "
-                        "can be at most 255 bytes). Shorten the video's name, then press Get notes.",
+                        "can be at most 255 bytes). Shorten the video's name, then press Get facts.",
 }
 
 
@@ -213,11 +213,11 @@ class Service:
                     self._resume.add(key)
                 elif st.get("before") in ("no-subs", "error"):
                     # Keep the failure visible and eligible for the scheduled retry, even without a catalog entry.
-                    message = st.get("retry_message") or "Retry interrupted by a restart. Press Get notes to retry."
+                    message = st.get("retry_message") or "Retry interrupted by a restart. Press Get facts to retry."
                     store.set_state(key, status=st["before"], live=None, progress=1, message=message)
                 else:
                     store.set_state(key, status="new", message="Stopped by a restart. It runs again at the next "
-                                    "scheduled check, or press Get notes.")
+                                    "scheduled check, or press Get facts.")
         self._display_change: tuple[int, dict | None] = (0, None)  # (how many display changes, settings before the last)
         self._triggers: dict[str, str] = {}  # queued key -> what asked for it (manual, bulk, new, nightly, play, app)
         self._from_ms: dict[str, int] = {}  # queued by an app: where the viewer starts watching
@@ -598,7 +598,7 @@ class Service:
         removed = self.drop_sidecars(item)
         log.info("%s: now matched as %s (was %s); %d old subtitle file%s removed", item.label, item.track_key, was,
                  removed, "" if removed == 1 else "s")
-        self.store.set_state(key, status="new", message=f"Matched to another title in {item.app}; getting its notes.",
+        self.store.set_state(key, status="new", message=f"Matched to another title in {item.app}; getting its facts.",
                              track_key=None, notes=0, origin=None, sidecar=None, community_ids=[], community_print="")
         self.enqueue(key, "new")
 
@@ -669,7 +669,7 @@ class Service:
         self.store.update_settings(file_matches=matches)
         self.drop_sidecars(item)  # they hold the notes of the title it was taken for
         self._refresh_file(item.files[0])
-        self.store.set_state(key, status="new", message="Matched by hand. Press Get notes.", origin=None,
+        self.store.set_state(key, status="new", message="Matched by hand. Press Get facts.", origin=None,
                              track_key=None, notes=0, sidecar=None, community_ids=[], community_print="")
         return self.items[key]
 
@@ -770,7 +770,7 @@ class Service:
         """Why a title has no video file this container can use."""
         if self.disc_folder(item):
             return ("This copy is a DVD or Blu-ray folder (VIDEO_TS or BDMV). Players can't show subtitle files "
-                    "with a disc folder; a single video file such as an MKV gets notes.")
+                    "with a disc folder; a single video file such as an MKV gets facts.")
         return "Can't see the video file. Check folder mappings in Settings."
 
     def refresh_in_app(self, item: PlexItem) -> bool:
@@ -1535,7 +1535,7 @@ class Service:
         """A confirmed miss supersedes the previous counts. The last export is a separate file on disk."""
         fields = dict(status="missing", progress=1, live=None)
         if state.get("sidecar"):
-            message += " Existing subtitle files may still show earlier notes."
+            message += " Existing subtitle files may still show earlier facts."
         if any(state.get(key) for key in ("sidecar", "notes", "available", "unchecked", "community_ids",
                                           "community_print", "origin", "sync")):
             fields.update(notes=0, available=0, unchecked=0, community_ids=[], community_print="", origin=None, sync={})
@@ -1570,11 +1570,11 @@ class Service:
                 return True
             if track != item.track_key or s.ai_when not in ("ask", "play") or sources != self.community_sources():
                 return False
-            message = ("No community notes yet. Add an AI provider in Settings to generate some."
+            message = (NOTHING_YET
                        if s.ai_provider == "none" else self.ai_permission("nightly"))
             if not message:
                 return False
-            message += " Subtitles will be checked when notes are available or requested."
+            message += " Subtitles will be checked when facts are available or requested."
             fields = self._missing_fields(state, message)
             if any(state.get(k) != v for k, v in fields.items()):
                 self.store.set_state(key, trigger="nightly", **fields)
@@ -1782,15 +1782,15 @@ class Service:
             if previous in ("ready", "empty", "missing", "no-subs", "error"):
                 was = previous
             return self.store.set_state(rating_key, status=was, progress=1, message="Couldn't reach the community "
-                                        "notes just now, so nothing was changed. The next check tries again.")
+                                        "facts just now, so nothing was changed. The next check tries again.")
         if self.store.load_track(item.track_key) is None:
             return self.process(rating_key, trigger="community")
         before = set(self.store.get_state(rating_key).get("community_ids") or [])
-        st = self.publish(rating_key)
+        st = self.send(rating_key)
         new = len(set(st.get("community_ids") or []) - before)
         if st.get("status") in ("ready", "empty"):
             st = self.store.set_state(rating_key, message=(
-                f"Checked the community: {new} new note{'' if new == 1 else 's'}. " if new
+                f"Checked the community: {new} new fact{'' if new == 1 else 's'}. " if new
                 else "Checked the community: nothing new. ") + st.get("message", ""))
         return st
 
@@ -1801,16 +1801,18 @@ class Service:
         if trigger == "manual":
             return None  # you pressed the button for this title
         if trigger == "community":
-            return "The community has no notes for this title yet. Press Get notes to have the AI write some."
+            if s.ai_provider == "none":
+                return NOTHING_YET
+            return "The community has no facts for this title yet. Press Get facts to have the AI write some."
         if trigger in ("new", "nightly") and s.ai_when != "new":
-            return ("No community notes yet. The AI writes some the first time someone plays it."
-                    if s.ai_when == "play" else "No community notes yet. Press Get notes to have the AI write some.")
+            return ("No community facts yet. The AI writes some the first time someone plays it."
+                    if s.ai_when == "play" else "No community facts yet. Press Get facts to have the AI write some.")
         if trigger == "play" and s.ai_when == "ask":
-            return "No community notes yet. Press Get notes to have the AI write some."
+            return "No community facts yet. Press Get facts to have the AI write some."
         if trigger == "fill" and s.ai_when == "ask":
-            return "Maximalist fills empty stretches on its own only when the AI may write notes by itself. Press Fill the gaps."
+            return "Maximalist fills empty stretches on its own only when the AI may write facts by itself. Press Fill the gaps."
         if trigger in ("app", "app-fill", "app-more") and not s.app_generate:
-            return ("This server doesn't let apps ask the AI for notes. Turn on \"Let apps ask for notes\" in the "
+            return ("This server doesn't let apps ask the AI for facts. Turn on \"Let apps ask for facts\" in the "
                     "server's Settings.")
         u = self.store.usage()
         if s.ai_daily_limit and u["auto_today"] >= s.ai_daily_limit:
@@ -1826,7 +1828,7 @@ class Service:
         if status in (None, "queued", "working"):
             status = "review"
         return self.store.set_state(rating_key, status=status, progress=1, live=None, finished=time.time(),
-                                    message="Notes changed while this was running. Kept the newer version.")
+                                    message="Facts changed while this was running. Kept the newer version.")
 
     def process(self, rating_key: str, force_generate: bool = False, trigger: str = "manual") -> dict:
         item = self.items.get(rating_key)
@@ -1863,6 +1865,9 @@ class Service:
             except NoSubtitles as e:
                 missing = e
         if cues is None:
+            track, _ = self.bundle_for_item(item, cues=[], video=video)
+            if track is not None and self.placed_by_edition(item, video, track):
+                return self.publish(rating_key, cues=[], cue_video=video)
             return st(rating_key, status="no-subs", message=str(missing) + " " + no_subs_help(item))
 
         original = self.store.load_track(item.track_key)
@@ -1874,23 +1879,22 @@ class Service:
             # the community is switched off, set aside, or drops them later).
             track = original = self.drop_old_copies(item.track_key)
         if track is None and not force_generate:
-            st(rating_key, message="Checking community tracks")
+            st(rating_key, message="Checking the community")
             asked = time.time()
             if self.community_bundle(item.track_key, cues) is not None:
                 return self.publish(rating_key, cues=cues, origin="community", where=where, cue_video=video)
             if self.community_down >= asked:
-                return st(rating_key, status="missing", message="Couldn't reach the community notes just now, so "
+                return st(rating_key, status="missing", message="Couldn't reach the community facts just now, so "
                           "the AI wasn't asked. The next scheduled check tries again.")
         if track is None:
             why_not = self.ai_permission(trigger)
             if why_not:
-                if s.ai_provider == "none" and trigger in ("nightly", "new", "community", "play"):
-                    why_not = "The community has no notes for this title yet. Add an AI provider in Settings to generate some."
+                if s.ai_provider == "none":
+                    why_not = NOTHING_YET
                 return st(rating_key, **self._missing_fields(self.store.get_state(rating_key), why_not))
             model = self.llm_factory()
             if model is None:
-                message = "No community track yet. Add an AI provider in Settings to generate one."
-                return st(rating_key, **self._missing_fields(self.store.get_state(rating_key), message))
+                return st(rating_key, **self._missing_fields(self.store.get_state(rating_key), NOTHING_YET))
             model = _Metered(model)
             st(rating_key, message="Gathering sources", progress=0.1)
             title = item.show_title if item.kind == "episode" else item.title
@@ -1907,7 +1911,7 @@ class Service:
                 return st(rating_key, status="no-sources", message="No Wikipedia article found"
                           + (" and no web pages to read" if s.research_web else ""))
             sources = number_sources(([wiki] if wiki else []) + web)
-            st(rating_key, message="Writing and checking notes", progress=0.2)
+            st(rating_key, message="Writing and checking facts", progress=0.2)
             log.info("%s: asking %s (%s) to write notes from %s", item.label, s.ai_provider, getattr(model, "model", "?"),
                      ", ".join(x.name for x in sources))
             started = time.time()
@@ -1944,7 +1948,7 @@ class Service:
                     )
                     repeats = [n for n in got if any(same_note_fact({"text": n.text, "start_ms": n.start_ms}, h) for h in have)]
                     for n in repeats:
-                        n.rejected = "repeats a note this title already has"
+                        n.rejected = "repeats a fact this title already has"
                     got = [n for n in got if n not in repeats]
                     accepted, rejected = accepted + got, rejected + bad + repeats
                     ranks.append(([n.id for n in sorted(got, key=lambda n: n.id)], budget))
@@ -1958,14 +1962,14 @@ class Service:
                         original = partial
                         st(rating_key, progress=round(base + step, 2),
                            live={"notes": len(accepted), "covered": covered, "parts": len(parts), "done": i + 1},
-                           message=f"{len(accepted)} notes ready from {clock(span[0])} to {clock(span[1])}. "
-                                   "Writing notes for the rest now.")
+                           message=f"{len(accepted)} facts ready from {clock(span[0])} to {clock(span[1])}. "
+                                   "Writing facts for the rest now.")
             except Exception as e:
                 log.exception("%s: the AI call failed", item.label)
                 if model.calls:  # what was spent counts toward the limits, finished or not
                     self.store.add_usage(time=time.time(), key=rating_key, title=item.label, calls=model.calls,
                                          chars=model.chars, manual=trigger == "manual", model=model.model)
-                kept = f" The {len(accepted)} notes written before that are kept." if accepted else ""
+                kept = f" The {len(accepted)} facts written before that are kept." if accepted else ""
                 return st(rating_key, status="error", message=llm_mod.explain(e) + kept, live=None)
             log.info("%s: AI kept %d notes and dropped %d in %.0f s (%d calls)", item.label, len(accepted), len(rejected),
                      time.time() - started, model.calls)
@@ -1988,7 +1992,7 @@ class Service:
             return st(rating_key, status="review", progress=1, live=None, origin=origin, notes=0, available=total,
                       unchecked=count_unchecked(track), community_print=self.community_print(item.track_key),
                       community_ids=self.community_ids(item.track_key), subtitles=where, finished=time.time(),
-                      message=f"{total} new notes are ready to review. Press {send_label(item)} to show them.")
+                      message=f"{total} new facts are ready to review. Press {send_label(item)} to show them.")
         # Notes already saved here keep the origin the title showed ("written by AI", "edited here"...) when a
         # scheduled check or a setting rewrites the subtitles.
         return self.publish(rating_key, cues=cues, origin=None if origin == "saved" else origin, where=where, cue_video=video)
@@ -2025,6 +2029,24 @@ class Service:
             fresh["generated"]["edited_ids"] = sorted(kept)
         return fresh
 
+    def send(self, rating_key: str, **kwargs) -> dict:
+        """publish(), by the rule Get facts follows: a title's first files need dialogue to time them to (any copy's
+        will do), or a cut map that names this edition. Files already written are kept up to date as before."""
+        item = self.items[rating_key]
+        videos = self.local_videos(item)
+        if videos and not kwargs.get("cues") and not self.store.get_state(rating_key).get("sidecar"):
+            kwargs.pop("cues", None)
+            for video in videos:
+                track, cues = self.bundle_for_item(item, video=video)
+                if track is None or self.placed_by_edition(item, video, track):
+                    break
+                if cues:
+                    return self.publish(rating_key, cues=cues, cue_video=video, **kwargs)
+            else:
+                return self.store.set_state(rating_key, status="no-subs", progress=1, message=(
+                    f"No English text subtitles found for {videos[0].name}. " + no_subs_help(item)))
+        return self.publish(rating_key, **kwargs)
+
     def publish(self, rating_key: str, cues=None, origin: str | None = None, where: str | None = None,
                 cue_video: Path | None = None) -> dict:
         """Write a title's notes (its own, plus community notes unless Source is Server) next to every copy of the
@@ -2036,7 +2058,7 @@ class Service:
             cue_video = videos[0]
         track, cues = self.bundle_for_item(item, cues=cues, video=cue_video)
         if track is None:
-            fields = self._missing_fields(self.store.get_state(rating_key), "No notes to show yet.")
+            fields = self._missing_fields(self.store.get_state(rating_key), "No facts to show yet.")
             return self.store.set_state(rating_key, **fields)
         if not videos:
             return self.store.set_state(rating_key, status="error", message=self.no_video_message(item))
@@ -2192,6 +2214,11 @@ class Service:
         if backup.read_bytes() == data:
             self._write_receipt(path, hashlib.sha256(data).hexdigest())
 
+    @staticmethod
+    def placed_by_edition(item: PlexItem, video: Path, track: dict) -> bool:
+        """Can this copy's facts be timed without dialogue? Only when the track maps the edition it says it is."""
+        return len(cuts(track)) > 1 and pick_cut(track, edition_name(video) or item.extra.get("edition")) is not None
+
     def write_sidecars(self, videos: list[Path], bundle: dict, rating_key: str | None, previous: dict | None,
                        cues=None, cue_video: Path | None = None) -> tuple[Path, dict]:
         """Every copy of a title gets its own files: each version (4K, 1080p...) its own fit, and a film split into
@@ -2206,7 +2233,7 @@ class Service:
                 # The first file's merge may omit scenes that exist in this version.
                 current, dialogue = self.bundle_for_item(item, video=group[0])
                 if current is None:
-                    raise OSError("The notes changed while writing subtitle files. Try again.")
+                    raise OSError("The facts changed while writing subtitle files. Try again.")
             if len(group) > 1:
                 done = self.write_parts(group, current, rating_key, previous)
                 first = first or done
@@ -2605,7 +2632,7 @@ class Service:
                     plain, e = True, RuntimeError(_DISK_TROUBLE[e.errno].format(where=Path(e.filename).parent if e.filename
                                                                               else "the media or settings folder"))
                 self.store.set_state(key, status="error", message=str(e)[:300] if plain else
-                                     f"Something went wrong ({type(e).__name__}: {str(e)[:200]}). Press Get notes to try "
+                                     f"Something went wrong ({type(e).__name__}: {str(e)[:200]}). Press Get facts to try "
                                      "again. If it keeps happening, Settings › Download diagnostics and send the file.")
             finally:
                 self.current = None
@@ -2663,7 +2690,7 @@ class Service:
                 continue
         if not cues:
             return st(status="no-subs", message=("Finding more" if finding else "Filling the gaps")
-                      + " needs this title's subtitles. Press Get notes first.")
+                      + " needs this title's subtitles. Press Get facts first.")
         every = s.fill_every_s * 1000
         spans = [(cues[0].start_ms, max(c.end_ms for c in cues))] if finding else self.gaps_for(item.track_key, cues)
         own = original = self.store.load_track(item.track_key)
@@ -2722,7 +2749,7 @@ class Service:
             budget = min(s.max_notes, fill_mod.slots(spans, every))
         own_ids = {n.get("id") for n in (own or {}).get("notes") or []} | {n.get("id") for n in have}
         first = 1 + max([int(i[1:]) for i in own_ids if isinstance(i, str) and re.fullmatch(r"n\d+", i)] or [0])
-        st(message=f"Writing notes for {len(spans)} empty stretch{'es' if len(spans) != 1 else ''}", progress=0.2)
+        st(message=f"Writing facts for {len(spans)} empty stretch{'es' if len(spans) != 1 else ''}", progress=0.2)
         try:
             got, bad = generate_notes(
                 model, item.label, gap_cues, sources, max_notes=budget, verify=s.verify_notes,
@@ -2757,7 +2784,7 @@ class Service:
         where_ = "" if finding else " for the empty stretches"
         if not s.auto_publish and got:
             return st(status="review", progress=1, live=None, origin="generated", finished=time.time(),
-                      message=f"{len(got)} new notes{where_} are ready to review. Press {send_label(item)}.")
+                      message=f"{len(got)} new facts{where_} are ready to review. Press {send_label(item)}.")
         if not got:
             return done("The sources had nothing new to say" + (" about the empty stretches" if not finding else
                         ". Turn on Research on the web too in Settings to give the AI more to read"
@@ -2772,6 +2799,26 @@ class Service:
                 "track_key": item.track_key, "source": item.source, "app": item.app, "lookup": self.lookup_state(item),
                 "extra": {"library": item.extra.get("library")},
                 "state": {k: state[k] for k in ("status", "notes", "message", "unchecked") if k in state}}
+
+    def subtitle_source(self, item: PlexItem) -> str | None:
+        """Where a title's dialogue would come from, without reading it: None when there is none."""
+        video = self.local_video(item)
+        if video is None:
+            return None
+        if any(sidecar_candidates(video, ext, skip=self._ours) for ext in ("srt", "ass", "ssa", "vtt")):
+            return "file next to the video"
+        if embedded_text_streams(video):
+            return "inside the video"
+        try:
+            if item.source == "plex" and plex_subtitle_streams(self.plex().item(item.rating_key)):
+                return "downloaded by Plex"
+            if item.source in SERVER_KINDS:
+                srv = self.media_server(item.source)
+                if srv.subtitle_streams(srv.item(item.extra.get("id") or "")):
+                    return f"downloaded by {item.app}"
+        except httpx.HTTPError:
+            pass
+        return None
 
     def item_dict(self, item: PlexItem) -> dict:
         d = asdict(item)
@@ -2836,6 +2883,11 @@ def _later(note: dict, by: int) -> dict:
                               and not isinstance(x["cue_start_ms"], bool) else x for x in anchor["near"]]
         out["anchor"] = anchor
     return out
+
+
+def friendly(name: str) -> str:
+    """The default community by the name people know, instead of its GitHub path."""
+    return "Factrack community" if name == COMMUNITY_REPO else name
 
 
 def send_label(item: PlexItem) -> str:
@@ -2946,6 +2998,10 @@ def _words(text: str) -> set[str]:
     return out
 
 
+# The community has nothing and there's no AI to ask: say what a person can do, not what failed.
+NOTHING_YET = ("No facts yet. Nobody has added this title to the community. You can add the first ones yourself, or "
+               "set up an AI in Settings to write them.")
+
 # How a title's status line says where its notes came from.
 ORIGIN_WORDS = {"community": "from the community", "generated": "written by AI", "edited": "edited here",
                 "imported": "imported", "restored": "restored from a backup"}
@@ -2954,7 +3010,7 @@ ORIGIN_WORDS = {"community": "from the community", "generated": "written by AI",
 
 def showing(shown: int, total: int, level: str, origin: str | None, hidden: int) -> str:
     """A title's status line: "Showing 12 of 15 notes (Heavy), written by AI. 2 left out: ..."."""
-    return f"Showing {shown} of {total} notes ({level.title()})" + (
+    return f"Showing {shown} of {total} facts ({level.title()})" + (
         f", {ORIGIN_WORDS[origin]}" if origin in ORIGIN_WORDS else "") + (
         f". {hidden} left out: their scenes aren't in this copy" if hidden else "")
 

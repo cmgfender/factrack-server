@@ -29,8 +29,8 @@ function parseTime(t) {  // 1:23:45, 83:45, 83m, 1h23m, 1h 23m 45s
   if (!/^\d+(?::[0-5]?\d){0,2}(?:[.,]\d+)?$/.test(s)) return null;
   const p = s.replace(",", ".").split(":").map(Number);
   return Math.round(p.reduce((a, v) => a * 60 + v, 0) * 1000); }
-const STATUS = { new: "Not started", queued: "Queued", working: "Working", ready: "Ready", review: "Ready to review", missing: "No track yet",
-  empty: "No notes", "no-subs": "No subtitles", "no-sources": "No sources", error: "Error", skipped: "Skipped" };
+const STATUS = { new: "Not started", queued: "Queued", working: "Working", ready: "Ready", review: "Ready to review", missing: "No facts yet",
+  empty: "No facts", "no-subs": "No subtitles", "no-sources": "No sources", error: "Error", skipped: "Skipped" };
 function pill(status) { status = status || "new"; return `<span class="pill ${esc(status)}">${esc(STATUS[status] || status)}</span>`; }
 
 // Plex can't give a sidecar subtitle file its own title: every app names the track after its language code.
@@ -95,12 +95,12 @@ function unchecked(n) { return (typeof n.origin === "string" ? n.origin : "ai") 
 const TIER_NAME = { bronze: "Bronze", silver: "Silver", gold: "Gold", platinum: "Platinum" };
 const TIER_NEXT = { bronze: "silver", silver: "gold", gold: "platinum" };
 const TIER_MEANS = {
-  bronze: "Every note has proof, but people haven't checked enough of them yet.",
+  bronze: "Every fact has proof, but people haven't checked enough of them yet.",
   silver: "People have checked facts across the whole title.",
   gold: "A ranked set of checked facts with strong proof, spread through the whole title.",
-  platinum: "Every note checked, plenty of them, timing confirmed against real subtitles, signed off by a reviewer, and liked by the people who rated it.",
+  platinum: "Every fact checked, plenty of them, timing confirmed against real subtitles, signed off by a reviewer, and liked by the people who rated it.",
 };
-function medal(tier, what = "Community notes") {
+function medal(tier, what = "Community facts") {
   if (!TIER_NAME[tier]) return "";
   const label = `${what}: ${TIER_NAME[tier]}`;
   return `<span class="medal ${tier}" role="img" aria-label="${esc(label)}" title="${esc(label)}"></span>`;
@@ -109,7 +109,7 @@ function medal(tier, what = "Community notes") {
 function allowProvider(provider, title) {
   if (!provider || provider === "none") return true;
   const cost = provider === "ollama" ? "This runs on your own server." : "This may use paid credits.";
-  return confirm(`Get notes for “${title}”? If the community has none, your provider can write them. ${cost} A manual request bypasses your daily limit.`);
+  return confirm(`Get facts for “${title}”? If the community has none, your AI can write them. ${cost} A manual request bypasses your daily limit.`);
 }
 
 // A listing is evidence of community coverage, independent of this copy's subtitle status.
@@ -119,7 +119,7 @@ function communityLine(it, catalog) {
   return '<div class="community-line">' + hits.map(hit => {
     const repo = catalog.sources[hit.source], count = hit.notes;
     return `<span>${medal(hit.tier, repo.name)}${esc(repo.name)}` +
-      (count ? ` · ${count} note${count === 1 ? "" : "s"}` : " · Community match") +
+      (count ? ` · ${count} fact${count === 1 ? "" : "s"}` : " · Community match") +
       (repo.state === "cached" ? " (saved list)" : "") + "</span>";
   }).join("") + "</div>";
 }
@@ -128,21 +128,21 @@ function pct(x) { return `${Math.round((x || 0) * 100)}%`; }
 function explainNeed(n) {
   const mins = ms => Math.round((ms || 0) / 60000);
   switch (n.need) {
-    case "notes": return "No notes in this language yet.";
+    case "notes": return "No facts in this language yet.";
     case "coverage": return `Checked facts in ${pct(n.have)} ${n.window_ms > 0 ? `of its ${mins(n.window_ms)}-minute stretches` : "of the title"}${n.spoilers === false ? " (spoilers aside)" : ""}; needs ${pct(n.want)}.`
       + (n.gap ? ` The longest stretch without one is ${hms(n.gap[0])} to ${hms(n.gap[1])}.` : "");
     case "runtime": return "The title's running time isn't recorded yet.";
-    case "master": return "No ranked set of best notes yet.";
-    case "master-coverage": return `The ranked notes cover ${pct(n.have)} of 5-minute stretches; needs ${pct(n.want)}.`;
+    case "master": return "No ranked set of best facts yet.";
+    case "master-coverage": return `The ranked facts cover ${pct(n.have)} of 5-minute stretches; needs ${pct(n.want)}.`;
     case "gap": return `No fact from ${hms(n.from_ms)} to ${hms(n.to_ms)}${n.spoilers === false ? " with spoilers hidden" : ""}${n.longest_ms > 0 ? `; at most ${mins(n.longest_ms)} minutes.` : "."}`;
-    case "proof": return `${Object.keys(n.notes || {}).length} ranked notes need stronger proof (a permanent link, the original source, every number in the quote).`;
-    case "repeats": return `The ranked notes say the same fact twice (${(n.notes || []).length}).`;
-    case "check": return `${(n.notes || []).length} notes still need a person to check them.`;
+    case "proof": return `${Object.keys(n.notes || {}).length} ranked facts need stronger proof (a permanent link, the original source, every number in the quote).`;
+    case "repeats": return `The ranked set says the same fact twice (${(n.notes || []).length}).`;
+    case "check": return `${(n.notes || []).length} facts still need a person to check them.`;
     case "facts": return `${n.have} checked facts; needs ${n.want}.`;
-    case "timing": return "Note times haven't been confirmed against real subtitles yet.";
+    case "timing": return "Fact times haven't been confirmed against real subtitles yet.";
     case "timing-runtime": return "The subtitles checked don't match the running time.";
     case "signoff": return "A reviewer hasn't watched it through and signed it off yet.";
-    case "voted-down": return `${(n.notes || []).length} notes were voted down.`;
+    case "voted-down": return `${(n.notes || []).length} facts were voted down.`;
     case "people": return `${n.have} people have rated it; needs ${n.want}.`;
     case "liked": return `${pct(n.have)} of the people who rated it liked it; needs ${pct(n.want)}.`;
     default: return n.need || "";
@@ -154,7 +154,7 @@ function qualityLine(repo, lang) {
   if (!q || !TIER_NAME[q.tier]) return "";
   const next = TIER_NEXT[q.tier], needs = (q.next || []).map(explainNeed).filter(Boolean);
   const help = (repo.url || "").includes("cmgfender/factrack") ? "https://github.com/cmgfender/factrack/blob/main/CONTRIBUTING.md#quality-tiers-bronze-silver-gold-platinum" : "";
-  return `<details class="quality"><summary>${medal(q.tier, repo.name)}<span>${esc(repo.name)} notes: <b>${TIER_NAME[q.tier]}</b></span></summary>
+  return `<details class="quality"><summary>${medal(q.tier, repo.name)}<span>${esc(repo.name)} facts: <b>${TIER_NAME[q.tier]}</b></span></summary>
     <div class="q-body"><p style="margin:0">${esc(TIER_MEANS[q.tier])}</p>
     ${next && needs.length ? `<p style="margin:8px 0 0">To reach ${TIER_NAME[next]}:</p><ul>${needs.map(t => `<li>${esc(t)}</li>`).join("")}</ul>` : ""}
     ${q.tier === "platinum" ? `<p class="hint" style="margin:8px 0 0">The top tier.</p>` : ""}

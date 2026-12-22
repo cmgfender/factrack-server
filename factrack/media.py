@@ -736,7 +736,7 @@ def match_to_video(sub: Path, video: Path, workdir: Path, tag: str, progress=Non
         return plain
     fit = saved.get("fit")
     if not fit:
-        return sub, (f"the subtitle file {sub.name}. Its times don't match the video's own subtitles, so notes "
+        return sub, (f"the subtitle file {sub.name}. Its times don't match the video's own subtitles, so facts "
                      "may come at the wrong moment. A subtitle file made for this release fixes that")
     cues = read_srt(sub)
     diffs = [moved_by(fit, t) for t in [0] + [t for t, _ in fit["points"]] + [cues[-1].start_ms if cues else 0]]

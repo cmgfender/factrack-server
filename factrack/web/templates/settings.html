@@ -20,13 +20,13 @@
   </section>
   <div class="stack" id="settings-form" inert>
   <section class="card stack" id="doctor"><div class="row"><div class="grow"><h2 style="margin:0">Check setup</h2>
-    <div class="hint">Checks your media server or folders, subtitles, note repositories and AI settings. Takes a few seconds; uses no AI.</div></div>
+    <div class="hint">Checks your media server or folders, subtitles, fact collections and AI settings. Takes a few seconds; uses no AI.</div></div>
     <button class="btn" id="docrun">Check now</button></div>
     <div id="docout" hidden></div>
     <div class="hint">Something not working? <a href="{{ base }}/api/ui/diagnostics" id="diag" download>Download diagnostics</a>
       and send the file. It holds the logs, your settings without any tokens or keys, this check and each title's status.</div>
   </section>
-  <section class="card stack"><h2>How many notes</h2>
+  <section class="card stack"><h2>How many facts</h2>
     <p class="hint" style="margin:0">Facts appear as subtitles in your player. <a href="{{ base }}/watch">How to watch</a></p>
     <div class="grid2">
       <div id="amount"><label for="setting-notes-level">Amount</label><select data-k="notes_level" id="setting-notes-level">
@@ -34,19 +34,19 @@
         <option value="medium">Medium (about 5 min)</option>
         <option value="heavy">Heavy (all that fit)</option>
         <option value="maximalist">Maximalist</option></select></div>
-      <div id="fill-row"><label for="setting-fill-every-s">Maximalist: fill any stretch without a note for</label><select data-k="fill_every_s" data-num id="setting-fill-every-s">
+      <div id="fill-row"><label for="setting-fill-every-s">Maximalist: fill any stretch without a fact for</label><select data-k="fill_every_s" data-num id="setting-fill-every-s">
         <option value="60">1 minute</option><option value="120">2 minutes</option>
         <option value="180">3 minutes</option><option value="300">5 minutes</option></select>
-        <div class="hint" id="fill-help">Includes unchecked notes that fit your filters and timing.</div></div>
-      <div id="set-row"><label for="setting-notes-set">Which notes</label><select data-k="notes_set" id="setting-notes-set">
+        <div class="hint" id="fill-help">Includes unchecked facts that fit your filters and timing.</div></div>
+      <div id="set-row"><label for="setting-notes-set">Which facts</label><select data-k="notes_set" id="setting-notes-set">
         <option value="official">Ranked if available</option>
         <option value="all">Include unchecked</option></select>
-        <div class="hint">Without a ranking, all eligible notes can appear. Unchecked generated notes carry a warning.</div></div>
-      <div><label for="setting-notes-source">Where notes come from</label><select data-k="notes_source" id="setting-notes-source">
+        <div class="hint">Without a ranking, all eligible facts can appear. Unchecked generated facts carry a warning.</div></div>
+      <div><label for="setting-notes-source">Where facts come from</label><select data-k="notes_source" id="setting-notes-source">
         <option value="both">Community and yours</option>
         <option value="server">This server only</option>
         <option value="community">Community only</option></select></div>
-      <div><label id="cat-label">Kinds of notes</label>
+      <div><label id="cat-label">Kinds of facts</label>
         <div class="row" id="cats" role="group" aria-labelledby="cat-label" style="flex-wrap:wrap;gap:14px">
           <label class="row" style="margin:0"><input type="checkbox" value="trivia"> Trivia</label>
           <label class="row" style="margin:0"><input type="checkbox" value="goofs"> Goofs</label>
@@ -54,40 +54,42 @@
           <label class="row" style="margin:0"><input type="checkbox" value="other"> Other</label></div>
         <div class="hint">Trivia: behind the scenes, cast, music, locations, history. Goofs: continuity errors, crew in
           shot, anachronisms. Details: easter eggs, references.</div></div>
-      <label class="choice"><input type="checkbox" data-k="notes_spoilers"><div><b>Show spoilers</b><span>Notes that
+      <label class="choice"><input type="checkbox" data-k="notes_spoilers"><div><b>Show spoilers</b><span>Facts that
         give away something later in the movie or episode. Turn off for people watching for the first time.</span></div></label>
-      <div><label for="setting-notes-lang">Note language</label><input type="text" data-k="notes_lang" list="langs" style="max-width:200px" id="setting-notes-lang">
+      <div><label for="setting-notes-lang">Fact language</label><input type="text" data-k="notes_lang" list="langs" style="max-width:200px" id="setting-notes-lang">
         <datalist id="langs"><option value="en"><option value="es"><option value="fr"><option value="de"><option value="pt-BR"><option value="it"><option value="ja"></datalist>
-        <div class="hint">Notes without a translation in this language are skipped.</div></div>
+        <div class="hint">Facts without a translation in this language are skipped.</div></div>
     </div>
-    <div class="hint">Changing these rewrites the subtitle files for every title that has notes; no AI needed.</div>
+    <div class="hint">Changing these rewrites the subtitle files for every title that has facts; no AI needed.</div>
   </section>
-  <section class="card stack" id="ai"><h2>AI notes</h2>
-    <p class="hint" style="margin:0">Optional. For titles the community hasn't covered yet, an AI can write notes, each with a quote that proves it.
-      This costs a little money per title on your own AI account. Leave the provider on None to use community notes only.</p>
+  <section class="card stack" id="ai"><h2>AI facts</h2>
+    <p class="hint" style="margin:0">Optional. For titles the community hasn't covered yet, an AI can write facts, each with a quote that proves it.
+      This costs a little money per title on your own AI account. Leave the provider on None to use community facts only.</p>
     <div class="grid2">
       <div><label for="setting-ai-provider">AI provider</label><select data-k="ai_provider" id="setting-ai-provider"><option value="none">None (community only)</option><option value="anthropic">Claude (Anthropic)</option><option value="gemini">Gemini (Google)</option><option value="openai">OpenAI-compatible</option><option value="ollama">Ollama</option></select></div>
-      <div><label for="setting-ai-model">Model</label><input type="text" data-k="ai_model" id="setting-ai-model"><div class="hint">Filled in for you. Change it only if you know you want another model.</div></div>
+      <div data-ai><label for="setting-ai-model">Model</label><input type="text" data-k="ai_model" id="setting-ai-model"><div class="hint">Filled in for you. Change it only if you know you want another model.</div></div>
       <div id="url-row"><label for="setting-ai-base-url">API base URL</label><input type="url" data-k="ai_base_url" placeholder="Only for OpenAI-compatible and Ollama" id="setting-ai-base-url"></div>
-      <div><label for="key">API key</label><input type="password" data-k="ai_api_key" id="key"></div>
+      <div data-ai><label for="key">API key</label><input type="password" data-k="ai_api_key" id="key"></div>
     </div>
+    <div class="stack" data-ai>
     <div class="row"><button class="btn" id="test">Test AI connection</button><div class="msg grow" id="tmsg" hidden></div></div>
-    <h3 style="margin:10px 0 0">When the AI writes notes</h3>
-    <div class="hint">Factrack checks community notes first without using your provider. These choices only decide when the AI
-      writes notes for titles the community hasn't covered yet, which is what costs money.</div>
-    <label class="choice"><input type="radio" name="ai_when" value="new"><div><b>As soon as a title is added</b><span>Notes are ready before anyone presses play. Uses the most AI.</span></div></label>
-    <label class="choice"><input type="radio" name="ai_when" value="play"><div><b>The first time someone plays it</b><span>Only titles people actually watch use AI. Notes appear about a minute in. Needs the Plex, Jellyfin or Emby webhook (Plex Pass), or an app such as Factrack for Apple TV, which asks for notes itself.</span></div></label>
-    <label class="choice"><input type="radio" name="ai_when" value="ask"><div><b>Only when I ask</b><span>Press Get notes on a title, or Get notes for every title in the Library.</span></div></label>
-    <div class="hint">Whatever you pick, a title that already has notes can get more: open it and choose More › Find more.
-      The AI adds new facts without repeating or moving the notes it already has.</div>
+    <h3 style="margin:10px 0 0">When the AI writes facts</h3>
+    <div class="hint">Factrack checks community facts first, which is free. These choices only decide when the AI
+      writes facts for titles the community hasn't covered yet, which is what costs money.</div>
+    <label class="choice"><input type="radio" name="ai_when" value="new"><div><b>As soon as a title is added</b><span>Facts are ready before anyone presses play. Uses the most AI.</span></div></label>
+    <label class="choice"><input type="radio" name="ai_when" value="play"><div><b>The first time someone plays it</b><span>Only titles people actually watch use AI. Facts appear about a minute in. Needs the Plex, Jellyfin or Emby webhook (Plex Pass), or an app such as Factrack for Apple TV, which asks for facts itself.</span></div></label>
+    <label class="choice"><input type="radio" name="ai_when" value="ask"><div><b>Only when I ask</b><span>Press Get facts on a title, or Get facts for every title in the Library.</span></div></label>
+    <div class="hint">Whatever you pick, a title that already has facts can get more: open it and choose More › Find more.
+      The AI adds new facts without repeating or moving the facts it already has.</div>
     <div class="grid2">
       <div><label for="setting-ai-daily-limit">Most titles the AI writes per day</label><input type="number" min="0" data-k="ai_daily_limit" id="setting-ai-daily-limit"><div class="hint">0 means no limit. Applies to everything except a single title you start by hand.</div></div>
       <div><label for="setting-ai-monthly-limit">Most titles per month</label><input type="number" min="0" data-k="ai_monthly_limit" id="setting-ai-monthly-limit"><div class="hint">Enter 0 for no monthly limit.</div></div>
     </div>
     <div class="usage" id="usage">Loading usage…</div>
-    <label class="choice" id="research"><input type="checkbox" data-k="research_web"><div><b>Research on the web too</b><span>Besides Wikipedia, the AI also reads articles about the title: the ones Wikipedia cites, plus what a web search finds with Claude or Gemini. More notes, and costs more per title. Every note still quotes the page it came from, word for word. IMDb and other trivia sites are never used.</span></div></label>
-    <label class="choice"><input type="checkbox" data-k="app_generate"><div><b>Let apps ask for notes</b><span>Factrack for Apple TV and other apps can have the AI write notes for a title someone is about to watch, and show them as they arrive. Counts toward the limits above.</span></div></label>
-    <label class="choice"><input type="checkbox" data-k="auto_publish"><div><b>Show new AI notes automatically</b><span>Off: new notes wait on the title's page until you review them and press Send to Plex (or Jellyfin, Emby, Update subtitles).</span></div></label>
+    <label class="choice" id="research"><input type="checkbox" data-k="research_web"><div><b>Research on the web too</b><span>Besides Wikipedia, the AI also reads articles about the title: the ones Wikipedia cites, plus what a web search finds with Claude or Gemini. More facts, and costs more per title. Every fact still quotes the page it came from, word for word. IMDb and other trivia sites are never used.</span></div></label>
+    <label class="choice"><input type="checkbox" data-k="app_generate"><div><b>Let apps ask for facts</b><span>Factrack for Apple TV and other apps can have the AI write facts for a title someone is about to watch, and show them as they arrive. Counts toward the limits above.</span></div></label>
+    <label class="choice"><input type="checkbox" data-k="auto_publish"><div><b>Show new AI facts automatically</b><span>Off: new facts wait on the title's page until you review them and press Send to Plex (or Jellyfin, Emby, Update subtitles).</span></div></label>
+    </div>
   </section>
   <section class="card stack" id="media"><h2>Where your media is</h2>
     <div id="sources" class="stack"><span class="hint">Loading…</span></div>
@@ -159,11 +161,11 @@
     <div class="row"><button class="btn" id="pw-save">Set password</button><button class="btn danger" id="pw-remove">Remove password</button>
       <button class="btn" id="pw-out">Sign out</button><div class="msg grow" id="pw-msg" role="status" hidden></div></div>
   </section>
-  <details class="card advanced" id="advanced"><summary><b>Advanced settings</b> <span class="hint">Other note repositories, subtitle track names, AI details and the schedule. Most people never need these.</span></summary>
+  <details class="card advanced" id="advanced"><summary><b>Advanced settings</b> <span class="hint">Other fact collections, subtitle track names, AI details and the schedule. Most people never need these.</span></summary>
   <div class="stack" style="margin-top:14px">
-  <section class="card stack"><h2>Community notes</h2>
-    <p class="hint" style="margin:0">Other Factrack users share their notes here. Checking these communities doesn’t use your provider. The defaults work for almost everyone.</p>
-    <label class="choice"><input type="checkbox" data-k="community_enabled"><div><b>Use community notes</b><span>Checked first for every title, before any AI.</span></div></label>
+  <section class="card stack"><h2>Community facts</h2>
+    <p class="hint" style="margin:0">Other Factrack users share their facts here. Checking them is free. The defaults work for almost everyone.</p>
+    <label class="choice"><input type="checkbox" data-k="community_enabled"><div><b>Use community facts</b><span>Checked first for every title, before any AI.</span></div></label>
     <div class="grid2">
       <div><label for="setting-community-repo">Community repository (GitHub owner/name)</label><input type="text" data-k="community_repo" placeholder="cmgfender/factrack" id="setting-community-repo">
         <div class="hint">Use a fork or your own group's repository instead of the main one. Changing it also points the
@@ -172,29 +174,29 @@
         <div class="hint">Where the ready-made files are read from. Only change this for a mirror or your own host.</div></div>
     </div>
     <div><label for="ghtoken">GitHub token for private repositories</label><input type="password" data-k="github_token" id="ghtoken" autocomplete="off">
-      <div class="hint">Only needed when a note repository is private. A fine-grained token with read-only access to
+      <div class="hint">Only needed when a collection is private. A fine-grained token with read-only access to
         Contents is enough. It is sent to GitHub only.</div></div>
-    <div><label>More note repositories</label>
-      <div class="hint">Read after the default, in this order. Their notes are added to the default's (a note already
-        there is kept), fitted to your copy. Good for a friend's fork, a language group, or your own private notes.</div>
+    <div><label>More fact collections</label>
+      <div class="hint">Read after the default, in this order. Their facts are added to the default's (a fact already
+        there is kept), fitted to your copy. Good for a friend's fork, a language group, or your own private facts.</div>
       <div class="stack" id="extras" style="margin-top:8px"></div>
       <div class="row" style="margin-top:8px"><button class="btn small" id="add-extra">Add a repository</button></div></div>
     <div class="row"><button class="btn" id="ctest">Test community connection</button><div class="msg grow" id="cmsg" hidden></div></div>
     </section>
-  <section class="card stack"><h2>AI details</h2>
-    <label class="choice"><input type="checkbox" data-k="verify_notes"><div><b>Second fact-check pass</b><span>Costs a little more and drops notes the source doesn't fully support. Recommended.</span></div></label>
+  <section class="card stack" data-ai><h2>AI details</h2>
+    <label class="choice"><input type="checkbox" data-k="verify_notes"><div><b>Second fact-check pass</b><span>Costs a little more and drops facts the source doesn't fully support. Recommended.</span></div></label>
     <div class="grid2">
-      <div><label for="setting-max-notes">Most notes the AI writes per title</label><input type="number" data-k="max_notes" id="setting-max-notes"></div>
-      <div><label for="setting-min-gap-s">Minimum seconds between notes</label><input type="number" data-k="min_gap_s" id="setting-min-gap-s"></div>
+      <div><label for="setting-max-notes">Most facts the AI writes per title</label><input type="number" data-k="max_notes" id="setting-max-notes"></div>
+      <div><label for="setting-min-gap-s">Minimum seconds between facts</label><input type="number" data-k="min_gap_s" id="setting-min-gap-s"></div>
     </div>
   </section>
   <section class="card stack"><h2>Subtitle tracks</h2>
-    <p class="hint" style="margin:0">How the notes appear in your player's subtitle menu. Change these only if something else on your server already uses these codes.</p>
+    <p class="hint" style="margin:0">How the facts appear in your player's subtitle menu. Change these only if something else on your server already uses these codes.</p>
     <div class="grid2">
       <div><label for="setting-sub-lang">Subtitle language code</label><input type="text" data-k="sub_lang" id="setting-sub-lang"></div>
-      <div><label for="setting-sub-prefix">Prefix on each note</label><input type="text" data-k="sub_prefix" id="setting-sub-prefix"></div>
-      <div><label for="setting-sub-combined-lang">Dialogue + trivia track code</label><input type="text" data-k="sub_combined_lang" id="setting-sub-combined-lang"></div>
-      <label class="choice" style="align-self:end"><input type="checkbox" data-k="sub_combined"><div><b>Write the dialogue + trivia track</b></div></label>
+      <div><label for="setting-sub-prefix">Prefix on each fact</label><input type="text" data-k="sub_prefix" id="setting-sub-prefix"></div>
+      <div><label for="setting-sub-combined-lang">Dialogue + facts track code</label><input type="text" data-k="sub_combined_lang" id="setting-sub-combined-lang"></div>
+      <label class="choice" style="align-self:end"><input type="checkbox" data-k="sub_combined"><div><b>Write the dialogue + facts track</b></div></label>
 
     </div>
     <div class="trackhelp" data-lang="{{ settings.sub_lang }}" data-combined-lang="{{ settings.sub_combined_lang }}" data-combined="{{ 'true' if settings.sub_combined else 'false' }}" id="trackhelp"></div>
@@ -207,8 +209,8 @@
       <div><label for="sched-hour">Starting at</label><select data-k="schedule_hour" data-num id="sched-hour"></select>
         <div class="hint" id="sched-clock">By the server's clock.</div></div>
     </div>
-    <label class="choice"><input type="checkbox" data-k="nightly_scan"><div><b>Look for new titles</b><span>On each scheduled check. Whether the AI writes notes for them follows the choice above.</span></div></label>
-    <label class="choice"><input type="checkbox" data-k="community_updates"><div><b>Bring in new community notes</b><span>On each scheduled check, titles that already have notes get community notes added since, and Plex is refreshed. Never uses the AI.</span></div></label>
+    <label class="choice"><input type="checkbox" data-k="nightly_scan"><div><b>Look for new titles</b><span>On each scheduled check. Whether the AI writes facts for them follows the choice above.</span></div></label>
+    <label class="choice"><input type="checkbox" data-k="community_updates"><div><b>Bring in new community facts</b><span>On each scheduled check, titles that already have facts get community facts added since, and Plex is refreshed. Never uses the AI.</span></div></label>
     <label class="choice"><input type="checkbox" data-k="auto_new_media"><div><b>Pick up new titles as they arrive</b><span>Asks Plex, Jellyfin or Emby every 10 minutes whether anything was added (no Plex Pass needed), and reacts at once to its webhook if you set one up. Media folders are looked at on each scheduled check.</span></div></label>
   </section>
   </div></details>
@@ -225,6 +227,7 @@
   const key = BASE ? "factrack-wn:" + BASE : "factrack-wn";
   let seen;
   try { seen = localStorage.getItem(key); } catch (e) {}
+  seen ||= {{ settings.first_version | tojson }};  // a new install has nothing older to catch up on
   const cutoff = entries.findIndex(entry => entry.dataset.release === seen);
   entries.forEach((entry, i) => { entry.hidden = cutoff >= 0 && i >= cutoff; });
   card.hidden = cutoff === 0;
@@ -281,11 +284,11 @@
   const fit = () => {
     const lvl = $('[data-k="notes_level"]').value, prov = $('[data-k="ai_provider"]').value;
     $("#fill-row").hidden = lvl !== "maximalist";
-    $("#fill-help").textContent = "Includes unchecked notes that fit your filters and timing." +
-      (prov === "none" ? " Automatic gap filling is off without a provider." : " Filling gaps can use your provider and counts toward your limits.");
+    $("#fill-help").textContent = "Includes unchecked facts that fit your filters and timing." +
+      (prov === "none" ? " Automatic gap filling is off without an AI." : " Filling gaps can use your AI and counts toward your limits.");
     $('[data-k="notes_set"]').disabled = lvl === "maximalist";
     $("#url-row").hidden = !["openai", "ollama"].includes(prov);
-    $('[data-k="research_web"]').disabled = prov === "none";
+    $all("[data-ai]").forEach(el => el.hidden = prov === "none");
   };
   function titleCount(m) {
     if (m.reading) return "Reading titles…";
@@ -337,11 +340,11 @@
     const cur = M[0];
     $("#add-summary").textContent = cur ? "Use a different place" : "Pick where your media is";
     $("#add-hint").textContent = cur
-      ? `Factrack reads one place at a time. Connecting another replaces ${mediaName(cur.kind)}; notes already written are kept.`
+      ? `Factrack reads one place at a time. Connecting another replaces ${mediaName(cur.kind)}; facts already written are kept.`
       : "Factrack reads one place at a time.";
     $all("[data-drop]", box).forEach(b => b.onclick = async () => {
       const k = b.dataset.drop;
-      if (!confirm(`Stop reading titles from ${mediaName(k)}? Notes already written are kept.`)) return;
+      if (!confirm(`Stop reading titles from ${mediaName(k)}? Facts already written are kept.`)) return;
       b.disabled = true;
       try {
         await api(k === "files" ? "/api/ui/folders" : `/api/ui/${k}/disconnect`, { method: "POST", body: k === "files" ? { folders: [] } : {} });
@@ -373,7 +376,7 @@
     const kinds = M.map(m => m.kind), hook = location.origin + BASE + S.webhook_path;
     $("#hooks").innerHTML = (kinds.includes("plex") ? `<div><label>Plex webhook (optional, needs Plex Pass)</label>
         <input type="text" readonly aria-label="Plex webhook" value="${esc(hook)}">
-        <div class="hint">Add this in Plex under Settings › Webhooks so new titles get notes right away, not just at the scheduled check.</div></div>` : "")
+        <div class="hint">Add this in Plex under Settings › Webhooks so new titles get facts right away, not just at the scheduled check.</div></div>` : "")
       + ["jellyfin", "emby"].filter(k => kinds.includes(k)).map(k => `<div><label>${mediaName(k)} webhook (optional) ${EXPERIMENTAL}</label>
         <input type="text" readonly aria-label="${mediaName(k)} webhook" value="${esc(hook.replace("/api/v1/plex/webhook?", `/api/v1/media/webhook?kind=${k}&`))}">
         <div class="hint">${k === "jellyfin" ? "Install the Webhook plugin in Jellyfin, add a Generic destination with this address, and tick Item Added."
@@ -546,7 +549,7 @@
     const on = cats.filter(x => x.checked).map(x => x.value);
     if (!on.length) {
       c.checked = true;
-      feedback("notes_categories", "Keep at least one kind of note.", true);
+      feedback("notes_categories", "Keep at least one kind of fact.", true);
       return;
     }
     save("notes_categories", on.length === cats.length ? [] : on);

@@ -12,8 +12,8 @@ from pathlib import Path
 
 import httpx
 
-from .media import embedded_text_streams, sidecar_candidates
-from .plex import map_path, media_app, plex_subtitle_streams
+from .plex import map_path, media_app
+from .service import friendly
 
 OK, WARN, FAIL = "ok", "warn", "fail"
 
@@ -111,7 +111,7 @@ def run(service, sample: int = 12) -> list[dict]:
     if not seen and not unseen:
         out.append(_check("Video files", WARN, f"All {len(picked)} sampled titles are DVD or Blu-ray folders "
                           "(VIDEO_TS or BDMV), which can't take subtitle files",
-                          "Players show notes with single video files, such as MKV or MP4"))
+                          "Players show facts with single video files, such as MKV or MP4"))
         return out
     if not seen:
         it = unseen[0]
@@ -143,29 +143,14 @@ def run(service, sample: int = 12) -> list[dict]:
     # Dialogue subtitles: the timeline notes are pinned to
     have, where = [], {}
     for it in seen[:6]:
-        video = service.local_video(it)
-        kind = None
-        if sidecar_candidates(video) or any(sidecar_candidates(video, e) for e in ("ass", "ssa", "vtt")):
-            kind = "file next to the video"
-        elif embedded_text_streams(video):
-            kind = "inside the video"
-        else:
-            try:
-                if it.source == "plex" and plex_subtitle_streams(service.plex().item(it.rating_key)):
-                    kind = "downloaded by Plex"
-                elif it.source in ("jellyfin", "emby"):
-                    srv = service.media_server(it.source)
-                    if srv.subtitle_streams(srv.item(it.extra.get("id") or "")):
-                        kind = f"downloaded by {it.app}"
-            except httpx.HTTPError:
-                pass
+        kind = service.subtitle_source(it)
         if kind:
             have.append(it)
             where[kind] = where.get(kind, 0) + 1
         else:
             where.setdefault("_missing", []).append(it.label)
     n = len(seen[:6])
-    detail = f"{len(have)} of {n} sampled titles have English subtitles to time notes with"
+    detail = f"{len(have)} of {n} sampled titles have English subtitles to time facts with"
     kinds = {k: v for k, v in where.items() if k != "_missing"}
     if kinds:
         detail += " (" + ", ".join(f"{v} {k}" for k, v in kinds.items()) + ")"
@@ -182,14 +167,14 @@ def run(service, sample: int = 12) -> list[dict]:
     # Note repositories
     sources = service.community_sources()
     if not sources:
-        out.append(_check("Note repositories", WARN, "Switched off: only this server's own notes will be used"))
-    for name, base in sources:
+        out.append(_check("Community facts", WARN, "Switched off: only this server's own facts will be used"))
+    for name, base in sources:  # an owner/name path means nothing to most people
         url = base.rstrip("/") + "/index.json"
         try:
             with httpx.Client(transport=service.http_transport, timeout=20, follow_redirects=True) as c:
                 r = c.get(url, headers=service.repo_headers(url))
             if r.status_code == 404:
-                out.append(_check(f"Notes: {name}", WARN, "Nothing published there yet",
+                out.append(_check(f"Facts from {friendly(name)}", WARN, "Nothing published there yet",
                                   "If the repository is private, add a GitHub token in Settings" if
                                   not s.github_token and "github" in url else ""))
                 continue
@@ -197,16 +182,16 @@ def run(service, sample: int = 12) -> list[dict]:
             titles = r.json().get("titles", [])
             ours = {it.track_key for it in items if it.track_key}
             overlap = sum(1 for t in titles if t.get("path") in ours or t.get("key") in ours)
-            out.append(_check(f"Notes: {name}", OK, f"{len(titles)} title{'' if len(titles) == 1 else 's'}"
+            out.append(_check(f"Facts from {friendly(name)}", OK, f"{len(titles)} title{'' if len(titles) == 1 else 's'}"
                               + (f", {overlap} of them in your libraries" if titles else "")))
         except (httpx.HTTPError, ValueError) as e:
-            out.append(_check(f"Notes: {name}", WARN, f"Couldn't read {url} ({type(e).__name__})",
+            out.append(_check(f"Facts from {friendly(name)}", WARN, f"Couldn't read {url} ({type(e).__name__})",
                               "Check the address in Settings, or this server's internet access"))
 
     # AI
     if s.ai_provider == "none":
-        out.append(_check("AI", WARN, "Off: titles without community notes will stay empty",
-                          "Add a provider in Settings if you want notes written for them"))
+        out.append(_check("AI", WARN, "Off: titles without community facts will stay empty",
+                          "Add a provider in Settings if you want facts written for them"))
     else:
         from .llm import ai_mismatch
         has_key = bool(s.ai_api_key) or s.ai_provider == "ollama"

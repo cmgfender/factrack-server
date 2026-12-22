@@ -336,4 +336,4 @@ def test_an_app_can_ask_to_fill_the_gaps(tmp_path, monkeypatch):
     svc._triggers.clear()
     store.set_state("7", status="ready")
     r = c.post("/api/v1/plex/7/generate?fill=true").json()
-    assert not r["started"] and "Let apps ask for notes" in r["reason"]
+    assert not r["started"] and "Let apps ask for facts" in r["reason"]

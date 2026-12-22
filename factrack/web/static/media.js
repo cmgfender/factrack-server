@@ -2,10 +2,10 @@
 // look and read the same. Anything but Plex is experimental, and every place says so.
 
 const MEDIA_KINDS = [
-  { kind: "plex", name: "Plex", line: "Sign in with your Plex account. Factrack reads your libraries and adds trivia as a subtitle track." },
+  { kind: "plex", name: "Plex", line: "Sign in with your Plex account. Factrack reads your libraries and adds facts as a subtitle track." },
   { kind: "jellyfin", name: "Jellyfin", line: "Sign in with a code (Quick Connect) or your Jellyfin user name and password." },
   { kind: "emby", name: "Emby", line: "Sign in with your Emby user name and password." },
-  { kind: "files", name: "Just folders of video files", line: "No media server. Factrack works out each title from its file and folder names, and any player (Infuse, VLC, Kodi) shows the trivia." },
+  { kind: "files", name: "Just folders of video files", line: "No media server. Factrack works out each title from its file and folder names, and any player (Infuse, VLC, Kodi) shows the facts." },
 ];
 const EXPERIMENTAL = `<span class="pill exp" title="Works, but newer and less tested than Plex. Tell us what breaks.">Experimental</span>`;
 const mediaName = k => k === "files" ? "Media folders" : (MEDIA_KINDS.find(m => m.kind === k) || {}).name || k;
@@ -203,9 +203,10 @@ async function mediaLibraries(el, kind) {
     el.innerHTML = `<div class="msg bad">${esc(e.message)}</div>`; return null; }
   const name = mediaName(kind);
   if (!LIBS.length) { el.innerHTML = `<div class="hint">No movie or TV libraries on this ${esc(name)} server.</div>`; return null; }
+  // First time: tick everything, except a TV library whose folder isn't there to read.
   const any = LIBS.some(l => l.selected), label = { movie: "Movies", show: "TV", mixed: "Movies and TV" };
   el.innerHTML = LIBS.map((l, i) => `<div class="choice" style="display:block">
-    <label class="row" style="margin:0"><input type="checkbox" data-lib="${i}" ${l.selected || (!any && l.type !== "show") ? "checked" : ""}>
+    <label class="row" style="margin:0"><input type="checkbox" data-lib="${i}" ${l.selected || (!any && (l.type !== "show" || l.paths.some(p => p.ok))) ? "checked" : ""}>
       <b>${esc(l.title)}</b> <span class="pill">${label[l.type] || esc(l.type)}</span></label>
     ${l.paths.map((p, j) => `<div class="pathrow"><code>${esc(p.plex)}</code><span>→</span>
       <input type="text" data-path="${i}-${j}" value="${esc(p.local || "")}" placeholder="Folder in this container, e.g. /media/movies">

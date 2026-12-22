@@ -157,7 +157,7 @@ class AnthropicLLM:
         if msg.stop_reason == "refusal":
             raise RuntimeError("The model declined this request.")
         if msg.stop_reason == "max_tokens":
-            raise RuntimeError("The model ran out of output room; try fewer notes.")
+            raise RuntimeError("The model ran out of output room; try fewer facts.")
         return "".join(b.text for b in msg.content if b.type == "text")
 
     def find_pages(self, what: str, avoid: tuple[str, ...] = ()) -> list[str]:
@@ -305,7 +305,7 @@ class GeminiLLM:
                 not cand and (data.get("promptFeedback") or {}).get("blockReason")):
             raise RuntimeError("The model declined this request.")
         if cand.get("finishReason") == "MAX_TOKENS":
-            raise RuntimeError("The model ran out of output room; try fewer notes.")
+            raise RuntimeError("The model ran out of output room; try fewer facts.")
         return "".join(p.get("text", "") for p in (cand.get("content") or {}).get("parts") or []
                        if isinstance(p, dict) and not p.get("thought"))
 

@@ -5,7 +5,7 @@
   </div>
   <details class="more" id="lib-actions"><summary class="btn">Library actions</summary><div class="menu">
   <button class="btn" id="rescan" title="Added something? This picks it up now instead of at the next scheduled check.">Find new titles</button>
-  <button class="btn" id="run-missing" title="Review how many titles need notes and any provider usage before starting.">Get notes for every title</button>
+  <button class="btn" id="run-missing" title="Review how many titles need facts, and what it could cost, before starting.">Get facts for every title</button>
   </div></details>
 </div>
 <dialog class="costwarn" id="costwarn" aria-labelledby="cw-title" aria-describedby="cw-body">
@@ -14,7 +14,7 @@
     <div id="cw-body"></div>
     <div class="row" style="justify-content:flex-end;gap:8px">
       <button class="btn" value="cancel">Cancel</button>
-      <button class="btn primary" value="go" id="cw-go">Get notes</button></div>
+      <button class="btn primary" value="go" id="cw-go">Get facts</button></div>
   </form>
 </dialog>
 <div class="msg bad" id="mediaerr" hidden style="margin-bottom:18px"></div>
@@ -36,7 +36,7 @@
     <select id="more-status" aria-label="Filter by status"></select>
     <label class="sortby">Sort <select id="sort">
       <option value="matches">Matches first</option><option value="az">A to Z</option><option value="year">Newest first</option>
-      <option value="notes">Most notes</option><option value="attention">Needs attention first</option></select></label>
+      <option value="notes">Most facts</option><option value="attention">Needs attention first</option></select></label>
     </div>
     <button type="button" class="btn small ghost" id="clear-filters" hidden>Clear filters</button>
   </div>
@@ -48,7 +48,7 @@
 <script>
 const PAGE = 200;  // drawing thousands of rows at once makes the page slow; more come on request
 const OVERVIEW = [["", "All titles"], ["community", "Community matches"], ["available", "Available to add"], ["ready", "Ready to watch"]];
-const FILTERS = [...OVERVIEW, ["no-subs", "Need subtitles"], ["community-subs", "Matches needing subtitles"], ["has", "Has notes"], ["none", "No notes yet"], ["progress", "In progress"],
+const FILTERS = [...OVERVIEW, ["no-subs", "Need subtitles"], ["community-subs", "Matches needing subtitles"], ["has", "Has facts"], ["none", "No facts yet"], ["progress", "In progress"],
   ["attention", "Needs attention"], ["unchecked", "AI, not checked"]];
 const catalogFilters = new Set(["community", "available", "community-subs"]);
 const BUCKET = { ready: "has", review: "has", new: "none", missing: "none", empty: "none", "no-sources": "none",
@@ -67,7 +67,7 @@ function showRequest() {
   const state = status(it);
   const text = state === "ready" ? "Your facts are ready. " + watchLine(it.kind === "episode" ? "the episode" : "it")
     : state === "no-subs" ? "Add English text subtitles, then try again."
-    : state === "missing" ? it.state.message || "No community notes found."
+    : state === "missing" ? it.state.message || "No community facts found."
     : STATUS[state] || "Checking…";
   box.innerHTML = `<div class="grow"><a href="{{ base }}/title/${encodeURIComponent(it.rating_key)}">${esc(it.label)}</a> · ${esc(text)}</div>
     <button type="button" class="btn small ghost">Dismiss</button>`;
@@ -97,13 +97,17 @@ function noteCell(it) {
   return (n ?? "") + (u ? ` <span class="badge warn" title="Written by AI and not yet checked by a person. Open the title to check them.">${u} AI, not checked</span>` : "");
 }
 function action(it) {
-  if (!it.track_key) return `<a class="btn small ghost" href="{{ base }}/title/${it.rating_key}" title="${it.source === "files" ? "Factrack couldn't tell which title this file is" : esc(it.app) + " hasn't matched this title"}, so there are no notes to get. Open it to see how to fix that.">${it.source === "files" ? "Fix match" : "How to fix"}</a>`;
+  if (!it.track_key) return `<a class="btn small ghost" href="{{ base }}/title/${it.rating_key}" title="${it.source === "files" ? "Factrack couldn't tell which title this file is" : esc(it.app) + " hasn't matched this title"}, so there are no facts to get. Open it to see how to fix that.">${it.source === "files" ? "Fix match" : "How to fix"}</a>`;
   const s = status(it);
   if (s === "no-subs") return `<a class="btn small" href="{{ base }}/title/${it.rating_key}">Subtitle help</a>`;
   if (covered(it) && ["new", "missing"].includes(s))
-    return `<button class="btn small" data-run="${it.rating_key}" data-community title="Uses existing community notes without calling your provider.">Get notes <small>No usage</small></button>`;
-  return `<button class="btn small" title="${s === "ready" ? "Look again for new community notes (and AI notes, if allowed)" : "Find notes for this title"}" data-run="${it.rating_key}" ${["queued", "working"].includes(s) ? "disabled" : ""}>${s === "ready" ? "Update" : "Get notes"}</button>`;
+    return `<button class="btn small" data-run="${it.rating_key}" data-community title="Uses facts the community already has.">Get facts <small>Free</small></button>`;
+  if (unlisted(it) && s === "missing" && {{ (settings.ai_provider == "none") | tojson }})
+    return `<a class="btn small ghost" href="{{ base }}/title/${it.rating_key}">How to add some</a>`;
+  return `<button class="btn small" title="${s === "ready" ? "Look again for new community facts (and AI facts, if allowed)" : "Find facts for this title"}" data-run="${it.rating_key}" ${["queued", "working"].includes(s) ? "disabled" : ""}>${s === "ready" ? "Update" : "Get facts"}</button>`;
 }
+// Every community answered and none has this title.
+const unlisted = it => it.track_key && !covered(it) && catalog?.sources.length && catalog.sources.every(s => s.state === "current");
 function why(it) {
   if (it.track_key) return "";
   if (it.source === "files") return it.kind === "episode" && (it.season == null || it.episode == null)
@@ -115,12 +119,11 @@ function why(it) {
 function row(it, name) {
   const w = why(it), available = fits(it, "available");
   const message = available ? "" : it.state.message || "";
-  const unlisted = it.track_key && !covered(it) && catalog?.sources.length && catalog.sources.every(s => s.state === "current");
-  return `<tr><td class="t"><a href="{{ base }}/title/${it.rating_key}">${esc(name)}</a>${unlisted ? '<div class="m">No community match</div>' : communityLine(it, catalog)}${w ? `<div class="m">${esc(w)}</div>` : ""}</td>
-    <td>${available ? '<span class="pill available">Available to add</span>' : pill(status(it))}${it.state.notes ? `<span class="mobile-notes"> · ${it.state.notes} notes</span>` : ""}<div class="m clip" title="${esc(message)}">${esc(message)}</div></td>
+  return `<tr><td class="t"><a href="{{ base }}/title/${it.rating_key}">${esc(name)}</a>${unlisted(it) ? '<div class="m">No community match</div>' : communityLine(it, catalog)}${w ? `<div class="m">${esc(w)}</div>` : ""}</td>
+    <td>${available ? '<span class="pill available">Available to add</span>' : pill(status(it))}${it.state.notes ? `<span class="mobile-notes"> · ${it.state.notes} facts</span>` : ""}<div class="m clip" title="${esc(message)}">${esc(message)}</div></td>
     <td>${noteCell(it)}</td><td style="text-align:right">${action(it)}</td></tr>`;
 }
-const HEAD = `<thead><tr><th>Title</th><th>Status</th><th>Track notes</th><th></th></tr></thead>`;
+const HEAD = `<thead><tr><th>Title</th><th>Status</th><th>Facts</th><th></th></tr></thead>`;
 const attention = its => its.filter(i => BUCKET[status(i)] === "attention").length;
 const noteSum = its => its.reduce((a, i) => a + (i.state.notes || 0), 0);
 function sortList(list, get) {
@@ -154,11 +157,11 @@ function showsHTML(list, all, autoOpen) {
     const isOpen = autoOpen || open.has(n);
     return `<details class="show" data-show="${esc(n)}" ${autoOpen ? "data-auto" : ""} ${isOpen ? "open" : ""}><summary>
       <span class="sname">${esc(n)}</span>
-      <span class="m">${whole.length} episode${whole.length === 1 ? "" : "s"} · ${withNotes} with notes` +
+      <span class="m">${whole.length} episode${whole.length === 1 ? "" : "s"} · ${withNotes} with facts` +
       (matches ? ` · <span class="match-count">${matches} community match${matches === 1 ? "" : "es"}</span>` : "") +
       (un ? ` · <span class="badge warn">${un} AI, not checked</span>` : "") + (bad ? ` · ${bad} need${bad === 1 ? "s" : ""} attention` : "") +
       (busy ? ` · ${busy} in progress` : "") + `</span>
-      <button class="btn small" data-show-run="${esc(n)}" title="Get notes for every episode of this show that has none yet">Get notes for this show</button>
+      <button class="btn small" data-show-run="${esc(n)}" title="Get facts for every episode of this show that has none yet">Get facts for this show</button>
       </summary><div class="eps">${isOpen ? episodesHTML(eps) : ""}</div></details>`;
   }).join("");
 }
@@ -219,9 +222,9 @@ function overview(scope) {
   const explain = {
     community: "These titles appear in a community catalog. Choose Available to add to see which tracks you can get.",
     "community-subs": "These matches need English text subtitles. Choose Subtitle help for the next step.",
-    available: "Pick a title to get community notes without using your provider.",
+    available: "Pick a title to get its community facts, free.",
     ready: `${esc(watchLine("one"))} <a href="{{ base }}/watch">How to watch</a>`,
-    "no-subs": "Add English text subtitles to these titles so Factrack can time the notes."
+    "no-subs": "Add English text subtitles to these titles so Factrack can time the facts."
   };
   const matchedReady = list.filter(it => covered(it) && status(it) === "ready").length;
   const hint = counts.community === number(0) ? "Choose a count to see those titles."
@@ -250,7 +253,7 @@ function showNext() {
   box.innerHTML = step === "watch"
     ? `<div class="grow"><h2>Facts are ready to watch</h2><p>${esc(watchLine("a title marked Ready"))} Facts pop up on screen while it plays.</p></div>
       <div class="row"><a class="btn primary small" href="{{ base }}/watch">Show me how</a><button type="button" class="btn small ghost">Got it</button></div>`
-    : `<div class="grow"><h2>Next: add facts to a title</h2><p>Press <b>Get notes</b> beside a title marked Available to add. When it says Ready, play it in ${esc(playerName())} and turn the facts on from the subtitles menu.</p></div>
+    : `<div class="grow"><h2>Next: add facts to a title</h2><p>Press <b>Get facts</b> beside a title marked Available to add. When it says Ready, play it in ${esc(playerName())} and turn the facts on from the subtitles menu.</p></div>
       <div class="row"><a class="btn small" href="{{ base }}/watch">How to watch</a><button type="button" class="btn small ghost">Got it</button></div>`;
   $("button", box).onclick = () => { keep("next-" + step, "done"); box.hidden = true; };
 }
@@ -284,7 +287,7 @@ function render() {
   const empty = !catalog && !catalogError && catalogFilters.has(filter) ? "Checking community catalogs…"
     : q ? "Nothing matches that search." : filter === "community-subs" ? "No community matches need subtitles here."
     : filter === "community" ? "No community listings found here. Choose All titles to browse the library."
-    : filter === "available" ? "No new community tracks to add here. Choose Community matches to see existing listings."
+    : filter === "available" ? "No new community facts to add here. Choose Community matches to see existing listings."
     : "No titles match this filter.";
   $("#groups").innerHTML = html || `<p class="empty">${ITEMS.length ? empty
     : `No titles yet. <button type="button" class="btn small" id="empty-scan">Find new titles</button> If none show up, <a href="{{ base }}/settings#media">check where your media is</a>.`}</p>`;
@@ -421,24 +424,24 @@ function confirmBulk(p, what) {
   const local = p.provider === "ollama" || p.provider === "openai";
   const community = p.community_on !== false;
   let body = `<p>Check <b>${number(p.titles)} title${p.titles === 1 ? "" : "s"}</b> ${esc(what)}.
-    ${community ? "Community notes come first and don’t use your provider." : "Community notes are turned off."}</p>`;
+    ${community ? "Community facts come first and are free." : "Community facts are turned off."}</p>`;
   if (!p.ai_most) {
-    body += `<p><b>No provider usage.</b> ${p.ai_on ? "You’ve reached a usage limit. " : ""}${community ?
-      "Titles without saved or community notes will stay as they are." :
-      "Only saved notes are available. You can turn on community notes in Settings."}</p>`;
+    body += `<p><b>This is free.</b> ${p.ai_on ? "You’ve reached a usage limit. " : ""}${community ?
+      "Titles without saved or community facts will stay as they are." :
+      "Only saved facts are available. You can turn on community facts in Settings."}</p>`;
   } else {
     const limits = [p.daily_limit && p.daily_limit + " per day", p.monthly_limit && p.monthly_limit + " per month"].filter(Boolean);
-    body += `<div class="warnbox${noLimit ? " big" : ""}"><b>${local ? "Your provider may charge for this." :
-      noLimit ? "This could cost a lot." : "Using your provider costs money."}</b>
-      <p>${esc(ai)} can write missing notes for <b>up to ${number(p.ai_most)} title${p.ai_most === 1 ? "" : "s"}</b> right now.
+    body += `<div class="warnbox${noLimit ? " big" : ""}"><b>${local ? "Your AI provider may charge for this." :
+      noLimit ? "This could cost a lot." : "Using your AI costs money."}</b>
+      <p>${esc(ai)} can write missing facts for <b>up to ${number(p.ai_most)} title${p.ai_most === 1 ? "" : "s"}</b> right now.
       ${noLimit ? "You have no daily or monthly limit." : "Limits apply as each job starts and may reset while titles wait."}</p>
       ${tok ? `<p>This month, each title has used about ${number(tok)} tokens on average.</p>` : ""}
       ${p.research_web ? "<p>Web research is on and can increase usage.</p>" : ""}
       <p class="hint">${noLimit ? "" : `Current limits are ${limits.join(" and ")}. `}<a href="{{ base }}/settings#ai">${noLimit ? "Set" : "Change"} limits in Settings</a>.</p></div>`;
   }
   $("#cw-body").innerHTML = body;
-  $("#cw-go").textContent = !p.ai_most ? (community ? "Get community notes" : "Check saved notes")
-    : noLimit ? "Use provider without limits" : "Get notes";
+  $("#cw-go").textContent = !p.ai_most ? (community ? "Get community facts" : "Check saved facts")
+    : noLimit ? "Use AI without limits" : "Get facts";
   $("#cw-go").classList.toggle("danger", noLimit);
   const d = $("#costwarn");
   d.returnValue = "";
@@ -457,7 +460,7 @@ async function startBulk(button) {
   jobMessage("Checking titles and usage…");
   try {
     const p = await api(`/api/ui/run-missing?preview=true&${params}`, { method: "POST" });
-    if (!p.titles) { jobMessage(`No titles ${what} are waiting for notes. Check Needs attention for any problems.`, "ok"); return; }
+    if (!p.titles) { jobMessage(`No titles ${what} are waiting for facts. Check Needs attention for any problems.`, "ok"); return; }
     if (!p.confirmation) throw new Error("Missing preview");
     jobMessage("");
     if (!await confirmBulk(p, what)) return;
@@ -469,7 +472,7 @@ async function startBulk(button) {
       jobMessage(`The library changed. Queued ${r.queued} of ${p.titles}. Review the remaining titles.`, "bad");
     } else {
       jobMessage(`Queued ${number(r.queued)} title${r.queued === 1 ? "" : "s"} ${what}. ` +
-        (!p.ai_most ? "No provider usage." : "Provider usage follows your settings as each title starts."), "ok");
+        (!p.ai_most ? "Free." : "Your AI is used as your settings allow as each title starts."), "ok");
     }
     load();
   } catch (e) {
