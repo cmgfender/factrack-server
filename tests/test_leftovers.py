@@ -714,3 +714,14 @@ def test_a_folder_renamed_during_a_display_change_is_not_an_error(home, caplog, 
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
     assert home.state(1)["status"] == "ready" and len(home.store.state) == 2
     assert home.srt() == ["Film 1.mis.srt", "Film 1.zxx.srt", "Film 2.mis.srt", "Film 2.zxx.srt"]
+
+
+def test_an_episode_file_without_a_name_is_called_by_its_number(tmp_path):
+    """It read "Breaking Bad S01E01 · Breaking Bad - S01E01": the show and the numbers twice."""
+    from factrack import folders
+    show = tmp_path / "Breaking Bad {imdb-tt0903747}" / "Season 01"
+    show.mkdir(parents=True)
+    (show / "Breaking Bad - S01E01.mkv").write_bytes(b"v")
+    (show / "Breaking Bad - S01E02 - Cat's in the Bag.mkv").write_bytes(b"v")
+    items, _ = folders.scan([str(tmp_path)])
+    assert sorted(i.label for i in items) == ["Breaking Bad S01E01 · Episode 1", "Breaking Bad S01E02 · Cat's in the Bag"]

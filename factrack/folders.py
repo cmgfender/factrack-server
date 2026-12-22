@@ -162,7 +162,11 @@ def to_item(video: Path, found: dict, root: str = "", episode: int | None = None
     common = dict(rating_key=key, files=[str(video)], source="files",
                   extra={"path": str(video), "by": found.get("by"), "root": root})
     if found.get("kind") == "episode":
-        return MediaItem(kind="episode", title=_episode_title(video.stem) or video.stem, year=None,
+        number = episode if episode is not None else found.get("episode")
+        # (a file with no episode name in it: "Episode 9", as Plex calls it. The file's name said the show and
+        # the numbers twice: "Breaking Bad S01E01 · Breaking Bad - S01E01")
+        return MediaItem(kind="episode", title=_episode_title(video.stem) or (
+                             f"Episode {number}" if number is not None else video.stem), year=None,
                          show_title=found.get("title") or video.parent.name, show_imdb=ids.get("imdb"),
                          show_tmdb=ids.get("tmdb"), show_tvdb=ids.get("tvdb"), season=found.get("season"),
                          episode=episode if episode is not None else found.get("episode"), **common)
