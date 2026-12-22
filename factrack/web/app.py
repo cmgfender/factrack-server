@@ -471,12 +471,17 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             raise HTTPException(400, "ai_when must be new, play or ask")
         for k in ("ai_daily_limit", "ai_monthly_limit"):
             if k in changes:
-                try:
-                    changes[k] = int(changes[k] or 0)
-                except (TypeError, ValueError, OverflowError):
-                    raise HTTPException(400, f"{k} must be a whole number")
-                if changes[k] < 0:  # 0 means "no limit", so a slip of the minus key mustn't lift the limit
-                    raise HTTPException(400, "A limit can't be below 0 (0 means no limit)")
+                value = changes[k]
+                # Zero explicitly removes a limit. Never round a fraction or treat blank input as zero.
+                if isinstance(value, str) and re.fullmatch(r"[0-9]+", value.strip()):
+                    try:
+                        value = changes[k] = int(value.strip())
+                    except ValueError:
+                        raise HTTPException(400, "That limit is too large.")
+                if isinstance(value, float) and value.is_integer():
+                    value = changes[k] = int(value)
+                if type(value) is not int or value < 0:
+                    raise HTTPException(400, "Enter a whole number above zero, or enter 0 for no limit.")
         _check_settings(changes, store.settings)
         if "community_repo" in changes:  # a different community: its files and its note form move together
             repo = (changes["community_repo"] or "").strip().strip("/") or COMMUNITY_REPO
@@ -2340,7 +2345,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     def set_password(request: Request, body: dict = Body(...)):
         """Set, change or remove (empty new password) the password. Needs the current one when there is one."""
         s = store.settings
-        new = str(body.get("new") or "")
+        new = body.get("new")
+        if not isinstance(new, str):
+            raise HTTPException(400, "Enter a new password or choose Remove password.")
         if s.ui_password_hash and not auth.check_password(str(body.get("current") or ""), s.ui_password_hash):
             raise HTTPException(403, "The current password isn't right.")
         if new and len(new) < 8:

@@ -146,11 +146,16 @@ def check_folder_restart(browser, root: Path):
             page.wait_for_url(url + "/#check")
             assert store.settings.setup_complete
             # An owner may have configured the two discovery schedules independently in Settings.
-            store.update_settings(nightly_scan=False, auto_new_media=True)
+            store.update_settings(nightly_scan=False, auto_new_media=True, notes_level="maximalist")
             page.goto(url + "/setup")
-            for n in range(4):
+            for n in range(3):
                 page.locator(f"#next-{n}").click()
+            expect(page.locator(".step.on h1")).to_be_focused()
+            expect(page.get_by_label("How many notes")).to_have_value("maximalist")
+            expect(page.locator("#set")).to_be_disabled()
+            page.locator("#next-3").click()
             expect(page.locator("#finish")).to_be_visible()
+            assert store.settings.notes_level == "maximalist"
             assert not store.settings.nightly_scan and store.settings.auto_new_media
         finally:
             page.close()
@@ -347,6 +352,109 @@ def check_first_open(browser, root, shots):
             page.close()
             server.should_exit = True
             thread.join(5)
+
+
+def check_settings_saves(browser, shots):
+    """No writes to the test library. Exercise timeouts, invalid inputs and a delayed confirmation."""
+    page = browser.new_page(viewport={"width": 360, "height": 800})
+    errors, writes, held, passwords, dialogs = [], [], [], [], []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.on("dialog", lambda dialog: (dialogs.append(dialog.message), dialog.dismiss()))
+    values = httpx.get(BASE + "/api/ui/settings").json()
+    values.update(notes_level="maximalist", notes_spoilers=False, notes_categories=[],
+                  ai_daily_limit=10, ai_monthly_limit=100, ai_when="ask", ui_password_set=True,
+                  community_extra=[{"repo": "sample/notes", "enabled": True}])
+
+    def settings(route):
+        if route.request.method == "GET":
+            return route.fulfill(json=values)
+        body = route.request.post_data_json
+        writes.append(body)
+        if "schedule_hour" in body:
+            held.append(route)
+            return
+        if "ai_monthly_limit" in body:
+            values.update(body)  # The response is interrupted after the server commits.
+            return route.fulfill(body="broken", content_type="application/json")
+        if "ai_daily_limit" in body:
+            values.update(body)
+            return route.fulfill(json=values)
+        route.fulfill(status=503, json={"detail": "Storage busy"})
+
+    def password(route):
+        passwords.append(route.request.post_data_json)
+        route.fulfill(json={"ui_password_set": True})
+
+    page.route("**/api/ui/settings", settings)
+    page.route("**/api/ui/password", password)
+    try:
+        page.goto(BASE + "/settings")
+        expect(page.locator("#settings-status")).to_have_text("Changes save as you go.")
+        assert page.locator("[data-k]").evaluate_all("els => els.every(el => el.labels.length)")
+        daily = page.get_by_label("Most titles the AI writes per day")
+        for value in ("", "-1", "0.5"):
+            daily.fill(value)
+            daily.press("Tab")
+            expect(daily).to_have_value("10")
+            expect(page.locator("[data-save-for=ai_daily_limit]")).to_contain_text("Limit unchanged")
+        assert not writes
+        daily.fill("0")
+        daily.press("Tab")
+        expect(page.locator("[data-save-for=ai_daily_limit]")).to_have_text("Saved.")
+        assert writes == [{"ai_daily_limit": 0}]
+
+        amount = page.locator("[data-k=notes_level]")
+        amount.select_option("medium")
+        expect(amount).to_have_value("maximalist")
+        expect(page.locator("#fill-row")).to_be_visible()
+        expect(page.locator("[data-k=notes_set]")).to_be_disabled()
+        for control, key in (("input[name=ai_when][value=new]", "ai_when"),
+                             ("#cats input[value=goofs]", "notes_categories"),
+                             ("[data-k=notes_spoilers]", "notes_spoilers")):
+            page.locator(control).click()
+            notice = page.locator(f"[data-save-for={key}]")
+            expect(notice).to_contain_text("Storage busy")
+            if key == "notes_categories":
+                expect(page.locator(control)).to_be_checked()
+            else:
+                expect(page.locator(control)).not_to_be_checked()
+        expect(page.locator("input[name=ai_when][value=ask]")).to_be_checked()
+        page.locator("[data-save-for=notes_spoilers]").scroll_into_view_if_needed()
+        page.screenshot(path=str(shots / "15-settings-save.png"))
+        monthly = page.locator("[data-k=ai_monthly_limit]")
+        monthly.fill("25")
+        monthly.press("Tab")
+        expect(page.locator("[data-save-for=ai_monthly_limit]")).to_contain_text("Save interrupted")
+        expect(monthly).to_have_value("25")
+        expect(page.locator("[data-save-for=notes_spoilers]")).to_be_visible()
+        page.locator("#pw-cur").fill("current-example")
+        page.locator("#pw-save").click()
+        expect(page.locator("#pw-new")).to_be_focused()
+        expect(page.locator("#pw-msg")).to_contain_text("Nothing changed")
+        page.locator("#pw-remove").click()
+        assert len(dialogs) == 1 and not passwords
+        page.locator("#pw-new").fill("new-example")
+        page.locator("#pw-save").click()
+        expect(page.locator("#pw-msg")).to_contain_text("Password saved")
+        assert len(passwords) == 1 and passwords[0]["new"] == "new-example"
+        page.locator("#advanced > summary").click()
+        page.locator("[data-x-del]").click()
+        expect(page.locator("[data-save-for=community_extra]")).to_contain_text("Storage busy")
+        expect(page.locator("[data-x-repo]")).to_have_value("sample/notes")
+        with page.expect_request("**/api/ui/settings"):
+            page.locator("#sched-hour").select_option("17")
+        daily.fill("7")
+        daily.press("Tab")
+        expect(daily).to_be_disabled()
+        assert writes[-1] == {"schedule_hour": 17} and len(held) == 1
+        values.update(writes[-1])
+        held[0].fulfill(json=values)
+        expect(daily).to_be_enabled()
+        assert writes[-1] == {"ai_daily_limit": 7}
+        expect(page.locator("#sched-hour")).to_have_value("17")
+        assert not errors, errors
+    finally:
+        page.close()
 
 
 def check_settings_updates(browser, shots):
@@ -1213,6 +1321,8 @@ def main(root: Path) -> None:
         expect(q).to_contain_text("No fact from 1:27:04 to 1:45:07")
         shot("12-quality")
         ok("community tiers show as a small medal in the Library and on the title page, with what the next tier needs")
+        check_settings_saves(browser, shots)
+        ok("Settings keeps limits and saved choices through invalid entries and interrupted saves")
         check_settings_updates(browser, shots)
         ok("Settings shows current changes, remembers dismissal and recovers interrupted reads")
         check_note_sharing(browser)
@@ -1231,6 +1341,7 @@ def main(root: Path) -> None:
             check_first_open(webkit, root, shots)
             logs.setup(store)
             check_library_filters(webkit, shots)
+            check_settings_saves(webkit, shots)
             check_settings_updates(webkit, shots)
             check_note_sharing(webkit)
             check_editor_recovery(webkit)

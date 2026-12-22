@@ -13,6 +13,22 @@ from factrack.web.app import create_app
 from factrack.web.updates import HIGHLIGHTS
 
 
+@pytest.mark.parametrize("key", ["ai_daily_limit", "ai_monthly_limit"])
+def test_invalid_limits_cannot_turn_off_or_reduce_a_saved_limit(tmp_path, key):
+    store = Store(tmp_path)
+    store.update_settings(setup_complete=True, community_enabled=False, ai_daily_limit=9, ai_monthly_limit=40)
+    with TestClient(create_app(store, Service(store), background=False)) as client:
+        before = store.settings.public()
+        for value in ("", " ", None, False, True, [], {}, -1, -0.2, 0.9, 2.5, "2.5", "oops"):
+            result = client.post("/api/ui/settings", json={key: value, "ai_when": "ask"})
+            assert result.status_code == 400, repr(value)
+            assert store.settings.public() == before
+        for value in (7, "12", 3.0, "0", 0):
+            result = client.post("/api/ui/settings", json={key: value})
+            assert result.status_code == 200 and result.json()[key] == int(value)
+            assert Store(tmp_path).settings.public()[key] == int(value)
+
+
 def test_every_release_has_current_settings_highlights():
     project = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text()
     version = re.search(r'^version = "([^"]+)"', project, re.MULTILINE)[1]

@@ -28,27 +28,25 @@
   </section>
   <section class="card stack"><h2>How many notes</h2>
     <div class="grid2">
-      <div id="amount"><label>Amount</label><select data-k="notes_level">
+      <div id="amount"><label for="setting-notes-level">Amount</label><select data-k="notes_level" id="setting-notes-level">
         <option value="light">Light: a few of the best, at least 12 minutes apart</option>
         <option value="medium">Medium: about one every 5 minutes</option>
         <option value="heavy">Heavy: everything that fits</option>
-        <option value="maximalist">Maximalist: every note, and the AI fills empty stretches</option></select></div>
-      <div id="fill-row"><label>Maximalist: fill any stretch without a note for</label><select data-k="fill_every_s" data-num>
+        <option value="maximalist">Maximalist: include unranked notes</option></select></div>
+      <div id="fill-row"><label for="setting-fill-every-s">Maximalist: fill any stretch without a note for</label><select data-k="fill_every_s" data-num id="setting-fill-every-s">
         <option value="60">1 minute</option><option value="120">2 minutes</option>
         <option value="180">3 minutes</option><option value="300">5 minutes</option></select>
-        <div class="hint">Only with the Amount at Maximalist. The AI writes notes for those stretches from the same
-          sources, with proof, and it counts toward your AI limits. "Which notes" doesn't apply: Maximalist shows
-          every note, checked or not.</div></div>
-      <div id="set-row"><label>Which notes</label><select data-k="notes_set">
-        <option value="official">Reviewed notes only (checked and ranked by the community)</option>
+        <div class="hint" id="fill-help">Includes unchecked notes that fit your filters and timing.</div></div>
+      <div id="set-row"><label for="setting-notes-set">Which notes</label><select data-k="notes_set" id="setting-notes-set">
+        <option value="official">Ranked notes when available</option>
         <option value="all">Everything (adds notes nobody has checked yet)</option></select>
-        <div class="hint">AI notes nobody has checked always end with "(AI, not checked)" in the subtitles, so viewers know.</div></div>
-      <div><label>Where notes come from</label><select data-k="notes_source">
+        <div class="hint">If a title has no ranking, Factrack uses all eligible notes. Unchecked generated notes carry a warning.</div></div>
+      <div><label for="setting-notes-source">Where notes come from</label><select data-k="notes_source" id="setting-notes-source">
         <option value="both">Community notes plus your own (recommended)</option>
         <option value="server">Only notes made on this server</option>
         <option value="community">Only community notes</option></select></div>
-      <div><label>Kinds of notes</label>
-        <div class="row" id="cats" style="flex-wrap:wrap;gap:14px">
+      <div><label id="cat-label">Kinds of notes</label>
+        <div class="row" id="cats" role="group" aria-labelledby="cat-label" style="flex-wrap:wrap;gap:14px">
           <label class="row" style="margin:0"><input type="checkbox" value="trivia"> Trivia</label>
           <label class="row" style="margin:0"><input type="checkbox" value="goofs"> Goofs</label>
           <label class="row" style="margin:0"><input type="checkbox" value="details"> Details</label>
@@ -57,7 +55,7 @@
           shot, anachronisms. Details: easter eggs, references.</div></div>
       <label class="choice"><input type="checkbox" data-k="notes_spoilers"><div><b>Show spoilers</b><span>Notes that
         give away something later in the movie or episode. Turn off for people watching for the first time.</span></div></label>
-      <div><label>Note language</label><input type="text" data-k="notes_lang" list="langs" style="max-width:200px">
+      <div><label for="setting-notes-lang">Note language</label><input type="text" data-k="notes_lang" list="langs" style="max-width:200px" id="setting-notes-lang">
         <datalist id="langs"><option value="en"><option value="es"><option value="fr"><option value="de"><option value="pt-BR"><option value="it"><option value="ja"></datalist>
         <div class="hint">Notes without a translation in this language are skipped.</div></div>
     </div>
@@ -67,10 +65,10 @@
     <p class="hint" style="margin:0">Optional. For titles the community hasn't covered yet, an AI can write notes, each with a quote that proves it.
       This costs a little money per title on your own AI account. Leave the provider on None to use community notes only.</p>
     <div class="grid2">
-      <div><label>AI provider</label><select data-k="ai_provider"><option value="none">None (community only)</option><option value="anthropic">Claude (Anthropic)</option><option value="gemini">Gemini (Google)</option><option value="openai">OpenAI-compatible</option><option value="ollama">Ollama</option></select></div>
-      <div><label>Model</label><input type="text" data-k="ai_model"><div class="hint">Filled in for you. Change it only if you know you want another model.</div></div>
-      <div id="url-row"><label>API base URL</label><input type="url" data-k="ai_base_url" placeholder="Only for OpenAI-compatible and Ollama"></div>
-      <div><label>API key</label><input type="password" data-k="ai_api_key" id="key"></div>
+      <div><label for="setting-ai-provider">AI provider</label><select data-k="ai_provider" id="setting-ai-provider"><option value="none">None (community only)</option><option value="anthropic">Claude (Anthropic)</option><option value="gemini">Gemini (Google)</option><option value="openai">OpenAI-compatible</option><option value="ollama">Ollama</option></select></div>
+      <div><label for="setting-ai-model">Model</label><input type="text" data-k="ai_model" id="setting-ai-model"><div class="hint">Filled in for you. Change it only if you know you want another model.</div></div>
+      <div id="url-row"><label for="setting-ai-base-url">API base URL</label><input type="url" data-k="ai_base_url" placeholder="Only for OpenAI-compatible and Ollama" id="setting-ai-base-url"></div>
+      <div><label for="key">API key</label><input type="password" data-k="ai_api_key" id="key"></div>
     </div>
     <div class="row"><button class="btn" id="test">Test AI connection</button><div class="msg grow" id="tmsg" hidden></div></div>
     <h3 style="margin:10px 0 0">When the AI writes notes</h3>
@@ -82,8 +80,8 @@
     <div class="hint">Whatever you pick, a title that already has notes can get more: open it and choose More › Find more.
       The AI adds new facts without repeating or moving the notes it already has.</div>
     <div class="grid2">
-      <div><label>Most titles the AI writes per day</label><input type="number" min="0" data-k="ai_daily_limit"><div class="hint">0 means no limit. Applies to everything except a single title you start by hand.</div></div>
-      <div><label>Most titles per month</label><input type="number" min="0" data-k="ai_monthly_limit"></div>
+      <div><label for="setting-ai-daily-limit">Most titles the AI writes per day</label><input type="number" min="0" data-k="ai_daily_limit" id="setting-ai-daily-limit"><div class="hint">0 means no limit. Applies to everything except a single title you start by hand.</div></div>
+      <div><label for="setting-ai-monthly-limit">Most titles per month</label><input type="number" min="0" data-k="ai_monthly_limit" id="setting-ai-monthly-limit"><div class="hint">Enter 0 for no monthly limit.</div></div>
     </div>
     <div class="usage" id="usage">Loading usage…</div>
     <label class="choice" id="research"><input type="checkbox" data-k="research_web"><div><b>Research on the web too</b><span>Besides Wikipedia, the AI also reads articles about the title: the ones Wikipedia cites, plus what a web search finds with Claude or Gemini. More notes, and costs more per title. Every note still quotes the page it came from, word for word. IMDb and other trivia sites are never used.</span></div></label>
@@ -154,11 +152,11 @@
     <div class="hint">Optional. With a password, these pages and their settings need signing in (for 30 days per
       browser). Plex, Jellyfin and Emby apps, their webhooks and other apps using the public API keep working without it.</div>
     <div class="grid2">
-      <div id="pw-cur-wrap"><label>Current password</label><input type="password" id="pw-cur" autocomplete="current-password"></div>
-      <div><label>New password</label><input type="password" id="pw-new" autocomplete="new-password" placeholder="At least 8 characters"></div>
+      <div id="pw-cur-wrap"><label for="pw-cur">Current password</label><input type="password" id="pw-cur" autocomplete="current-password"></div>
+      <div><label for="pw-new">New password</label><input type="password" id="pw-new" autocomplete="new-password" placeholder="At least 8 characters"></div>
     </div>
-    <div class="row"><button class="btn" id="pw-save">Set password</button><button class="btn" id="pw-remove">Remove password</button>
-      <button class="btn" id="pw-out">Sign out</button><div class="msg grow" id="pw-msg" hidden></div></div>
+    <div class="row"><button class="btn" id="pw-save">Set password</button><button class="btn danger" id="pw-remove">Remove password</button>
+      <button class="btn" id="pw-out">Sign out</button><div class="msg grow" id="pw-msg" role="status" hidden></div></div>
   </section>
   <details class="card advanced" id="advanced"><summary><b>Advanced settings</b> <span class="hint">Other note repositories, subtitle track names, AI details and the schedule. Most people never need these.</span></summary>
   <div class="stack" style="margin-top:14px">
@@ -166,13 +164,13 @@
     <p class="hint" style="margin:0">Other Factrack users share their notes here. Checking these communities doesn’t use your provider. The defaults work for almost everyone.</p>
     <label class="choice"><input type="checkbox" data-k="community_enabled"><div><b>Use community notes</b><span>Checked first for every title, before any AI.</span></div></label>
     <div class="grid2">
-      <div><label>Community repository (GitHub owner/name)</label><input type="text" data-k="community_repo" placeholder="cmgfender/factrack">
+      <div><label for="setting-community-repo">Community repository (GitHub owner/name)</label><input type="text" data-k="community_repo" placeholder="cmgfender/factrack" id="setting-community-repo">
         <div class="hint">Use a fork or your own group's repository instead of the main one. Changing it also points the
           tracks URL at that repository. Leave it empty to go back to the default.</div></div>
-      <div><label>Community tracks URL</label><input type="url" data-k="community_url" placeholder="https://raw.githubusercontent.com/cmgfender/factrack/dist">
+      <div><label for="setting-community-url">Community tracks URL</label><input type="url" data-k="community_url" placeholder="https://raw.githubusercontent.com/cmgfender/factrack/dist" id="setting-community-url">
         <div class="hint">Where the ready-made files are read from. Only change this for a mirror or your own host.</div></div>
     </div>
-    <div><label>GitHub token for private repositories</label><input type="password" data-k="github_token" id="ghtoken" autocomplete="off">
+    <div><label for="ghtoken">GitHub token for private repositories</label><input type="password" data-k="github_token" id="ghtoken" autocomplete="off">
       <div class="hint">Only needed when a note repository is private. A fine-grained token with read-only access to
         Contents is enough. It is sent to GitHub only.</div></div>
     <div><label>More note repositories</label>
@@ -185,16 +183,16 @@
   <section class="card stack"><h2>AI details</h2>
     <label class="choice"><input type="checkbox" data-k="verify_notes"><div><b>Second fact-check pass</b><span>Costs a little more and drops notes the source doesn't fully support. Recommended.</span></div></label>
     <div class="grid2">
-      <div><label>Most notes the AI writes per title</label><input type="number" data-k="max_notes"></div>
-      <div><label>Minimum seconds between notes</label><input type="number" data-k="min_gap_s"></div>
+      <div><label for="setting-max-notes">Most notes the AI writes per title</label><input type="number" data-k="max_notes" id="setting-max-notes"></div>
+      <div><label for="setting-min-gap-s">Minimum seconds between notes</label><input type="number" data-k="min_gap_s" id="setting-min-gap-s"></div>
     </div>
   </section>
   <section class="card stack"><h2>Subtitle tracks</h2>
     <p class="hint" style="margin:0">How the notes appear in your player's subtitle menu. Change these only if something else on your server already uses these codes.</p>
     <div class="grid2">
-      <div><label>Subtitle language code</label><input type="text" data-k="sub_lang"></div>
-      <div><label>Prefix on each note</label><input type="text" data-k="sub_prefix"></div>
-      <div><label>Dialogue + trivia track code</label><input type="text" data-k="sub_combined_lang"></div>
+      <div><label for="setting-sub-lang">Subtitle language code</label><input type="text" data-k="sub_lang" id="setting-sub-lang"></div>
+      <div><label for="setting-sub-prefix">Prefix on each note</label><input type="text" data-k="sub_prefix" id="setting-sub-prefix"></div>
+      <div><label for="setting-sub-combined-lang">Dialogue + trivia track code</label><input type="text" data-k="sub_combined_lang" id="setting-sub-combined-lang"></div>
       <label class="choice" style="align-self:end"><input type="checkbox" data-k="sub_combined"><div><b>Write the dialogue + trivia track</b></div></label>
 
     </div>
@@ -202,10 +200,10 @@
   </section>
   <section class="card stack"><h2>Schedule</h2>
     <div class="grid2">
-      <div><label>Scheduled check: every</label><select data-k="schedule_every_h" data-num>
+      <div><label for="setting-schedule-every-h">Scheduled check: every</label><select data-k="schedule_every_h" data-num id="setting-schedule-every-h">
         <option value="1">hour</option><option value="6">6 hours</option><option value="12">12 hours</option>
         <option value="24">day</option><option value="168">week (Sundays)</option></select></div>
-      <div><label>Starting at</label><select data-k="schedule_hour" data-num id="sched-hour"></select>
+      <div><label for="sched-hour">Starting at</label><select data-k="schedule_hour" data-num id="sched-hour"></select>
         <div class="hint" id="sched-clock">By the server's clock.</div></div>
     </div>
     <label class="choice"><input type="checkbox" data-k="nightly_scan"><div><b>Look for new titles</b><span>On each scheduled check. Whether the AI writes notes for them follows the choice above.</span></div></label>
@@ -213,7 +211,7 @@
     <label class="choice"><input type="checkbox" data-k="auto_new_media"><div><b>Pick up new titles as they arrive</b><span>Asks Plex, Jellyfin or Emby every 10 minutes whether anything was added (no Plex Pass needed), and reacts at once to its webhook if you set one up. Media folders are looked at on each scheduled check.</span></div></label>
   </section>
   </div></details>
-  <div class="msg" id="msg" hidden></div>
+  <div class="msg" id="msg" role="status" hidden></div>
   </div>
 </div>
 {% endblock %}
@@ -251,19 +249,39 @@
   const pwState = on => { $("#pw-cur-wrap").hidden = !on; $("#pw-remove").hidden = !on; $("#pw-out").hidden = !on;
     $("#pw-save").textContent = on ? "Change password" : "Set password"; };
   pwState(S.ui_password_set);
-  const pwSend = async (fresh) => {
-    try { const r = await api("/api/ui/password", { method: "POST", body: { current: $("#pw-cur").value, new: fresh } });
-      $("#pw-cur").value = $("#pw-new").value = ""; pwState(r.ui_password_set);
-      show($("#pw-msg"), r.ui_password_set ? "Password saved. Other browsers need to sign in again." : "Password removed.", "ok"); }
-    catch (e) { show($("#pw-msg"), e.message, "bad"); } };
-  $("#pw-save").onclick = () => pwSend($("#pw-new").value);
-  $("#pw-remove").onclick = () => pwSend("");
-  $("#pw-out").onclick = async () => { await api("/api/ui/logout", { method: "POST" }); location.href = "{{ base }}/login"; };
+  async function pwSend(fresh) {
+    const buttons = $all("#pw-save, #pw-remove, #pw-out, #pw-cur, #pw-new");
+    buttons.forEach(el => el.disabled = true);
+    try {
+      const r = await api("/api/ui/password", { method: "POST", body: { current: $("#pw-cur").value, new: fresh } });
+      $("#pw-cur").value = $("#pw-new").value = "";
+      pwState(r.ui_password_set);
+      show($("#pw-msg"), r.ui_password_set ? "Password saved. Other browsers need to sign in again." : "Password removed.", "ok");
+    } catch (e) { show($("#pw-msg"), e.message, "bad"); }
+    finally { buttons.forEach(el => el.disabled = false); }
+  }
+  $("#pw-save").onclick = () => {
+    if ($("#pw-new").value.length < 8) {
+      show($("#pw-msg"), "Enter a new password with at least 8 characters. Nothing changed.", "bad");
+      $("#pw-new").focus();
+      return;
+    }
+    pwSend($("#pw-new").value);
+  };
+  $("#pw-remove").onclick = () => {
+    if (confirm("Remove the password? Anyone who can reach this server will be able to change its settings.")) pwSend("");
+  };
+  $("#pw-out").onclick = async () => {
+    try { await api("/api/ui/logout", { method: "POST" }); location.href = "{{ base }}/login"; }
+    catch (e) { show($("#pw-msg"), "Sign out failed. " + e.message, "bad"); }
+  };
   // Show only what applies: the fill length with Maximalist, the base URL for providers that need one,
   // web research once there's an AI to do it.
   const fit = () => {
     const lvl = $('[data-k="notes_level"]').value, prov = $('[data-k="ai_provider"]').value;
     $("#fill-row").hidden = lvl !== "maximalist";
+    $("#fill-help").textContent = "Includes unchecked notes that fit your filters and timing." +
+      (prov === "none" ? " Automatic gap filling is off without a provider." : " Filling gaps can use your provider and counts toward your limits.");
     $('[data-k="notes_set"]').disabled = lvl === "maximalist";
     $("#url-row").hidden = !["openai", "ollama"].includes(prov);
     $('[data-k="research_web"]').disabled = prov === "none";
@@ -353,28 +371,136 @@
       } }) });
     const kinds = M.map(m => m.kind), hook = location.origin + BASE + S.webhook_path;
     $("#hooks").innerHTML = (kinds.includes("plex") ? `<div><label>Plex webhook (optional, needs Plex Pass)</label>
-        <input type="text" readonly value="${esc(hook)}">
+        <input type="text" readonly aria-label="Plex webhook" value="${esc(hook)}">
         <div class="hint">Add this in Plex under Settings › Webhooks so new titles get notes right away, not just at the scheduled check.</div></div>` : "")
       + ["jellyfin", "emby"].filter(k => kinds.includes(k)).map(k => `<div><label>${mediaName(k)} webhook (optional) ${EXPERIMENTAL}</label>
-        <input type="text" readonly value="${esc(hook.replace("/api/v1/plex/webhook?", `/api/v1/media/webhook?kind=${k}&`))}">
+        <input type="text" readonly aria-label="${mediaName(k)} webhook" value="${esc(hook.replace("/api/v1/plex/webhook?", `/api/v1/media/webhook?kind=${k}&`))}">
         <div class="hint">${k === "jellyfin" ? "Install the Webhook plugin in Jellyfin, add a Generic destination with this address, and tick Item Added."
           : "In Emby, open Settings › Webhooks, add this address, and tick New media added."}</div></div>`).join("");
     return true;
   }
   showSources();
-  $all('input[name="ai_when"]').forEach(r => {
-    r.checked = r.value === S.ai_when;
-    r.onchange = async () => { await api("/api/ui/settings", { method: "POST", body: { ai_when: r.value } }); show($("#msg"), "Saved.", "ok"); };
+  // Save in click order. A failed change stays visible next to its own field.
+  const field = k => $(`[data-k="${k}"]`);
+  const providers = ["ai_provider", "ai_base_url", "ai_model", "ai_api_key"];
+  const communities = ["community_repo", "community_url"];
+  const radios = $all('input[name="ai_when"]'), cats = $all("#cats input");
+  const related = key => providers.includes(key) ? providers : communities.includes(key) || key === "community_extra" ? communities : [key];
+  const controls = key => key === "ai_when" ? radios : key === "notes_categories" ? cats : related(key).map(field);
+  function feedback(key, text, error = false) {
+    const el = key === "community_extra" ? $("#extras") : controls(key).find(c => c.dataset.k === key) || controls(key)[0];
+    let box = $(`[data-save-for="${key}"]`);
+    if (!box) {
+      box = document.createElement("div");
+      box.id = "save-" + key;
+      box.dataset.saveFor = key;
+      box.setAttribute("role", "status");
+      const after = key === "ai_when" ? radios.at(-1).closest("label") : el.closest("#cats, label.choice") || el;
+      after.insertAdjacentElement("afterend", box);
+      const described = key === "ai_when" || key === "notes_categories" ? controls(key) : [el];
+      described.forEach(c => c.setAttribute("aria-describedby", box.id));
+    }
+    clearTimeout(box.hideTimer);
+    box.className = "save-status" + (error ? " bad" : "");
+    box.hidden = false;
+    box.textContent = text;
+    if (!error && text === "Saved.") box.hideTimer = setTimeout(() => { box.hidden = true; }, 2000);
+  }
+  function reflect(key) {
+    if (key === "ai_when") {
+      radios.forEach(r => { r.checked = r.value === S.ai_when; });
+    } else if (key === "notes_categories") {
+      const want = S.notes_categories || [];
+      cats.forEach(c => { c.checked = !want.length || want.includes(c.value); });
+    } else {
+      const el = field(key);
+      if (el.type === "checkbox") el.checked = !!S[key];
+      else if (el.type === "password") {
+        el.value = "";
+        el.placeholder = S[key + "_set"] ? "Saved. Type to replace." : "Not set";
+      } else el.value = S[key] ?? "";
+    }
+  }
+  let writes = Promise.resolve(), pending = 0;
+  window.addEventListener("beforeunload", e => {
+    if (pending) { e.preventDefault(); e.returnValue = ""; }
   });
+  function save(key, value, extra = {}) {
+    const group = controls(key);
+    if (group.some(el => el.disabled)) return;
+    const target = group.includes(document.activeElement) ? document.activeElement : null;
+    const repos = communities.includes(key) || key === "community_extra";
+    if (repos) {
+      $("#extras").inert = true;
+      $("#add-extra").disabled = true;
+    }
+    if (providers.includes(key)) show($("#tmsg"), "");
+    group.forEach(el => el.disabled = true);
+    feedback(key, "Saving…");
+    pending++;
+    writes = writes.then(async () => {
+      let message = "Saved.", error = false;
+      try {
+        const saved = await api("/api/ui/settings", { method: "POST", body: { [key]: value, ...extra } });
+        if (!saved || !(key in saved || key + "_set" in saved)) throw new Error("Incomplete save response.");
+        Object.assign(S, saved);
+      } catch (e) {
+        error = true;
+        message = "Couldn’t save. " + e.message;
+        if (!e.status || e.status >= 500) {
+          // The server could have committed a write before the response was interrupted.
+          try {
+            const current = await api("/api/ui/settings");
+            if (typeof current?.ui_password_set !== "boolean") throw new Error();
+            Object.assign(S, current);
+            message = "Save interrupted. Showing the server’s current value. " + e.message;
+          } catch {
+            message = "Couldn’t confirm this change. Reload Settings to check the saved value.";
+          }
+        }
+      } finally {
+        pending--;
+        group.forEach(el => el.disabled = false);
+        related(key).forEach(reflect);
+        if (repos) {
+          $("#extras").inert = false;
+          $("#add-extra").disabled = false;
+          if (key === "community_extra") {
+            EXTRA = (S.community_extra || []).map(e => ({ ...e }));
+            renderExtras();
+          }
+        }
+        fit();
+        feedback(key, message, error);
+        if (target && document.activeElement === document.body) target.focus({ preventScroll: true });
+      }
+      if (providers.includes(key)) show($("#tmsg"), "");
+      if (key.startsWith("community_") || key === "github_token") show($("#cmsg"), "");
+      if (key.startsWith("ai_")) showUsage();
+      if (key.startsWith("sub_")) {
+        const h = $("#trackhelp");
+        h.dataset.lang = S.sub_lang;
+        h.dataset.combinedLang = S.sub_combined_lang;
+        h.dataset.combined = String(!!S.sub_combined);
+        renderTrackHelp();
+      }
+    });
+  }
+  reflect("ai_when");
+  radios.forEach(r => { r.onchange = () => save("ai_when", r.value); });
+  let usageRequest = 0;
   async function showUsage() {
+    const id = ++usageRequest;
     let u;
     try { u = await api("/api/ui/usage"); }
     catch (e) {
+      if (id !== usageRequest) return;
       $("#usage").innerHTML = 'Couldn’t load usage. <button type="button" class="btn small" id="retry-usage">Try again</button>';
       $("#retry-usage").onclick = e => { e.currentTarget.disabled = true; showUsage(); };
       return;
     }
-    const lim = (n, l) => l ? `${n} of ${l}` : `${n}`;
+    if (id !== usageRequest) return;
+    const lim = (n, l) => l ? `${n} of ${l}` : `${n} (no limit)`;
     const tok = n => n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "k" : String(n);
     $("#usage").innerHTML = `<b>AI usage</b> · today ${lim(u.auto_today, u.daily_limit)} titles on its own` +
       ` (${u.today.titles} in all, about ${tok(u.today.tokens)} tokens) · this month ${lim(u.auto_month, u.monthly_limit)}` +
@@ -395,50 +521,44 @@
     out.hidden = false; b.disabled = false; b.textContent = "Check again";
   };
   if (location.hash === "#check") { $("#doctor").scrollIntoView(); $("#docrun").click(); }
-  $("#key").placeholder = S.ai_api_key_set ? "Saved. Type to replace." : "Not set";
-  $("#ghtoken").placeholder = S.github_token_set ? "Saved. Type to replace." : "Not set";
   $("#sched-hour").innerHTML = Array.from({ length: 24 }, (_, h) =>
     `<option value="${h}">${h === 0 ? "12 AM" : h < 12 ? h + " AM" : h === 12 ? "12 PM" : (h - 12) + " PM"}</option>`).join("");
   if (S.server_clock) { const [h, m] = S.server_clock.split(":").map(Number);
     $("#sched-clock").textContent = `By the server's clock, which says ${h % 12 || 12}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"} now. If that's not your time, set TZ on the container.`; }
   $all("[data-k]").forEach(el => {
     const k = el.dataset.k;
-    if (el.type === "checkbox") el.checked = !!S[k]; else if (k !== "ai_api_key" && k !== "github_token") el.value = S[k] ?? "";
-    el.onchange = async () => {
-      let v = el.type === "checkbox" ? el.checked : el.type === "number" || "num" in el.dataset ? +el.value : el.value;
-      try { const S2 = await api("/api/ui/settings", { method: "POST", body: { [k]: v } }); show($("#msg"), "Saved.", "ok");
-        if (k.startsWith("community_")) { $('[data-k="community_url"]').value = S2.community_url; $('[data-k="community_repo"]').value = S2.community_repo; } setTimeout(() => show($("#msg"), ""), 1500); if (k.startsWith("ai_")) showUsage();
-        if (k === "ai_provider" || k === "ai_api_key" || k === "ai_base_url") {  // each provider keeps its own model, URL and key; a new URL elsewhere needs the key again
-          $('[data-k="ai_model"]').value = S2.ai_model; $('[data-k="ai_base_url"]').value = S2.ai_base_url;
-          $("#key").value = ""; $("#key").placeholder = S2.ai_api_key_set ? "Saved. Type to replace." : "Not set";
-          show($("#tmsg"), ""); }
-        if (k.startsWith("sub_")) { const h = $("#trackhelp"); h.dataset.lang = S2.sub_lang; h.dataset.combinedLang = S2.sub_combined_lang;
-          h.dataset.combined = String(!!S2.sub_combined); renderTrackHelp(); } }
-      catch (e) { show($("#msg"), e.message, "bad"); }
+    reflect(k);
+    el.onchange = () => {
+      if (el.type === "number" && (!el.value.trim() || !el.validity.valid || !Number.isSafeInteger(el.valueAsNumber))) {
+        reflect(k);
+        feedback(k, k.endsWith("_limit") ? "Limit unchanged. Enter a whole number above zero, or 0 for no limit."
+          : "Value unchanged. Enter a whole number.", true);
+        return;
+      }
+      const v = el.type === "checkbox" ? el.checked : el.type === "number" || "num" in el.dataset ? +el.value : el.value;
+      save(k, v);
     };
   });
   fit();
-  ["notes_level", "ai_provider"].forEach(k => $(`[data-k="${k}"]`).addEventListener("change", fit));
-  const cats = $all("#cats input"), want = S.notes_categories || [];
-  cats.forEach(c => { c.checked = !want.length || want.includes(c.value); c.onchange = async () => {
-    const on = [...cats].filter(x => x.checked).map(x => x.value);
-    if (!on.length) { c.checked = true; show($("#msg"), "Keep at least one kind of note.", "bad"); return; }
-    await api("/api/ui/settings", { method: "POST", body: { notes_categories: on.length === cats.length ? [] : on } });
-    show($("#msg"), "Saved. Rewriting subtitles…", "ok"); }; });
+  reflect("notes_categories");
+  cats.forEach(c => { c.onchange = () => {
+    const on = cats.filter(x => x.checked).map(x => x.value);
+    if (!on.length) {
+      c.checked = true;
+      feedback("notes_categories", "Keep at least one kind of note.", true);
+      return;
+    }
+    save("notes_categories", on.length === cats.length ? [] : on);
+  }; });
   let EXTRA = (S.community_extra || []).map(e => ({ ...e }));
-  async function saveExtras(extra = {}) {
-    try {
-      const S2 = await api("/api/ui/settings", { method: "POST", body: { community_extra: EXTRA, ...extra } });
-      EXTRA = S2.community_extra.map(e => ({ ...e }));
-      $('[data-k="community_repo"]').value = S2.community_repo; $('[data-k="community_url"]').value = S2.community_url;
-      renderExtras(); show($("#msg"), "Saved.", "ok");
-    } catch (e) { show($("#msg"), e.message, "bad"); }
+  function saveExtras(extra = {}) {
+    save("community_extra", EXTRA.map(e => ({ ...e })), extra);
   }
   function renderExtras() {
     $("#extras").innerHTML = EXTRA.map((e, i) => `<div class="row" style="gap:8px;flex-wrap:wrap">
-      <input type="checkbox" data-x-on="${i}" ${e.enabled === false ? "" : "checked"} title="Read this repository">
-      <input type="text" data-x-repo="${i}" value="${esc(e.repo || "")}" placeholder="owner/name" style="max-width:260px">
-      <input type="url" data-x-url="${i}" value="${esc(e.repo ? "" : e.url || "")}" placeholder="or a files URL" style="max-width:320px">
+      <input type="checkbox" data-x-on="${i}" aria-label="Enable repository ${i + 1}" ${e.enabled === false ? "" : "checked"} title="Read this repository">
+      <input type="text" data-x-repo="${i}" aria-label="Repository ${i + 1}" value="${esc(e.repo || "")}" placeholder="owner/name" style="max-width:260px">
+      <input type="url" data-x-url="${i}" aria-label="Files URL ${i + 1}" value="${esc(e.repo ? "" : e.url || "")}" placeholder="or a files URL" style="max-width:320px">
       <button class="btn small" data-x-default="${i}" ${e.repo ? "" : "disabled"} title="Use this as the default (the old default moves here)">Make default</button>
       <button class="btn small danger" data-x-del="${i}">Remove</button></div>`).join("") ||
       `<div class="hint">None yet.</div>`;
@@ -456,9 +576,9 @@
   renderExtras();
   $("#add-extra").onclick = () => { EXTRA.push({ repo: "", url: "", enabled: true }); renderExtras();
     const inputs = $all("[data-x-repo]"); inputs[inputs.length - 1].focus(); };
-  $("#ctest").onclick = async () => { show($("#cmsg"), "Checking…");
+  $("#ctest").onclick = async () => { await writes; show($("#cmsg"), "Checking…");
     try { const r = await api("/api/ui/community/test", { method: "POST" }); show($("#cmsg"), r.message, "ok"); } catch (e) { show($("#cmsg"), e.message, "bad"); } };
-  $("#test").onclick = async () => { show($("#tmsg"), "Testing…");
+  $("#test").onclick = async () => { await writes; show($("#tmsg"), "Testing…");
     try { const r = await api("/api/ui/ai/test", { method: "POST" }); show($("#tmsg"), r.message, "ok"); } catch (e) { show($("#tmsg"), e.message, "bad"); } };
 })();
 </script>
