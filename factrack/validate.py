@@ -81,6 +81,8 @@ def _short(v) -> str:
 
 def validate_track(track: dict, path: Path | None = None) -> list[str]:
     """Return a list of plain-English problems (empty means valid)."""
+    if not isinstance(track, dict):
+        return ["not a Factrack track: the file must hold one JSON object"]
     if track.get("format") == "factrack/0.1":
         from .track import as_bundle
         track = as_bundle(track)
@@ -119,4 +121,10 @@ def validate_file(path: str | Path) -> list[str]:
         track = json.loads(p.read_text(encoding="utf-8"))
     except json.JSONDecodeError as e:
         return [f"not valid JSON: {e}"]
+    except UnicodeDecodeError:
+        return ["not a text file in UTF-8"]
+    except RecursionError:
+        return ["not a Factrack track: its JSON is nested too deep"]
+    except OSError as e:  # no such file, a folder, no permission
+        return [f"can't be read: {e.strerror or e}"]
     return validate_track(track, p)

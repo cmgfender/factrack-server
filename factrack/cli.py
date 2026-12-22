@@ -22,6 +22,10 @@ from .compile import LEVELS, SETS, compile_track, load_bundle
 from .track import as_bundle, build_track, track_to_srt, write_track
 
 
+class Problem(Exception):
+    """Something about the files given that the person can put right: said in one line."""
+
+
 def sidecar_path(subs: Path, lang: str) -> Path:
     """Movie (1994).en.srt -> Movie (1994).<lang>.srt (next to the video, so Plex finds it)."""
     stem = re.sub(r"(\.[a-z]{2,3})?(\.(forced|sdh|cc))?$", "", subs.stem, flags=re.I)
@@ -106,19 +110,36 @@ def _load_playable(a: argparse.Namespace) -> dict:
     """A title folder, a bundle or an old track -> the playable track for --set/--level/--lang."""
     src = Path(a.track)
     obj = load_bundle(src) if src.is_dir() else json.loads(src.read_text(encoding="utf-8"))
-    if obj.get("format") == "factrack/0.2":
-        return obj
-    return compile_track(as_bundle(obj), a.set, a.level, a.lang)
+    if not isinstance(obj, dict) or not isinstance(obj.get("notes"), list):
+        raise Problem(f"{src} isn't a Factrack track, bundle or title folder")
+    if obj.get("format") != "factrack/0.2":
+        obj = compile_track(as_bundle(obj), a.set, a.level, a.lang)
+    if not obj.get("notes"):
+        raise Problem(f"{src} has no {a.level} notes in {a.lang!r} to write")
+    return obj
+
+
+def _check_out(out: str) -> None:
+    """The .srt to write must be a file in a folder that is there (said before the work, by its own name)."""
+    path = Path(out)
+    if path.is_dir():
+        raise Problem(f"{out} is a folder. Give the .srt file to write, such as {path / 'facts.zxx.srt'}")
+    if not path.absolute().parent.is_dir():
+        raise Problem(f"The folder {path.absolute().parent} doesn't exist")
 
 
 def cmd_sync(a: argparse.Namespace) -> int:
+    _check_out(a.out)
     track = _load_playable(a)
     if a.video:
         subs, where = find_subtitles(Path(a.video))
         print(f"Dialogue from {where}")
     else:
         subs = Path(a.subs)
-    synced, stats = sync_track(track, read_srt(subs))
+    cues = read_srt(subs)
+    if not cues:
+        raise Problem(f"No subtitle cues found in {subs}")
+    synced, stats = sync_track(track, cues)
     speed = "" if stats["speed"] == 1 else f", playback speed {stats['speed']}"
     print(f"Matched {stats['anchored']} of {stats['notes']} notes by their dialogue line{speed}.")
     track_to_srt(synced, a.out)
@@ -150,6 +171,7 @@ def cmd_serve(a: argparse.Namespace) -> int:
 
 
 def cmd_render(a: argparse.Namespace) -> int:
+    _check_out(a.out)
     track = _load_playable(a)
     track_to_srt(track, a.out)
     print(f"Wrote {a.out}")
@@ -211,7 +233,21 @@ def main(argv: list[str] | None = None) -> int:
     r.set_defaults(func=cmd_render)
 
     a = p.parse_args(argv)
-    return a.func(a)
+    try:
+        return a.func(a)
+    except NoSubtitles as e:
+        problem = str(e)
+    except json.JSONDecodeError as e:
+        problem = f"Not valid JSON: {e}"
+    except UnicodeDecodeError:
+        problem = "That file isn't text in UTF-8."
+    except OSError as e:  # no such file, a folder where a file goes, no permission, a full disk
+        problem = f"{e.strerror or e}: {e.filename}" if e.filename else str(e)
+    except Problem as e:
+        problem = str(e)
+    # One plain line, as for a bad option: a Python traceback read as the program having broken.
+    print(f"factrack {a.cmd}: {problem}", file=sys.stderr)
+    return 1
 
 
 if __name__ == "__main__":
