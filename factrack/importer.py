@@ -337,17 +337,24 @@ def parse(text: str, cues: list[Cue], existing: list[dict], lang: str = "en", ru
                 "an interview or a news story.")
             continue
         given = r.get("id") if isinstance(r.get("id"), str) else None
-        if given and given in by_id:  # a note that's already there, sent back: an update, or nothing to do
-            old = by_id[given]
-            if (old.get("text"), old.get("category") or "other", bool(old.get("spoiler")), (old.get("sources") or [{}])[0].get("quote")) == (
-                    words, r.get("category") if r.get("category") in CATEGORIES else "other", bool(r.get("spoiler")),
-                    sources[0].get("quote")) and abs(old["start_ms"] - at) < 1000:
+        old = by_id.get(given)
+        category = r.get("category") if r.get("category") in CATEGORIES else (old or {}).get("category") or "other"
+        spoiler = r.get("spoiler") if isinstance(r.get("spoiler"), bool) else (old or {}).get("spoiler")
+        duration = r.get("duration_ms")
+        if type(duration) is not int or duration <= 0:
+            duration = old.get("duration_ms") if old and old.get("text") == words else None
+        language = r.get("lang") if isinstance(r.get("lang"), str) and r["lang"] else (old or {}).get("lang") or lang
+        if old:
+            # A correction can be a single URL, a second source or a fraction of a second.
+            if (old.get("text") == words and (old.get("category") or "other") == category
+                    and bool(old.get("spoiler")) == bool(spoiler)
+                    and old["start_ms"] == at and old.get("duration_ms") == duration
+                    and (old.get("lang") or lang) == language and _sources(old) == sources):
                 same.append({"n": i, "text": words[:80]})
                 continue
         elif any(same_fact(words, t) for t in seen_texts):
             dupes.append({"n": i, "text": words[:80]})
             continue
-        category = r.get("category") if r.get("category") in CATEGORIES else "other"
         if given and given in by_id:
             nid = given
         else:
@@ -359,15 +366,22 @@ def parse(text: str, cues: list[Cue], existing: list[dict], lang: str = "en", ru
                 nid = f"{base}-{k}"
         note = {
             "id": nid, "start_ms": at,
-            "duration_ms": r["duration_ms"] if isinstance(r.get("duration_ms"), int) and r["duration_ms"] > 0
-            else reading_time(words),
+            "duration_ms": duration or reading_time(words),
             "anchor": {"text": cue.text, "cue_start_ms": cue.start_ms, "near": near_lines(cue, cues)},
-            "lang": r.get("lang") if isinstance(r.get("lang"), str) and r["lang"] else lang,
+            "lang": language,
             "text": words, "category": category, "sources": sources,
             "origin": r.get("origin") if r.get("origin") in ("ai", "human") else "ai", "reviewed": False,
         }
-        if isinstance(r.get("spoiler"), bool):
-            note["spoiler"] = r["spoiler"]
+        if old:
+            if old.get("author"):
+                note["author"] = old["author"]
+            if old.get("text") == words and old.get("lang") == language and old.get("translations"):
+                note["translations"] = old["translations"]
+            if (at == old["start_ms"] and isinstance(old.get("anchor"), dict)
+                    and (not anchor_text or anchor_text == old["anchor"].get("text"))):
+                note["anchor"] = old["anchor"]
+        if isinstance(spoiler, bool):
+            note["spoiler"] = spoiler
         trial = {"format": FORMAT, "title": "x", "ids": {"imdb": "tt0000001"}, "reference": {"runtime_ms": runtime_ms},
                  "license": "CC-BY-SA-4.0", "official": [nid], "notes": [note]}
         issues = [p.split(": ", 1)[-1] if p.startswith("notes/") else p for p in validate_track(trial)]

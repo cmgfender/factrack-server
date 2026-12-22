@@ -46,6 +46,7 @@ from ..fill import AMOUNTS, MAXIMALIST, pick
 from ..importer import SHARE_QUOTE_MAX, SHARE_URL_MAX, share_batches, share_note_url, share_proof
 from ..render import to_srt, to_vtt
 from ..sync import sync_track
+from ..track import public_bundle, record_edits
 from ..validate import validate_track
 
 HERE = Path(__file__).parent
@@ -1310,13 +1311,15 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         ids = {n["id"] for n in track["notes"]}
         official = [i for i in track.get("official", []) if i in ids]
         track["official"] = official + sorted(ids - set(official))  # new notes join the end of the ranking
-        problems = validate_track({k: v for k, v in track.items() if k != "rejected"})
+        problems = validate_track(public_bundle(track))
         if problems:
             raise HTTPException(400, "; ".join(problems[:5]))
         layer = None
         if store.settings.notes_source != "server":
             track, layer = service.prepare_edits(track_key, track, cues=service.item_dialogue(it))
         with _commit(key, track_key, before):
+            if track is not None:
+                record_edits(store.load_track(track_key), track)
             if layer is None:
                 store.save_track(track_key, track)
             else:
@@ -1417,12 +1420,14 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             notes[n["id"]] = n
             official.append(n["id"])
         track = dict(base, notes=sorted(notes.values(), key=lambda n: n["start_ms"]), official=official)
-        problems = validate_track({k: v for k, v in track.items() if k != "rejected"})
+        problems = validate_track(public_bundle(track))
         if problems:
             raise HTTPException(400, "; ".join(problems[:5]))
         with _commit(key, track_key, before):
             if own is not None and mode == "replace":
                 store.backup_track(track_key)
+            else:
+                record_edits(own, track)
             store.save_track(track_key, track)
         log.info("%s: imported %d new and %d updated notes (%s); %d repeats, %d with problems", it.label,
                  len(result["notes"]), len(result["updates"]), mode, len(result["duplicates"]), len(result["problems"]))
@@ -1708,7 +1713,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         """Everything: the title, its ranked master and every note with translations, for apps that offer
         their own choices. Compile it with the reference compiler (tools/factrack_compile.py)."""
         _, t = _find_track(track_id, source)
-        return {k: v for k, v in t.items() if k != "rejected"}
+        return public_bundle(t)
 
     @app.get("/api/v1/tracks/{track_id:path}/notes")
     def track_notes(track_id: str, from_ms: int = 0, to_ms: int | None = None, set: str | None = None,

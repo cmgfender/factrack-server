@@ -38,7 +38,7 @@ from .sources import fetch_wikipedia, number_sources
 from .srt import Cue, read_srt
 from .sync import sync_track
 from .render import legacy_to_combined_srt, legacy_to_srt, to_combined_srt, to_srt
-from .track import build_track, playable, write_replacing
+from .track import build_track, edited_ids, playable, write_replacing
 from .client import SOURCES, TIERS, languages, merge_bundles, quality, cuts, pick_cut, to_cut, unchecked
 from .client import _number as fk_number, usable as fk_usable
 from . import fill as fill_mod
@@ -1915,7 +1915,9 @@ class Service:
             # the AI is told to skip those facts, and anything that still repeats one is dropped below.
             have = [n for b in self.community_bundles(item.track_key) for n in b.get("notes") or [] if isinstance(n, dict)]
             if force_generate:
-                have += [n for n in (original or {}).get("notes") or [] if n.get("origin") != "ai" or str(n.get("id", "")).startswith("imp-")]
+                community_ids = {n.get("id") for n in have}
+                keep = self._kept_notes(original, community_ids)
+                have.extend(keep)
             episode = {"season": item.season, "episode": item.episode} if item.kind == "episode" else None
 
             def bundle(notes, ranked_ids=None):
@@ -1976,7 +1978,8 @@ class Service:
                                  chars=model.chars, manual=trigger == "manual", model=model.model)
 
             if force_generate:  # Regenerate replaces only the AI's earlier notes: yours, imports and edits stay
-                track = self._keep_yours(item.track_key, track, original)
+                reserved = community_ids | set(self.store.load_layer(item.track_key).get("hidden") or [])
+                track = self._keep_yours(track, original, keep, reserved)
             if not self.store.replace_if_current(item.track_key, original, track, backup=force_generate):
                 return self._newer_notes(rating_key)
         # An ordinary refresh only publishes. Rewriting its earlier snapshot here could undo a newer edit.
@@ -1990,22 +1993,36 @@ class Service:
         # scheduled check or a setting rewrites the subtitles.
         return self.publish(rating_key, cues=cues, origin=None if origin == "saved" else origin, where=where, cue_video=video)
 
-    def _keep_yours(self, track_key: str, fresh: dict, old: dict | None) -> dict:
-        """Regenerate: the new AI notes, plus every note of the old layer the AI didn't write last time (written
-        here, imported, or an edit of a community note). The old layer is kept as a backup file."""
+    @staticmethod
+    def _kept_notes(old: dict | None, community_ids: set) -> list[dict]:
         if not old:
-            return fresh
-        theirs = self.community_ids(track_key)
-        keep = [n for n in old.get("notes") or [] if n.get("origin") != "ai" or n.get("id") in theirs
-                or str(n.get("id", "")).startswith("imp-")]
-        new_ids = {n["id"] for n in fresh.get("notes") or []}
-        keep = [n for n in keep if n.get("id") in theirs or (
-            n.get("id") not in new_ids
-            and not any(same_note_fact(n, f) for f in fresh["notes"]))]
-        fresh = dict(fresh, notes=[n for n in fresh["notes"] if n["id"] not in {k["id"] for k in keep}] + keep)
+            return []
+        generated = old.get("generated") or {}
+        edited = edited_ids(old)
+        return [n for n in old.get("notes") or [] if not generated or n.get("origin") != "ai"
+                or n.get("reviewed") is True or n["id"] in edited or n["id"] in community_ids
+                or n["id"].startswith("imp-")]
+
+    @staticmethod
+    def _keep_yours(fresh: dict, old: dict | None, keep: list[dict], reserved: set) -> dict:
+        """Keep reviewed and edited notes intact. Only new notes may be renumbered."""
         kept = {n["id"] for n in keep}
-        fresh["official"] = [i for i in old.get("official") or [] if i in kept] + \
-            [i for i in fresh.get("official") or [] if i not in kept]
+        taken = reserved | kept | {n["id"] for n in fresh["notes"]}
+        renamed = {}
+        i = 1
+        for n in fresh["notes"]:
+            if n["id"] in reserved or n["id"] in kept:
+                while f"n{i:02}" in taken:
+                    i += 1
+                renamed[n["id"]] = f"n{i:02}"
+                n["id"] = f"n{i:02}"
+                taken.add(n["id"])
+        order = [i for i in (old or {}).get("official") or [] if i in kept]
+        fresh["official"] = order + [renamed.get(i, i) for i in fresh["official"]]
+        fresh["notes"] = sorted(keep + fresh["notes"], key=lambda n: n["start_ms"])
+        # Preserve local protection across further runs even if a repository goes offline.
+        if kept:
+            fresh["generated"]["edited_ids"] = sorted(kept)
         return fresh
 
     def publish(self, rating_key: str, cues=None, origin: str | None = None, where: str | None = None,
