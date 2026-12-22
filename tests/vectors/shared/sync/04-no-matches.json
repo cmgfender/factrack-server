@@ -202,7 +202,7 @@
       }
     ]
   },
-  "dialogue_srt": "1\n00:00:11,000 --> 00:00:14,200\nBonjour tout le monde, ceci est une autre langue.\n\n2\n00:00:38,000 --> 00:00:41,200\nBonjour tout le monde, ceci est une autre langue.\n\n3\n00:01:13,000 --> 00:01:16,200\nBonjour tout le monde, ceci est une autre langue.\n\n4\n00:01:53,000 --> 00:01:56,200\nBonjour tout le monde, ceci est une autre langue.\n\n5\n00:02:33,000 --> 00:02:36,200\nBonjour tout le monde, ceci est une autre langue.\n\n6\n00:03:18,000 --> 00:03:21,200\nBonjour tout le monde, ceci est une autre langue.\n\n7\n00:04:03,000 --> 00:04:06,200\nBonjour tout le monde, ceci est une autre langue.\n\n8\n00:04:53,000 --> 00:04:56,200\nBonjour tout le monde, ceci est une autre langue.\n\n9\n00:05:43,000 --> 00:05:46,200\nBonjour tout le monde, ceci est une autre langue.\n\n10\n00:06:38,000 --> 00:06:41,200\nBonjour tout le monde, ceci est une autre langue.\n\n11\n00:07:33,000 --> 00:07:36,200\nBonjour tout le monde, ceci est une autre langue.\n\n12\n00:08:43,000 --> 00:08:46,200\nBonjour tout le monde, ceci est une autre langue.\n",
+  "dialogue_srt": "1\n00:00:11,000 --> 00:00:14,200\nBonjour tout le monde, ceci est une autre langue.\n\n2\n00:00:38,700 --> 00:00:41,900\nBonjour tout le monde, ceci est une autre langue.\n\n3\n00:01:15,800 --> 00:01:19,000\nBonjour tout le monde, ceci est une autre langue.\n\n4\n00:01:59,300 --> 00:02:02,500\nBonjour tout le monde, ceci est une autre langue.\n\n5\n00:02:44,200 --> 00:02:47,400\nBonjour tout le monde, ceci est une autre langue.\n\n6\n00:03:35,500 --> 00:03:38,700\nBonjour tout le monde, ceci est une autre langue.\n\n7\n00:04:28,200 --> 00:04:31,400\nBonjour tout le monde, ceci est une autre langue.\n\n8\n00:05:27,300 --> 00:05:30,500\nBonjour tout le monde, ceci est une autre langue.\n\n9\n00:06:27,800 --> 00:06:31,000\nBonjour tout le monde, ceci est une autre langue.\n\n10\n00:07:34,700 --> 00:07:37,900\nBonjour tout le monde, ceci est une autre langue.\n\n11\n00:08:43,000 --> 00:08:46,200\nBonjour tout le monde, ceci est une autre langue.\n\n12\n00:10:07,700 --> 00:10:10,900\nBonjour tout le monde, ceci est une autre langue.\n",
   "expected": {
     "track": {
       "format": "factrack/0.2",
@@ -211,7 +211,7 @@
         "imdb": "tt0000001"
       },
       "reference": {
-        "runtime_ms": 526200
+        "runtime_ms": 610900
       },
       "license": "CC-BY-SA-4.0",
       "language": "en",

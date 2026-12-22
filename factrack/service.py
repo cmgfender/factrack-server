@@ -427,7 +427,7 @@ class Service:
         return len(items)
 
     # Changed whenever an update writes subtitle files differently: titles already sent are written again once.
-    SUBTITLE_FORMAT = "2026-12-21.8"
+    SUBTITLE_FORMAT = "2026-12-22.9"
 
     def _upgrade_subtitles(self) -> None:
         """After an update that changed how subtitle files are written, write every title's files again once, in
@@ -1659,6 +1659,7 @@ class Service:
         if not bundles:
             return own
         hidden = set(self.store.load_layer(track_key).get("hidden", []))
+        fresh = False
         if own is None and source == "both":  # nothing of our own: fit the community's onto this copy if we can
             dialogue = cues if cues is not None else self.dialogue_for(track_key)
             if dialogue:
@@ -1666,9 +1667,19 @@ class Service:
                 own = {k: v for k, v in bundles[0].items() if k not in ("notes", "official", "rejected", "generated")}
                 own.update(notes=[], official=[], reference=dict(bundles[0].get("reference") or {}, runtime_ms=end))
                 cues = dialogue
+                fresh = True
         if own is not None and source == "both":
             own = checked_wins(own, bundles)
         merged = self.merge_all(track_key, bundles, cues, own=own)
+        if fresh and merged.get("editions"):
+            # The maps to other cuts start from the first repository's clock. Notes the dialogue moved are no longer
+            # on it; when it moved none, they still are, and the copy's cut can place them (fit_for_video).
+            was = {n["id"]: n["start_ms"] for n in bundles[0].get("notes") or [] if fk_usable(n)}
+            now = {n["id"]: n["start_ms"] for n in merged.get("notes") or [] if fk_usable(n)}
+            if now == was:
+                merged = dict(merged, reference=bundles[0].get("reference") or {})
+            else:
+                merged = {k: v for k, v in merged.items() if k != "editions"}
         if merged and hidden and source == "both":
             keep = [n for n in merged.get("notes") or [] if n.get("id") not in hidden]
             merged = dict(merged, notes=keep, official=[i for i in merged.get("official") or []
@@ -2307,11 +2318,21 @@ class Service:
 
     def fit_for_video(self, track: dict, cues, video: Path | None, rating_key: str | None,
                       *, parts: list[Path] | None = None) -> tuple[dict, dict]:
-        """Time both playback and subtitle files to this copy. Dialogue takes priority over a cut map."""
+        """Time both playback and subtitle files to this copy. Dialogue takes priority over a cut map, unless it
+        says nothing about the timing (another language, another film's subtitles): then the cut map still helps."""
         if cues:
-            return sync_track(track, cues)
+            fitted, stats = sync_track(track, cues)
+            if stats["anchored"] or stats.get("timing_matches") or len(cuts(track)) == 1:
+                return fitted, stats
+            moved, report = self._cut_for_video(track, video, rating_key, parts)
+            return (moved, report) if moved["notes"] != track["notes"] else (fitted, stats)
         if len(cuts(track)) == 1:  # no alternate timeline, so never open a video to measure it
             return track, {"notes": len(track["notes"]), "anchored": 0, "hidden": [], "speed": 1}
+        return self._cut_for_video(track, video, rating_key, parts)
+
+    def _cut_for_video(self, track: dict, video: Path | None, rating_key: str | None,
+                       parts: list[Path] | None) -> tuple[dict, dict]:
+        """The track moved to the cut this copy is, by its name or else its running time (SPEC 6.7)."""
         item = self.items.get(rating_key) if rating_key else None
         if video is None and item is not None:
             video = self.local_video(item)
