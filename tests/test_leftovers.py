@@ -1,0 +1,345 @@
+"""What a title shows in the player always matches what the server says about it: no fact files left beside videos
+that are gone, under a code no longer used, or for a title that has no facts to show; and a change that was cut
+short (a restart, a community that didn't answer) is finished later."""
+
+import errno
+import json
+import time
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from factrack.config import Store
+from factrack.service import Service
+from factrack.web import app as appmod
+
+
+def _note(i, text="A fact."):
+    return {"id": i, "start_ms": 1000, "duration_ms": 5000,
+            "anchor": {"text": "Hello there."}, "lang": "en", "text": text,
+            "sources": [{"name": "x", "url": "https://example.org", "quote": "a quote that is long enough to count"}],
+            "origin": "human", "reviewed": True}
+
+
+class Repo:
+    def __init__(self):
+        self.down = False
+        self.bundles = {f"movies/tt000000{n}": {"format": "factrack-bundle/0.2", "title": f"Film {n}", "ids": {"imdb": f"tt000000{n}"}, "license": "CC-BY-SA-4.0",
+                                          "reference": {"runtime_ms": 100_000}, "official": ["a"],
+                                          "notes": [_note("a", f"A fact about film {n}.")]} for n in (1, 2)}
+
+    def handler(self, request):
+        if self.down:
+            raise httpx.ConnectTimeout("no answer")
+        path = request.url.path
+        if request.url.host == "api.github.com":
+            return httpx.Response(200, text="a" * 40)
+        if path.endswith("/index.json"):
+            return httpx.Response(200, json={"format": "factrack-index/0.2", "titles": [
+                {"path": p, "notes": len(b["notes"]), "official": len(b["official"])} for p, b in self.bundles.items()]})
+        for key, b in self.bundles.items():
+            if path.endswith(f"/{key}/bundle.json"):
+                return httpx.Response(200, json=b)
+        return httpx.Response(404)
+
+
+class Home:
+    """A media folder with two films, each with English subtitles, and a server set up on it."""
+
+    def __init__(self, tmp_path):
+        self.root = tmp_path
+        self.media = tmp_path / "media"
+        for n in (1, 2):
+            folder = self.media / f"Film {n} (2001) {{imdb-tt000000{n}}}"
+            folder.mkdir(parents=True)
+            (folder / f"Film {n}.mkv").write_bytes(b"video")
+            (folder / f"Film {n}.en.srt").write_text("1\n00:00:01,000 --> 00:00:03,000\nHello there.\n\n"
+                                                     "2\n00:01:00,000 --> 00:01:02,000\nGoodbye.\n", encoding="utf-8")
+        self.repo = Repo()
+        self.boot()
+        self.store.update_settings(media_roots=[str(self.media)])
+        assert self.c.post("/api/ui/folders", json={"folders": [str(self.media)]}).status_code == 200
+        assert self.c.post("/api/ui/setup/finish?add_facts=true").status_code == 200
+        self.idle()
+
+    def boot(self):
+        self.store = Store(self.root / "config")
+        self.store.STATE_WRITE_S = 0
+        self.svc = Service(self.store, http_transport=httpx.MockTransport(self.repo.handler))
+        self.c = TestClient(appmod.create_app(self.store, self.svc, background=False), client=("192.168.1.50", 5000))
+
+    def restart(self):
+        self.idle()
+        self.store.flush_state()
+        self.boot()
+
+    def idle(self):
+        svc = self.svc
+        for _ in range(3):
+            end = time.time() + 30
+            while (svc._triggers or svc.current or not svc.queue.empty() or svc._rendering) and time.time() < end:
+                time.sleep(0.02)
+            for name in ("_upgrade_thread", "_display_thread"):
+                thread = getattr(svc, name, None)
+                if thread is not None:
+                    thread.join(30)
+            time.sleep(0.1)
+
+    def day(self):
+        """What the server does by itself: look at the folders, then the scheduled check."""
+        self.svc.scan()
+        self.idle()
+        appmod.run_scheduled(self.store, self.svc)
+        self.idle()
+
+    def set(self, **changes):
+        assert self.c.post("/api/ui/settings", json=changes).status_code == 200
+        time.sleep(0.2)
+        self.idle()
+
+    def film(self, n):
+        return next(self.media.glob(f"Film {n} *")) / f"Film {n}.mkv"
+
+    def state(self, n):
+        return next(i["state"] for i in self.c.get("/api/ui/items").json()["items"] if i["title"].startswith(f"Film {n}"))
+
+    def srt(self):
+        return sorted(p.name for p in self.media.rglob("*.srt") if ".en." not in p.name)
+
+
+@pytest.fixture
+def home(tmp_path):
+    return Home(tmp_path)
+
+
+def test_setup_writes_both_tracks(home):
+    assert home.srt() == ["Film 1.mis.srt", "Film 1.zxx.srt", "Film 2.mis.srt", "Film 2.zxx.srt"]
+    assert home.state(1)["status"] == "ready"
+
+
+# ---- videos that are gone ----
+def test_files_beside_a_renamed_video_go_and_the_new_name_gets_its_own(home):
+    video = home.film(1)
+    video.rename(video.with_name("Film 1 1080p.mkv"))
+    (video.parent / "Film 1.en.srt").rename(video.parent / "Film 1 1080p.en.srt")
+    home.day()
+    assert home.srt() == ["Film 1 1080p.mis.srt", "Film 1 1080p.zxx.srt", "Film 2.mis.srt", "Film 2.zxx.srt"]
+
+
+def test_files_beside_a_deleted_video_go(home):
+    home.film(1).unlink()
+    home.day()
+    assert home.srt() == ["Film 2.mis.srt", "Film 2.zxx.srt"]
+
+
+def test_someone_elses_file_beside_a_deleted_video_stays(home):
+    video = home.film(1)
+    theirs = video.with_name("Film 1.zxx.srt")
+    theirs.write_text("1\n00:00:01,000 --> 00:00:02,000\nMine.\n", encoding="utf-8")
+    video.unlink()
+    home.day()
+    assert theirs.read_text(encoding="utf-8").endswith("Mine.\n")
+    assert "Film 1.mis.srt" not in home.srt()
+
+
+def test_a_folder_that_is_not_there_is_left_alone(home):
+    kept = {p: p.read_bytes() for p in home.media.rglob("*.zxx.srt")}
+    hidden = home.root / "unmounted"
+    home.media.rename(hidden)
+    home.svc.scan()
+    home.idle()
+    hidden.rename(home.media)
+    assert {p: p.read_bytes() for p in home.media.rglob("*.zxx.srt")} == kept
+
+
+# ---- a title with no facts left ----
+def test_switching_the_community_off_takes_its_facts_away_at_once_and_on_brings_them_back(home):
+    home.set(community_enabled=False)
+    assert home.srt() == []
+    st = home.state(1)
+    assert st["status"] == "missing" and not st.get("notes") and "still show" not in st["message"]
+    home.set(community_enabled=True)
+    assert home.state(1)["status"] == "ready"
+    assert home.srt() == ["Film 1.mis.srt", "Film 1.zxx.srt", "Film 2.mis.srt", "Film 2.zxx.srt"]
+
+
+def test_this_server_only_takes_community_facts_away(home):
+    home.set(notes_source="server")
+    assert home.srt() == [] and home.state(2)["status"] == "missing"
+
+
+def test_a_withdrawn_title_loses_its_files_but_an_outage_changes_nothing(home):
+    home.repo.down = True
+    home.svc.forget_community(None)
+    home.day()
+    assert len(home.srt()) == 4 and home.state(1)["status"] == "ready"
+    home.repo.down = False
+    del home.repo.bundles["movies/tt0000001"]
+    home.svc.forget_community(None)
+    home.svc._repo_down_until.clear()
+    for _ in range(2):
+        home.day()
+    assert home.srt() == ["Film 2.mis.srt", "Film 2.zxx.srt"]
+    assert home.state(1)["status"] == "missing"
+
+
+def test_a_file_changed_by_hand_is_kept_when_facts_are_withdrawn(home):
+    mine = home.film(1).with_name("Film 1.zxx.srt")
+    mine.write_text("1\n00:00:01,000 --> 00:00:02,000\nMy own words.\n", encoding="utf-8")
+    home.set(community_enabled=False)
+    assert mine.exists() and "may still show" in home.state(1)["message"]
+
+
+# ---- display changes ----
+def test_a_code_change_saved_before_the_library_is_read_is_finished_after(home):
+    home.restart()  # nothing scanned yet
+    home.set(sub_lang="qaa", sub_combined_lang="qab")
+    assert (home.store.root / "display-change.pending").exists()
+    home.day()
+    assert home.srt() == ["Film 1.qaa.srt", "Film 1.qab.srt", "Film 2.qaa.srt", "Film 2.qab.srt"]
+    assert not (home.store.root / "display-change.pending").exists()
+
+
+def test_a_display_change_cut_short_by_a_restart_is_finished_after(home):
+    home.svc.rerender_all = lambda *a, **k: (_ for _ in ()).throw(SystemExit)  # the container stops mid-way
+    with pytest.raises(SystemExit):
+        home.svc.settings_changed({k: getattr(home.store.settings, k) for k in appmod.RENDER_KEYS}
+                                  | {"sub_prefix": "old "})
+    home.restart()
+    home.store.update_settings(sub_prefix="* ")
+    home.day()
+    assert all("* A fact" in p.read_text(encoding="utf-8") for p in home.media.rglob("*.zxx.srt"))
+    assert not (home.store.root / "display-change.pending").exists()
+
+
+def test_a_display_change_waits_for_a_community_that_did_not_answer(home):
+    home.repo.down = True
+    home.svc.forget_community(None)
+    home.set(sub_prefix="* ")
+    assert not any("* A fact" in p.read_text(encoding="utf-8") for p in home.media.rglob("*.zxx.srt"))
+    home.repo.down = False
+    home.svc._repo_down_until.clear()  # (a repository that failed is left alone for a minute)
+    home.day()
+    assert all("* A fact" in p.read_text(encoding="utf-8") for p in home.media.rglob("*.zxx.srt"))
+
+
+def test_a_title_without_subtitles_does_not_keep_files_under_an_old_code(home):
+    home.film(1).with_name("Film 1.en.srt").unlink()
+    home.day()
+    st = home.state(1)
+    assert st["status"] == "no-subs" and "still show in your player" in st["message"]
+    assert "Film 1.zxx.srt" in home.srt()  # still timed right for this video
+    home.set(sub_lang="qaa", sub_combined_lang="qab")
+    assert home.srt() == ["Film 2.qaa.srt", "Film 2.qab.srt"]
+    assert home.store.settings.sub_codes_past == ["zxx", "mis"]
+
+
+def test_earlier_codes_are_the_servers_to_keep(home):
+    home.set(sub_lang="qaa")
+    home.set(sub_codes_past=[])
+    assert home.store.settings.sub_codes_past == ["zxx"]
+
+
+# ---- facts saved here ----
+def _edit(home, n):
+    key = next(i["rating_key"] for i in home.c.get("/api/ui/items").json()["items"] if i["title"].startswith(f"Film {n}"))
+    detail = home.c.get(f"/api/ui/items/{key}").json()
+    track = detail["track"]
+    track["notes"][0]["text"] = "My own fact."
+    for source in track["notes"][0]["sources"]:
+        source["quote"] = source.get("quote") or "a quote that is long enough to count"
+    assert home.c.put(f"/api/ui/items/{key}/track?rev={detail.get('track_rev', '')}", json=track).status_code == 200
+    home.idle()
+
+
+def test_a_renamed_video_with_facts_saved_here_gets_its_files_with_the_community_off(home):
+    _edit(home, 1)
+    home.set(community_enabled=False)
+    video = home.film(1)
+    video.rename(video.with_name("Film 1 1080p.mkv"))
+    (video.parent / "Film 1.en.srt").rename(video.parent / "Film 1 1080p.en.srt")
+    home.svc.scan()
+    home.idle()
+    assert home.srt() == ["Film 1 1080p.mis.srt", "Film 1 1080p.zxx.srt"]
+    assert "My own fact." in (video.parent / "Film 1 1080p.zxx.srt").read_text(encoding="utf-8")
+
+
+def test_the_count_is_the_copy_with_subtitles_not_a_copy_without(home):
+    more = dict(_note("b", "Another fact."), start_ms=60_000, anchor={"text": "Goodbye."})
+    bundle = home.repo.bundles["movies/tt0000001"]
+    bundle.update(notes=bundle["notes"] + [more], official=["a", "b"])
+    home.svc.forget_community(None)
+    home.set(notes_level="maximalist")
+    home.day()
+    _edit(home, 1)
+    video = home.film(1)
+    (video.parent / "Film 1 - 4K.mkv").write_bytes(b"video")  # sorts first, has no subtitles
+    home.day()
+    st = home.state(1)
+    shown = (video.parent / "Film 1.zxx.srt").read_text(encoding="utf-8").count("-->")
+    assert st["status"] == "ready" and st["notes"] == shown == 2
+
+
+# ---- the update's one-time rewrite ----
+def test_titles_the_update_could_not_reach_are_written_again_later(home):
+    before = home.film(1).with_name("Film 1.zxx.srt").read_text(encoding="utf-8")
+    (home.store.root / "subtitle-format").write_text("an earlier version\n")
+    home.restart()
+    home.store.update_settings(sub_prefix="* ")  # stands in for a version that writes files differently
+    home.repo.down = True
+    home.svc.scan()
+    home.idle()
+    assert home.film(1).with_name("Film 1.zxx.srt").read_text(encoding="utf-8") == before
+    waiting = json.loads((home.store.root / "subtitle-format.pending").read_text())
+    assert len(waiting) == 2
+    home.repo.down = False
+    home.restart()
+    home.svc.scan()
+    home.idle()
+    assert "* A fact" in home.film(1).with_name("Film 1.zxx.srt").read_text(encoding="utf-8")
+    assert not (home.store.root / "subtitle-format.pending").exists()
+
+
+# ---- smaller things ----
+def test_a_damaged_file_is_kept_once_however_often_it_is_read(tmp_path):
+    store = Store(tmp_path)
+    (tmp_path / "usage.json").write_text("{ not json")
+    for _ in range(3):
+        store.usage()
+        time.sleep(1.05)  # (copies were named by the second)
+    assert len(list(tmp_path.glob("usage.json.broken-*"))) == 1
+
+
+def test_titles_outside_the_library_do_not_pile_up_in_memory(home):
+    home.svc.OTHER_TITLES_KEPT = 20
+    for n in range(100, 180):
+        home.c.get(f"/api/v1/tracks/movies/tt0{n}0000/bundle")
+    assert len(home.svc._community) <= 20 + 2 and len(home.svc._bundles) <= 20 + 2
+    assert home.c.get("/api/v1/tracks/movies/tt0000001/bundle").status_code == 200
+
+
+def test_a_read_only_media_folder_is_named_after_a_display_change(home):
+    def refuse(*a, **k):
+        raise OSError(errno.EROFS, "Read-only file system")
+    home.svc.write_sidecars = refuse
+    home.set(sub_prefix="* ")
+    message = home.state(1)["message"]
+    assert home.state(1)["status"] == "error" and "read-only" in message.lower()
+
+
+@pytest.mark.parametrize("port,ok", [("", True), ("  ", True), ("8700", True), ("abc", False), ("0", False), ("70000", False)])
+def test_the_port_setting(monkeypatch, capsys, tmp_path, port, ok):
+    import uvicorn
+    monkeypatch.setenv("FACTRACK_PORT", port)
+    monkeypatch.setenv("FACTRACK_CONFIG", str(tmp_path))
+    ran = {}
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: ran.update(kw))
+    monkeypatch.setattr(appmod, "create_app", lambda *a, **k: object())
+    if ok:
+        appmod.main()
+        assert ran["port"] == int(port.strip() or 8642)
+    else:
+        with pytest.raises(SystemExit) as stop:
+            appmod.main()
+        assert stop.value.code == 78 and "FACTRACK_PORT" in capsys.readouterr().err
