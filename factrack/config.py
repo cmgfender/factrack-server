@@ -313,6 +313,14 @@ class Store:
                 self.state.setdefault(self.state_key(key), {}).update(fields)
             self._state_changed()
 
+    def move_state(self, old_key: str, new_key: str) -> None:
+        """What is known of a title goes to its new id (the media app gave it one), and the old entry goes."""
+        with self._lock:
+            st = self.state.pop(self.state_key(old_key), None)
+            if st is not None:
+                self.state[self.state_key(new_key)] = st
+                self._state_changed()
+
     def set_state(self, rating_key: str, **fields) -> dict:
         with self._lock:
             st = self.state.setdefault(self.state_key(rating_key), {})

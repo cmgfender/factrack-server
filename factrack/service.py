@@ -422,10 +422,14 @@ class Service:
         for key in resume:  # interrupted by a restart (see __init__): the community's notes again, never the AI
             if (self.store.get_state(key).get("status") or "new") in ("ready", "empty", "missing"):
                 self.enqueue(key, "community")
+        self._adopt_states(items)
         for key, it in items.items():
             st = self.store.get_state(key)
             was = st.get("track_key")
             if was and it.track_key and was != it.track_key and st.get("status") not in ("queued", "working"):
+                if isinstance(st.get("files"), list) and sorted(st["files"]) != sorted(it.files):
+                    self._clear_beside_gone(key, it, st["files"])  # matched again and its file replaced, in one go
+                    self.store.set_state(key, files=list(it.files))
                 self._match_changed(key, it)
                 continue
             # (a title that has since lost its dialogue subtitles still has the files written before beside it)
@@ -635,8 +639,7 @@ class Service:
 
     def own_sidecars(self, item: PlexItem) -> list[Path]:
         """Our subtitle files beside a title's videos, in either track's code."""
-        s = self.store.settings
-        return [p for video in self.local_videos(item) for lang in dict.fromkeys((s.sub_lang, s.sub_combined_lang))
+        return [p for video in self.local_videos(item) for lang in self._all_codes()
                 if self._owned(p := video.with_name(f"{video.stem}.{lang}.srt"))]
 
     def _remove_own(self, path: Path) -> None:
@@ -673,8 +676,7 @@ class Service:
         or deleted in a media folder, removed from the media app): our subtitle files beside it are left over, with
         no video to play them with. Ours go; anyone else's stay. A folder that isn't there (a share not mounted, a
         folder moved with everything in it) is never touched."""
-        s = self.store.settings
-        codes = [c for c in dict.fromkeys((s.sub_lang, s.sub_combined_lang)) if c]
+        codes = self._all_codes()
         removed, done = 0, []
         for stored, st in list(self.store.state.items()):
             key = stored.partition(":")[2] if stored.startswith("@") else stored
@@ -771,19 +773,43 @@ class Service:
             log.info("Removed %d subtitle file%s beside trailers and other extras (they aren't the film)", removed,
                      "" if removed == 1 else "s")
 
-    def _files_changed(self, key: str, item: PlexItem, before: list[str]) -> None:
-        """The title's video file changed (Radarr or Sonarr upgraded it to a new file name): the new file has no notes
-        yet, and our files beside the old one, if it's gone, are left over. Its notes are written again (never the AI)."""
-        s = self.store.settings
+    def _adopt_states(self, items: dict[str, PlexItem]) -> None:
+        """A title removed from the media app and added again comes back under a new id, with the same video file
+        and our files still beside it. What was known of it goes with the file: without that, nothing said which
+        title those files' facts were for, so a Fix Match made later left the old title's facts showing."""
+        kind = lambda key: key.split("-", 1)[0] if key.startswith(("jellyfin-", "emby-", "file-")) else "plex"  # noqa: E731
+        fresh = {(kind(key), tuple(sorted(it.files))): key for key, it in items.items()
+                 if it.files and not key.startswith("file-") and not self.store.get_state(key)}
+        if not fresh:
+            return
+        for stored, st in list(self.store.state.items()):
+            key = stored.partition(":")[2] if stored.startswith("@") else stored
+            if (key in items or stored != self.store.state_key(key) or not isinstance(st, dict)
+                    or not isinstance(st.get("files"), list) or st.get("status") in ("queued", "working")):
+                continue
+            new = fresh.pop((kind(key), tuple(sorted(f for f in st["files"] if isinstance(f, str)))), None)
+            if new:
+                self.store.move_state(key, new)
+
+    def _clear_beside_gone(self, key: str, item: PlexItem, before: list[str]) -> None:
+        """Our files beside the videos a title had before and has no more, where the video is gone."""
         old = PlexItem(key, item.title, item.year, item.kind, [f for f in before if f not in item.files],
                        source=item.source)
         # (and Plex's own optimized copies, which a trivia file was written beside before 0.4.9)
         gone = [p for p in self._mapped(old) if not p.exists() or optimized_copy(str(p))]
         with self._sidecar_lock:
             for video in gone:
-                for code in dict.fromkeys((s.sub_lang, s.sub_combined_lang)):
-                    if self._owned(p := video.with_name(f"{video.stem}.{code}.srt")):
-                        self._remove_own(p)
+                for code in self._all_codes():
+                    try:
+                        if self._owned(p := video.with_name(f"{video.stem}.{code}.srt")):
+                            self._remove_own(p)
+                    except OSError as e:
+                        log.warning("Couldn't remove %s: %s", p, e)
+
+    def _files_changed(self, key: str, item: PlexItem, before: list[str]) -> None:
+        """The title's video file changed (Radarr or Sonarr upgraded it to a new file name): the new file has no notes
+        yet, and our files beside the old one, if it's gone, are left over. Its notes are written again (never the AI)."""
+        self._clear_beside_gone(key, item, before)
         log.info("%s: its video file changed; writing its notes again", item.label)
         self.store.set_state(key, files=list(item.files))
         self.enqueue(key, "community")

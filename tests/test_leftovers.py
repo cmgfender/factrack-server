@@ -343,3 +343,99 @@ def test_the_port_setting(monkeypatch, capsys, tmp_path, port, ok):
         with pytest.raises(SystemExit) as stop:
             appmod.main()
         assert stop.value.code == 78 and "FACTRACK_PORT" in capsys.readouterr().err
+
+
+# ---- the same, with Plex naming the titles ----
+class PlexHome(Home):
+    """The same two films, listed by a Plex server that this server reads the folders of."""
+
+    def __init__(self, tmp_path):
+        self.listed = {}
+        self.root = tmp_path
+        self.media = tmp_path / "media"
+        for n in (1, 2):
+            folder = self.media / f"Film {n} (2001)"
+            folder.mkdir(parents=True)
+            (folder / f"Film {n}.mkv").write_bytes(b"video")
+            (folder / f"Film {n}.en.srt").write_text("1\n00:00:01,000 --> 00:00:03,000\nHello there.\n\n"
+                                                     "2\n00:01:00,000 --> 00:01:02,000\nGoodbye.\n", encoding="utf-8")
+            self.listed[str(100 + n)] = {"n": n, "imdb": f"tt000000{n}", "file": f"/movies/Film {n} (2001)/Film {n}.mkv"}
+        self.repo = Repo()
+        self.boot()
+        self.store.update_settings(setup_complete=True, plex_url="http://192.168.1.10:32400", plex_token="t",
+                                   libraries=["1"], path_mappings={"/movies": str(self.media)},
+                                   media_roots=[str(self.media)])
+        self.svc.scan()
+        assert self.c.post("/api/ui/run-missing").status_code == 200
+        self.idle()
+
+    def plex(self, request):
+        path = request.url.path
+        if path == "/library/sections":
+            return httpx.Response(200, json={"MediaContainer": {"Directory": [
+                {"key": "1", "title": "Movies", "type": "movie", "Location": [{"path": "/movies"}]}]}})
+        if path == "/library/sections/1/all":
+            return httpx.Response(200, json={"MediaContainer": {"Metadata": [
+                {"ratingKey": key, "title": f"Film {m['n']}", "year": 2001, "Guid": [{"id": f"imdb://{m['imdb']}"}],
+                 "Media": [{"Part": [{"file": m["file"]}]}]} for key, m in self.listed.items()]}})
+        if path == "/":
+            return httpx.Response(200, json={"MediaContainer": {"friendlyName": "Tower", "machineIdentifier": "m"}})
+        return httpx.Response(200 if path.endswith("/refresh") else 404, json={"MediaContainer": {}})
+
+    def boot(self):
+        self.store = Store(self.root / "config")
+        self.store.STATE_WRITE_S = 0
+        self.svc = Service(self.store, http_transport=httpx.MockTransport(self.repo.handler),
+                           plex_transport=httpx.MockTransport(self.plex))
+        self.c = TestClient(appmod.create_app(self.store, self.svc, background=False), client=("192.168.1.50", 5000))
+
+    def text(self, n):
+        return next(self.media.glob(f"Film {n} *")).joinpath(f"Film {n}.zxx.srt").read_text(encoding="utf-8")
+
+
+@pytest.fixture
+def plex_home(tmp_path):
+    return PlexHome(tmp_path)
+
+
+def test_plex_titles_get_their_files(plex_home):
+    assert "film 1" in plex_home.text(1) and "film 2" in plex_home.text(2)
+
+
+def test_a_title_added_to_plex_again_is_still_known_so_a_fix_match_replaces_its_facts(plex_home):
+    home = plex_home
+    folder = home.media / "Film 1 (2001)"
+    (folder / "Film 1.en.srt").rename(folder / "Film 1.en.bak")  # it has lost its subtitles since
+    home.listed["201"] = home.listed.pop("101")  # removed from Plex and added again: a new id
+    home.day()
+    assert home.store.get_state("201")["status"] == "no-subs" and not home.store.get_state("101")
+    assert "film 1" in home.text(1)
+    home.listed["201"]["imdb"] = "tt0000002"  # Fix Match: it was the other film all along
+    home.day()
+    assert "Film 1.zxx.srt" not in home.srt()  # not the first film's facts on what is now the second film
+
+
+def test_a_replaced_file_under_an_earlier_code_leaves_nothing_behind(plex_home):
+    home = plex_home
+    folder = home.media / "Film 1 (2001)"
+    home.svc.scan = lambda: 0  # the code changes while the library can't be read
+    home.store.update_settings(sub_lang="qaa", sub_combined_lang="qab")
+    del home.svc.scan
+    (folder / "Film 1.mkv").rename(folder / "Film 1 WEBDL.mkv")
+    (folder / "Film 1.en.srt").rename(folder / "Film 1 WEBDL.en.srt")
+    home.listed["101"]["file"] = "/movies/Film 1 (2001)/Film 1 WEBDL.mkv"
+    home.day()
+    assert sorted(p.name for p in folder.glob("*.srt")) == ["Film 1 WEBDL.en.srt", "Film 1 WEBDL.qaa.srt",
+                                                              "Film 1 WEBDL.qab.srt"]
+
+
+def test_a_fix_match_and_a_replaced_file_together_leave_nothing_behind(plex_home):
+    home = plex_home
+    folder = home.media / "Film 1 (2001)"
+    (folder / "Film 1.mkv").rename(folder / "Film 1 WEBDL.mkv")
+    (folder / "Film 1.en.srt").rename(folder / "Film 1 WEBDL.en.srt")
+    home.listed["101"].update(file="/movies/Film 1 (2001)/Film 1 WEBDL.mkv", imdb="tt0000002")
+    home.day()
+    assert sorted(p.name for p in folder.glob("*.srt")) == ["Film 1 WEBDL.en.srt", "Film 1 WEBDL.mis.srt",
+                                                              "Film 1 WEBDL.zxx.srt"]
+    assert "film 2" in (folder / "Film 1 WEBDL.zxx.srt").read_text(encoding="utf-8")
