@@ -28,9 +28,9 @@
 <div class="np">
   <div id="np-status" role="status" aria-atomic="true" style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)"></div>
   <div id="np-body"><div class="np-empty"><h2>Looking for what's playing…</h2></div></div>
-  <div class="row" style="justify-content:center;margin-top:18px"><button class="btn small" id="np-awake" hidden>Keep this screen on</button></div>
+  <div class="row" id="np-awake-row" style="justify-content:center;margin-top:18px"><button class="btn small" id="np-awake" hidden>Keep this screen on</button></div>
   <div id="np-awake-status" class="hint" role="status" style="text-align:center"></div>
-  <p class="hint" style="text-align:center">Start something in any app that plays from your library: the Plex app, Infuse, Plezy, a smart TV or Factrack for Apple TV. Facts appear here at the right moment.</p>
+  <p class="hint" id="np-how" style="text-align:center">Start something in any app that plays from your library: the Plex app, Infuse, Plezy, a smart TV or Factrack for Apple TV. Facts appear here at the right moment.</p>
 </div>
 {% endblock %}
 {% block scripts %}
@@ -148,6 +148,8 @@ async function tick() {
     body.innerHTML = '<div class="np-empty"><h2>Reading your Plex library…</h2><p>Finding the version you’re watching.</p></div>';
     return;
   }
+  // With nothing to follow (plain folders), "Start something in any app... facts appear here" would promise what can't happen.
+  for (const id of ["np-how", "np-awake-row", "np-awake-status"]) document.getElementById(id).style.display = r.unavailable ? "none" : "";
   if (r.unavailable) { disconnect(); announce(r.unavailable); body.innerHTML = `<div class="np-empty"><h2>Nothing to follow</h2><p>${esc(r.unavailable)}</p></div>`; return; }
   const got = pick(r.sessions || []);
   // Even with an identical notes URL, another screen can be in a different scene.
