@@ -608,3 +608,35 @@ def test_a_video_deleted_and_replaced_a_scan_later_keeps_its_facts(home):
     home.idle()
     assert home.srt() == ["Film 1 2160p.mis.srt", "Film 1 2160p.zxx.srt", "Film 2.mis.srt", "Film 2.zxx.srt"]
     assert len(home.store.state) == 2
+
+
+def test_a_folder_and_file_renamed_together_in_plex_leave_nothing_behind(plex_home):
+    """Radarr renames a film's folder and file in one go: our files under the old name came along to the new
+    folder, where nothing looked for them."""
+    folder = plex_home.film(1).parent
+    new = folder.with_name("Film 1 (2001) [1080p]")
+    folder.rename(new)
+    (new / "Film 1.mkv").rename(new / "Film 1 1080p.mkv")
+    (new / "Film 1.en.srt").rename(new / "Film 1 1080p.en.srt")
+    plex_home.listed["101"]["file"] = "/movies/Film 1 (2001) [1080p]/Film 1 1080p.mkv"
+    plex_home.day()
+    assert plex_home.srt() == ["Film 1 1080p.mis.srt", "Film 1 1080p.zxx.srt", "Film 2.mis.srt", "Film 2.zxx.srt"]
+
+
+def test_a_folder_deleted_while_its_facts_are_written_is_said_plainly(home, caplog, monkeypatch):
+    import logging
+    import shutil
+    key = next(k for k, it in home.svc.items.items() if it.title.startswith("Film 1"))
+    folder = home.film(1).parent
+    real = home.svc.write_sidecar
+
+    def gone_first(video, *args, **kwargs):
+        shutil.rmtree(folder)
+        return real(video, *args, **kwargs)
+    monkeypatch.setattr(home.svc, "write_sidecar", gone_first)
+    with caplog.at_level(logging.INFO, logger="factrack"):
+        home.svc.enqueue(key, "community")
+        home.idle()
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+    state = home.store.get_state(key)
+    assert state["status"] == "error" and "moved or deleted" in state["message"]

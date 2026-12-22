@@ -29,7 +29,7 @@ from . import llm as llm_mod
 from .config import Store
 from .generate import generate_notes
 from .media import (NoSubtitles, edition_name, embedded_text_streams, find_dialogue, glob_escape, sidecar_candidates,
-                    stacked, unplaced_parts, video_duration_ms)
+                    stacked, unplaced_parts, video_duration_ms, VIDEO_EXTS)
 from .plex import PlexItem, PlexServer, _files, _rows, map_path, media_app, optimized_copy, plex_subtitle_streams
 from .jellyfin import KINDS as SERVER_KINDS, MediaServer
 from . import folders as folders_mod
@@ -832,8 +832,13 @@ class Service:
                        source=item.source)
         # (and Plex's own optimized copies, which a trivia file was written beside before 0.4.9)
         gone = [p for p in self._mapped(old) if not p.exists() or optimized_copy(str(p))]
+        # Its folder renamed in the same go (Radarr and Sonarr rename files and folders together): our files under
+        # the old name came along to where the title's videos are now, and nothing looked for them there.
+        here = {p.parent for p in self._mapped(item)}
+        came_along = [folder / video.name for video in gone if not video.parent.is_dir() for folder in here
+                      if not any((folder / (video.stem + ext)).exists() for ext in VIDEO_EXTS)]
         with self._sidecar_lock:
-            for video in gone:
+            for video in gone + came_along:
                 for code in self._all_codes():
                     try:
                         if self._owned(p := video.with_name(f"{video.stem}.{code}.srt")):
@@ -3045,6 +3050,13 @@ class Service:
                 if key not in self.items:
                     self._left_library(key)
                     continue
+                if isinstance(e, FileNotFoundError) and self._beside_video(key, e.filename):
+                    # Its folder was deleted or renamed while its files were being written: no fault of the server's,
+                    # so one line and no traceback. The next look at the library finds where it went.
+                    log.warning("%s: its video's folder went away while its facts were written", self.items[key].label)
+                    self.store.set_state(key, status="error", message="This title's folder was moved or deleted while "
+                                         "its facts were being written. Scan the library, then press Get facts.")
+                    continue
                 log.error("processing %s failed: %s", key, traceback.format_exc())
                 plain = isinstance(e, (RuntimeError, httpx.HTTPError, OSError)) and str(e)
                 if disk_trouble(e):
@@ -3055,6 +3067,13 @@ class Service:
             finally:
                 self.current = None
                 self.queue.task_done()
+
+    def _beside_video(self, key: str, path) -> bool:
+        """Whether a path is in one of the folders the title's videos are (or just were) in."""
+        try:
+            return bool(path) and Path(str(path)).parent in {v.parent for v in self._mapped(self.items[key])}
+        except (KeyError, OSError, ValueError):
+            return False
 
     def _left_library(self, key: str) -> None:
         """A title that left the library while it waited its turn (its video renamed or deleted, or removed from
