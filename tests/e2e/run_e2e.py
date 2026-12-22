@@ -463,6 +463,121 @@ def check_note_sharing(browser):
         page.close()
 
 
+def check_editor_recovery(browser):
+    """Hold the save open and fail it. All writes and backups stay in the fixture."""
+    page = browser.new_page(viewport={"width": 360, "height": 740})
+    errors, dialogs, puts = [], [], []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.on("dialog", lambda d: (dialogs.append(d.message), d.dismiss()))
+    item = "**/api/ui/items/101"
+    samples = [{"id": "one", "text": "The harbour was a set.", "start_ms": 8125, "duration_ms": 10800},
+               {"id": "two", "text": "A different scene.", "start_ms": 32000, "duration_ms": 13800}]
+    data = {"label": "Harbour", "app": "Plex", "send_label": "Send to Plex", "state": {"status": "ready"},
+            "track_key": "movies/tt9000001", "track_rev": "original",
+            "track": {"notes": samples, "rejected": [{"text": "The lamp was borrowed.", "reason": "missing proof"}]}}
+    subs = [{"text": "Welcome to the harbour.", "start_ms": 8125, "end_ms": 9000}]
+    page.route(item, lambda r: r.fulfill(json=data))
+    page.route(item + "/subtitles", lambda r: r.fulfill(json=subs))
+    page.route(item + "/backups", lambda r: r.fulfill(json=[{"id": "1766000000", "time": 1766000000, "notes": 1}]))
+    page.route(item + "/track?*", lambda r: puts.append(r))
+    try:
+        page.goto(BASE + "/title/101")
+        field = page.locator("[data-text='0']")
+        expect(field).to_have_value(samples[0]["text"])
+        page.locator(".more summary").click()
+        page.locator("#bak-open").click()
+        page.locator("#bak-list button").click()
+        assert len(dialogs) == 1 and "backup" in dialogs[0]
+        page.locator("#rej button").click()
+        expect(page.locator("#notes .note")).to_have_count(3)
+        expect(page.locator("#rej-card")).to_be_hidden()
+        page.locator("#notes [data-del='0']").click()
+        expect(page.locator("#rej-card")).to_be_visible()
+        edit = "An edited harbour note."
+        field.fill(edit)
+        expect(page.locator("#publish")).to_be_disabled()
+        expect(page.locator("#imp-open")).to_be_disabled()
+        save = page.locator("#save")
+        with page.expect_request(item + "/track?*"):
+            save.click()
+        expect(page.locator("#editor[inert]")).to_have_count(1)
+        expect(page.locator("#undo")).to_be_disabled()
+        expect(save).to_be_disabled()
+        save.evaluate("el => el.click()")
+        assert len(puts) == 1 and puts[0].request.url.endswith("?rev=original")
+        posted = puts[0].request.post_data_json
+        assert posted["notes"][0]["text"] == edit
+        assert posted["notes"][1] == samples[1]
+        assert posted["rejected"] == data["track"]["rejected"]
+        puts[0].fulfill(status=409, json={"detail": "A different tab saved."})
+        expect(page.locator("#msg")).to_contain_text("A different tab")
+        expect(field).to_have_value(edit)
+        expect(save).to_be_enabled()
+        page.route(item, lambda r: r.fulfill(status=503, json={"detail": "Busy"}), times=1)
+        page.locator("#undo").click()
+        expect(page.locator("#msg")).to_contain_text("edits are still here")
+        expect(field).to_have_value(edit)
+        subs.clear()
+        page.locator("#undo").click()
+        expect(field).to_have_value(samples[0]["text"])
+        expect(page.locator("#publish")).to_be_enabled()
+        page.locator("#rej button").click()
+        expect(page.locator("#msg")).to_contain_text("Dialogue is unavailable")
+        expect(page.locator("#rej button")).to_be_visible()
+        expect(page.locator("#notes .note")).to_have_count(2)
+        assert len(dialogs) == 1 and not errors, errors
+    finally:
+        page.close()
+
+
+def check_rewind_history(browser):
+    page = browser.new_page()
+    current = {"id": "one", "item": "101", "title": "Example", "mine": True, "player": {"id": "tv"},
+               "state": "paused", "position_ms": 52000, "notes_url": "/history-notes", "fitted": True}
+    answer = {"sessions": [current]}
+    note = {"id": "a", "text": "The opening shot.", "start_ms": 8125, "duration_ms": 10800}
+    page.route("**/api/ui/now-playing", lambda r: r.fulfill(json=answer))
+    page.route("**/history-notes", lambda r: r.fulfill(json={"notes": [note]}))
+    page.route("**/missing-notes", lambda r: r.fulfill(status=404, json={"detail": "No notes"}))
+
+    def refresh():
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+
+    try:
+        page.goto(BASE + "/now")
+        skipped = page.locator("#np-body details .np-card")
+        history = page.locator("#np-body > .np-card")
+        expect(skipped).to_have_count(1)
+        current["position_ms"] = 9500
+        refresh()
+        expect(page.locator(".np-now p")).to_have_text(note["text"])
+        expect(skipped).to_have_count(0)
+        current["position_ms"] = 20000
+        refresh()
+        expect(page.locator(".np-sync")).to_contain_text("Paused · 0:20")
+        expect(page.locator(".np-now")).to_have_count(0)
+        expect(history).to_have_count(1)
+        answer.update(sessions=[], error="Offline")
+        refresh()
+        expect(page.locator(".np-empty h2")).to_contain_text("Reconnecting")
+        expect(page.locator(".np-card")).to_have_count(0)
+        answer.clear()
+        answer["sessions"] = [current]
+        refresh()
+        expect(history).to_have_count(1)
+        expect(skipped).to_have_count(0)
+        current["id"] = "two"
+        refresh()
+        expect(skipped).to_have_count(1)
+        expect(history).to_have_count(0)
+        current.update(state="playing", notes_url="/missing-notes")
+        refresh()
+        expect(page.locator(".np-empty")).to_contain_text("No facts")
+        expect(page.locator(".np-sync")).to_contain_text("Playing")
+    finally:
+        page.close()
+
+
 def check_screen_selection(browser):
     for device_id in ("", "shared"):
         page = browser.new_page(viewport={"width": 320, "height": 720})
@@ -977,6 +1092,10 @@ def main(root: Path) -> None:
         ok("Settings shows current changes, remembers dismissal and recovers interrupted reads")
         check_note_sharing(browser)
         ok("GitHub sharing uses saved notes, recovers failed requests and offers a copyable long draft")
+        check_editor_recovery(browser)
+        ok("the editor preserves drafts and timing across conflicting actions and failed saves")
+        check_rewind_history(browser)
+        ok("rewound facts appear once and history survives a brief interruption on the same screen")
         check_screen_selection(browser)
         ok("two screens with a shared or absent device ID keep separate positions and fact history")
         check_notification_clock(browser)
@@ -989,6 +1108,8 @@ def main(root: Path) -> None:
             check_library_filters(webkit, shots)
             check_settings_updates(webkit, shots)
             check_note_sharing(webkit)
+            check_editor_recovery(webkit)
+            check_rewind_history(webkit)
             check_screen_selection(webkit)
             check_notification_clock(webkit)
             webkit.close()

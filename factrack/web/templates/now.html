@@ -54,9 +54,10 @@ function startFeed(p, seen = new Set()) {
 }
 function move(to, jumped) {
   if (f.last === null) return startFeed(to);
-  if (to < f.last) { const keep = id => (f.notes.find(n => n.id === id)?.start_ms ?? 0) <= to; f.seen = f.seen.filter(keep); f.skipped = f.skipped.filter(keep); }
-  else { const done = new Set([...f.seen, ...f.skipped]);
-    for (const n of f.notes) if (f.last < n.start_ms && n.start_ms <= to && !done.has(n.id)) (!jumped || to < n.start_ms + n.duration_ms ? f.seen : f.skipped).push(n.id); }
+  // Rewinding into a skipped fact makes it current. Drop future history too.
+  if (to < f.last) return startFeed(to, new Set(f.seen));
+  const done = new Set([...f.seen, ...f.skipped]);
+  for (const n of f.notes) if (f.last < n.start_ms && n.start_ms <= to && !done.has(n.id)) (!jumped || to < n.start_ms + n.duration_ms ? f.seen : f.skipped).push(n.id);
   f.last = to;
 }
 function report(t, s) {
@@ -90,8 +91,16 @@ function pick(sessions) {
   return { session: null, ask: playing.length ? playing : mine };
 }
 let loadId = 0, pollId = 0, lastPoll = 0;
-function disconnect() {
+// A brief outage can interrupt playback reports. Keep only the seen IDs for this screen and cut.
+let interrupted = null;
+const historyKey = s => JSON.stringify([screen(s), s.item, s.notes_url]);
+function disconnect(temporary = false) {
+  if (!temporary) interrupted = null;
+  else if (session && f.seen.length) {
+    interrupted = { key: historyKey(session), seen: new Set(f.seen), until: performance.now() + STALE };
+  }
   session = null; f.url = notesFor = null; ++loadId;
+  f.notes = []; f.seen = []; f.skipped = [];
 }
 async function loadNotes(s) {
   const id = ++loadId;
@@ -104,19 +113,24 @@ async function loadNotes(s) {
     notesFit = r.fitted_to_file;
     refreshAt = Date.now() + 300000;
     // Refreshes of the same cut preserve history. A cut switch resets it in report().
-    if (f.last !== null) startFeed(f.last, new Set(f.seen));
+    const seen = interrupted && performance.now() < interrupted.until ? interrupted.seen : new Set(f.seen);
+    interrupted = null;
+    if (f.last !== null) startFeed(f.last, seen);
   } catch (e) {
     if (id !== loadId) return;
     loadError = e.status !== 404;
     refreshAt = Date.now() + (loadError ? 5000 : 60000);
-    if (!loadError || e.status === 401 || e.status === 403) f.notes = [];
+    if (!loadError || e.status === 401 || e.status === 403) {
+      f.notes = []; f.seen = []; f.skipped = []; interrupted = null;
+    }
   }
   draw();
 }
 async function tick() {
   const id = ++pollId;
   let r;
-  try { r = await api("/api/ui/now-playing"); } catch (e) { r = { sessions: [], error: e.message }; }
+  try { r = await api("/api/ui/now-playing"); }
+  catch (e) { r = { sessions: [], error: e.message, denied: e.status === 401 || e.status === 403 }; }
   if (id < lastPoll) return;
   lastPoll = id;
   const t = performance.now();
@@ -128,9 +142,14 @@ async function tick() {
   if (r.unavailable) { disconnect(); body.innerHTML = `<div class="np-empty"><h2>Nothing to follow</h2><p>${esc(r.unavailable)}</p></div>`; return; }
   const got = pick(r.sessions || []);
   // Even with an identical notes URL, another screen can be in a different scene.
-  if (session && got.session && screen(session) !== screen(got.session)) disconnect();
-  session = got.session && { ...got.session, reconnecting: Boolean(r.error) };
-  if (!session) { disconnect(); draw(got.ask, r.error); return; }
+  if (!got.session) {
+    disconnect(Boolean(r.error && !r.denied && !r.sessions?.length));
+    draw(got.ask, r.error);
+    return;
+  }
+  if (session && historyKey(session) !== historyKey(got.session)) disconnect();
+  if (interrupted && interrupted.key !== historyKey(got.session)) interrupted = null;
+  session = { ...got.session, reconnecting: Boolean(r.error) };
   report(t, session);
   if (notesFor !== session.notes_url || Date.now() >= refreshAt) loadNotes(session);  // new facts reach the page within 5 minutes
   draw();
@@ -167,7 +186,7 @@ function draw(ask = [], error = null) {
   const ep = session.episode ? `${esc(session.episode.show || "")} · S${session.episode.season ?? "?"} E${session.episode.number ?? "?"} · ` : "";
   const state = lost ? "lost" : f.state;
   const uncertain = f.notes.length > 0 && (notesFit ?? session.fitted) === false;
-  const words = session.reconnecting && !lost ? "Reconnecting…" : { playing: uncertain ? "Playing" : "In sync", paused: "Paused", buffering: "Loading", lost: "Lost the player" }[state];
+  const words = session.reconnecting && !lost ? "Reconnecting…" : { playing: !f.notes.length || uncertain || loadError ? "Playing" : "In sync", paused: "Paused", buffering: "Loading", lost: "Lost the player" }[state];
   const dur = f.notes.length ? Math.max(...f.notes.map(n => n.start_ms + n.duration_ms)) : 0;
   const seen = f.seen.filter(id => !on || id !== on.id).map(byId).filter(Boolean).reverse();
   const skipped = f.skipped.map(byId).filter(Boolean);

@@ -1126,6 +1126,39 @@ def test_sign_in_locks_after_many_wrong_passwords(tmp_path):
         _t.sleep = real
 
 
+def test_restore_keeps_the_other_rejections_and_survives_reopening(tmp_path):
+    store, svc, c, _ = _import_setup(tmp_path)
+    key = "movies/tt0000007"
+    first = {"text": "The lamp was on loan from the coast guard museum.", "reason": "missing proof"}
+    second = {"text": "A second crew filmed the storm.", "reason": "unverified"}
+    store.save_track(key, {"format": "factrack-bundle/0.2", "title": "Film", "ids": {"imdb": "tt0000007"},
+                           "license": "CC-BY-SA-4.0", "reference": {"runtime_ms": 2_403_000},
+                           "notes": [], "official": [], "rejected": [first, second]})
+    original = c.get("/api/ui/items/7").json()
+    draft = original["track"]
+    note = draft["rejected"].pop(0)
+    draft["notes"].append({"id": "restored", "start_ms": 600000, "duration_ms": 9000,
+                           "lang": "en", "text": note["text"], "origin": "human", "category": "other", "reviewed": False,
+                           "anchor": {"text": "Where were you on the night of the storm?", "cue_start_ms": 600000},
+                           "sources": [{"name": "Museum", "url": "https://example.org/lamp",
+                                        "quote": "The museum lent its lamp for filming."}]})
+    url = "/api/ui/items/7/track?rev=" + original["track_rev"]
+    result = c.put(url, json=draft)
+    assert result.status_code == 200, result.text
+    reopened = c.get("/api/ui/items/7").json()["track"]
+    assert [n["id"] for n in reopened["notes"]] == ["restored"]
+    assert reopened["rejected"] == [second]
+    assert c.put(url, json=draft).status_code == 409
+    assert store.load_track(key)["rejected"] == [second]
+    # Older clients can omit the list. Missing fields or unrelated edits must never clear it.
+    for rejected in (None, [], [dict(second, text="Changed")]):
+        payload = {k: v for k, v in reopened.items() if k != "rejected"}
+        if rejected is not None:
+            payload["rejected"] = rejected
+        assert c.put("/api/ui/items/7/track", json=payload).status_code == 200
+        assert store.load_track(key)["rejected"] == [second]
+
+
 def test_backups_can_be_restored_and_restoring_is_undoable(tmp_path):
     store, svc, c, video = _import_setup(tmp_path)
     key = "movies/tt0000007"

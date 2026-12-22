@@ -1702,6 +1702,13 @@ class Service:
         order += sorted(ids - set(order))
         base = own or {k: v for k, v in posted.items() if k not in ("notes", "official", "rejected")}
         track = dict(base, notes=sorted(keep, key=lambda n: n["start_ms"]), official=order)
+        # Putting a rejection back creates a new note, possibly with corrected text.
+        # Accept only removals from our original list, never replacements or extra entries.
+        old, remaining = base.get("rejected"), posted.get("rejected")
+        if isinstance(old, list) and isinstance(remaining, list) and 0 < len(old) - len(remaining) <= len(posted_ids - was.keys()):
+            originals = iter(old)
+            if all(entry in originals for entry in remaining):
+                track["rejected"] = remaining
         if posted.get("reference"):
             track["reference"] = posted["reference"]
         if not keep and not (own or {}).get("generated"):

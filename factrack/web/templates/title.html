@@ -2,7 +2,7 @@
 {% block body %}
 <p><a href="{{ base }}/" class="hint">← Library</a></p>
 <div style="margin-bottom:14px"><h1 id="t">…</h1><p class="sub" style="margin:0" id="meta"></p><div id="quality"></div></div>
-<div class="row" style="margin-bottom:18px">
+<div class="row" id="title-actions" style="margin-bottom:18px">
   <button class="btn primary" id="get" hidden title="Looks for community notes first without using your provider, then has the AI write some if none exist">Get notes</button>
   <button class="btn primary" id="publish" title="Write this title's subtitle files now and ask your media server to refresh it">Send to Plex</button>
   <button class="btn" id="imp-open" title="Add notes written by you or by any AI chat">Import notes</button>
@@ -92,11 +92,33 @@ function fixMatch() {
   $("#fix-ep").hidden = D.kind !== "episode"; $("#fix-s").value = D.season ?? ""; $("#fix-e").value = D.episode ?? "";
   $("#fix-clear").hidden = D.matched_by !== "viewer";
 }
-async function useMatch(body) {
-  if (D.kind === "episode") Object.assign(body, { season: parseInt($("#fix-s").value), episode: parseInt($("#fix-e").value) });
-  try { await api(`/api/ui/items/${KEY}/match`, { method: "POST", body }); show($("#fix-msg"), "Matched. Press Get notes.", "ok"); load(); }
-  catch (e) { show($("#fix-msg"), e.message, "bad"); }
+// Keep the original rejection until its replacement survives Save.
+const restored = new Map();
+const rejectedNotes = () => (T.rejected || []).filter(r => !restored.has(r));
+let busy = false, unsaved = false, hideBar, nextPoll, savedText = new Map();
+function lockControls() {
+  $all("#title-actions button").forEach(b => b.disabled = busy || unsaved);
+  $all("#title-actions, #fix, #bak-card, #imp, #fill").forEach(el => el.toggleAttribute("inert", busy || unsaved));
+  $all("#editor, #rej-card, #share-card").forEach(el => el.toggleAttribute("inert", busy));
+  $("#save").disabled = $("#undo").disabled = busy;
+  if (unsaved) $(".more").open = false;
 }
+// A title change includes its follow-up read. Don't let either replace an edit in progress.
+function titleAction(action, allowEdits = false) {
+  return async (...args) => {
+    if (busy || (unsaved && !allowEdits)) return;
+    busy = true;
+    lockControls();
+    try { await action(...args); }
+    catch (e) { show($("#msg"), e.message, "bad"); }
+    finally { busy = false; lockControls(); }
+  };
+}
+const useMatch = titleAction(async body => {
+  if (D.kind === "episode") Object.assign(body, { season: parseInt($("#fix-s").value), episode: parseInt($("#fix-e").value) });
+  try { await api(`/api/ui/items/${KEY}/match`, { method: "POST", body }); show($("#fix-msg"), "Matched. Press Get notes.", "ok"); await load(); }
+  catch (e) { show($("#fix-msg"), e.message, "bad"); }
+});
 document.addEventListener("DOMContentLoaded", () => {
   $("#fix-go").onclick = async () => {
     show($("#fix-msg"), "Searching…");
@@ -113,10 +135,20 @@ document.addEventListener("DOMContentLoaded", () => {
 });
 const SETTINGS = {{ settings | tojson }};
 async function load() {
+  clearTimeout(nextPoll);
+  try { D = await api(`/api/ui/items/${KEY}`); }
+  catch (e) {
+    // A failed Undo leaves the draft intact. After a write, don't show stale saved notes.
+    if (unsaved) throw new Error("Couldn't undo your changes. Your edits are still here. Try again.");
+    $("#editor").hidden = $("#rej-card").hidden = $("#share-card").hidden = true;
+    throw new Error("Couldn't refresh this title. Reload the page to try again. " + e.message);
+  }
+  T = D.track;
+  restored.clear();
+  savedText = new Map((T?.notes || []).map(n => [n.id, n.text]));
+  unsaved = false;
   resetShare();
-  $("#share-card").hidden = true;
-  $all("[data-share-one]").forEach(el => { el.hidden = true; el.removeAttribute("href"); });
-  D = await api(`/api/ui/items/${KEY}`); T = D.track;
+  $("#editor").hidden = $("#rej-card").hidden = $("#share-card").hidden = $("#guide").hidden = true;
   $("#t").textContent = D.label;
   $("#meta").innerHTML = `${pill(D.state.status)} ${esc(D.state.message || "")}` + (D.state.subtitles ? `. Timed to ${esc(D.state.subtitles)}.` : "");
   if (D.track_key) $("#dl").href = BASE + `/api/v1/tracks/${D.track_key}/bundle`;
@@ -124,7 +156,7 @@ async function load() {
     $("#quality").innerHTML = (r.repositories || []).map((repo, i) =>  // the default repository is "the community" everywhere on this server
       qualityLine(i === 0 ? { ...repo, name: "Community" } : repo, SETTINGS.notes_lang || "en")).join("");
   }).catch(() => { $("#quality").innerHTML = ""; });  // no repository grades it: nothing to show
-  if (["queued", "working"].includes(D.state.status)) { $("#editor").hidden = true; return setTimeout(load, 1500); }
+  if (["queued", "working"].includes(D.state.status)) { nextPoll = setTimeout(reload, 1500); return; }
   $("#share-card").hidden = !D.to_share || !T || !D.track_key;
   if (D.to_share) {
     $("#share-summary").textContent = `${D.to_share} saved ${D.to_share === 1 ? "note is" : "notes are"} ready. GitHub receives the text, timing and first eligible proof when you open a draft. Submitting creates an issue that may be public.`;
@@ -133,9 +165,9 @@ async function load() {
   }
   APP = D.app === "your player" ? "Your player" : D.app; $("#publish").textContent = D.send_label;
   fixMatch();
+  $("#imp-open").hidden = $(".more").hidden = $(".howto").hidden = !D.track_key;
   if (!D.track_key) {  // not matched to a title, so there's nothing to fetch, import or send yet
-    for (const id of ["#publish", "#imp-open", "#get"]) $(id).hidden = true;
-    $(".more").hidden = true; $(".howto").hidden = true;
+    $("#publish").hidden = $("#get").hidden = true;
     show($("#msg"), D.unmatched || "This title isn't matched yet.", "bad"); return;
   }
   // Only what makes sense for this title: with no notes, Get notes and Check community; with notes, the rest.
@@ -143,6 +175,7 @@ async function load() {
   for (const id of ["#more", "#regen", "#dl"]) $(id).hidden = !T;
   if (!T) { show($("#msg"), "No notes yet. Get notes checks the community first, then asks your provider if one is set up.", ""); return; }
   show($("#msg"), "");
+  SUBS = [];
   try { SUBS = await api(`/api/ui/items/${KEY}/subtitles`); } catch (e) {}
   render();
 }
@@ -176,9 +209,13 @@ function render() {
   $("#levels-hint").innerHTML = `${esc(APP)} shows <b>${(LV[lvl] || []).length} of these ${T.notes.length}</b>, because your amount is set to ${esc(lvlName)} `
     + `(<a href="{{ base }}/settings">change it</a>). The best notes are at the top: press Move up on a note to make it more likely to show.` + gapLine;
   const fillLink = $("#fill");
-  if (fillLink) fillLink.onclick = async e => { e.preventDefault();
+  if (fillLink) fillLink.onclick = titleAction(async e => {
+    e.preventDefault();
     if (!confirm("Have the AI write notes for the empty stretches? This uses AI credits. Every note this title has stays.")) return;
-    await api(`/api/ui/items/${KEY}/run?fill=true`, { method: "POST" }); load(); };
+    await api(`/api/ui/items/${KEY}/run?fill=true`, { method: "POST" });
+    await load();
+  });
+  lockControls();
   // Community notes are checked by the community's reviewers, not here: you can hide one, or report it.
   const isCommunity = n => (D.from || {})[n.id] === "community", isShared = n => (D.from || {})[n.id] === "shared";
   const mineToCheck = n => !isCommunity(n) && !isShared(n);
@@ -244,21 +281,27 @@ function render() {
   proofField("pname", "name"); proofField("purl", "url"); proofField("pquote", "quote");
   $all("[data-rev]").forEach(el => el.onchange = () => { T.notes[+el.dataset.rev].reviewed = el.checked; dirty(); render(); });
   $all("[data-del]").forEach(el => el.onclick = () => { const [n] = T.notes.splice(+el.dataset.del, 1);
+    for (const [r, id] of restored) if (id === n.id) restored.delete(r);
     T.official = T.official.filter(id => id !== n.id); dirty(); render(); });
   $all("[data-up]").forEach(el => el.onclick = () => { const id = T.notes[+el.dataset.up].id, k = T.official.indexOf(id);
     if (k > 0) { T.official.splice(k, 1); T.official.splice(k - 1, 0, id); dirty(); render(); } });
-  const rej = T.rejected || [];
+  const rej = rejectedNotes();
   $("#rej-card").hidden = !rej.length;
   $("#rej").innerHTML = rej.map((r, i) => `<li><b>${esc(r.text)}</b><br>Why: ${esc(plainReason(r.reason))}<br><button class="btn small" data-restore="${i}" style="margin-top:4px">Put it back</button></li>`).join("");
-  $all("[data-restore]").forEach(b => b.onclick = () => { const r = T.rejected.splice(+b.dataset.restore, 1)[0];
-    addNote(r.text, 0, r.evidence || ""); show($("#msg"), "Put back near the start. Type the right time in its Shows at box, add the proof link, then press Save changes.", ""); });
+  $all("#rej [data-restore]").forEach(b => b.onclick = () => {
+    if (!SUBS.length) return show($("#msg"), "Dialogue is unavailable. This note is still in the rejected list.", "bad");
+    const r = rej[+b.dataset.restore];
+    addNote(r.text, 0, r.evidence || "", r);
+    show($("#msg"), "Put back near the start. Type the right time in its Shows at box, add the proof link, then press Save changes.", ""); });
 }
-function addNote(text = "", ms, quote = "") {
+function addNote(text = "", ms, quote = "", rejection = null) {
   if (ms === undefined) ms = T.notes.length ? T.notes[T.notes.length - 1].start_ms + 120000 : 60000;
   if (!SUBS.length) return show($("#msg"), "This title's dialogue isn't available, so a new note can't be pinned to a moment. Check Settings > Check setup.", "bad");
   let l = pinLine(ms);
   if (!l) { l = nearestLine(ms) || SUBS[0]; ms = l.start_ms; }
-  T.notes.push({ id: "n" + Date.now().toString(36), start_ms: ms, duration_ms: 9000,
+  const id = "n" + Date.now().toString(36);
+  if (rejection) restored.set(rejection, id);
+  T.notes.push({ id, start_ms: ms, duration_ms: 9000,
     anchor: { text: l.text, cue_start_ms: l.start_ms }, lang: "en", text, category: "other",
     sources: [{ name: "", url: "", quote }], origin: "human", reviewed: false });
   T.notes.sort((a, b) => a.start_ms - b.start_ms); dirty(); render();
@@ -270,55 +313,78 @@ function plainReason(r) {
   if (/quote not found in the subtitles/i.test(r)) return "nobody says the line it was meant to pop up on, so it can't be timed.";
   return r.replace(/^fact-check failed:\s*/i, "");
 }
-let unsaved = false, hideBar;
-function dirty() { unsaved = true; resetShare(); clearTimeout(hideBar); $("#savebar").hidden = false; $("#savebar").classList.remove("done");
-  $("#dirty").textContent = "You have changes that aren't saved yet."; }
+function dirty() { unsaved = true; lockControls(); resetShare(); clearTimeout(hideBar); $("#savebar").hidden = false; $("#savebar").classList.remove("done");
+  $("#dirty").textContent = "Save or undo your changes before updating this title or sending notes."; }
 window.addEventListener("beforeunload", e => { if (unsaved) { e.preventDefault(); e.returnValue = ""; } });
-$("#undo").onclick = () => { unsaved = false; $("#savebar").hidden = true; show($("#msg"), ""); load(); };
+$("#undo").onclick = titleAction(async () => {
+  await load();
+  $("#savebar").hidden = true;
+}, true);
 $("#add").onclick = () => addNote();
-$("#save").onclick = async () => {
-  try { T.notes.forEach(n => n.duration_ms = Math.max(6000, Math.min(12000, Math.round(n.text.length * 1000 / 15))));
-    const r = await api(`/api/ui/items/${KEY}/track?rev=${encodeURIComponent(D.track_rev || "")}`, { method: "PUT", body: T }); unsaved = false;
-    $("#savebar").classList.add("done");
-    $("#dirty").textContent = r.warning ? "Notes saved. Subtitles may be out of date. " + r.warning
-      : `Saved. ${APP} will show the change the next time you play it.`;
-    if (!r.warning) hideBar = setTimeout(() => { if (!unsaved) $("#savebar").hidden = true; }, 6000);
-    load();
-  } catch (e) { show($("#msg"), "Not saved: " + e.message, "bad"); $("#dirty").textContent = "Not saved yet. The reason is at the top of the page."; $("#msg").scrollIntoView({ behavior: "smooth" }); }
-};
+$("#save").onclick = titleAction(async () => {
+  if (!unsaved) return;
+  // Keep custom reading times for every note whose text did not change.
+  const notes = T.notes.map(n => savedText.get(n.id) === n.text ? n : {
+    ...n, duration_ms: Math.max(6000, Math.min(12000, Math.round(n.text.length * 1000 / 15)))
+  });
+  $("#dirty").textContent = "Saving…";
+  let r;
+  try {
+    const body = { ...T, notes };
+    if (restored.size) body.rejected = rejectedNotes();
+    r = await api(`/api/ui/items/${KEY}/track?rev=${encodeURIComponent(D.track_rev || "")}`, { method: "PUT", body });
+  } catch (e) {
+    show($("#msg"), "Not saved: " + e.message, "bad");
+    $("#dirty").textContent = "Not saved yet. The reason is at the top of the page.";
+    $("#msg").scrollIntoView({ behavior: "smooth" });
+    return;
+  }
+  unsaved = false;
+  $("#savebar").classList.add("done");
+  $("#dirty").textContent = r.warning ? "Notes saved. Subtitles may be out of date. " + r.warning
+    : `Saved. ${APP} will show the change the next time you play it.`;
+  if (!r.warning) hideBar = setTimeout(() => { if (!unsaved) $("#savebar").hidden = true; }, 6000);
+  await load();
+}, true);
 const AI_NAMES = { anthropic: "Claude", gemini: "Gemini", openai: "your AI", ollama: "Ollama" };
-$("#get").onclick = async () => {
+$("#get").onclick = titleAction(async () => {
   const ai = SETTINGS.ai_provider && SETTINGS.ai_provider !== "none" ? AI_NAMES[SETTINGS.ai_provider] || "your AI" : "";
   if (ai && !confirm(`Get notes for this title? Checking the community doesn’t use your provider. If the community has none, ${ai} writes them on your own AI account, which costs money. A title you start by hand doesn't count toward your daily limit.`)) return;
-  $("#get").disabled = true;
-  try { await api(`/api/ui/items/${KEY}/run`, { method: "POST" }); } finally { $("#get").disabled = false; }
-  load(); };
-$("#check-comm").onclick = async () => {
+  await api(`/api/ui/items/${KEY}/run`, { method: "POST" });
+  await load();
+});
+$("#check-comm").onclick = titleAction(async () => {
   $(".more").open = false;
-  await api(`/api/ui/items/${KEY}/run?community=true`, { method: "POST" }); load(); };
-$("#more").onclick = async () => {
+  await api(`/api/ui/items/${KEY}/run?community=true`, { method: "POST" }); await load();
+});
+$("#more").onclick = titleAction(async () => {
   $(".more").open = false;
   if (!confirm("Have the AI look for facts none of these notes covers, and add them? This uses AI credits. Every note stays where it is.")) return;
-  await api(`/api/ui/items/${KEY}/run?more=true`, { method: "POST" }); load(); };
-$("#regen").onclick = async () => {
+  await api(`/api/ui/items/${KEY}/run?more=true`, { method: "POST" }); await load();
+});
+$("#regen").onclick = titleAction(async () => {
   $(".more").open = false;
-  if (!confirm("Have the AI write new notes for this title? This uses AI credits. Only the notes the AI wrote before are replaced: notes you wrote or imported, and your edits, stay. A backup of the old notes is kept.")) return; await api(`/api/ui/items/${KEY}/run?regenerate=true`, { method: "POST" }); load(); };
-$("#publish").onclick = async () => {
+  if (!confirm("Have the AI write new notes for this title? This uses AI credits. Only the notes the AI wrote before are replaced: notes you wrote or imported, and your edits, stay. A backup of the old notes is kept.")) return; await api(`/api/ui/items/${KEY}/run?regenerate=true`, { method: "POST" }); await load();
+});
+$("#publish").onclick = titleAction(async () => {
   show($("#msg"), D.source === "files" ? "Writing the subtitle files…" : `Sending to ${APP}…`);
-  try { const r = await api(`/api/ui/items/${KEY}/publish`, { method: "POST" }); show($("#msg"), r.message, r.status === "ready" ? "ok" : "bad"); load(); }
-  catch (e) { show($("#msg"), e.message, "bad"); } };
+  const r = await api(`/api/ui/items/${KEY}/publish`, { method: "POST" });
+  await load();
+  show($("#msg"), r.message, r.status === "ready" ? "ok" : "bad");
+});
 async function loadBackups() {
   const list = await api(`/api/ui/items/${KEY}/backups`).catch(() => []);
   $("#bak-open").hidden = !list.length; $("#bak-open").textContent = `Backups (${list.length})`;
   $("#bak-list").innerHTML = list.map(b => `<div class="row" style="padding:6px 0;border-top:1px solid var(--line)">
     <div class="grow">${esc(new Date(b.time * 1000).toLocaleString())} · ${b.notes} notes</div>
     <button class="btn small" data-restore="${esc(b.id)}">Restore</button></div>`).join("");
-  $all("[data-restore]").forEach(el => el.onclick = async () => {
+  $all("#bak-list [data-restore]").forEach(el => el.onclick = titleAction(async () => {
     if (!confirm("Put these notes back? What's there now is kept as another backup.")) return;
-    try { const r = await api(`/api/ui/items/${KEY}/restore?backup=${el.dataset.restore}`, { method: "POST" });
-      await load(); loadBackups();
-      show($("#msg"), "Restored. " + (r.message || ""), r.status === "error" ? "bad" : "ok"); }
-    catch (e) { show($("#msg"), e.message, "bad"); } });
+    const r = await api(`/api/ui/items/${KEY}/restore?backup=${encodeURIComponent(el.dataset.restore)}`, { method: "POST" });
+    await load();
+    await loadBackups();
+    show($("#msg"), "Restored. " + (r.message || ""), r.status === "error" ? "bad" : "ok");
+  }));
 }
 loadBackups();
 $("#bak-open").onclick = () => { $(".more").open = false; $("#bak-card").hidden = !$("#bak-card").hidden; };
@@ -423,12 +489,13 @@ async function importNotes(apply, mode = "add") {
       (r.problems.length ? "<p class='hint'>Problems:</p>" + list(r.problems, p => `<li>${p.n ? `Note ${p.n}` : "The paste"}${p.text ? ` (“${esc(p.text)}”)` : ""}: ${esc(p.why)}</li>`) : "") +
       (r.duplicates.length ? "<p class='hint'>Already here:</p>" + list(r.duplicates, d => `<li>Note ${d.n}: “${esc(d.text)}”</li>`) : "");
     $("#imp-add").disabled = $("#imp-replace").disabled = apply || !(r.notes.length || r.updates.length);
-    if (apply && r.applied) { $("#imp-text").value = ""; load(); }
+    if (apply && r.applied) { $("#imp-text").value = ""; await load(); }
   } catch (e) { out.innerHTML = `<p class="msg bad">${esc(e.message)}</p>`; }
 }
-$("#imp-check").onclick = () => importNotes(false);
-$("#imp-add").onclick = () => importNotes(true, "add");
-$("#imp-replace").onclick = () => importNotes(true, "replace");
-load();
+$("#imp-check").onclick = titleAction(() => importNotes(false));
+$("#imp-add").onclick = titleAction(() => importNotes(true, "add"));
+$("#imp-replace").onclick = titleAction(() => importNotes(true, "replace"));
+const reload = titleAction(load);
+reload();
 </script>
 {% endblock %}
