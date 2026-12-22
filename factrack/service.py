@@ -801,6 +801,27 @@ class Service:
         that is plainly the same title: the same match, the old video gone, and the new one in the same folder or
         under the same file name. The scan then writes its facts beside the new video (never the AI)."""
         part = lambda key: key[len("file-"):].partition("-e")[2]  # noqa: E731  (a later episode in S01E01-E02)
+        # A second copy added beside a film, or one of two removed, changes which video comes first, and the id
+        # with it. The entry under the other id is the same title's: the one worked on last is kept, under the id
+        # it has now. Left behind, it came back when the copies changed again and said Ready with no files.
+        holds = {(f, part(key)): key for key, it in items.items() if key.startswith("file-") and it.track_key
+                 for f in it.files}
+        for key, st in list(self.store.state.items()):
+            if (not key.startswith("file-") or key in items or not isinstance(st, dict)
+                    or not isinstance(st.get("files"), list) or st.get("status") in ("queued", "working")):
+                continue
+            now = {holds.get((f, part(key))) for f in st["files"] if isinstance(f, str)} - {None}
+            new = now.pop() if len(now) == 1 else None
+            if not new or items[new].track_key != st.get("track_key"):
+                continue
+            has = self.store.get_state(new)
+            if has.get("status") in ("queued", "working"):
+                continue
+            stamp = lambda x: x.get("started") if isinstance(x.get("started"), (int, float)) else 0  # noqa: E731
+            if not has or stamp(st) > stamp(has):
+                self.store.move_state(key, new)
+            else:
+                self.store.drop_state(key)
         fresh: dict[tuple, list[str]] = {}
         for key, it in items.items():
             if key.startswith("file-") and it.files and it.track_key and not self.store.get_state(key):

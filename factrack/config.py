@@ -321,6 +321,11 @@ class Store:
                 self.state[self.state_key(new_key)] = st
                 self._state_changed()
 
+    def drop_state(self, key: str) -> None:
+        with self._lock:
+            if self.state.pop(self.state_key(key), None) is not None:
+                self._state_changed()
+
     def set_state(self, rating_key: str, **fields) -> dict:
         with self._lock:
             st = self.state.setdefault(self.state_key(rating_key), {})

@@ -640,3 +640,24 @@ def test_a_folder_deleted_while_its_facts_are_written_is_said_plainly(home, capl
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
     state = home.store.get_state(key)
     assert state["status"] == "error" and "moved or deleted" in state["message"]
+
+
+def test_a_second_copy_added_and_removed_does_not_bring_back_what_the_title_said_before(home):
+    """Two copies in one folder are one title, known by whichever comes first. Adding "Film 1 - 4K.mkv" gave it a
+    new id and left the old entry behind. With the 4K copy removed again, the old entry came back: Ready, with the
+    facts it had before, and no files beside the video."""
+    home.set(nightly_scan=False, community_updates=False)
+    video = home.film(1)
+    (video.parent / "Film 1 - 4K.mkv").write_bytes(b"video in 4K")
+    home.svc.scan()
+    home.idle()
+    assert len(home.store.state) == 2 and home.state(1)["status"] == "ready"
+    assert "Film 1 - 4K.zxx.srt" in home.srt() and "Film 1.zxx.srt" in home.srt()
+    home.set(notes_source="server")  # the community's facts go: nothing to show
+    assert home.state(1)["status"] == "missing" and not [n for n in home.srt() if n.startswith("Film 1")]
+    (video.parent / "Film 1 - 4K.mkv").unlink()
+    home.svc.scan()
+    home.idle()
+    assert home.state(1)["status"] == "missing" and len(home.store.state) == 2
+    home.set(notes_source="both")
+    assert home.state(1)["status"] == "ready" and "Film 1.zxx.srt" in home.srt()
