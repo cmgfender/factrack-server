@@ -47,13 +47,13 @@
       <label class="choice"><input type="radio" name="ai" value="ollama"><div><b>Ollama on your network</b><span>Uses a model running on your network. Review the notes before sharing them.</span></div></label>
       <div id="ai-fields" class="stack" hidden>
         <div class="grid2">
-          <div><label>Model</label><input type="text" id="ai-model"><div class="hint" id="ai-model-hint"></div></div>
-          <div id="ai-url-wrap"><label>API base URL</label><input type="url" id="ai-url"></div>
+          <div><label for="ai-model">Model</label><input type="text" id="ai-model"><div class="hint" id="ai-model-hint"></div></div>
+          <div id="ai-url-wrap"><label for="ai-url">API base URL</label><input type="url" id="ai-url"></div>
         </div>
-        <div id="ai-key-wrap"><label>API key</label><input type="password" id="ai-key" placeholder="Paste your key"><div class="hint">Stored only on this server.</div></div>
+        <div id="ai-key-wrap"><label for="ai-key">API key</label><input type="password" id="ai-key" placeholder="Paste your key"><div class="hint">Stored only on this server.</div></div>
         <div><button class="btn" id="ai-test">Test connection</button></div>
       </div>
-      <div class="msg" id="ai-msg" hidden></div>
+      <div class="msg" id="ai-msg" role="status" hidden></div>
       <div class="step-actions"><button class="btn ghost" data-back>Back</button><button class="btn primary" id="next-2">Continue</button></div>
     </section>
 
@@ -63,30 +63,31 @@
       <p class="sub">Trivia appears as an extra subtitle track. Turn it on like normal subtitles in Plex, Jellyfin, Emby, Infuse, Plezy, VLC or any other player.</p></div>
       <div class="preview"><div class="cap" id="prev-cap">ⓘ Morgan Freeman's character was written as an Irish redhead in the original novella.</div></div>
       <div class="grid2">
-        <div><label>Subtitle language code</label>
+        <div><label for="sub-lang">Subtitle language code</label>
           <select id="sub-lang">
             <option value="zxx">zxx (No linguistic content)</option>
             <option value="und">und (Undetermined)</option>
             <option value="mis">mis (Uncoded)</option>
             <option value="custom">Other…</option>
           </select>
-          <input type="text" id="sub-lang-custom" placeholder="e.g. tlh" hidden style="margin-top:8px">
+          <input type="text" id="sub-lang-custom" aria-label="Custom subtitle language code" placeholder="e.g. tlh" hidden style="margin-top:8px">
           <div class="hint">Players label subtitle tracks by language, so pick a code you never use for real subtitles.</div></div>
-        <div><label>Prefix on each note</label><input type="text" id="sub-prefix">
+        <div><label for="sub-prefix">Prefix on each note</label><input type="text" id="sub-prefix">
           <div class="hint">Makes trivia easy to tell apart from dialogue.</div></div>
       </div>
       <div class="grid2">
-        <div><label>How many notes</label><select id="level">
+        <div><label for="level">How many notes</label><select id="level">
           <option value="light">Light: a few of the best</option>
           <option value="medium">Medium: about one every 5 minutes</option>
-          <option value="heavy">Heavy: everything that fits</option></select>
-          <div class="hint">You can change this any time without making new notes.</div></div>
-        <div><label>Which notes</label><select id="set">
-          <option value="official">Reviewed notes only</option>
+          <option value="heavy">Heavy: everything that fits</option>
+          <option value="maximalist">Maximalist: include unranked notes</option></select>
+          <div class="hint" id="level-help" role="status"></div></div>
+        <div><label for="set">Which notes</label><select id="set">
+          <option value="official">Ranked notes when available</option>
           <option value="all">Everything, including notes nobody has checked yet</option></select></div>
       </div>
       <label class="choice"><input type="checkbox" id="combined"><div><b>Also make a "dialogue + trivia" track</b><span>One track with the dialogue subtitles and the notes together, so you don't have to choose. Uses the code below.</span></div></label>
-      <div><label>Code for the dialogue + trivia track</label><input type="text" id="combined-lang" style="max-width:200px"></div>
+      <div><label for="combined-lang">Code for the dialogue + trivia track</label><input type="text" id="combined-lang" style="max-width:200px"></div>
       <div class="trackhelp" id="trackhelp"></div>
       <label class="choice"><input type="checkbox" id="auto-new"><div><b>Get notes for new titles automatically</b><span>Plex, Jellyfin and Emby are asked every 10 minutes whether a title arrived; media folders are looked at once a day at 3 AM (change when in Settings).</span></div></label>
       <div class="msg" id="display-msg" role="alert" hidden></div>
@@ -109,7 +110,7 @@
         <div class="hint">Without one, anyone on your network can open these pages and change settings. Your media apps and
           player apps keep working without it. You can set or change it later in Settings.</div>
       </div>
-      <div class="msg" id="finish-msg" hidden></div>
+      <div class="msg" id="finish-msg" role="alert" hidden></div>
       <div class="step-actions"><button class="btn ghost" data-back>Back</button><button class="btn primary" id="finish">Finish setup</button></div>
     </section>
   </div>
@@ -135,6 +136,10 @@ function go(n) {
   $all(".step").forEach(s => s.classList.toggle("on", +s.dataset.s === n));
   $all("#steps li").forEach(li => { const i = +li.dataset.s; li.classList.toggle("on", i === n); li.classList.toggle("done", i < n); });
   if (n === 1) loadLibs();
+  if (n === 3) displayOptions();
+  const heading = $(".step.on h1");
+  heading.tabIndex = -1;
+  heading.focus({ preventScroll: true });
   window.scrollTo(0, 0);
 }
 $all("[data-back]").forEach(b => b.onclick = () => go(step - 1));
@@ -174,6 +179,7 @@ async function init() {
   $("#sub-lang").value = preset ? S.sub_lang : "custom"; $("#sub-lang-custom").hidden = preset; $("#sub-lang-custom").value = preset ? "" : S.sub_lang;
   $("#pw-box").hidden = !!S.ui_password_set; $("#sub-prefix").value = S.sub_prefix; $("#level").value = S.notes_level; $("#set").value = S.notes_set;
   $("#auto-new").checked = $("#auto-new").defaultChecked = S.sources[0]?.kind === "files" ? S.nightly_scan : S.auto_new_media;
+  displayOptions();
   $("#combined").checked = S.sub_combined; $("#combined-lang").value = S.sub_combined_lang; updatePreview();
   go(0);
 }
@@ -308,6 +314,14 @@ submitStep("#ai-test", "#ai-msg", async () => {
 submitStep("#next-2", "#ai-msg", async () => { await saveAI(); go(3); });
 
 // ---- step 4
+function displayOptions() {
+  const max = $("#level").value === "maximalist";
+  $("#set").disabled = max;
+  $("#level-help").textContent = max
+    ? "Includes unchecked notes that fit your filters and timing." + (S.ai_provider === "none" ? "" : " Filling gaps can use your provider and counts toward your limits.")
+    : "You can change the amount in Settings.";
+}
+$("#level").onchange = displayOptions;
 function updatePreview() { $("#prev-cap").textContent = $("#sub-prefix").value + "Morgan Freeman's character was written as an Irish redhead in the original novella.";
   const h = $("#trackhelp"); h.dataset.lang = ($("#sub-lang").value === "custom" ? $("#sub-lang-custom").value.trim() : $("#sub-lang").value) || "zxx";
   h.dataset.combinedLang = $("#combined-lang").value.trim() || "mis"; h.dataset.combined = String($("#combined").checked); renderTrackHelp(); }

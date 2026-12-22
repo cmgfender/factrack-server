@@ -50,6 +50,11 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 .btn.danger { color: var(--bad); }
 .btn[disabled] { opacity: .5; cursor: default; }
 .msg { padding: 10px 14px; border-radius: 9px; background: var(--panel-2); border: 1px solid var(--line); }
+.save-status { margin: 6px 0 0; color: var(--muted); overflow-wrap: anywhere; font-size: 14px; }
+.save-status.bad { padding: 8px 10px; border-left: 3px solid var(--bad); background: var(--panel-2); color: var(--text); }
+#settings-form :is(input, select, button, summary), .step h1 { scroll-margin-block: 96px 24px; }
+#settings-form :is(button, summary, input[type=radio], input[type=checkbox]):focus-visible,
+.wizard :is(button, summary, input[type=radio], input[type=checkbox]):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .msg.ok { border-color: color-mix(in srgb, var(--ok) 50%, var(--line)); }
 .msg.bad { border-color: color-mix(in srgb, var(--bad) 60%, var(--line)); }
 .pill { display: inline-block; padding: 2px 9px; border-radius: 99px; font-size: 12px; font-weight: 600;

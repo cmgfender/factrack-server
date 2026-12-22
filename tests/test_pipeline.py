@@ -1106,6 +1106,9 @@ def test_an_optional_password_guards_the_pages_but_not_apps(tmp_path):
     assert other.post("/api/ui/login", json={"password": "correct horse"}).status_code == 200
     assert other.get("/api/ui/settings").status_code == 200
     # A new password signs everyone else out; removing it needs the current one.
+    for incomplete in ({"current": "correct horse"}, {"current": "correct horse", "new": None}):
+        assert c.post("/api/ui/password", json=incomplete).status_code == 400
+        assert store.settings.ui_password_hash
     assert c.post("/api/ui/password", json={"current": "nope", "new": ""}).status_code == 403
     assert c.post("/api/ui/password", json={"current": "correct horse", "new": "battery staple"}).status_code == 200
     assert other.get("/api/ui/settings").status_code == 401
