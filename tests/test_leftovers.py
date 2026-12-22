@@ -334,7 +334,8 @@ def test_the_port_setting(monkeypatch, capsys, tmp_path, port, ok):
     monkeypatch.setenv("FACTRACK_PORT", port)
     monkeypatch.setenv("FACTRACK_CONFIG", str(tmp_path))
     ran = {}
-    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: ran.update(kw))
+    monkeypatch.setattr(uvicorn, "Config", lambda app, **kw: ran.update(kw))
+    monkeypatch.setattr(uvicorn, "Server", lambda config: type("S", (), {"run": lambda self: None, "started": True})())
     monkeypatch.setattr(appmod, "create_app", lambda *a, **k: object())
     if ok:
         appmod.main()
@@ -439,3 +440,18 @@ def test_a_fix_match_and_a_replaced_file_together_leave_nothing_behind(plex_home
     assert sorted(p.name for p in folder.glob("*.srt")) == ["Film 1 WEBDL.en.srt", "Film 1 WEBDL.mis.srt",
                                                               "Film 1 WEBDL.zxx.srt"]
     assert "film 2" in (folder / "Film 1 WEBDL.zxx.srt").read_text(encoding="utf-8")
+
+
+def test_uvicorns_lines_reach_the_log_file(tmp_path):
+    import logging
+
+    from factrack import logs
+    store = Store(tmp_path)
+    logs.setup(store)
+    server = logging.getLogger("fake-uvicorn")  # as uvicorn leaves its logger once configured: its own handler only
+    server.handlers[:] = [logging.NullHandler()]
+    server.setLevel(logging.INFO)
+    assert logs.keep_uvicorn("fake-uvicorn") and not logs.keep_uvicorn("fake-uvicorn")
+    logging.getLogger("fake-uvicorn.error").error("Exception in ASGI application")
+    text = (tmp_path / "logs" / "factrack.log").read_text(encoding="utf-8")
+    assert text.count("Exception in ASGI application") == 1

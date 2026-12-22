@@ -109,6 +109,23 @@ def setup(store, level: int = logging.INFO) -> Path:
     return path
 
 
+def keep_uvicorn(server_log: str = "uvicorn") -> bool:
+    """Call once uvicorn has set up its own logging (it replaces the handlers on its loggers when it is configured,
+    setup()'s among them): its lines go to factrack.log too. Without this a request that failed with a traceback,
+    or a port already in use, showed only in the container's console and never in the diagnostics bundle."""
+    ours = [h for h in log.handlers if getattr(h, "_factrack", False) and isinstance(h, logging.FileHandler)]
+    lg = logging.getLogger(server_log)
+    if not ours or any(h is ours[0] for h in lg.handlers):
+        return False
+    for h in [h for h in lg.handlers if getattr(h, "_factrack", False)]:
+        lg.removeHandler(h)
+    for name in (server_log, server_log + ".error"):  # (.error hands its lines to its parent: one copy each)
+        for h in [h for h in logging.getLogger(name).handlers if getattr(h, "_factrack", False)]:
+            logging.getLogger(name).removeHandler(h)
+    lg.addHandler(ours[0])
+    return True
+
+
 def _ffmpeg() -> str:
     if not shutil.which("ffmpeg"):
         return "not installed"

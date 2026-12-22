@@ -3024,8 +3024,17 @@ def main():
         raise SystemExit(78)  # EX_CONFIG
     # docker stop waits 10 s before it kills: an open now-playing stream must not hold the server past that, or the
     # last second of status changes is lost with it.
-    uvicorn.run(app, host=os.environ.get("FACTRACK_HOST", "").strip() or "0.0.0.0", port=port,
-                timeout_graceful_shutdown=5)
+    config = uvicorn.Config(app, host=os.environ.get("FACTRACK_HOST", "").strip() or "0.0.0.0", port=port,
+                            timeout_graceful_shutdown=5)
+    from .. import logs
+    logs.keep_uvicorn()  # after uvicorn's own logging setup, which the line above does
+    server = uvicorn.Server(config)
+    try:  # (what uvicorn.run does)
+        server.run()
+    except KeyboardInterrupt:
+        pass
+    if not server.started:
+        raise SystemExit(3)  # couldn't start (the port is taken): the reason is in the log
 
 
 if __name__ == "__main__":
