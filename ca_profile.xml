@@ -2,11 +2,12 @@
 <CommunityApplications>
   <Profile>Factrack: rediscover the movies and shows you already own. Trivia pops up while you watch, every note with its proof. If your player shows subtitles, it shows Factrack: the server writes a trivia subtitle track next to each video for Plex, Jellyfin, Emby or plain folders, so it works in the player you already have. No new app needed. Official site: https://charleschuckcharlie.com/factrack/server. Source code: https://github.com/cmgfender/factrack-server. The open note format and community notes live at https://github.com/cmgfender/factrack, and anyone can rate, add or fix notes at https://charleschuckcharlie.com/factrack/community.
 
-Help: open a GitHub issue at https://github.com/cmgfender/factrack-server/issues (attach the file from Settings &gt; Check setup &gt; Download diagnostics) or write to help@charleschuckcharlie.com.
+Help: post in the Unraid forum support thread at https://forums.unraid.net/topic/201685-support-factrack-trivia-for-the-movies-and-shows-you-already-own-in-any-player/, open a GitHub issue at https://github.com/cmgfender/factrack-server/issues (attach the file from Settings &gt; Check setup &gt; Download diagnostics) or write to help@charleschuckcharlie.com.
 
 AI disclosure: Factrack is written with the help of AI coding assistants (Anthropic's Claude), directed and reviewed by its maintainer. Every change passes the test suite before an image is published, and the code is open source under the MIT license.</Profile>
   <Icon>https://raw.githubusercontent.com/cmgfender/factrack-server/main/unraid/icon.png</Icon>
   <DonateText>Support Factrack on Patreon</DonateText>
   <DonateLink>https://www.patreon.com/cw/charleschuckcharlie</DonateLink>
   <WebPage>https://charleschuckcharlie.com/factrack/server</WebPage>
+  <Forum>https://forums.unraid.net/topic/201685-support-factrack-trivia-for-the-movies-and-shows-you-already-own-in-any-player/</Forum>
 </CommunityApplications>

@@ -6,7 +6,7 @@
   <Network>bridge</Network>
   <Shell>bash</Shell>
   <Privileged>false</Privileged>
-  <Support>https://github.com/cmgfender/factrack-server/issues</Support>
+  <Support>https://forums.unraid.net/topic/201685-support-factrack-trivia-for-the-movies-and-shows-you-already-own-in-any-player/</Support>
   <Project>https://charleschuckcharlie.com/factrack/server</Project>
   <ReadMe>https://github.com/cmgfender/factrack-server#readme</ReadMe>
   <TemplateURL>https://raw.githubusercontent.com/cmgfender/factrack-server/main/unraid/factrack.xml</TemplateURL>
