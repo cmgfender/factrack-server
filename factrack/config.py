@@ -153,6 +153,13 @@ class Settings:
         return out[:1]
 
 
+# Settings whose every entry is text, whose every value is text, or whose every value is a table of its own
+_TEXT_LISTS = ("libraries", "media_roots", "jellyfin_libraries", "emby_libraries", "media_folders", "notes_categories",
+               "sub_codes_past")
+_TEXT_TABLES = ("path_mappings", "ai_api_keys")
+_TABLES_OF_TABLES = ("media_profiles", "file_matches", "ai_profiles")
+
+
 class ConfigNotWritable(OSError):
     """The settings folder can't be created or written: the server can't run without it."""
 
@@ -189,6 +196,12 @@ class Store:
         self.settings = self._load_settings()
         state = self._read_json(self.root / "state.json", {})
         self.state: dict[str, dict] = {k: v for k, v in state.items() if isinstance(v, dict)}
+        for entry in self.state.values():  # a damaged list of paths stopped every scan
+            files = entry.get("files")
+            if "files" in entry and not (isinstance(files, list) and all(isinstance(p, str) for p in files)):
+                del entry["files"]
+            if not isinstance(entry.get("sidecar"), (str, type(None))):
+                entry["sidecar"] = None
         self._state_dirty, self._state_wake, self._state_io = False, threading.Event(), threading.Lock()
 
     # settings
@@ -210,6 +223,13 @@ class Store:
                 v = type(want)(v) if ok else v
             else:
                 ok = isinstance(v, type(want))
+            # What is inside a list or a table, too: "media_roots": [7] passed as a list and stopped every scan.
+            if ok and k in _TEXT_LISTS:
+                ok = all(isinstance(x, str) for x in v)
+            elif ok and k in _TEXT_TABLES:
+                ok = all(isinstance(x, str) for x in v.values())
+            elif ok and k in _TABLES_OF_TABLES:
+                ok = all(isinstance(x, dict) for x in v.values())
             if ok:
                 known[k] = v
             else:

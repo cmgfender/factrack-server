@@ -478,7 +478,7 @@ class Service:
 
         def run():
             try:
-                current = marker.read_text(encoding="utf-8").strip() == self.SUBTITLE_FORMAT
+                current = marker.read_text(encoding="utf-8", errors="replace").strip() == self.SUBTITLE_FORMAT
             except OSError:
                 current = False
             deferred: set[str] = set()
@@ -2963,7 +2963,10 @@ class Service:
             message = str(exc) if isinstance(exc, FileExistsError) else "Check subtitle files and storage permissions."
             message = disk_trouble(exc) or message  # the same sentence Get facts gives
             self.store.set_state(key, status="error", message="Subtitle update failed. Existing subtitles may be outdated. " + message)
-            log.error("re-rendering %s failed: %s", key, traceback.format_exc())
+            if disk_trouble(exc):  # a full or read-only disk fails for every title: one line each, not a traceback
+                log.error("re-rendering %s failed: %s", key, disk_trouble(exc))
+            else:
+                log.error("re-rendering %s failed: %s", key, traceback.format_exc())
             return 0
         s = self.store.settings
         shown, total = stats["notes"], len(bundle.get("notes", []))

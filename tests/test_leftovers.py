@@ -817,3 +817,22 @@ def test_a_full_settings_disk_is_called_full_at_start(tmp_path, monkeypatch):
     with pytest.raises(ConfigNotWritable) as e:
         Store(tmp_path / "config")
     assert "is full" in str(e.value) and "chown" not in str(e.value)
+
+
+def test_damage_inside_the_saved_files_does_not_stop_the_server(tmp_path):
+    """A list holding a number where a path belongs passed as "a list" and stopped every scan; a damaged
+    subtitle-format marker ended the update's rewrite for good."""
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "settings.json").write_text(json.dumps({
+        "media_roots": [7], "media_folders": [None], "path_mappings": {"/a": 3}, "file_matches": {"/x.mkv": "y"},
+        "notes_level": "heavy"}), encoding="utf-8")
+    (config / "state.json").write_text(json.dumps({
+        "file-1": {"status": "ready", "files": [-1], "sidecar": 5}, "file-2": {"status": "ready", "files": "x"}}),
+        encoding="utf-8")
+    store = Store(config)
+    s = store.settings
+    assert (s.media_roots, s.media_folders, s.path_mappings, s.file_matches) == (["/media"], [], {}, {})
+    assert s.notes_level == "heavy"  # what fits is kept
+    assert store.get_state("file-1") == {"status": "ready", "sidecar": None}
+    assert "files" not in store.get_state("file-2")
