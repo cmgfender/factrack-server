@@ -3069,6 +3069,10 @@ class Service:
                     self._maybe_fill(key)
                 if self._display_change[0] != changes and key in self.items:  # a display setting changed meanwhile
                     self._rerender(key, self.items[key], self._display_change[1] or vars(self.store.settings).copy())
+                if key in self.items:
+                    # A language code changed while this title waited its turn: the change passed it by (it was
+                    # busy), and a title that ends without files (no subtitles) kept its old ones under the old code.
+                    self._retire_old_files(self.items[key])
             except Exception as e:  # keep the worker alive, show the error on the item
                 if key not in self.items:
                     self._left_library(key)

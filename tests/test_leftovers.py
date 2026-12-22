@@ -679,3 +679,18 @@ def test_a_second_copy_added_and_removed_does_not_bring_back_what_the_title_said
     assert home.state(1)["status"] == "missing" and len(home.store.state) == 2
     home.set(notes_source="both")
     assert home.state(1)["status"] == "ready" and "Film 1.zxx.srt" in home.srt()
+
+
+def test_a_code_change_while_a_title_without_subtitles_waits_its_turn_still_clears_the_old_code(home):
+    """The change passes over a title that is busy, and one that ends without files kept the old code's."""
+    key = next(k for k, it in home.svc.items.items() if it.title.startswith("Film 1"))
+    home.film(1).with_name("Film 1.en.srt").unlink()
+    home.day()
+    assert home.state(1)["status"] == "no-subs" and "Film 1.zxx.srt" in home.srt()
+    home.store.set_state(key, status="queued", message="Waiting", before="no-subs")  # as enqueue() leaves it
+    home.set(sub_lang="qaa", sub_combined_lang="qab")
+    assert "Film 1.zxx.srt" in home.srt()  # busy: left for its own turn
+    home.svc._triggers[key] = "community"
+    home.svc.queue.put(key)
+    home.idle()
+    assert home.srt() == ["Film 2.qaa.srt", "Film 2.qab.srt"]
