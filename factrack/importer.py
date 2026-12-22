@@ -280,6 +280,9 @@ def parse(text: str, cues: list[Cue], existing: list[dict], lang: str = "en", ru
 
     try:
         data = json.loads(text)
+    except RecursionError:  # thousands of brackets inside each other: not notes, and not a server error either
+        return {"notes": [], "updates": [], "unchanged": [], "duplicates": [], "total": 0,
+                "problems": [{"n": 0, "text": "", "why": "That isn't a list of facts (it's nested too deeply)."}]}
     except json.JSONDecodeError as e:
         fenced = re.search(r"```(?:json)?\s*(.+?)```", text, re.S)  # an AI chat often wraps it in a code block
         try:

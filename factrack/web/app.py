@@ -195,10 +195,11 @@ class _AppsOnlyCORS(CORSMiddleware):
         path = scope.get("path", "") if scope["type"] == "http" else ""
         # What someone is watching is private: never readable by another site (SPEC 10.1).
         # Nor is the list of every video file you own (a page on any site could otherwise read it from a
-        # browser on your network); native apps don't use CORS, so they're unaffected.
+        # browser on your network), or /match, which says one name at a time whether a file is here; native apps
+        # don't use CORS, so they're unaffected.
         if scope["type"] == "http" and (not path.startswith(("/api/v1", "/.well-known/"))
                                         or path.startswith(("/api/v1/now-playing", "/api/v1/pair"))
-                                        or path.rstrip("/") == "/api/v1/media/files"):
+                                        or path.rstrip("/") in ("/api/v1/media/files", "/api/v1/match")):
             return await self.app(scope, receive, send)
         return await super().__call__(scope, receive, send)
 
@@ -361,6 +362,24 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         parts = [f"{plexmod.media_app(k)}: {names[k]}" if names.get(k) else plexmod.media_app(k) if k != "files"
                  else "Media folders" for k in s.sources()]
         return " · ".join(parts)
+
+    def _visitor(request: Request) -> str:
+        """Whose request this is, for limits counted per address. A reverse proxy on this machine or network
+        (a private address) is every visitor's address at once, so the address it reports for the visitor counts
+        instead: the last one in X-Forwarded-For, the one the proxy itself added. Anything else, and anyone
+        reaching the server directly, counts as the address they connect from, so the header can't be used to
+        pose as someone else."""
+        peer = request.client.host if request.client else ""
+        last = (request.headers.get("x-forwarded-for") or "").split(",")[-1].strip()
+        if not last:
+            return peer
+        try:
+            near = ipaddress.ip_address(peer)
+            near = getattr(near, "ipv4_mapped", None) or near
+            ipaddress.ip_address(last.strip("[]"))
+        except ValueError:
+            return peer
+        return f"{peer} for {last}" if near.is_private or near.is_loopback or near.is_link_local else peer
 
     scan_lock, last_scan_try = threading.Lock(), [float("-inf")]
 
@@ -788,7 +807,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         return {"items": count}
 
     def _server_at(kind: str, url: str, token: str = "", user_id: str = "") -> jfmod.MediaServer:
-        url = (url or "").strip()
+        url = url.strip() if isinstance(url, str) else ""
         if not re.match(r"^https?://[^\s/]+", url):
             raise HTTPException(400, f"{kind.title()}'s address should start with http:// or https://, like "
                                 "http://192.168.1.10:8096")
@@ -816,7 +835,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     def quick_connect_start(kind: str, body: dict = Body(...)):
         if _kind(kind) != "jellyfin":
             raise HTTPException(400, "Emby has no Quick Connect: sign in with a user name and password")
-        url = (body.get("url") or "").strip()
+        url = body.get("url")
+        url = url.strip() if isinstance(url, str) else ""
         srv = _server_at(kind, url)
         try:
             got = srv.quick_connect_start()
@@ -846,7 +866,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     @app.post("/api/ui/{kind}/signin")
     def media_server_signin(kind: str, body: dict = Body(...)):
-        url = (body.get("url") or "").strip()
+        url = body.get("url")
+        url = url.strip() if isinstance(url, str) else ""
         srv = _server_at(_kind(kind), url)
         try:
             got = srv.sign_in(str(body.get("username") or ""), str(body.get("password") or ""))
@@ -2075,7 +2096,12 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         internet, even with this server published behind a reverse proxy."""
         def private(host: str) -> bool:
             try:
-                ip = ipaddress.ip_address(host.strip().strip("[]"))
+                host = host.strip()
+                if host.startswith("["):  # [fd00::5]:4711
+                    host = host[1:].split("]", 1)[0]
+                elif host.count(":") == 1:  # 192.168.1.5:4711
+                    host = host.split(":", 1)[0]
+                ip = ipaddress.ip_address(host)
                 ip = getattr(ip, "ipv4_mapped", None) or ip  # ::ffff:192.168.1.5 is 192.168.1.5
                 # 100.64.0.0/10 is what Tailscale and other private overlays give your own devices.
                 return ip.is_private or ip.is_loopback or ip.is_link_local or ip in ipaddress.ip_network("100.64.0.0/10")
@@ -2084,7 +2110,11 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         hops = [request.client.host if request.client else ""]
         fwd = request.headers.get("x-forwarded-for") or ""
         hops += [h for h in fwd.split(",") if h.strip()]
-        hops += re.findall(r"for=\"?\[?([0-9a-fA-F.:]+)", request.headers.get("forwarded") or "")
+        # RFC 7239 names are case-insensitive (For=, FOR=); a for= that isn't an address (unknown, _hidden) or a
+        # proxy that reports the visitor only as X-Real-IP must not pass as "nobody outside".
+        hops += [h.strip().strip('"') for h in re.findall(r"(?i)\bfor\s*=\s*(\"[^\"]*\"|[^;,\s]+)",
+                                                             request.headers.get("forwarded") or "")]
+        hops += [h for h in (request.headers.get("x-real-ip") or "").split(",") if h.strip()]
         if not all(private(h) for h in hops):
             raise HTTPException(403, "Videos play only on your own network")
 
@@ -2367,7 +2397,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             wrong_tries[a] = [t for t in wrong_tries[a] if now - t < WRONG_WINDOW_S]
             if not wrong_tries[a]:
                 del wrong_tries[a]
-        addr = request.client.host if request.client else ""
+        addr = _visitor(request)
         if len(wrong_tries.get(addr, [])) >= WRONG_EACH or sum(map(len, wrong_tries.values())) >= WRONG_ALL:
             raise HTTPException(429, "Too many wrong passwords. Wait 10 minutes, then try again.")
         if not auth.check_password(str(body.get("password") or ""), s.ui_password_hash):
@@ -2537,7 +2567,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         """Start pairing a phone or other device: the server's owner approves the code on the Settings page."""
         try:
             return devices.start(body.get("name") if isinstance(body, dict) else "",
-                                 origin=request.client.host if request.client else "")
+                                 origin=_visitor(request))
         except ValueError as e:
             raise HTTPException(400, str(e))
         except PermissionError as e:
@@ -2750,6 +2780,13 @@ def _check_settings(changes: dict, current) -> None:
         raise HTTPException(400, "Fact language should be a code like en, fr or pt-BR")
     if "sub_prefix" in changes and len(changes["sub_prefix"]) > 8:
         raise HTTPException(400, "The prefix on each fact can be 8 characters at most")
+    if "sub_prefix" in changes and (re.search(r"[\x00-\x1f\x7f-\x9f\u2028\u2029<>{}]", changes["sub_prefix"])
+                                    or "--" in changes["sub_prefix"]):
+        # It starts every note in the subtitle files: a line break, a control character, a tag or an arrow there
+        # would be read by players as part of the file's structure.
+        raise HTTPException(400, "The prefix on each fact can't hold line breaks, control characters, tags or arrows")
+    if "fill_every_s" in changes and not 30 <= changes["fill_every_s"] <= 3600:
+        raise HTTPException(400, "Fill a stretch with no fact after must be 30 to 3600 seconds")
     for k, name in (("plex_url", "Plex address"), ("ai_base_url", "API base URL")):
         if k in changes and changes[k] and not re.match(r"^https?://[^\s/]+", changes[k].strip()):
             raise HTTPException(400, f"{name} should start with http:// or https://")

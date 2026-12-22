@@ -1149,8 +1149,8 @@ def parse_srt(text: str, ts_zero: int = TS_ZERO) -> list[dict]:
         if t is None:
             continue
         times = [_TIME.search(x) for x in lines[t].split("-->", 1)]
-        if not all(times):
-            continue
+        if not all(times) or any(len(m[1] or "") > 6 for m in times):
+            continue  # not a time, or an hours figure no video has (and longer than a number may be read)
         start, end = (((int(m[1] or 0) * 60 + int(m[2])) * 60 + int(m[3])) * 1000 + int(m[4].ljust(3, "0"))
                       for m in times)
         body = [_TAGS.sub("", ln) for ln in lines[t + 1:]]
