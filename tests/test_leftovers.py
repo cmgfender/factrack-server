@@ -455,3 +455,11 @@ def test_uvicorns_lines_reach_the_log_file(tmp_path):
     logging.getLogger("fake-uvicorn.error").error("Exception in ASGI application")
     text = (tmp_path / "logs" / "factrack.log").read_text(encoding="utf-8")
     assert text.count("Exception in ASGI application") == 1
+
+
+def test_a_body_that_is_not_text_is_a_bad_request(tmp_path):
+    c = TestClient(appmod.create_app(Store(tmp_path), background=False), client=("192.168.1.50", 5000),
+                   raise_server_exceptions=False)
+    for path in ("/api/ui/login", "/api/ui/settings", "/api/ui/folders"):
+        r = c.post(path, content=b"\xff\xfe")
+        assert r.status_code == 422 and "UTF-8" in r.json()["detail"], path

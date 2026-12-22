@@ -327,7 +327,12 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     async def plain_bad_request(request: Request, exc: RequestValidationError):
         """SPEC 10: a bad value is a 400 with one sentence, e.g. "spoilers must be true or false"."""
         if not request.url.path.startswith("/api/v1"):
-            return await request_validation_exception_handler(request, exc)
+            try:
+                return await request_validation_exception_handler(request, exc)
+            except UnicodeDecodeError:
+                # The usual answer quotes the body back, and a body that isn't UTF-8 text can't be quoted: it was
+                # a server error with a traceback in the log, on the sign-in address too.
+                return JSONResponse({"detail": "The request body must be JSON in UTF-8 text"}, 422)
         e = (exc.errors() or [{}])[0]
         name = str((e.get("loc") or ["", "value"])[-1])
         kind = {"bool_parsing": "true or false", "int_parsing": "a whole number", "float_parsing": "a number"}.get(
