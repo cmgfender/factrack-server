@@ -78,6 +78,8 @@ class Settings:
     sub_lang: str = "zxx"  # trivia-only track
     sub_combined: bool = True  # also write a dialogue + trivia track
     sub_combined_lang: str = "mis"
+    # Codes the two tracks had before (kept by update_settings): files of ours still under one are leftovers
+    sub_codes_past: list = field(default_factory=list)
     sub_prefix: str = "ⓘ "
     auto_new_media: bool = True
     nightly_scan: bool = True  # the scheduled check for new titles
@@ -246,6 +248,11 @@ class Store:
         """Changed and saved together: if saving fails (a full disk), nothing changes, in memory either."""
         with self._lock:
             before = {k: getattr(self.settings, k) for k in changes if k in Settings.__dataclass_fields__}
+            retired = [before[k] for k in ("sub_lang", "sub_combined_lang") if k in before and before[k] != changes[k]]
+            if retired and "sub_codes_past" not in changes:
+                before["sub_codes_past"] = self.settings.sub_codes_past
+                past = [c for c in self.settings.sub_codes_past if isinstance(c, str)]
+                changes = dict(changes, sub_codes_past=list(dict.fromkeys(past + retired))[-12:])
             for k in before:
                 setattr(self.settings, k, changes[k])
             try:

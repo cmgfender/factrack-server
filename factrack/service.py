@@ -226,6 +226,9 @@ class Service:
                 else:
                     store.set_state(key, status="new", message="Stopped by a restart. It runs again at the next "
                                     "scheduled check, or press Get facts.")
+        self._display_lock = threading.Lock()  # one whole-library rewrite for a display change at a time
+        self._display_resuming = False
+        self._display_thread: threading.Thread | None = None
         self._display_change: tuple[int, dict | None] = (0, None)  # (how many display changes, settings before the last)
         self._triggers: dict[str, str] = {}  # queued key -> what asked for it (manual, bulk, new, nightly, play, app)
         self._from_ms: dict[str, int] = {}  # queued by an app: where the viewer starts watching
@@ -382,7 +385,7 @@ class Service:
                     strays: list[Path] = []
                     st_ = self.store.settings
                     found, todo = folders_mod.scan(st_.media_folders, st_.file_matches, self.store.lookups(), extras,
-                                                   moved, strays, tuple(c for c in (st_.sub_lang, st_.sub_combined_lang) if c))
+                                                   moved, strays, tuple(self._all_codes()))
                     self._clear_extras(extras)
                     self._clear_strays(strays)
                     if moved:  # the owner's picks go with their files, so going back to a guess still works
@@ -442,6 +445,7 @@ class Service:
                  or "nothing (no media set up yet)", len(items))
         if items:
             self._upgrade_subtitles()
+            self._resume_display_change()
         return len(items)
 
     # Changed whenever an update writes subtitle files differently: titles already sent are written again once.
@@ -698,6 +702,40 @@ class Service:
             self.store.set_states({key: {"sidecar": None, "files": []} for key in done})
         if removed:
             log.info("Removed %d subtitle file%s left beside videos that are gone", removed, "" if removed == 1 else "s")
+
+    def _all_codes(self) -> list[str]:
+        """Every code a file of ours can be under: the two tracks' codes now, and the ones they had before."""
+        s = self.store.settings
+        return [c for c in dict.fromkeys([s.sub_lang, s.sub_combined_lang, *s.sub_codes_past])
+                if isinstance(c, str) and re.fullmatch(r"[a-z]{2,3}", c)]
+
+    def _retired_codes(self) -> list[str]:
+        """Codes no file of ours belongs under now: earlier codes, and the dialogue + facts track's while it's off."""
+        s = self.store.settings
+        now = {s.sub_lang} | ({s.sub_combined_lang} if s.sub_combined else set())
+        return [c for c in self._all_codes() if c not in now]
+
+    def _retire_old_files(self, item: PlexItem) -> int:
+        """Remove a title's files of ours under codes no longer used. A title whose files can't be written again
+        (it lost its dialogue subtitles) kept them under the old code for good, beside nothing that says so."""
+        removed = 0
+        codes = self._retired_codes()
+        if not codes:
+            return 0
+        try:
+            videos = self.local_videos(item)
+        except OSError:
+            return 0
+        with self._sidecar_lock:
+            for video in videos:
+                for code in codes:
+                    try:
+                        if self._owned(p := video.with_name(f"{video.stem}.{code}.srt")):
+                            self._remove_own(p)
+                            removed += 1
+                    except OSError as e:
+                        log.warning("Couldn't remove %s: %s", p, e)
+        return removed
 
     def _clear_strays(self, strays: list[Path]) -> None:
         """In the media folders: a fact file of ours whose video is no longer beside it (the video was renamed or
@@ -1676,7 +1714,8 @@ class Service:
         community that merely couldn't be reached never gets here."""
         state = self.store.get_state(key)
         fields = self._missing_fields(state, message)
-        if state.get("sidecar") and self._miss_confirmed(item) and self._withdraw_files(item):
+        # (not only when the status knows of files: a folder moved with its files in it is a new title to us)
+        if self._miss_confirmed(item) and self._withdraw_files(item):
             fields.update(sidecar=None, message=message)
         return fields
 
@@ -2648,7 +2687,7 @@ class Service:
                     continue
                 self._write_receipt(path, digest)
             if previous:  # the track's code changed (Settings > Display): the files under the old code are ours, stale
-                for code in {previous.get("sub_lang"), previous.get("sub_combined_lang")} - {s.sub_lang, s.sub_combined_lang, None}:
+                for code in self._old_codes(previous) - {s.sub_lang, s.sub_combined_lang}:
                     if self._owned(stale := video.with_name(f"{video.stem}.{code}.srt")):
                         self._remove_own(stale)
             if combined not in outputs and self._owned(combined):
@@ -2659,7 +2698,17 @@ class Service:
         """After a setting that decides what titles show was saved: every title's files are written again, and when
         a community was switched on or added, the titles that had nothing to show are looked at again now (never
         the AI). They said "No facts to show yet" until the next scheduled check."""
-        done = self.rerender_all(previous)
+        # Kept on disk until every title is written: a restart while a big library was being rewritten, or a change
+        # saved in the first moments after a start (no titles loaded yet), left the files as they were for good,
+        # under the old language code or with the old Amount.
+        previous = self._display_pending(previous)
+        if not self.index_loaded:
+            return 0  # written once the library is read (_resume_display_change)
+        with self._display_lock:
+            waiting: set = set()
+            done = self.rerender_all(previous, waiting)
+            if not waiting:  # else: tried again after the next scan (a community didn't answer, a share not mounted)
+                self._display_done()
         s = self.store.settings
         if any(k in previous and previous[k] != getattr(s, k) for k in ("community_enabled", "community_url",
                                                                          "community_extra", "notes_source")):
@@ -2669,6 +2718,73 @@ class Service:
                             and self.may_have_community_notes(item.track_key)):
                         self.enqueue(key, "community")
         return done
+
+    def _display_file(self) -> Path:
+        return self.store.root / "display-change.pending"
+
+    def _display_pending(self, previous: dict) -> dict:
+        """Note the settings the files on disk were written with, unless an unfinished change already did (its
+        settings are the ones the files still have). Codes used since are remembered too."""
+        path = self._display_file()
+        try:
+            kept = json.loads(path.read_text(encoding="utf-8"))
+            kept = kept if isinstance(kept, dict) else None
+        except (OSError, ValueError):
+            kept = None
+        if kept:
+            codes = set(kept.get("old_codes") or []) | {previous.get("sub_lang"), previous.get("sub_combined_lang")}
+            previous = dict(previous, **kept, old_codes=sorted(c for c in codes if isinstance(c, str)))
+        try:
+            write_replacing(path, json.dumps(previous))
+        except (OSError, TypeError, ValueError) as e:
+            log.warning("Couldn't note the display change: %s", e)
+        return previous
+
+    def _display_done(self) -> None:
+        try:
+            self._display_file().unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def _resume_display_change(self) -> None:
+        """After a scan: finish a display change that a restart cut short, or that was saved before the library
+        was read."""
+        path = self._display_file()
+        if not path.exists() or self._display_resuming:
+            return
+        try:
+            previous = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            previous = None
+        if not isinstance(previous, dict) or any(k not in previous for k in (
+                "notes_set", "notes_level", "notes_lang", "notes_categories", "notes_spoilers", "sub_prefix",
+                "sub_lang", "sub_combined", "sub_combined_lang")):
+            self._display_done()
+            return
+        self._display_resuming = True
+
+        def run():
+            try:
+                with self._display_lock:
+                    if path.exists():
+                        waiting: set = set()
+                        n = self.rerender_all(previous, waiting)
+                        if not waiting:
+                            self._display_done()
+                        if n:
+                            log.info("Finished the display change from before: %d title%s written again", n,
+                                     "" if n == 1 else "s")
+            except Exception:  # noqa: BLE001 - tried again after the next scan
+                log.error("Finishing the display change failed: %s", traceback.format_exc())
+            finally:
+                self._display_resuming = False
+        self._display_thread = threading.Thread(target=run, daemon=True)
+        self._display_thread.start()
+
+    @staticmethod
+    def _old_codes(previous: dict | None) -> set:
+        previous = previous or {}
+        return ({previous.get("sub_lang"), previous.get("sub_combined_lang")} | set(previous.get("old_codes") or [])) - {None}
 
     def rerender_all(self, previous: dict | None = None, deferred: set | None = None) -> int:
         """Rewrite every title's subtitle files after a display setting changed. No AI, no network.
@@ -2687,6 +2803,9 @@ class Service:
             for key, item in list(self.items.items()):
                 done += (self._rerender(key, item, previous) if deferred is None
                          else self._rerender(key, item, previous, deferred))
+                # (after the title's files are written under the new code, so it is never without any)
+                if self.store.get_state(key).get("status") not in ("queued", "working") and self._retire_old_files(item):
+                    self.refresh_in_app(item)
             return done
         finally:
             with self._media_lock:
@@ -2729,7 +2848,7 @@ class Service:
                 self.store.set_state(key, **self._no_facts(key, item, "No facts to show yet."))
                 return 0
             s = self.store.settings
-            codes = {previous.get("sub_lang"), previous.get("sub_combined_lang"), s.sub_lang, s.sub_combined_lang} - {None}
+            codes = self._old_codes(previous) | {s.sub_lang, s.sub_combined_lang} - {None}
             files = [v.with_name(f"{v.stem}.{code}.srt") for v in videos for code in codes]
             had = {p for p in files if p.is_file()}
             srt, stats = self.write_sidecars(videos, bundle, key, previous, cues=cues, cue_video=videos[0])

@@ -2755,7 +2755,7 @@ def _check_settings(changes: dict, current) -> None:
     from ..config import Settings
     defaults = Settings()
     for k in list(changes):
-        if k not in Settings.__dataclass_fields__:
+        if k not in Settings.__dataclass_fields__ or k == "sub_codes_past":  # (kept by the server itself)
             changes.pop(k)  # not a setting: ignored
             continue
         d, v = getattr(defaults, k), changes[k]
