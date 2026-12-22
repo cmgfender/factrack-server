@@ -116,6 +116,7 @@ class Watcher:
         self.error: str | None = None
         self._demand_until = 0.0
         self._last_poll = float("-inf")
+        self._last_report = float("-inf")  # a push can reset _last_poll without interrupting observation
         self._reading = False
         self._poll_started = self._poll_applied = 0
         self._people: dict[str, str] = {}
@@ -164,25 +165,31 @@ class Watcher:
             if self._reading:
                 self._last_poll = now
                 return False
+            cold = (now - self._last_report) * 1000 > STALE_MS
+            self._last_report = now
             fresh = {}
             for s in got:
                 u = s.get("user") or {}
                 if u.get("id") and (u["id"] in self._people or len(self._people) < 200):
                     self._people[u["id"]] = u.get("name") or self._people.get(u["id"], "")
                 old = self._seen.get(s["id"])
+                # The first Plex offset may predate our first poll by a whole player
+                # reporting interval. Keep following it, but don't claim a confirmed clock yet.
+                mid_play = self.library == "plex" and s["state"] == "playing" and s["position_ms"] > 0
                 if (old is None or old["item"] != s["item"] or old["rate"] != s["rate"]
                         or old["player"].get("id") != s["player"].get("id")
                         or old.get("media_version") != s.get("media_version")
                         or old["mine"] != s["mine"] or old.get("user") != s.get("user")):
                     changed = True
-                    fresh[s["id"]] = dict(s, at=now)
+                    fresh[s["id"]] = dict(s, at=now, waiting_for_position=mid_play)
                     continue
                 if s["state"] == old["state"] and s["position_ms"] == old["position_ms"]:
                     # A previously delivered schedule must be cleared as soon as the
                     # player goes stale, even if the next periodic refresh is minutes away.
                     stale = s["state"] == "playing" and int((now - old["at"]) * 1000) > STALE_MS
                     changed = changed or (stale and not old.get("stale"))
-                    fresh[s["id"]] = dict(s, at=old["at"], stale=stale)
+                    fresh[s["id"]] = dict(s, at=old["at"], stale=stale,
+                                          waiting_for_position=old.get("waiting_for_position", False))
                     continue
                 # A report can be up to one poll old when it's read, so a seek is a bigger difference than that.
                 jumped = abs(s["position_ms"] - self._position(old, now)) > JUMP_MS + POLL_S * 1000
@@ -190,7 +197,7 @@ class Watcher:
                 # if the new position happens to agree with the projected clock.
                 resumed = old["state"] == "playing" and (now - old["at"]) * 1000 > STALE_MS
                 changed = changed or jumped or resumed or s["state"] != old["state"]
-                fresh[s["id"]] = dict(s, at=now)  # its position is as of now
+                fresh[s["id"]] = dict(s, at=now, waiting_for_position=cold and mid_play)
             if set(fresh) != set(self._seen):
                 changed = True
             self._seen = fresh
@@ -226,7 +233,7 @@ class Watcher:
             return (s.get("user") or {}).get("id") in follow
         return bool(s["mine"])
 
-    def answer(self, mine_only: bool = True, follow=None) -> dict:
+    def answer(self, mine_only: bool = True, follow=None, *, for_browser: bool = False) -> dict:
         """SPEC 10.1's now-playing answer: the paired device's own sessions (see follows), newest first."""
         # Resolve each visible copy once outside the lock. A seek, profile change or
         # stop during the lookup must take effect before we send the position.
@@ -259,6 +266,8 @@ class Watcher:
                         "age_ms": int((now - s["at"]) * 1000), "rate": s["rate"],
                         "fitted": fit,
                         "notes_url": f"/api/v1/media/{self.library}/{s['item']}/notes"})
+            if for_browser and s.get("waiting_for_position"):
+                out[-1]["waiting_for_position"] = True
             if slot is not None:
                 out[-1]["media_version"] = slot
                 out[-1]["notes_url"] += f"?version={slot}"

@@ -186,7 +186,10 @@ function draw(ask = [], error = null) {
   const ep = session.episode ? `${esc(session.episode.show || "")} · S${session.episode.season ?? "?"} E${session.episode.number ?? "?"} · ` : "";
   const state = lost ? "lost" : f.state;
   const uncertain = f.notes.length > 0 && (notesFit ?? session.fitted) === false;
-  const words = session.reconnecting && !lost ? "Reconnecting…" : { playing: !f.notes.length || uncertain || loadError ? "Playing" : "In sync", paused: "Paused", buffering: "Loading", lost: "Lost the player" }[state];
+  const playing = !f.notes.length || uncertain || loadError ? "Playing"
+    : session.waiting_for_position ? "Syncing…" : "In sync";
+  const words = session.reconnecting && !lost ? "Reconnecting…"
+    : { playing, paused: "Paused", buffering: "Loading", lost: "Lost the player" }[state];
   const dur = f.notes.length ? Math.max(...f.notes.map(n => n.start_ms + n.duration_ms)) : 0;
   const seen = f.seen.filter(id => !on || id !== on.id).map(byId).filter(Boolean).reverse();
   const skipped = f.skipped.map(byId).filter(Boolean);
@@ -197,7 +200,7 @@ function draw(ask = [], error = null) {
     ${loadError ? '<div class="np-warn">Couldn’t load the latest facts. Retrying shortly.</div>' : ""}
     ${!f.notes.length && !loadError ? `<div class="np-empty"><p>${refreshAt === Infinity ? "Loading facts…" : "No facts for this title yet."}</p></div>` : ""}
     ${on ? card(on, "np-now") : ""}
-    ${next ? `<div class="np-next">${state === "playing"
+    ${next ? `<div class="np-next">${state === "playing" && !session.waiting_for_position
       ? "Next fact in " + fmt((next.start_ms - pos) / f.rate)
       : "Next fact at " + fmt(next.start_ms)}</div>` : ""}
     ${seen.map(n => card(n)).join("")}
