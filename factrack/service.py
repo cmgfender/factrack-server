@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import queue
+import os
 import re
 import secrets
 import shutil
@@ -778,6 +779,7 @@ class Service:
         and our files still beside it. What was known of it goes with the file: without that, nothing said which
         title those files' facts were for, so a Fix Match made later left the old title's facts showing."""
         kind = lambda key: key.split("-", 1)[0] if key.startswith(("jellyfin-", "emby-", "file-")) else "plex"  # noqa: E731
+        self._adopt_renamed(items)
         fresh = {(kind(key), tuple(sorted(it.files))): key for key, it in items.items()
                  if it.files and not key.startswith("file-") and not self.store.get_state(key)}
         if not fresh:
@@ -790,6 +792,36 @@ class Service:
             new = fresh.pop((kind(key), tuple(sorted(f for f in st["files"] if isinstance(f, str)))), None)
             if new:
                 self.store.move_state(key, new)
+
+    def _adopt_renamed(self, items: dict[str, PlexItem]) -> None:
+        """In media folders a title is known by its video's path, so a video replaced under a new name (Radarr or
+        Sonarr upgraded it) or whose folder was renamed came back as a title never seen: its facts were gone until
+        the next scheduled check, and for good with that check off. What was known of it goes to the new name when
+        that is plainly the same title: the same match, the old video gone, and the new one in the same folder or
+        under the same file name. The scan then writes its facts beside the new video (never the AI)."""
+        part = lambda key: key[len("file-"):].partition("-e")[2]  # noqa: E731  (a later episode in S01E01-E02)
+        fresh: dict[tuple, list[str]] = {}
+        for key, it in items.items():
+            if key.startswith("file-") and it.files and it.track_key and not self.store.get_state(key):
+                fresh.setdefault((it.track_key, part(key)), []).append(key)
+        if not fresh:
+            return
+        gone: dict[tuple, list[str]] = {}
+        for key, st in list(self.store.state.items()):
+            if (not key.startswith("file-") or key in items or not isinstance(st, dict)
+                    or st.get("status") not in ("ready", "empty") or not isinstance(st.get("files"), list)):
+                continue
+            files = [f for f in st["files"] if isinstance(f, str)]
+            if files and (st.get("track_key"), part(key)) in fresh and not any(os.path.lexists(f) for f in files):
+                gone.setdefault((st["track_key"], part(key)), []).append(key)
+        for which, olds in gone.items():
+            news = fresh[which]
+            if len(olds) != 1 or len(news) != 1:
+                continue  # two copies of a title in different places: no telling which became which
+            before = [Path(f) for f in self.store.state[olds[0]]["files"] if isinstance(f, str)]
+            now = [Path(f) for f in items[news[0]].files]
+            if any(a.parent == b.parent or a.name == b.name for a in before for b in now):
+                self.store.move_state(olds[0], news[0])
 
     def _clear_beside_gone(self, key: str, item: PlexItem, before: list[str]) -> None:
         """Our files beside the videos a title had before and has no more, where the video is gone."""

@@ -127,6 +127,56 @@ def test_files_beside_a_renamed_video_go_and_the_new_name_gets_its_own(home):
     assert home.srt() == ["Film 1 1080p.mis.srt", "Film 1 1080p.zxx.srt", "Film 2.mis.srt", "Film 2.zxx.srt"]
 
 
+def _upgrade(home, n, name):
+    video = home.film(n)
+    video.rename(video.with_name(f"{name}.mkv"))
+    (video.parent / f"Film {n}.en.srt").rename(video.parent / f"{name}.en.srt")
+
+
+def test_a_video_replaced_under_a_new_name_keeps_its_facts_without_the_scheduled_check(home):
+    """Radarr upgrades a film to a new file name. In media folders that made it a title never seen: no facts until
+    the next scheduled check, and none at all with that check switched off."""
+    home.set(nightly_scan=False, community_updates=False)
+    for step in range(1, 4):
+        for n in (1, 2):
+            video = next(home.film(n).parent.glob("*.mkv"))
+            video.rename(video.with_name(f"Film {n} v{step}.mkv"))
+            sub = next(video.parent.glob("*.en.srt"))
+            sub.rename(sub.with_name(f"Film {n} v{step}.en.srt"))
+        home.svc.scan()
+        home.idle()
+        assert home.srt() == [f"Film {n} v{step}.{code}.srt" for n in (1, 2) for code in ("mis", "zxx")]
+        assert home.state(1)["status"] == home.state(2)["status"] == "ready"
+    assert len(home.store.state) == 2  # and the names it had before are not kept for ever
+
+
+def test_a_renamed_folder_keeps_its_facts_too(home):
+    home.set(nightly_scan=False, community_updates=False)
+    folder = home.film(1).parent
+    folder.rename(folder.with_name("Film 1 [Remastered] {imdb-tt0000001}"))
+    home.svc.scan()
+    home.idle()
+    assert home.state(1)["status"] == "ready" and len(home.store.state) == 2
+    assert home.srt() == ["Film 1.mis.srt", "Film 1.zxx.srt", "Film 2.mis.srt", "Film 2.zxx.srt"]
+
+
+def test_a_new_copy_elsewhere_is_not_taken_for_a_deleted_one(home):
+    """Only the same folder or the same file name says it is the same title's file."""
+    home.set(nightly_scan=False, community_updates=False)
+    old = home.film(1)
+    other = home.media / "Other {imdb-tt0000001}"
+    other.mkdir()
+    (other / "Different.mkv").write_bytes(b"video")
+    for f in list(old.parent.iterdir()):
+        if f.suffix == ".mkv" or f.name.endswith(".en.srt"):
+            f.unlink()
+    home.svc.scan()
+    home.idle()
+    assert home.srt() == ["Film 2.mis.srt", "Film 2.zxx.srt"]
+    states = [i["state"].get("status") for i in home.c.get("/api/ui/items").json()["items"]]
+    assert sorted(states, key=str) in ([None, "ready"], ["new", "ready"])
+
+
 def test_files_beside_a_deleted_video_go(home):
     home.film(1).unlink()
     home.day()
