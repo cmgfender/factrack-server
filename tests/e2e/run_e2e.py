@@ -468,7 +468,14 @@ def check_editor_recovery(browser):
     page = browser.new_page(viewport={"width": 360, "height": 740})
     errors, dialogs, puts = [], [], []
     page.on("pageerror", lambda e: errors.append(str(e)))
-    page.on("dialog", lambda d: (dialogs.append(d.message), d.dismiss()))
+    def confirm_second(dialog):
+        dialogs.append(dialog.message)
+        if len(dialogs) == 2:
+            dialog.accept()
+        else:
+            dialog.dismiss()
+
+    page.on("dialog", confirm_second)
     item = "**/api/ui/items/101"
     samples = [{"id": "one", "text": "The harbour was a set.", "start_ms": 8125, "duration_ms": 10800},
                {"id": "two", "text": "A different scene.", "start_ms": 32000, "duration_ms": 13800}]
@@ -526,6 +533,28 @@ def check_editor_recovery(browser):
         expect(page.locator("#rej button")).to_be_visible()
         expect(page.locator("#notes .note")).to_have_count(2)
         assert len(dialogs) == 1 and not errors, errors
+        page.route(item + "/restore?*", lambda r: r.fulfill(status=409, json={"detail": "Backup conflict"}))
+        with page.expect_request(item + "/restore?*") as request:
+            page.locator("#bak-list button").click()
+        expect(page.locator("#msg")).to_contain_text("Backup conflict")
+        assert "rev=original" in request.value.url
+        page.route(item + "/import", lambda r: r.fulfill(json={
+            "notes": [samples[0]], "updates": [], "total": 1, "unchanged": [], "duplicates": [], "problems": []}))
+        page.locator("#imp-open").click()
+        pasted = json.dumps({"notes": [samples[0]]})
+        page.locator("#imp-text").fill(pasted)
+        with page.expect_request(item + "/import") as request:
+            page.locator("#imp-check").click()
+        assert request.value.post_data_json["rev"] == "original"
+        expect(page.locator("#imp-add")).to_be_enabled()
+        field.fill("An edit while an import is open.")
+        data["track_rev"] = "newer"
+        page.locator("#undo").click()
+        expect(page.locator("#imp-out")).to_contain_text("Check your paste again")
+        expect(page.locator("#imp-text")).to_have_value(pasted)
+        expect(page.locator("#imp-add")).to_be_disabled()
+        expect(page.locator("#imp-replace")).to_be_disabled()
+        assert len(dialogs) == 2 and not errors, errors
     finally:
         page.close()
 

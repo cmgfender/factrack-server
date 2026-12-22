@@ -1,6 +1,8 @@
 """Maximalist: every note at Heavy spacing, plus AI notes for the stretches of dialogue that have none."""
 import json
 
+import pytest
+
 from factrack.fill import MAXIMALIST, gaps, pick, slots
 from factrack.srt import Cue
 
@@ -66,6 +68,34 @@ def _own(store, starts):
         "reference": {"runtime_ms": 3_603_000}, "official": [f"n{i:02}" for i in range(1, len(starts) + 1)],
         "generated": {"by": "factrack-server", "model": "m", "at": "2026-12-02T00:00:00Z"},
         "notes": [note(i, t) for i, t in enumerate(starts, 1)]})
+
+
+@pytest.mark.parametrize("task", ["more", "fill", "regenerate", "live"])
+def test_background_work_keeps_edits_made_while_waiting(tmp_path, monkeypatch, task):
+    store, svc, _, service_mod = _setup(tmp_path, monkeypatch)
+    key = "movies/tt0000007"
+    if task != "live":
+        _own(store, [120000])
+    else:
+        svc._from_ms["7"] = 0
+
+    def edit_while_waiting(*a, **kw):
+        if task == "live":
+            _own(store, [120000])
+        latest = store.load_track(key)
+        latest["notes"][0]["text"] = "A person corrected the location while the request was running."
+        store.save_track(key, latest)
+        return [], []
+
+    monkeypatch.setattr(service_mod, "generate_notes", edit_while_waiting)
+    if task == "live":
+        result = svc.process("7", trigger="app")
+    elif task == "regenerate":
+        result = svc.process("7", force_generate=True)
+    else:
+        result = getattr(svc, task)("7")
+    assert store.load_track(key)["notes"][0]["text"].startswith("A person corrected")
+    assert "changed" in result["message"]
 
 
 def test_fill_writes_only_for_empty_stretches_and_keeps_every_note(tmp_path, monkeypatch):

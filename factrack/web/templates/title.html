@@ -136,12 +136,17 @@ document.addEventListener("DOMContentLoaded", () => {
 const SETTINGS = {{ settings | tojson }};
 async function load() {
   clearTimeout(nextPoll);
+  const previousRevision = D?.track_rev;
   try { D = await api(`/api/ui/items/${KEY}`); }
   catch (e) {
     // A failed Undo leaves the draft intact. After a write, don't show stale saved notes.
     if (unsaved) throw new Error("Couldn't undo your changes. Your edits are still here. Try again.");
     $("#editor").hidden = $("#rej-card").hidden = $("#share-card").hidden = true;
     throw new Error("Couldn't refresh this title. Reload the page to try again. " + e.message);
+  }
+  if (D.track_rev !== previousRevision && $("#imp-text").value && !$("#imp-add").disabled) {
+    $("#imp-add").disabled = $("#imp-replace").disabled = true;
+    $("#imp-out").textContent = "The notes changed. Check your paste again before importing.";
   }
   T = D.track;
   restored.clear();
@@ -380,7 +385,7 @@ async function loadBackups() {
     <button class="btn small" data-restore="${esc(b.id)}">Restore</button></div>`).join("");
   $all("#bak-list [data-restore]").forEach(el => el.onclick = titleAction(async () => {
     if (!confirm("Put these notes back? What's there now is kept as another backup.")) return;
-    const r = await api(`/api/ui/items/${KEY}/restore?backup=${encodeURIComponent(el.dataset.restore)}`, { method: "POST" });
+    const r = await api(`/api/ui/items/${KEY}/restore?backup=${encodeURIComponent(el.dataset.restore)}&rev=${encodeURIComponent(D.track_rev)}`, { method: "POST" });
     await load();
     await loadBackups();
     show($("#msg"), "Restored. " + (r.message || ""), r.status === "error" ? "bad" : "ok");
@@ -478,7 +483,7 @@ async function importNotes(apply, mode = "add") {
   const out = $("#imp-out");
   if (apply && mode === "replace" && !confirm("Replace this title's notes with the imported ones? The current notes go to a backup file. Community notes are not affected.")) return;
   try {
-    const r = await api(`/api/ui/items/${KEY}/import`, { method: "POST", body: { text: $("#imp-text").value, mode, apply } });
+    const r = await api(`/api/ui/items/${KEY}/import`, { method: "POST", body: { text: $("#imp-text").value, mode, apply, rev: D.track_rev } });
     const list = (items, f) => items.length ? `<ul>${items.map(f).join("")}</ul>` : "";
     out.innerHTML = `<p><b>${apply ? (r.applied ? `Added ${r.notes.length} and updated ${r.updates.length}` : "Nothing changed") : `${r.notes.length} new, ${r.updates.length} updated`}</b> of ${r.total}` +
       (r.unchanged.length ? ` · ${r.unchanged.length} unchanged` : "") +
