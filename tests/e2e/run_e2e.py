@@ -64,8 +64,8 @@ def check_setup_choices(page):
     held[0].fulfill(json={"matches": {"movies/tt0113277": [{"source": 0, "notes": 61}]},
                           "sources": [{"name": "Film club", "state": "current"}], "suggestions": []})
     expect(page.locator("[data-community]")).to_be_focused()
-    expect(button).to_contain_text("No usage")
-    expect(page.locator("#try-results")).to_contain_text("Film club · 61 notes")
+    expect(button).to_contain_text("Free")
+    expect(page.locator("#try-results")).to_contain_text("Film club · 61 facts")
     expect(page.locator("#step-count")).to_have_text("Step 5 of 5")
 
     def record(route):
@@ -88,8 +88,8 @@ def check_setup_choices(page):
     page.locator("#try-q").fill("")
     expect(page.locator("#try-results")).to_contain_text("Fix match")
     expect(page.locator("[data-try]")).to_have_count(1)
-    page.get_by_role("button", name="Preview notes").click()
-    expect(page.locator("#try-notes")).to_contain_text("1 note")
+    page.get_by_role("button", name="Preview facts").click()
+    expect(page.locator("#try-notes")).to_contain_text("1 fact")
     expect(page.locator("#try-notes")).to_contain_text("A saved fact")
     assert len(jobs) == 1
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
@@ -131,7 +131,7 @@ def check_folder_restart(browser, root: Path):
             page.locator("#next-1").click()
             page.get_by_text("Gemini (Google)").click()
             page.locator("#ai-key").fill("discard-this-example")
-            page.get_by_text("Community tracks only").click()
+            page.get_by_text("Community facts only").click()
             page.locator("#next-2").click()
             check_setup_choices(page)
             assert store.settings.ai_provider == "none" and not store.settings.ai_api_key
@@ -144,14 +144,14 @@ def check_folder_restart(browser, root: Path):
             assert store.settings.ui_password_hash and not store.settings.setup_complete
             page.locator("#finish").click()
             page.wait_for_url(url + "/#check")
-            assert store.settings.setup_complete
+            assert store.settings.setup_complete and store.settings.notes_spoilers is False
             # An owner may have configured the two discovery schedules independently in Settings.
             store.update_settings(nightly_scan=False, auto_new_media=True, notes_level="maximalist")
             page.goto(url + "/setup")
             for n in range(3):
                 page.locator(f"#next-{n}").click()
             expect(page.locator(".step.on h1")).to_be_focused()
-            expect(page.get_by_label("How many notes")).to_have_value("maximalist")
+            expect(page.get_by_label("How many facts")).to_have_value("maximalist")
             expect(page.locator("#set")).to_be_disabled()
             page.locator("#next-3").click()
             expect(page.locator("#finish")).to_be_visible()
@@ -194,8 +194,8 @@ def check_library_filters(browser, shots):
     expect(page.locator("#counts strong")).to_have_text(["7", "5", "3", "2"])
     expect(page.locator("#groups")).to_contain_text("No community match")
     expect(page.locator("#groups")).to_contain_text("1 community match")
-    expect(page.locator("#groups")).to_contain_text("Cinema Club · 42 notes")
-    expect(page.locator("#groups")).to_contain_text("Film Society · 20 notes")
+    expect(page.locator("#groups")).to_contain_text("Cinema Club · 42 facts")
+    expect(page.locator("#groups")).to_contain_text("Film Society · 20 facts")
     expect(page.locator("#catalog-info")).to_contain_text("1 of 5 community matches ready")
     page.screenshot(path=str(shots / "07-first-communities.png"), full_page=True)
     page.locator("#counts [data-f=available]").click()
@@ -342,11 +342,11 @@ def check_library_jobs(browser, shots):
     held[0].fulfill(json=result)
     dialog = page.locator("#costwarn")
     expect(dialog).to_contain_text(name)
-    expect(dialog).to_contain_text("No provider usage")
+    expect(dialog).to_contain_text("This is free")
     page.keyboard.press("Escape")
     expect(show).to_be_enabled()
     assert not commits
-    for outcome in ("Review the request again", "Check In progress", "No provider usage"):
+    for outcome in ("Review the request again", "Check In progress", "Free"):
         show.click()
         page.locator("#cw-go").click()
         expect(message).to_contain_text(outcome)
@@ -356,7 +356,7 @@ def check_library_jobs(browser, shots):
     page.locator("#lib-actions summary").click()
     page.locator("#run-missing").click()
     expect(dialog).to_contain_text("reached a usage limit")
-    expect(page.locator("#cw-go")).to_have_text("Get community notes")
+    expect(page.locator("#cw-go")).to_have_text("Get community facts")
     page.screenshot(path=str(shots / "16-limit-reached.png"))
     page.keyboard.press("Escape")
     result.update(ai_left=None, ai_most=1)
@@ -556,6 +556,10 @@ def check_settings_updates(browser, shots):
     try:
         page.goto(BASE + "/settings")
         card = page.locator("#whatsnew")
+        expect(page.locator("#settings-status")).to_have_text("Changes save as you go.")
+        expect(card).to_be_hidden()  # this server was set up with the latest release: nothing older to catch up on
+        page.evaluate("localStorage.setItem('factrack-wn', '0.4.0')")
+        page.reload()
         expect(card).to_be_visible()
         expect(card.locator("h2")).to_contain_text(latest)
         expect(page.locator("#settings-status")).to_have_text("Changes save as you go.")
@@ -589,6 +593,12 @@ def check_settings_updates(browser, shots):
         page.add_init_script("""Object.defineProperty(window, "localStorage", {
             get() { throw new DOMException("Storage blocked", "SecurityError"); }
         });""")
+
+        def older_install(route):  # one set up before first_version was recorded
+            response = route.fetch()
+            route.fulfill(response=response, body=response.text().replace(f'seen ||= "{latest}"', 'seen ||= ""'))
+
+        page.route(BASE + "/settings", older_install)
         page.reload()
         expect(card).to_be_visible()
         card.get_by_role("button", name="Got it").click()
@@ -617,7 +627,7 @@ def check_note_sharing(browser):
         page.route("**/api/ui/items/101/share?*", lambda route: route.fulfill(
             status=409, json={"detail": "These notes have changed. Reload before sharing."}), times=1)
         share.click()
-        expect(panel).to_contain_text("No notes were submitted")
+        expect(panel).to_contain_text("No facts were submitted")
         expect(share).to_be_enabled()
         share.click()
         links = panel.locator("a")
@@ -691,7 +701,7 @@ def check_editor_recovery(browser):
         page.goto(BASE + "/title/101")
         field = page.locator("[data-text='0']")
         expect(field).to_have_value(samples[0]["text"])
-        expect(page.locator("#levels-hint")).to_contain_text("1 note selected from the community")
+        expect(page.locator("#levels-hint")).to_contain_text("1 fact selected from the community")
         expect(page.locator("#note-0 .badges")).to_contain_text("Local copy only")
         expect(page.locator("#note-1 .badges")).to_contain_text("Selected for playback")
         expect(page.locator("#note-1 .src")).to_contain_text("Selected at Maximalist")
@@ -772,7 +782,7 @@ def check_editor_recovery(browser):
         pasted = json.dumps({"notes": samples})
         page.locator("#imp-text").fill(pasted)
         page.locator("#imp-check").click()
-        expect(page.locator("#imp-add")).to_have_text("Add 1 note")
+        expect(page.locator("#imp-add")).to_have_text("Add 1 fact")
         assert imports[-1]["rev"] == "original" and not imports[-1]["apply"]
         expect(page.locator("#imp-replace")).to_be_hidden()
         page.locator("#imp-tools summary").click()
@@ -781,8 +791,8 @@ def check_editor_recovery(browser):
         expect(page.locator("#imp-text")).to_have_value(pasted)
         page.locator("#imp-advanced summary").click()
         page.locator("#imp-replace").click()
-        expect(page.locator("#change-question")).to_contain_text("with 2 notes")
-        expect(page.locator("#change-detail")).to_contain_text("4 local notes")
+        expect(page.locator("#change-question")).to_contain_text("with 2 facts")
+        expect(page.locator("#change-detail")).to_contain_text("4 local facts")
         expect(page.locator("#change-confirm [value=cancel]")).to_be_focused()
         page.keyboard.press("Enter")
         expect(page.locator("#change-confirm")).to_be_hidden()
@@ -793,7 +803,7 @@ def check_editor_recovery(browser):
         data["choice"] = {"source": "both", "level": "heavy"}
         data["levels"]["heavy"] = ["one", "two"]
         page.locator("#undo").click()
-        expect(page.locator("#levels-hint")).to_contain_text("2 of 2 notes selected for playback")
+        expect(page.locator("#levels-hint")).to_contain_text("2 of 2 facts selected for playback")
         expect(page.locator("#note-0 .src")).to_contain_text("Selected at Heavy")
         expect(page.locator("#imp-out")).to_contain_text("Check your paste again")
         expect(page.locator("#imp-text")).to_have_value(pasted)
@@ -806,7 +816,7 @@ def check_editor_recovery(browser):
         page.locator("#imp-advanced summary").click()
         page.locator("#imp-replace").click()
         page.locator("#change-accept").click()
-        expect(page.locator("#imp-out")).to_contain_text("Local notes replaced")
+        expect(page.locator("#imp-out")).to_contain_text("Local facts replaced")
         expect(page.locator("#imp-text")).to_have_value("")
         assert [i for i in imports if i["apply"]] == [
             {"text": pasted, "mode": "replace", "apply": True, "rev": "newer"}]
@@ -825,7 +835,7 @@ def check_editor_recovery(browser):
         page.locator(".more summary").click()
         menu = page.locator("#title-actions .menu")
         assert menu.evaluate("el => el.getBoundingClientRect().left >= 0 && el.getBoundingClientRect().right <= innerWidth")
-        expect(page.locator("#more")).to_contain_text("Keep every note")
+        expect(page.locator("#more")).to_contain_text("Keep every fact")
         page.locator("#regen").click()
         expect(page.locator("#change-detail")).to_contain_text("Older unchecked edits")
         page.keyboard.press("Escape")
@@ -1093,12 +1103,12 @@ def main(root: Path) -> None:
         page.locator("#retry-libs").click()
         expect(page.locator("#next-1")).to_be_enabled()
         page.locator("#next-1").click()
-        expect(page.get_by_role("heading", name="Where trivia comes from")).to_be_visible()
+        expect(page.get_by_role("heading", name="Where facts come from")).to_be_visible()
         assert store.settings.libraries == ["1"] and store.settings.path_mappings["/movies"] == mapped
         ok("a timed-out library save stays on the selection step and succeeds on retry")
 
         # 4. AI provider
-        expect(page.get_by_role("heading", name="Where trivia comes from")).to_be_visible()
+        expect(page.get_by_role("heading", name="Where facts come from")).to_be_visible()
         page.get_by_text("Claude (Anthropic)").click()
         page.locator("#ai-key").fill("unsaved-example")
         page.locator("#ai-model").fill("test-only-model")
@@ -1123,6 +1133,9 @@ def main(root: Path) -> None:
 
         # 5. Display
         expect(page.get_by_role("heading", name="How it shows up")).to_be_visible()
+        expect(page.locator("#trackhelp ol")).to_contain_text("Play the title in Plex")
+        expect(page.locator("#trackhelp .trackmenu")).to_contain_text("No linguistic content (SRT External)")
+        page.locator("#track-names > summary").click()
         page.locator("#sub-lang").select_option("mis")
         page.locator("#combined-lang").fill("mis")
         page.locator("#next-3").click()
@@ -1131,6 +1144,7 @@ def main(root: Path) -> None:
         page.locator("#sub-lang").select_option("zxx")
         page.locator("#level").select_option("heavy")
         ok("a conflicting subtitle code is explained in place and can be corrected")
+        expect(page.locator("#spoilers")).not_to_be_checked()
         shot("05-display")
         page.route("**/api/ui/items?*", lambda r: r.fulfill(status=503, json={"detail": "Index busy"}), times=1)
         page.locator("section[data-s='3']").get_by_role("button", name="Continue").click()
@@ -1141,7 +1155,7 @@ def main(root: Path) -> None:
         page.locator("#retry-search").click()
         expect(page.locator("[data-try]").first).to_be_visible()
         expect(page.locator("#try-results .choice").first).to_contain_text("Harbor Lights")
-        expect(page.locator("#try-community")).to_contain_text("1 matching title")
+        expect(page.locator("#try-community")).to_contain_text("1 of your titles has facts from the community, free")
         shot("06a-community-suggestion")
         ok("a first community match is suggested without starting a job")
         page.locator("#try-q").fill("lighthouse")
@@ -1153,29 +1167,33 @@ def main(root: Path) -> None:
             dialog.dismiss()
 
         page.once("dialog", cancel_request)
-        page.get_by_role("button", name="Get notes").first.click()
+        page.get_by_role("button", name="Get facts").first.click()
         assert "paid credits" in prompts[0] and "Lighthouse" in prompts[0]
         expect(page.locator("#try-msg")).to_be_hidden()
         page.once("dialog", lambda dialog: dialog.accept())
-        page.get_by_role("button", name="Get notes").first.click()
-        expect(page.locator("#try-notes")).to_contain_text("5 notes", timeout=30000)
-        expect(page.get_by_role("button", name="Preview notes")).to_be_visible()
+        page.get_by_role("button", name="Get facts").first.click()
+        expect(page.locator("#try-notes")).to_contain_text("5 facts", timeout=30000)
+        expect(page.get_by_role("button", name="Preview facts")).to_be_visible()
+        expect(page.locator("#try-watch")).to_contain_text("play The Lighthouse Keeper in Plex")
         shot("06-try-one", full=True)
         ok("made a track for one title from inside the wizard")
         page.route("**/api/ui/items/*/run?community=true",
                    lambda r: r.fulfill(status=503, json={"detail": "Queue full"}), times=1)
         page.locator("#try-q").fill("harbor")
         expect(page.locator("#try-results")).to_contain_text("Harbor Lights")
-        expect(page.locator("#try-results .community-line")).to_contain_text("cmgfender/factrack")
+        expect(page.locator("#try-results .community-line")).to_contain_text("Factrack community")
         expect(page.locator("#try-notes")).to_be_empty()
-        page.get_by_role("button", name="Get notes").first.click()
+        page.get_by_role("button", name="Get facts").first.click()
         expect(page.locator("#try-msg")).to_contain_text("Queue full")
         expect(page.locator("#try-notes")).to_be_empty()
         ok("an unavailable note request cannot show the previous movie's notes")
 
+        expect(page.locator("#add-all-row")).to_contain_text("Add facts to 1 matching title when I finish")
+        expect(page.locator("#add-all")).to_be_checked()
+        page.locator("#add-all").uncheck()  # the Library steps below start from titles with nothing yet
         page.get_by_role("button", name="Finish setup").click()
         page.wait_for_url(BASE + "/#check")
-        assert store.settings.setup_complete
+        assert store.settings.setup_complete and store.settings.notes_spoilers is False
         expect(page.locator("#firstcheck")).to_contain_text("Ready", timeout=20000)
         shot("06b-first-check")
         ok("finishing setup checks everything at once and says plainly what, if anything, needs fixing")
@@ -1185,9 +1203,9 @@ def main(root: Path) -> None:
         expect(page.locator("#counts [data-f=community] strong")).to_have_text("1")
         page.locator("#counts [data-f=community]").click()
         expect(page.locator("#groups tbody tr")).to_have_count(1)
-        expect(page.locator("#groups [data-community]")).to_contain_text("No usage")
+        expect(page.locator("#groups [data-community]")).to_contain_text("Free")
         expect(page.locator("#groups")).to_contain_text("Harbor Lights")
-        expect(page.locator("#groups .community-line")).to_contain_text("cmgfender/factrack")
+        expect(page.locator("#groups .community-line")).to_contain_text("Factrack community")
         page.locator("#q").fill("nonsense")
         expect(page.locator("#groups")).to_contain_text("Nothing matches")
         page.get_by_role("button", name="Clear filters").click()
@@ -1195,10 +1213,10 @@ def main(root: Path) -> None:
         shot("07-first-library")
         ok("community matches, an empty search and clearing filters before any bulk job")
         page.locator("#lib-actions summary").click()
-        page.get_by_role("button", name="Get notes for every title").click()
+        page.get_by_role("button", name="Get facts for every title").click()
         warn = page.locator("#costwarn")
         expect(warn).to_be_visible()
-        expect(warn).to_contain_text("Community notes come first")
+        expect(warn).to_contain_text("Community facts come first")
         expect(warn).to_contain_text("costs money")  # the AI is set up: say plainly it's paid, before anything starts
         shot("07a-cost-warning")
         page.locator("#cw-go").click()
@@ -1219,9 +1237,29 @@ def main(root: Path) -> None:
         check_library_filters(browser, shots)
         ok("mixed communities, episode filters, no usage, phone layout, saved or offline catalogs and empty state")
 
+        # 7b. Where facts appear and how to turn them on: the Library's next step, the page, and a title that can't show any
+        nxt = page.locator("#watchnext")
+        expect(nxt).to_contain_text("pick “No linguistic content”")
+        nxt.get_by_role("link", name="Show me how").click()
+        expect(page.locator(".trackmenu")).to_contain_text("Uncoded language (SRT External)")
+        expect(page.locator("#now-url")).to_have_text(BASE + "/now")
+        shot("07b-how-to-watch", full=True)
+        page.goto(BASE + "/")
+        nxt.get_by_role("button", name="Got it").click()
+        page.reload()
+        expect(page.locator("#groups")).to_contain_text("Fogbound")
+        expect(nxt).to_be_hidden()
+        page.goto(BASE + "/title/103")
+        expect(page.locator("#watch-note")).to_contain_text("can’t appear for this title yet")
+        expect(page.locator("#watch ol")).to_be_hidden()
+        page.goto(BASE + "/")
+        ok("a newcomer is told where facts appear and how to turn them on, and when a title can't show any")
+
         # 8. Review page with proof
         page.get_by_role("link", name="The Lighthouse Keeper (1994)").click()
         expect(page.locator(".note")).to_have_count(5, timeout=10000)
+        expect(page.locator("#watch-note")).to_contain_text("The first fact appears about")
+        expect(page.locator("#watch ol")).to_be_visible()
         expect(page.locator(".proof").first).to_contain_text("Pemaquid Point Light")
         expect(page.locator("#rej")).to_contain_text("the source doesn't say this")
         expect(page.locator("#rej")).to_contain_text("nobody says the line")
@@ -1300,7 +1338,7 @@ def main(root: Path) -> None:
         page.locator('[data-k="auto_publish"]').uncheck()
         wait_until(lambda: store.settings.auto_publish is False, "auto_publish still on")
         store.update_settings(schedule_every_h=24, schedule_hour=3, auto_publish=True)
-        ok("Settings: how often the scheduled check runs, community updates, and holding new AI notes for review")
+        ok("Settings: how often the scheduled check runs, community updates, and holding new AI facts for review")
         page.locator("#docrun").click()
         expect(page.locator("#docout .checks li")).to_have_count(9, timeout=20000)
         expect(page.locator("#docout")).to_contain_text("Connected to")
@@ -1398,17 +1436,17 @@ def main(root: Path) -> None:
         # 12. Paste notes from an AI chat
         page.goto(BASE + "/title/101")
         expect(page.locator(".note")).to_have_count(5, timeout=10000)
-        page.get_by_role("button", name="Import notes").click()
+        page.get_by_role("button", name="Import facts").click()
         page.locator("#imp-text").fill(json.dumps({"notes": [{
             "time": "0:00:09", "line": "Welcome to Gull Rock",
             "text": "The keeper's cottage set was built from scratch beside the real lighthouse tower.",
             "category": "production", "source": {"name": "Wikipedia", "url": "https://en.wikipedia.org/wiki/X",
                                                  "quote": "A cottage set was constructed next to the tower for filming."}},
             {"time": "0:00:20", "text": "This one has no proof."}]}))
-        page.get_by_role("button", name="Check notes", exact=True).click()
-        expect(page.locator("#imp-out")).to_contain_text("1 new note · 1 needs a fix", timeout=10000)
-        expect(page.locator("#imp-out")).to_contain_text("Note 2 (“This one has no proof.”): No source.")
-        expect(page.get_by_role("button", name="Add 1 note", exact=True)).to_be_enabled()
+        page.get_by_role("button", name="Check facts", exact=True).click()
+        expect(page.locator("#imp-out")).to_contain_text("1 new fact · 1 needs a fix", timeout=10000)
+        expect(page.locator("#imp-out")).to_contain_text("Fact 2 (“This one has no proof.”): No source.")
+        expect(page.get_by_role("button", name="Add 1 fact", exact=True)).to_be_enabled()
         expect(page.locator("#imp-advanced")).to_be_hidden()
         expect(page.locator("#imp-replace")).to_be_disabled()
         page.locator("#imp").scroll_into_view_if_needed()
@@ -1502,6 +1540,8 @@ def main(root: Path) -> None:
                for n in fitted["notes"]), fitted
     ok("player-app endpoint returns notes already timed to the user's exact file, each with a ready-filled contribute link")
 
+    # Setup leaves spoilers off; these comparisons are about every fact.
+    httpx.post(BASE + "/api/ui/settings", json={"notes_spoilers": True}).raise_for_status()
     # Light / Medium / Heavy: switching rewrites every subtitle file from the saved notes, no AI involved
     calls_before = ai.calls
     httpx.post(BASE + "/api/ui/settings", json={"notes_level": "light"}).raise_for_status()

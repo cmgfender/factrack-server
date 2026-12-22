@@ -204,7 +204,7 @@ def test_ai_runs_only_when_and_as_much_as_allowed(tmp_path):
     store.update_settings(ai_when="play")
     assert "plays it" in svc.ai_permission("new") and svc.ai_permission("play") is None
     store.update_settings(ai_when="ask")
-    assert "Get notes" in svc.ai_permission("play") and "Get notes" in svc.ai_permission("nightly")
+    assert "Get facts" in svc.ai_permission("play") and "Get facts" in svc.ai_permission("nightly")
     assert svc.ai_permission("bulk") is None and svc.ai_permission("manual") is None
 
     store.update_settings(ai_when="new")
@@ -468,7 +468,7 @@ def test_check_setup_names_each_problem_and_its_fix(tmp_path):
     assert c["Video files"]["status"] == "ok" and c["Writing subtitles"]["status"] == "ok"
     assert c["Dialogue subtitles"]["status"] == "warn" and "Other (2001)" in c["Dialogue subtitles"]["detail"]
     assert "Subtitles > Search" in c["Dialogue subtitles"]["fix"]
-    assert c["Notes: cmgfender/factrack"]["detail"] == "1 title, 1 of them in your libraries"
+    assert c["Facts from Factrack community"]["detail"] == "1 title, 1 of them in your libraries"
     assert c["AI"]["status"] == "warn"
     assert not list(media.glob(".factrack-write-test*"))  # the write test cleans up after itself
 
@@ -1629,7 +1629,7 @@ def test_an_app_can_have_notes_written_and_follow_along_as_they_arrive(tmp_path,
     assert not r["started"] and "daily limit" in r["reason"]
     store.update_settings(ai_daily_limit=0, app_generate=False)
     r = c.post("/api/v1/plex/8/generate").json()
-    assert not r["started"] and "Let apps ask for notes" in r["reason"]
+    assert not r["started"] and "Let apps ask for facts" in r["reason"]
     assert c.get("/.well-known/factrack").json()["generate"] is False
 
 
@@ -2075,7 +2075,7 @@ def test_check_community_only_looks_at_the_community_and_never_asks_the_ai(tmp_p
     svc.llm_factory = lambda: NoAI()
     svc.community_bundle = lambda key, cues=None: None  # the community has nothing for it
     st = svc.check_community("7")
-    assert st["status"] == "missing" and "community has no notes" in st["message"]
+    assert st["status"] == "missing" and "Nobody has added" in st["message"]
 
     lines = ["Where were you on the night of the storm?", "I was fixing the old lighthouse lamp."]
     mine = {"format": "factrack-bundle/0.2", "title": "Film", "ids": {"imdb": "tt0000007"}, "license": "CC-BY-SA-4.0",
@@ -2085,7 +2085,7 @@ def test_check_community_only_looks_at_the_community_and_never_asks_the_ai(tmp_p
     monkeypatch.setattr(svc, "publish", lambda key, **kw: published.append(key) or store.set_state(
         key, status="ready", message="Showing 1 of 1 notes", community_ids=["c1"]))
     st = svc.check_community("7")
-    assert published == ["7"] and st["message"].startswith("Checked the community: 1 new note.")
+    assert published == ["7"] and st["message"].startswith("Checked the community: 1 new fact.")
     assert c.post("/api/ui/items/7/run?community=true").status_code == 200
 
 

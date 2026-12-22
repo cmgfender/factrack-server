@@ -5,6 +5,13 @@ who skipped it. Use local links so the card works on an offline server.
 """
 
 HIGHLIGHTS = (
+    ("0.6.0", (
+        ("How to watch.", "See where facts appear, which subtitle track to pick and how to follow along on your phone.", "/watch"),
+        ("Easier setup.", "Setup suggests titles that are ready, asks about spoilers and can add free facts to every match.", None),
+        ("Better timing.", "Facts line up with more translated, doubled and mismatched subtitles.", None),
+        ("Safer sign-in.", "Wrong passwords from one visitor no longer lock out everyone behind a reverse proxy.", None),
+        ("Apple TV app in testing.", "Factrack for Apple TV is in beta on TestFlight. The link is in the server’s README on GitHub.", None),
+    )),
     ("0.5.3", (
         ("Keep your edits.", "Replacing drafts keeps reviewed notes and your corrections. An incomplete import can’t replace your notes.", None),
         ("See what will play.", "Open a title to see which notes match your playback settings.", "/"),

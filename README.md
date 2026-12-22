@@ -21,7 +21,7 @@ as "No linguistic content"), and notes appear on screen. No new app, nothing to 
 [Official site](https://charleschuckcharlie.com/factrack/server) ·
 [Community](https://charleschuckcharlie.com/factrack/community)
 
-**First visit** · Open **Library → Available to add** and pick a title. **No usage** checks existing community notes without using your provider. **Community matches** includes titles already on your server and those that still need English text subtitles. **Ready to watch** shows prepared trivia tracks. The counts overlap and each episode counts separately.
+**First visit** · Open **Library → Available to add** and pick a title. **Get facts** there is free: the community already has them. **Community matches** includes titles already on your server and those that still need English text subtitles. **Ready to watch** shows prepared trivia tracks. The counts overlap and each episode counts separately.
 
 | The Library on your server | A title's notes, each with its proof | Optional: notes on your phone too |
 |---|---|---|
@@ -71,7 +71,7 @@ standard and the community's facts stay free.
 ## Run it on Unraid (or any Docker host)
 
 Images are built for amd64 and arm64. `:latest` is the newest [release](https://github.com/cmgfender/factrack-server/releases);
-pin one with its version (`:0.5.3`, or `:0.5` to get its fixes). `:main` follows every change as it's merged, for
+pin one with its version (`:0.6.0`, or `:0.6` to get its fixes). `:main` follows every change as it's merged, for
 trying things out before a release.
 On Unraid, open **Apps**, search for **Factrack** and click **Install**: it's in Community Apps
 ([its listing](https://ca.unraid.net/apps/factrack-1cw3r1v1aerls7); the template is
@@ -176,7 +176,7 @@ notes); `can_start: false` comes with a `reason` to show.
 Every endpoint except `/bundle` takes `?level=light|medium|heavy`, `?set=official|all` and `?lang=en`, so an app can
 just show the master or let its users choose. Every endpoint also takes `?categories=` (kinds of notes, e.g. `goofs` or `trivia,details`) and `?source=server|community|both`: only this
 server's notes, only the community's, or this server's plus every community note it doesn't have yet, fitted to this
-copy. Without it, the server uses its own setting (Settings › How many notes › Where notes come from; default `both`).
+copy. Without it, the server uses its own setting (Settings › How many facts › Where facts come from; default `both`).
 
 A film with more than one cut (a director's cut and a theatrical cut) is timed on one of them. An app with no
 subtitles for its copy can pass `?edition=Theatrical%20Cut` (the cut's name, as Plex, Jellyfin or Emby give it) and
@@ -276,7 +276,7 @@ community note is left out. On a title's page:
   sentence that backs the note. Check any pair flagged as a possible duplicate. Sign in, review the draft and
   confirm the licence before submitting. Each part creates a separate issue that may be public. If a draft is too long, copy the supplied
   text into the **Notes** box. The community checks submissions before adding them.
-- **Import notes** lets you paste notes or start with a template. **Check notes** previews additions, updates,
+- **Import facts** lets you paste facts or start with a template. **Check facts** previews additions, updates,
   repeats and problems. You can save the valid notes and fix the rest later. Matching IDs update existing notes.
   To replace the whole local set, fix any problems first. Open **Replace all local notes instead** and select
   **Review replacement** to compare the totals. **Keep current notes** cancels. The previous set is backed up

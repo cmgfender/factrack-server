@@ -13,7 +13,7 @@ match, the step says where to look.
 - At least one movie that has English subtitles. Text ones only: a `.srt` next to the file, a text
   track inside it, or subtitles your media server downloaded (in Plex: play the movie, Subtitles > Search). Picture-based (PGS)
   subtitles from Blu-ray rips can't be read.
-- **The Shawshank Redemption** in your library makes the best first test: the community has checked notes for it.
+- **The Shawshank Redemption** in your library makes the best first test: the community has checked facts for it.
 
 ## 1. Start it
 
@@ -41,11 +41,11 @@ Use the same media folder your media server uses (or the folder your videos are 
 2. Pick your movie library. The wizard suggests the folder mapping; it should show your movies as found. In Plex,
    make sure the library uses local media assets, so it picks up the subtitle files Factrack writes. With media
    folders, any title Factrack couldn't work out says so in the Library; open it and use **Fix match**.
-3. Trivia: start with **community tracks only** for the first test, so you see notes without spending anything.
-4. Make a track for one title from the wizard (pick Shawshank if you have it), then **Finish setup**.
+3. Facts: start with **Community facts only** for the first test, so you see facts without spending anything.
+4. Make a track for one title from the wizard (pick Shawshank if you have it), then **Finish setup**. Leave **Add facts to all matching titles** ticked to fill the rest of your library in the background, free.
 
-**You should see** the library page with a **Check setup** box at the top. Everything green, or only yellow, means
-ready. Each red line says what to fix. The line for `cmgfender/factrack` should list the titles it has (Shawshank is
+**You should see** the library page with a **Check setup** box at the top and a card with your next step. **How to watch** in the menu shows where facts appear and how to turn them on. Everything green, or only yellow, means
+ready. Each red line says what to fix. The line for the Factrack community should list the titles it has (Shawshank is
 one of them).
 
 ## 3. Watch
@@ -56,13 +56,13 @@ one of them).
 
    | Track | Plex app shows | Plezy shows | Other apps |
    |---|---|---|---|
-   | Trivia only (`.zxx.srt`) | No linguistic content (SRT External) | ZXX | the code, or Unknown |
-   | Dialogue and trivia together (`.mis.srt`) | Uncoded language (SRT External) | MIS | the code, or Unknown |
+   | Facts only (`.zxx.srt`) | No linguistic content (SRT External) | ZXX | the code, or Unknown |
+   | Dialogue and facts together (`.mis.srt`) | Uncoded language (SRT External) | MIS | the code, or Unknown |
 
    Factrack uses these codes because they aren't real languages, so its tracks never replace your real subtitles.
    You can change both codes in Settings > Advanced settings > Subtitle tracks, and the server's title pages show the names for your codes.
 
-**You should see** notes starting with ⓘ, each a few seconds after the line it's about. On Apple TV and some smart
+**You should see** facts starting with ⓘ, each a few seconds after the line it's about. On Apple TV and some smart
 TVs, the Plex app may need the subtitle style set to show the whole line.
 
 If the subtitle isn't in the menu: media servers pick up new subtitle files when they refresh the movie. The server
@@ -72,22 +72,22 @@ the same codes; how they show unknown codes varies by app.
 
 ## 4. Try the choices
 
-- Settings > How many notes: switch Light, Medium, Heavy or Maximalist. The subtitle files are rewritten straight away. Maximalist also has the AI write notes for any stretch of dialogue without one (2 minutes by default), using your AI limits; the title page shades those stretches and has a Fill the gaps link.
-- Settings > Show spoilers: off hides notes that give something away.
-- Open a title in the Factrack library to read every note with its proof, edit one, hide a community note, share
-  yours (**Share my notes**), or paste in notes an AI wrote (**Import notes**). See "Your notes and the community's"
+- Settings > How many facts: switch Light, Medium, Heavy or Maximalist. The subtitle files are rewritten straight away. Maximalist also has the AI write facts for any stretch of dialogue without one (2 minutes by default), using your AI limits; the title page shades those stretches and has a Fill the gaps link.
+- Settings > Show spoilers: hides or shows facts that give something away. New installs start with it off unless you tick it in setup.
+- Open a title in the Factrack library to read every fact with its proof, edit one, hide a community fact, share
+  yours (**Review & share**), or paste in facts an AI wrote (**Import facts**). See "Your notes and the community's"
   in the README.
 
 ## 5. Then try the AI (optional)
 
-Pick a provider in Settings > AI notes, press **Test AI connection**, and set *When the AI writes notes* to **Only when I ask**.
-Open a title without notes and press **Get notes**. Settings shows what it used today and this month.
+Pick a provider in Settings > AI facts, press **Test AI connection**, and set *When the AI writes facts* to **Only when I ask**.
+Open a title without facts and press **Get facts**. Settings shows what it used today and this month.
 
 ## If something's wrong
 
 Open **Settings**, press **Download diagnostics** under Check setup, and attach the zip to a [new issue](https://github.com/cmgfender/factrack-server/issues/new/choose). It has the server's logs,
 your settings with every token and key removed, a fresh setup check and each title's status. It never contains
-subtitles, notes, tokens or keys.
+subtitles, facts, tokens or keys.
 
 The logs are also in your settings folder, at `logs/factrack.log` (for example
 `/mnt/user/appdata/factrack/logs/factrack.log`), and `docker logs factrack` shows the same lines live.

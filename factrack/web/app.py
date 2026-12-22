@@ -35,7 +35,7 @@ from .. import media as media_mod
 from ..llm import AI_DEFAULTS, ai_mismatch, explain as explain_ai_error, replacement_model
 from ..config import TRACK_KEY, Store
 from ..logs import version as _version
-from ..service import NOT_KEPT, LibrarySelectionError, Service, count_unchecked, title_row
+from ..service import NOT_KEPT, LibrarySelectionError, Service, count_unchecked, friendly, title_row
 from .. import client
 from .. import highlights as highlights_mod
 from ..client import identify as client_identify
@@ -195,10 +195,11 @@ class _AppsOnlyCORS(CORSMiddleware):
         path = scope.get("path", "") if scope["type"] == "http" else ""
         # What someone is watching is private: never readable by another site (SPEC 10.1).
         # Nor is the list of every video file you own (a page on any site could otherwise read it from a
-        # browser on your network); native apps don't use CORS, so they're unaffected.
+        # browser on your network), or /match, which says one name at a time whether a file is here; native apps
+        # don't use CORS, so they're unaffected.
         if scope["type"] == "http" and (not path.startswith(("/api/v1", "/.well-known/"))
                                         or path.startswith(("/api/v1/now-playing", "/api/v1/pair"))
-                                        or path.rstrip("/") == "/api/v1/media/files"):
+                                        or path.rstrip("/") in ("/api/v1/media/files", "/api/v1/match")):
             return await self.app(scope, receive, send)
         return await super().__call__(scope, receive, send)
 
@@ -351,6 +352,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     def page(request: Request, name: str, **ctx):
         return templates.TemplateResponse(request, name, {"settings": store.settings.public(), "version": _version(),
+                                                          "media_kind": (store.settings.sources() or [""])[0],
                                                           "media_label": _media_label(), **ctx})
 
     def _media_label() -> str:
@@ -360,6 +362,24 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         parts = [f"{plexmod.media_app(k)}: {names[k]}" if names.get(k) else plexmod.media_app(k) if k != "files"
                  else "Media folders" for k in s.sources()]
         return " · ".join(parts)
+
+    def _visitor(request: Request) -> str:
+        """Whose request this is, for limits counted per address. A reverse proxy on this machine or network
+        (a private address) is every visitor's address at once, so the address it reports for the visitor counts
+        instead: the last one in X-Forwarded-For, the one the proxy itself added. Anything else, and anyone
+        reaching the server directly, counts as the address they connect from, so the header can't be used to
+        pose as someone else."""
+        peer = request.client.host if request.client else ""
+        last = (request.headers.get("x-forwarded-for") or "").split(",")[-1].strip()
+        if not last:
+            return peer
+        try:
+            near = ipaddress.ip_address(peer)
+            near = getattr(near, "ipv4_mapped", None) or near
+            ipaddress.ip_address(last.strip("[]"))
+        except ValueError:
+            return peer
+        return f"{peer} for {last}" if near.is_private or near.is_loopback or near.is_link_local else peer
 
     scan_lock, last_scan_try = threading.Lock(), [float("-inf")]
 
@@ -410,6 +430,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     def settings_page(request: Request):
         return page(request, "settings.html", highlights=HIGHLIGHTS)
 
+    @app.get("/watch", response_class=HTMLResponse)
+    def watch_page(request: Request):
+        return page(request, "watch.html")
+
     @app.get("/title/{key}", response_class=HTMLResponse)
     def title_page(request: Request, key: str):
         ensure_scanned()
@@ -439,6 +463,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         changes.pop("media_profiles", None)
         if any(k in changes for k in ("libraries", "jellyfin_libraries", "emby_libraries", "path_mappings")):
             raise HTTPException(400, "Choose libraries and folder mappings in Settings › Where your media is.")
+        changes.pop("first_version", None)  # recorded when setup finishes
         changes.pop("file_matches", None)  # set by Fix match on a title page
         # Where media is mounted into the container is the fence for every folder this server lists or reads
         # (_inside_roots): set with the container, never from a page (["/"] would open the whole disk to browsing).
@@ -782,7 +807,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         return {"items": count}
 
     def _server_at(kind: str, url: str, token: str = "", user_id: str = "") -> jfmod.MediaServer:
-        url = (url or "").strip()
+        url = url.strip() if isinstance(url, str) else ""
         if not re.match(r"^https?://[^\s/]+", url):
             raise HTTPException(400, f"{kind.title()}'s address should start with http:// or https://, like "
                                 "http://192.168.1.10:8096")
@@ -810,7 +835,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     def quick_connect_start(kind: str, body: dict = Body(...)):
         if _kind(kind) != "jellyfin":
             raise HTTPException(400, "Emby has no Quick Connect: sign in with a user name and password")
-        url = (body.get("url") or "").strip()
+        url = body.get("url")
+        url = url.strip() if isinstance(url, str) else ""
         srv = _server_at(kind, url)
         try:
             got = srv.quick_connect_start()
@@ -840,7 +866,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     @app.post("/api/ui/{kind}/signin")
     def media_server_signin(kind: str, body: dict = Body(...)):
-        url = (body.get("url") or "").strip()
+        url = body.get("url")
+        url = url.strip() if isinstance(url, str) else ""
         srv = _server_at(_kind(kind), url)
         try:
             got = srv.sign_in(str(body.get("username") or ""), str(body.get("password") or ""))
@@ -1000,7 +1027,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         """Read every note repository's index.json and say how each one did."""
         sources = service.community_sources()
         if not sources:
-            raise HTTPException(400, "No note repositories are switched on.")
+            raise HTTPException(400, "No fact collections are switched on.")
         lines, failed = [], 0
         for name, base in sources:
             url = base.rstrip("/") + "/index.json"
@@ -1009,7 +1036,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                     r = c.get(url, headers=service.repo_headers(url))
                 if r.status_code == 404:
                     private = "" if service.store.settings.github_token else (
-                        ". If the repository is private, add a GitHub token under Note repositories")
+                        ". If the repository is private, add a GitHub token under More fact collections")
                     lines.append(f"{name}: nothing published yet (the dist branch appears after the first merge to main){private}")
                     failed += 1
                     continue
@@ -1080,7 +1107,11 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         ensure_scanned()
         library = service.items
         data = service.library_communities({it.track_key for it in library.values() if it.track_key})
+        for source in data["sources"]:
+            source["name"] = friendly(source["name"])
         if suggest:
+            data["waiting"] = sum(1 for it in library.values() if it.track_key in data["matches"]
+                                  and (store.get_state(it.rating_key).get("status") or "new") in ("new", "missing"))
             # Offer one per title in setup, preferring titles that don't need a subtitle fix.
             choices = {}
             for it in library.values():
@@ -1089,8 +1120,20 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                     rank = (state != "ready", state in ("no-subs", "error", "skipped"), it.label.casefold())
                     if it.track_key not in choices or rank < choices[it.track_key][0]:
                         choices[it.track_key] = (rank, it)
-            best = sorted(choices.values(), key=lambda pair: pair[0])[:6]
-            data["suggestions"] = [service.item_dict(it) for _, it in best]
+            best = [it for _, it in sorted(choices.values(), key=lambda pair: pair[0])[:18]]
+            # The first title someone tries should work: ones whose copy has no subtitles go last. Looking can mean
+            # opening a video on a slow drive, so stop at six good ones or after a few seconds.
+            good, unsure, without, until = [], [], [], time.monotonic() + 4
+            for it in best:
+                if len(good) == 6:
+                    break
+                if store.get_state(it.rating_key).get("status") == "ready":
+                    good.append(it)
+                elif time.monotonic() > until or service.local_video(it) is None:
+                    unsure.append(it)
+                else:
+                    (good if service.subtitle_source(it) else without).append(it)
+            data["suggestions"] = [service.item_dict(it) for it in (good + unsure + without)[:6]]
         return data
 
     @app.get("/api/ui/items")
@@ -1272,12 +1315,12 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         except ValueError as e:
             raise HTTPException(400, str(e))
         log.info("%s: restored notes from backup %s", it.label, backup)
-        return service.publish(key, origin="edited")
+        return service.send(key, origin="edited")
 
     def _publish_saved(key, **kwargs):
         """The edit is on disk even if the player's subtitle file cannot be updated."""
         try:
-            state = service.publish(key, **kwargs)
+            state = service.send(key, **kwargs)
         except OSError:
             log.exception("Updating subtitles after saving %s failed", key)
             state = store.set_state(key, status="error", message="Check subtitle files and storage permissions.")
@@ -1300,7 +1343,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     def _check_revision(before, rev):
         if rev and before != rev:
-            raise HTTPException(409, "These notes changed after you opened them. Copy any edits you want to keep, "
+            raise HTTPException(409, "These facts changed after you opened them. Copy any edits you want to keep, "
                                      "then reload the title and try again.")
 
     @contextmanager
@@ -1318,7 +1361,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 raise
             except OSError as e:
                 log.exception("Could not save notes for %s", key)
-                raise HTTPException(503, "Couldn’t save the notes. Check storage space and permissions, then try again.") from e
+                raise HTTPException(503, "Couldn’t save the facts. Check storage space and permissions, then try again.") from e
 
     @app.put("/api/ui/items/{key}/track")
     def save_track(key: str, track: dict = Body(...), rev: str | None = None):
@@ -1332,7 +1375,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         notes = track.get("notes")
         if not isinstance(notes, list) or not all(isinstance(n, dict) and isinstance(n.get("id"), str)
                                                     and isinstance(n.get("start_ms"), int) for n in notes):
-            raise HTTPException(400, "Each note needs an id and a time. Reload the page and try again.")
+            raise HTTPException(400, "Each fact needs an id and a time. Reload the page and try again.")
         track = as_bundle(track)
         track["notes"] = sorted(track.get("notes", []), key=lambda n: n["start_ms"])
         ids = {n["id"] for n in track["notes"]}
@@ -1365,7 +1408,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             raise HTTPException(404)
         if service.items[key].track_key:
             service.forget_community(service.items[key].track_key)
-        return service.publish(key)
+        return service.send(key)
 
     def _import_context(key: str):
         it = service.items.get(key)
@@ -1378,7 +1421,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         try:
             cues, where = service.dialogue(video, key)
         except NoSubtitles as e:
-            raise HTTPException(400, f"{e} Imported notes are pinned to this copy's dialogue, so it needs subtitles.")
+            raise HTTPException(400, f"{e} Imported facts are pinned to this copy's dialogue, so it needs subtitles.")
         return it, cues, where
 
     @app.get("/api/ui/items/{key}/import-template", response_class=PlainTextResponse)
@@ -1473,14 +1516,14 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             raise HTTPException(404)
         before = _track_rev(it.track_key)
         if rev is not None and rev != before:
-            raise HTTPException(409, "These notes have changed. Reload the page before sharing.")
+            raise HTTPException(409, "These facts have changed. Reload the page before sharing.")
         bundle, cues = service.bundle_for_item(it, "both")
         notes = [n for n in service.to_share(it.track_key, cues=cues) if share_proof(n)]
         if note is not None:
             notes = [n for n in notes if n["id"] == note]
         own = store.load_track(it.track_key) or {}
         if _track_rev(it.track_key) != before:
-            raise HTTPException(409, "These notes have changed. Reload the page before sharing.")
+            raise HTTPException(409, "These facts have changed. Reload the page before sharing.")
         bundle = _share_title(it, bundle or own)
         runtime = (own.get("reference") or {}).get("runtime_ms")
         similar = []
@@ -1506,7 +1549,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         return [{"start_ms": c.start_ms, "text": c.text} for c in cues]
 
     @app.post("/api/ui/setup/finish")
-    def setup_finish():
+    def setup_finish(add_facts: bool = False):
+        """add_facts also queues every title the community covers. It never calls an AI provider."""
         s = store.settings
         if not s.setup_complete:
             sources = s.sources()
@@ -1515,8 +1559,14 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             source = sources[0]
             if source != "files" and not (s.libraries if source == "plex" else getattr(s, f"{source}_libraries")):
                 raise HTTPException(400, "Go back to step 2 and pick at least one library.")
-        store.update_settings(setup_complete=True)
-        return {"ok": True}
+            store.update_settings(setup_complete=True, first_version=HIGHLIGHTS[0][0])
+        queued = 0
+        if add_facts:
+            matches = service.library_communities({it.track_key for it in service.items.values() if it.track_key})["matches"]
+            queued = sum(service.enqueue_if_current(it, "community") for it in list(service.items.values())
+                         if it.track_key in matches
+                         and (store.get_state(it.rating_key).get("status") or "new") in ("new", "missing"))
+        return {"ok": True, "queued": queued}
 
     # ---------------- Public API v1 ----------------
     def _find_track(track_id: str, source: str | None = "server", cues=None) -> tuple[str, dict]:
@@ -1810,7 +1860,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         it = service.items[rating_key]
         bundle, _ = service.bundle_for_item(it)
         if not (bundle or {}).get("notes"):
-            return dict(now, started=False, reason="This title has no notes yet: ask for notes first (generate).")
+            return dict(now, started=False, reason="This title has no facts yet: ask for facts first (generate).")
         log.info("An app asked to find more notes for %s", now["title"])
         service.enqueue(rating_key, "app-more")
         return dict(_generation(rating_key), started=True)
@@ -1931,7 +1981,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             b, _ = service.bundle_for_item(it)
             n, ai = len((b or {}).get("notes") or []), count_unchecked(b)
             return dict(out, state="done", progress=1, notes=n, unreviewed=ai > 0,
-                        message=("1 note ready." if n == 1 else f"{n} notes ready.")
+                        message=("1 fact ready." if n == 1 else f"{n} facts ready.")
                         + ("" if not ai else " Written by AI and not yet checked by a person." if ai == n
                            else f" {ai} written by AI and not yet checked by a person."))
         if status in ("error", "no-subs", "no-sources", "skipped"):
@@ -2046,7 +2096,12 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         internet, even with this server published behind a reverse proxy."""
         def private(host: str) -> bool:
             try:
-                ip = ipaddress.ip_address(host.strip().strip("[]"))
+                host = host.strip()
+                if host.startswith("["):  # [fd00::5]:4711
+                    host = host[1:].split("]", 1)[0]
+                elif host.count(":") == 1:  # 192.168.1.5:4711
+                    host = host.split(":", 1)[0]
+                ip = ipaddress.ip_address(host)
                 ip = getattr(ip, "ipv4_mapped", None) or ip  # ::ffff:192.168.1.5 is 192.168.1.5
                 # 100.64.0.0/10 is what Tailscale and other private overlays give your own devices.
                 return ip.is_private or ip.is_loopback or ip.is_link_local or ip in ipaddress.ip_network("100.64.0.0/10")
@@ -2055,7 +2110,11 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         hops = [request.client.host if request.client else ""]
         fwd = request.headers.get("x-forwarded-for") or ""
         hops += [h for h in fwd.split(",") if h.strip()]
-        hops += re.findall(r"for=\"?\[?([0-9a-fA-F.:]+)", request.headers.get("forwarded") or "")
+        # RFC 7239 names are case-insensitive (For=, FOR=); a for= that isn't an address (unknown, _hidden) or a
+        # proxy that reports the visitor only as X-Real-IP must not pass as "nobody outside".
+        hops += [h.strip().strip('"') for h in re.findall(r"(?i)\bfor\s*=\s*(\"[^\"]*\"|[^;,\s]+)",
+                                                             request.headers.get("forwarded") or "")]
+        hops += [h for h in (request.headers.get("x-real-ip") or "").split(",") if h.strip()]
         if not all(private(h) for h in hops):
             raise HTTPException(403, "Videos play only on your own network")
 
@@ -2338,7 +2397,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             wrong_tries[a] = [t for t in wrong_tries[a] if now - t < WRONG_WINDOW_S]
             if not wrong_tries[a]:
                 del wrong_tries[a]
-        addr = request.client.host if request.client else ""
+        addr = _visitor(request)
         if len(wrong_tries.get(addr, [])) >= WRONG_EACH or sum(map(len, wrong_tries.values())) >= WRONG_ALL:
             raise HTTPException(429, "Too many wrong passwords. Wait 10 minutes, then try again.")
         if not auth.check_password(str(body.get("password") or ""), s.ui_password_hash):
@@ -2508,7 +2567,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         """Start pairing a phone or other device: the server's owner approves the code on the Settings page."""
         try:
             return devices.start(body.get("name") if isinstance(body, dict) else "",
-                                 origin=request.client.host if request.client else "")
+                                 origin=_visitor(request))
         except ValueError as e:
             raise HTTPException(400, str(e))
         except PermissionError as e:
@@ -2684,7 +2743,7 @@ SCHEDULE_STEPS = (1, 6, 12, 24, 168)
 
 _REPO = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*")  # owner/name, never ../x
 _LANG = re.compile(r"[a-z]{2,3}(-[A-Z]{2})?")
-_RANGES = {"max_notes": (1, 200, "Most notes the AI writes per title"), "min_gap_s": (0, 3600, "Minimum seconds between notes")}
+_RANGES = {"max_notes": (1, 200, "Most facts the AI writes per title"), "min_gap_s": (0, 3600, "Minimum seconds between facts")}
 
 
 def _check_settings(changes: dict, current) -> None:
@@ -2716,11 +2775,18 @@ def _check_settings(changes: dict, current) -> None:
     if "sub_lang" in changes or "sub_combined_lang" in changes:
         a, b = (changes.get(k, getattr(current, k)) for k in ("sub_lang", "sub_combined_lang"))
         if a == b:
-            raise HTTPException(400, "The trivia track and the dialogue + trivia track need different codes")
+            raise HTTPException(400, "The facts track and the dialogue + facts track need different codes")
     if "notes_lang" in changes and not _LANG.fullmatch(changes["notes_lang"]):
-        raise HTTPException(400, "Note language should be a code like en, fr or pt-BR")
+        raise HTTPException(400, "Fact language should be a code like en, fr or pt-BR")
     if "sub_prefix" in changes and len(changes["sub_prefix"]) > 8:
-        raise HTTPException(400, "The prefix on each note can be 8 characters at most")
+        raise HTTPException(400, "The prefix on each fact can be 8 characters at most")
+    if "sub_prefix" in changes and (re.search(r"[\x00-\x1f\x7f-\x9f\u2028\u2029<>{}]", changes["sub_prefix"])
+                                    or "--" in changes["sub_prefix"]):
+        # It starts every note in the subtitle files: a line break, a control character, a tag or an arrow there
+        # would be read by players as part of the file's structure.
+        raise HTTPException(400, "The prefix on each fact can't hold line breaks, control characters, tags or arrows")
+    if "fill_every_s" in changes and not 30 <= changes["fill_every_s"] <= 3600:
+        raise HTTPException(400, "Fill a stretch with no fact after must be 30 to 3600 seconds")
     for k, name in (("plex_url", "Plex address"), ("ai_base_url", "API base URL")):
         if k in changes and changes[k] and not re.match(r"^https?://[^\s/]+", changes[k].strip()):
             raise HTTPException(400, f"{name} should start with http:// or https://")

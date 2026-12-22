@@ -175,3 +175,32 @@ def test_apps_without_dialogue_can_ask_for_their_cut(tmp_path):
     assert [n["id"] for n in notes] == [n["id"] for n in want["notes"]]
     assert client.get(base + ".srt" + q + "&edition=theatrical").text != client.get(base + ".srt" + q).text
     assert client.get(base + q + "&duration_ms=0").status_code == 400
+
+
+# fit.json: the fitting cases with the dialogue given as cues. The Python, JavaScript and Dart SDKs pass the same file,
+# so an app and this server place every note on the same millisecond.
+FIT = json.loads((SHARED / "fit.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("c", FIT["sync"], ids=lambda c: c["name"])
+def test_fit_sync_vectors(c):
+    track, stats = fk.sync(c["track"], c["cues"], c.get("edition"), c.get("duration_ms"))
+    assert stats == c["expected"]["stats"] and track == c["expected"]["track"]
+
+
+def test_fit_merge_cue_combined_and_session_vectors():
+    for c in FIT["merge_bundles"]:
+        assert fk.merge_bundles(c["own"], c["community"], c["cues"]) == c["expected"], c["name"]
+    for c in FIT["merge_all"]:
+        assert fk.merge_all(c["bundles"], c["cues"]) == c["expected"], c["name"]
+    for c in FIT["fitting_cues"]:
+        assert fk.fitting_cues(c["cues"]) == c["expected"], c["name"]
+    for c in FIT["combined"]:
+        assert fk.to_combined_srt(c["track"], c["cues"]) == c["expected_srt"], c["name"]
+    for c in FIT["session"]:
+        s = fk.Session(c["track"])
+        states = [{"track": s.track, "fitted": s.fitted, "stats": s.stats}]
+        for feed in c["feeds"]:
+            s.add_cues(feed)
+            states.append({"track": s.track, "fitted": s.fitted, "stats": s.stats})
+        assert states == c["expected"], c["name"]

@@ -185,7 +185,7 @@ function draw(ask = [], error = null) {
         } catch (e) {}
         tick();
       });
-    } else body.innerHTML = `<div class="np-empty"><h2>${error ? "Reconnecting…" : "Nothing is playing"}</h2><p>${esc(error || "Press play on any screen and this page follows along.")}</p></div>`;
+    } else body.innerHTML = `<div class="np-empty"><h2>${error ? "Reconnecting…" : "Nothing is playing"}</h2><p>${esc(error || "Press play on your TV and leave this page open on your phone. Each fact shows up here at the right moment.")}</p>${error ? "" : `<p>Want facts on the TV instead? <a href="${BASE}/watch">Turn them on as subtitles</a></p>`}</div>`;
     if (focused) [...body.querySelectorAll("[data-screen]")].find(b => b.dataset.screen === focused)?.focus({ preventScroll: true });
     announce(body.textContent);
     return;

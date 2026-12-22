@@ -126,16 +126,16 @@ class PlexItem:
         """Why a title has no track key, and what to do about it."""
         if self.source == "files":
             if self.kind == "episode" and (self.season is None or self.episode is None):
-                return ("The file name has no season and episode number (like S01E02), so its notes can't be found. "
+                return ("The file name has no season and episode number (like S01E02), so its facts can't be found. "
                         "Rename the file, or use Fix match below and pick the episode.")
             return ("Factrack couldn't tell which " + ("show" if self.kind == "episode" else "movie") + " this file is. "
                     "Use Fix match below and pick it, or add its IMDb id to the folder name, like {imdb-tt0111161}.")
         fix = "Fix Match" if self.source == "plex" else "Identify"
         if self.kind == "episode" and (self.season is None or self.episode is None):
-            return (f"{self.app} has no season and episode number for this episode, so its notes can't be found. In "
+            return (f"{self.app} has no season and episode number for this episode, so its facts can't be found. In "
                     f"{self.app}, check the show's episode ordering, or use {fix}.")
         return (f"{self.app} has no " + ("IMDb, TMDB or TVDB ID for this show" if self.kind == "episode" else "IMDb or TMDB ID for this title")
-                + f", so its notes can't be found. In {self.app}, use {fix}… and pick the right one.")
+                + f", so its facts can't be found. In {self.app}, use {fix}… and pick the right one.")
 
 
 MediaItem = PlexItem  # every library's titles use the same shape

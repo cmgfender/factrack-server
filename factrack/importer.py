@@ -280,6 +280,9 @@ def parse(text: str, cues: list[Cue], existing: list[dict], lang: str = "en", ru
 
     try:
         data = json.loads(text)
+    except RecursionError:  # thousands of brackets inside each other: not notes, and not a server error either
+        return {"notes": [], "updates": [], "unchanged": [], "duplicates": [], "total": 0,
+                "problems": [{"n": 0, "text": "", "why": "That isn't a list of facts (it's nested too deeply)."}]}
     except json.JSONDecodeError as e:
         fenced = re.search(r"```(?:json)?\s*(.+?)```", text, re.S)  # an AI chat often wraps it in a code block
         try:
@@ -292,7 +295,7 @@ def parse(text: str, cues: list[Cue], existing: list[dict], lang: str = "en", ru
     raw = data.get("notes") if isinstance(data, dict) else data
     if not isinstance(raw, list):
         return {"notes": [], "updates": [], "unchanged": [], "duplicates": [], "total": 0,
-                "problems": [{"n": 0, "text": "", "why": "Expected a list of notes, or an object with \"notes\"."}]}
+                "problems": [{"n": 0, "text": "", "why": "Expected a list of facts, or an object with \"notes\"."}]}
     raw = raw[:MAX_IMPORT]
     by_id = {n["id"]: n for n in existing if isinstance(n.get("id"), str)}
     taken = set(by_id)
@@ -301,7 +304,7 @@ def parse(text: str, cues: list[Cue], existing: list[dict], lang: str = "en", ru
     notes, dupes, problems = [], [], []
     for i, r in enumerate(raw, 1):
         if not isinstance(r, dict):
-            problems.append({"n": i, "text": "", "why": "Not a note (expected an object)."})
+            problems.append({"n": i, "text": "", "why": "Not a fact (expected an object)."})
             continue
         words = str(r.get("text") or "").strip()
         why = lambda m: problems.append({"n": i, "text": words[:80], "why": m})  # noqa: E731
@@ -324,7 +327,7 @@ def parse(text: str, cues: list[Cue], existing: list[dict], lang: str = "en", ru
             at = cue.start_ms  # the line is the better guide than a time that's well off
         sources = _sources(r)
         if not sources:
-            why("No source. Each note needs a source: its name, a link, and a quote that proves the note.")
+            why("No source. Each fact needs a source: its name, a link, and a quote that proves the fact.")
             continue
         if any(len(str(x.get("quote") or "")) < 25 for x in sources):
             why("The source quote is missing or too short (25 characters at least, copied word for word).")

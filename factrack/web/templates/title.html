@@ -3,16 +3,16 @@
 <p><a href="{{ base }}/" class="hint">← Library</a></p>
 <div style="margin-bottom:14px"><h1 id="t">…</h1><p class="sub" style="margin:0" id="meta"></p><div id="quality"></div></div>
 <div class="row" id="title-actions" style="margin-bottom:18px">
-  <button class="btn primary" id="get" hidden title="Looks for community notes first without using your provider, then has the AI write some if none exist">Get notes</button>
+  <button class="btn primary" id="get" hidden title="Looks for community facts first, which is free, then has the AI write some if none exist">Get facts</button>
   <button class="btn primary" id="publish" title="Write this title's subtitle files now and ask your media server to refresh it">Send to Plex</button>
-  <button class="btn" id="imp-open" aria-expanded="false" aria-controls="imp">Import notes</button>
+  <button class="btn" id="imp-open" aria-expanded="false" aria-controls="imp">Import facts</button>
   <details class="more"><summary class="btn">More</summary>
     <div class="menu">
-      <button class="btn ghost" id="check-comm">Check community<small>No provider usage</small></button>
-      <button class="btn ghost" id="more">Find more<small>Keep every note and look for new facts</small></button>
+      <button class="btn ghost" id="check-comm">Check community<small>Free</small></button>
+      <button class="btn ghost" id="more">Find more<small>Keep every fact and look for new facts</small></button>
       <button class="btn ghost danger" id="regen"><span>Replace unchecked drafts</span><small>Older unchecked edits may be lost</small></button>
-      <button class="btn ghost" id="bak-open" hidden title="Earlier versions of your notes, saved before the AI rewrote them or an import replaced them">Backups</button>
-      <a class="btn ghost" id="dl" download title="Every note as a Factrack JSON file">Download all notes</a>
+      <button class="btn ghost" id="bak-open" hidden title="Earlier versions of your facts, saved before the AI rewrote them or an import replaced them">Backups</button>
+      <a class="btn ghost" id="dl" download title="Every fact as a Factrack JSON file">Download all facts</a>
     </div>
   </details>
 </div>
@@ -22,7 +22,7 @@
     <h2 id="change-question"></h2>
     <p id="change-detail"></p>
     <div class="row">
-      <button class="btn" value="cancel" autofocus>Keep current notes</button>
+      <button class="btn" value="cancel" autofocus>Keep current facts</button>
       <button class="btn danger primary" id="change-accept" value="confirm"></button>
     </div>
   </form>
@@ -48,41 +48,42 @@
   <div class="row"><span class="grow"></span><button class="btn ghost small" id="fix-clear" hidden>Go back to guessing from the name</button></div>
   <div class="msg" id="fix-msg" hidden></div>
 </section>
+<details class="howto" id="watch" style="margin-bottom:18px"><summary>How to see these facts while you watch</summary>
+  <p id="watch-note" class="msg" hidden></p>
+  <div class="trackhelp"></div></details>
 <div class="card guide" id="guide" hidden style="margin-bottom:18px"></div>
-<details class="howto" style="margin-bottom:18px"><summary>How do I see these notes while watching?</summary>
-  <div class="trackhelp" data-lang="{{ settings.sub_lang }}" data-combined-lang="{{ settings.sub_combined_lang }}" data-combined="{{ 'true' if settings.sub_combined else 'false' }}"></div></details>
 <div class="card stack" id="bak-card" hidden style="margin-bottom:18px"><h2>Backups</h2>
-  <p class="hint" style="margin:0">Restore a previous set of local notes. Factrack saves your current set as a backup first.</p>
+  <p class="hint" style="margin:0">Restore a previous set of local facts. Factrack saves your current set as a backup first.</p>
   <div id="bak-list"></div></div>
 <div class="card stack" id="imp" hidden style="margin-bottom:18px">
-  <h2 id="imp-heading" tabindex="-1">Import notes</h2>
-  <p class="hint" style="margin:0">Paste your notes and check them before saving. Each note needs a time or a line of dialogue, a source link and a supporting quote. Sharing on GitHub is a separate step.</p>
-  <details class="howto" id="imp-tools"><summary>Need a template or a copy of your notes?</summary>
-    <p class="hint">Start with a blank template or include this title’s notes to correct them. Keep the IDs of notes you want to update.</p>
+  <h2 id="imp-heading" tabindex="-1">Import facts</h2>
+  <p class="hint" style="margin:0">Paste your facts and check them before saving. Each fact needs a time or a line of dialogue, a source link and a supporting quote. Sharing on GitHub is a separate step.</p>
+  <details class="howto" id="imp-tools"><summary>Need a template or a copy of your facts?</summary>
+    <p class="hint">Start with a blank template or include this title’s facts to correct them. Keep the IDs of facts you want to update.</p>
     <div class="row"><button class="btn small" id="imp-copy">Copy blank template</button>
-      <button class="btn small" id="imp-copy-notes">Copy template with current notes</button>
-      <button class="btn small" id="imp-export">Copy current notes</button></div>
+      <button class="btn small" id="imp-copy-notes">Copy template with current facts</button>
+      <button class="btn small" id="imp-export">Copy current facts</button></div>
     <p class="hint" id="imp-copied" role="status"></p>
     <textarea id="imp-manual" readonly hidden rows="4" aria-label="Text to copy manually"></textarea>
   </details>
-  <div><label for="imp-text">Paste notes in JSON format</label>
+  <div><label for="imp-text">Paste facts in JSON format</label>
     <textarea id="imp-text" rows="5" placeholder='{"notes": [{"time": "0:12:34", "text": "…", "source": {"name": "…", "url": "https://…", "quote": "…"}}]}'
       spellcheck="false" style="font-family:ui-monospace,monospace;font-size:13px"></textarea></div>
-  <button class="btn primary" id="imp-check" disabled>Check notes</button>
+  <button class="btn primary" id="imp-check" disabled>Check facts</button>
   <div id="imp-out" role="status"></div>
   <div id="imp-actions" hidden>
-    <button class="btn primary" id="imp-add" disabled>Add to my notes</button>
+    <button class="btn primary" id="imp-add" disabled>Add to my facts</button>
     <details id="imp-advanced" class="howto" hidden>
-      <summary>Replace all local notes instead</summary>
-      <p class="hint">This sets aside all local notes for this title, including checked notes. You can review the totals before deciding.</p>
+      <summary>Replace all local facts instead</summary>
+      <p class="hint">This sets aside all local facts for this title, including checked facts. You can review the totals before deciding.</p>
       <button class="btn danger" id="imp-replace" disabled>Review replacement</button>
     </details>
   </div>
 </div>
 <div class="card" id="editor" hidden>
-  <div class="row"><h2 class="grow" id="notes-h">Notes</h2><button class="btn small" id="add" title="Write a note of your own at a moment you choose">Add a note</button></div>
+  <div class="row"><h2 class="grow" id="notes-h">Facts</h2><button class="btn small" id="add" title="Write a fact of your own at a moment you choose">Add a fact</button></div>
   <p class="hint" id="levels-hint" style="margin-top:0"></p>
-  <div class="tl-label hint">Where the notes fall, from start to end. Click a mark to jump to its note.
+  <div class="tl-label hint">Where the facts fall, from start to end. Click a mark to jump to its fact.
     <span class="key"><i class="k ok"></i> checked</span> <span class="key"><i class="k"></i> not checked yet</span></div>
   <div class="timeline" id="tl"></div>
   <div id="notes"></div>
@@ -91,7 +92,7 @@
     <button class="btn primary" id="save" title="Keep your changes and update the subtitles your players show">Save changes</button></div>
 </div>
 <div class="card stack" id="rej-card" hidden style="margin-top:18px">
-  <h2>Notes that failed the fact-check</h2>
+  <h2>Facts that failed the fact-check</h2>
   <p class="hint" style="margin:0">Factrack threw these out because their proof didn't hold up, so they're never shown.
     You don't need to do anything here. If you know one is true, press Put it back, then give it a time and proof.</p>
   <ul class="rejected" id="rej"></ul>
@@ -146,7 +147,7 @@ function titleAction(action, allowEdits = false) {
 }
 const useMatch = titleAction(async body => {
   if (D.kind === "episode") Object.assign(body, { season: parseInt($("#fix-s").value), episode: parseInt($("#fix-e").value) });
-  try { await api(`/api/ui/items/${KEY}/match`, { method: "POST", body }); show($("#fix-msg"), "Matched. Press Get notes.", "ok"); await load(); }
+  try { await api(`/api/ui/items/${KEY}/match`, { method: "POST", body }); show($("#fix-msg"), "Matched. Press Get facts.", "ok"); await load(); }
   catch (e) { show($("#fix-msg"), e.message, "bad"); }
 });
 document.addEventListener("DOMContentLoaded", () => {
@@ -181,7 +182,7 @@ async function load() {
   }
   if (D.track_rev !== previousRevision && checkedPaste) {
     clearPreview();
-    $("#imp-out").textContent = "The notes changed. Check your paste again before importing.";
+    $("#imp-out").textContent = "The facts changed. Check your paste again before importing.";
   }
   T = D.track;
   restored.clear();
@@ -201,7 +202,7 @@ async function load() {
   }).catch(() => { $("#quality").innerHTML = ""; });  // no repository grades it: nothing to show
   if (["queued", "working"].includes(D.state.status)) {
     refreshBackups = true;
-    show($("#msg"), "Updating this title. The notes and actions will return automatically.");
+    show($("#msg"), "Updating this title. The facts and actions will return automatically.");
     nextPoll = setTimeout(reload, 1500);
     return;
   }
@@ -211,8 +212,8 @@ async function load() {
   }
   $("#share-card").hidden = !D.to_share || !T || !D.track_key;
   if (D.to_share) {
-    $("#share-summary").textContent = `${D.to_share} saved ${D.to_share === 1 ? "note is" : "notes are"} ready. GitHub receives the text, timing and first eligible proof when you open a draft. Submitting creates an issue that may be public.`;
-    if (D.proof_needed) $("#share-summary").textContent += ` ${D.proof_needed} ${D.proof_needed === 1 ? "note needs" : "notes need"} a proof update before sharing.`;
+    $("#share-summary").textContent = `${D.to_share} saved ${D.to_share === 1 ? "fact is" : "facts are"} ready. GitHub receives the text, timing and first eligible proof when you open a draft. Submitting creates an issue that may be public.`;
+    if (D.proof_needed) $("#share-summary").textContent += ` ${D.proof_needed} ${D.proof_needed === 1 ? "fact needs" : "facts need"} a proof update before sharing.`;
     $("#share-all").textContent = `Review & share (${D.to_share})`;
   }
   APP = D.app === "your player" ? "Your player" : D.app; $("#publish").textContent = D.send_label;
@@ -222,10 +223,26 @@ async function load() {
     $("#publish").hidden = $("#get").hidden = true;
     show($("#msg"), D.unmatched || "This title isn't matched yet.", "bad"); return;
   }
+  showWatch();
   // Only what makes sense for this title: with no notes, Get notes and Check community; with notes, the rest.
-  $("#get").hidden = !!T; $("#publish").hidden = !T;
+  // One name for one action: Get facts until this title's files exist, the send button once they do (or wait for review).
+  const made = T && (["ready", "review", "empty"].includes(D.state.status) || D.state.sidecar);
+  $("#get").hidden = !!made; $("#publish").hidden = !made;
+  $("#get").textContent = D.state.status === "missing" && !T ? "Check again" : ["no-subs", "error"].includes(D.state.status) ? "Try again" : "Get facts";
   for (const id of ["#more", "#regen", "#dl"]) $(id).hidden = !T;
-  if (!T) { show($("#msg"), "No notes yet. Get notes checks the community first, then asks your provider if one is set up.", ""); return; }
+  if (!T) {
+    const ai = SETTINGS.ai_provider !== "none";
+    if (D.state.status !== "missing" || ai)
+      show($("#msg"), ai ? "No facts yet. Get facts checks the community first, which is free, then asks your AI." : "No facts yet. Get facts checks the community, which is free.");
+    else {
+      $("#meta").innerHTML = pill("missing");  // the box below says it, with links
+      $("#watch").hidden = true;
+      show($("#msg"), " ");
+      $("#msg").innerHTML = `Nobody has added this title to the community yet. ${SETTINGS.nightly_scan ? "Factrack checks again by itself. " : ""}To add the first ones, press <b>Import facts</b>, or read
+        <a href="https://github.com/cmgfender/factrack/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">how to contribute</a>. An AI can also write them: <a href="{{ base }}/settings#ai">set one up in Settings</a>.`;
+    }
+    return;
+  }
   show($("#msg"), "");
   SUBS = [];
   try { SUBS = await api(`/api/ui/items/${KEY}/subtitles`); } catch (e) {}
@@ -256,7 +273,7 @@ function render() {
   T.notes.forEach(n => { if (!T.official.includes(n.id)) T.official.push(n.id); });
   const LV = D.levels || {}, CH = D.choice || {};
   const lvl = (CH.level || "medium"), lvlName = lvl.replace(/^./, c => c.toUpperCase());
-  $("#notes-h").textContent = `Notes (${T.notes.length})`;
+  $("#notes-h").textContent = `Facts (${T.notes.length})`;
   const canGenerate = SETTINGS.ai_provider !== "none";
   $("#more").hidden = !canGenerate || !T.notes.length;
   $("#regen").hidden = !canGenerate;
@@ -268,18 +285,18 @@ function render() {
   const G = D.gaps || [];
   const gaps = G.length === 1 ? "1 gap" : `${G.length} gaps`;
   const gapLine = !G.length || !canGenerate || communityOnly ? "" : lvl === "maximalist"
-    ? ` The timeline highlights ${gaps}. <a href="#" id="fill">Fill the gaps</a> looks for extra notes there.`
-    : ` The timeline highlights ${gaps} where Maximalist can look for more notes.`;
+    ? ` The timeline highlights ${gaps}. <a href="#" id="fill">Fill the gaps</a> looks for extra facts there.`
+    : ` The timeline highlights ${gaps} where Maximalist can look for more facts.`;
   const summary = communityOnly
-    ? `${noteCount(selected.size)} selected from the community. Your local notes and edits stay here. Playback uses the community originals.`
+    ? `${noteCount(selected.size)} selected from the community. Your local facts and edits stay here. Playback uses the community originals.`
     : `${selected.size} of ${noteCount(T.notes.length)} selected for playback.`;
   $("#levels-hint").innerHTML = `<b>${summary}</b> <a href="{{ base }}/settings#amount">Change playback settings</a> · ${esc(lvlName)}.` +
-    (communityOnly ? "" : " Raising priority helps a note get picked when two are close together. Its time stays the same.") + gapLine;
+    (communityOnly ? "" : " Raising priority helps a fact get picked when two are close together. Its time stays the same.") + gapLine;
   $("#levels-hint").hidden = unsaved || !T.notes.length;
   const fillLink = $("#fill");
   if (fillLink) fillLink.onclick = titleAction(async e => {
     e.preventDefault();
-    if (!confirm(`Look for notes in the gaps and keep every existing note? ${usage}`)) return;
+    if (!confirm(`Look for facts in the gaps and keep every existing fact? ${usage}`)) return;
     await api(`/api/ui/items/${KEY}/run?fill=true`, { method: "POST" });
     await load();
   });
@@ -289,14 +306,14 @@ function render() {
   const mineToCheck = n => !isCommunity(n) && !isShared(n);
   const todo = T.notes.filter(n => mineToCheck(n) && !n.reviewed).length;
   const nComm = T.notes.filter(isCommunity).length, nShared = T.notes.filter(isShared).length;
-  const commLine = (nComm ? `<div class="hint">Use <b>Report a problem</b> to flag a community note for review. ${communityOnly ? "Hide applies when you use community notes plus your own." : "Hide removes it from your mix after you save."}</div>` : "")
+  const commLine = (nComm ? `<div class="hint">Use <b>Report a problem</b> to flag a community fact for review. ${communityOnly ? "Hide applies when you use community facts plus your own." : "Hide removes it from your mix after you save."}</div>` : "")
     + (nShared ? `<div class="hint">${noteCount(nShared)} awaiting community review.</div>` : "");
   $("#guide").hidden = !T.notes.length;
   $("#guide").innerHTML = (todo
-    ? `<b>${todo === 1 ? "1 note needs" : todo + " notes need"} checking.</b> Read each note and its proof. If the source supports the note, tick <b>This is right</b>. Otherwise, edit or delete it. Finish with <b>Save changes</b>.`
-    : "<b>No local notes need checking.</b>") + commLine;
+    ? `<b>${todo === 1 ? "1 fact needs" : todo + " facts need"} checking.</b> Read each fact and its proof. If the source supports the fact, tick <b>This is right</b>. Otherwise, edit or delete it. Finish with <b>Save changes</b>.`
+    : "<b>No local facts need checking.</b>") + commLine;
   const end = (T.reference || {}).runtime_ms || T.reference_runtime_ms || Math.max(...T.notes.map(n => n.start_ms + n.duration_ms), 1);
-  $("#tl").innerHTML = G.map(([a, b]) => `<div class="gap" style="left:${(a / end * 100).toFixed(2)}%;width:${((b - a) / end * 100).toFixed(2)}%" title="No note from ${fmt(a)} to ${fmt(b)}"></div>`).join("") + T.notes.map((n, i) => `<div class="tick ${unchecked(n) ? "unreviewed" : ""}" data-i="${i}" style="left:${(n.start_ms / end * 100).toFixed(2)}%" title="${fmt(n.start_ms)}"></div>`).join("");
+  $("#tl").innerHTML = G.map(([a, b]) => `<div class="gap" style="left:${(a / end * 100).toFixed(2)}%;width:${((b - a) / end * 100).toFixed(2)}%" title="No fact from ${fmt(a)} to ${fmt(b)}"></div>`).join("") + T.notes.map((n, i) => `<div class="tick ${unchecked(n) ? "unreviewed" : ""}" data-i="${i}" style="left:${(n.start_ms / end * 100).toFixed(2)}%" title="${fmt(n.start_ms)}"></div>`).join("");
   $all(".tick").forEach(t => t.onclick = () => { const el = $(`#note-${t.dataset.i}`); el.scrollIntoView({ behavior: "smooth", block: "center" }); el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); });
   $("#notes").innerHTML = T.notes.map((n, i) => {
     const line = nearestLine(n.start_ms);
@@ -316,29 +333,29 @@ function render() {
           : n.reviewed ? `<span class="badge ok">✓ Checked</span>` : `<span class="badge todo">Needs checking</span>`}
           ${unchecked(n) ? `<span class="badge warn" title="${esc(UNCHECKED_WARNING)}">${UNCHECKED_LABEL}</span>` : ""}
           <span class="badge" data-playback ${unsaved ? "hidden" : ""}>${playback}</span></div>
-        <textarea data-text="${i}" rows="2" aria-label="Note text">${esc(n.text)}</textarea>
+        <textarea data-text="${i}" rows="2" aria-label="Fact text">${esc(n.text)}</textarea>
         ${unchecked(n) ? `<p class="ctx warn-ai">${esc(UNCHECKED_WARNING)}${from === "community" || from === "shared"
           ? " The community's reviewers will check it." : ""}</p>` : ""}
         ${line ? `<p class="ctx">Pops up when someone says “${esc(line.text)}”</p>` : ""}
         ${(n.sources || []).map((s, k) => `<blockquote class="proof"><span class="lbl">Proof</span>“${esc(s.quote || "")}”
-          <cite>${/^https?:\/\//i.test(s.url || "") ? `<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.name)}</a>` : esc(s.name)}${s.retrieved ? " · read " + esc(s.retrieved) : ""}</cite></blockquote>`).join("") || `<div class="ctx bad">No proof yet. Add one below, or delete this note.</div>`}
+          <cite>${/^https?:\/\//i.test(s.url || "") ? `<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.name)}</a>` : esc(s.name)}${s.retrieved ? " · read " + esc(s.retrieved) : ""}</cite></blockquote>`).join("") || `<div class="ctx bad">No proof yet. Add one below, or delete this fact.</div>`}
         <details class="edit-proof"><summary>Change the proof</summary>
           <div class="stack" style="margin-top:8px">
             <input type="text" data-pname="${i}" placeholder="Source name, e.g. Wikipedia: Title" value="${esc(((n.sources || [])[0] || {}).name || "")}">
             <input type="url" data-purl="${i}" placeholder="Link to the exact page version" value="${esc(((n.sources || [])[0] || {}).url || "")}">
-            <textarea data-pquote="${i}" rows="2" placeholder="Paste the sentence from that page that proves the note">${esc(((n.sources || [])[0] || {}).quote || "")}</textarea>
+            <textarea data-pquote="${i}" rows="2" placeholder="Paste the sentence from that page that proves the fact">${esc(((n.sources || [])[0] || {}).quote || "")}</textarea>
           </div></details>
         <div class="src">${communityOnly ? "" : `Priority ${rank + 1} of ${T.notes.length} · `}
           ${localOnly || unsaved ? "" : `<span data-playback>${selection} · </span>`}
-          ${({ community: "from the community", edited: "a community note you changed", shared: "yours, shared with the community" })[from] || (n.origin === "ai" ? "written by AI" : "written by a person")}</div></div>
+          ${({ community: "from the community", edited: "a community fact you changed", shared: "yours, shared with the community" })[from] || (n.origin === "ai" ? "written by AI" : "written by a person")}</div></div>
       <div class="actions">
         ${from === "community" ? `<a class="btn small" href="${reportUrl(n)}" target="_blank" rel="noopener" title="Tell the community's reviewers what's wrong. They fix it for everyone.">Report a problem</a>`
           : from === "shared" ? "" : `<label class="check"><input type="checkbox" data-rev="${i}" ${n.reviewed ? "checked" : ""}> This is right</label>`}
-        ${communityOnly || from === "community" ? "" : `<button class="btn small" data-up="${i}" title="Give this note a better chance of being selected without changing its time" ${rank > 0 && D.from?.[T.official[rank - 1]] !== "community" ? "" : "disabled"}>Raise priority</button>`}
+        ${communityOnly || from === "community" ? "" : `<button class="btn small" data-up="${i}" title="Give this fact a better chance of being selected without changing its time" ${rank > 0 && D.from?.[T.official[rank - 1]] !== "community" ? "" : "disabled"}>Raise priority</button>`}
         ${(D.trivia_only || []).includes(n.id) && (from === "yours" || !D.from) ? `<span class="hint" title="The community doesn't accept IMDb or other trivia sites as proof. Change the proof to a source like Wikipedia to share it.">Can't share: its only proof is a trivia site</span>`
           : from === "yours" ? shareAction(n) : ""}
-        <button class="btn small danger" data-del="${i}" title="${from === "community" ? "Hide this community note on your server only" : "Remove this note (nothing is lost until you save)"}">${from === "community" ? "Hide" : "Delete"}</button></div></div>`;
-  }).join("") || `<div class="empty">No notes yet. Press <b>Add a note</b>, <b>Import notes</b>, or check the community from <b>More</b>.</div>`;
+        <button class="btn small danger" data-del="${i}" title="${from === "community" ? "Hide this community fact on your server only" : "Remove this fact (nothing is lost until you save)"}">${from === "community" ? "Hide" : "Delete"}</button></div></div>`;
+  }).join("") || `<div class="empty">No facts yet. Press <b>Add a fact</b>, <b>Import facts</b>, or check the community from <b>More</b>.</div>`;
   $all("button[data-share-one]").forEach(el => el.onclick = () => prepareShare(el.dataset.shareOne));
   $all("[data-text]").forEach(el => el.oninput = () => { T.notes[+el.dataset.text].text = el.value; dirty(); });
   $all("[data-time]").forEach(el => el.onchange = () => { const ms = parseTime(el.value);
@@ -349,7 +366,7 @@ function render() {
     }
     if (ms === n.start_ms) { el.value = noteTime(ms); show($("#msg"), ""); return; }
     const l = pinLine(ms);
-    if (!l) { el.value = noteTime(n.start_ms); return show($("#msg"), SUBS.length ? `Nobody speaks within 30 seconds of ${fmt(ms)}, so the note can't be pinned there. Pick a time near some dialogue.` : "This title's dialogue isn't available, so notes can't be moved.", "bad"); }
+    if (!l) { el.value = noteTime(n.start_ms); return show($("#msg"), SUBS.length ? `Nobody speaks within 30 seconds of ${fmt(ms)}, so the fact can't be pinned there. Pick a time near some dialogue.` : "This title's dialogue isn't available, so facts can't be moved.", "bad"); }
     n.start_ms = ms; n.anchor = { text: l.text, cue_start_ms: l.start_ms }; show($("#msg"), ""); dirty(); render(); });
   const proofField = (attr, field) => $all(`[data-${attr}]`).forEach(el => el.oninput = () => {
     const n = T.notes[+el.dataset[attr]]; n.sources = n.sources && n.sources.length ? n.sources : [{ name: "", url: "", quote: "" }];
@@ -365,14 +382,14 @@ function render() {
   $("#rej-card").hidden = !rej.length;
   $("#rej").innerHTML = rej.map((r, i) => `<li><b>${esc(r.text)}</b><br>Why: ${esc(plainReason(r.reason))}<br><button class="btn small" data-restore="${i}" style="margin-top:4px">Put it back</button></li>`).join("");
   $all("#rej [data-restore]").forEach(b => b.onclick = () => {
-    if (!SUBS.length) return show($("#msg"), "Dialogue is unavailable. This note is still in the rejected list.", "bad");
+    if (!SUBS.length) return show($("#msg"), "Dialogue is unavailable. This fact is still in the rejected list.", "bad");
     const r = rej[+b.dataset.restore];
     addNote(r.text, 0, r.evidence || "", r);
     show($("#msg"), "Put back near the start. Type the right time in its Shows at box, add the proof link, then press Save changes.", ""); });
 }
 function addNote(text = "", ms, quote = "", rejection = null) {
   if (ms === undefined) ms = T.notes.length ? T.notes[T.notes.length - 1].start_ms + 120000 : 60000;
-  if (!SUBS.length) return show($("#msg"), "This title's dialogue isn't available, so a new note can't be pinned to a moment. Check Settings > Check setup.", "bad");
+  if (!SUBS.length) return show($("#msg"), "This title's dialogue isn't available, so a new fact can't be pinned to a moment. Check Settings > Check setup.", "bad");
   let l = pinLine(ms);
   if (!l) { l = nearestLine(ms) || SUBS[0]; ms = l.start_ms; }
   const id = "n" + Date.now().toString(36);
@@ -397,7 +414,7 @@ function dirty() {
   unsaved = true; lockControls(); resetShare(); clearTimeout(hideBar);
   $("#savebar").hidden = false;
   $("#savebar").classList.remove("done");
-  $("#dirty").textContent = "Save or undo changes to refresh the playback preview and share notes.";
+  $("#dirty").textContent = "Save or undo changes to refresh the playback preview and share facts.";
 }
 window.addEventListener("beforeunload", e => { if (unsaved) { e.preventDefault(); e.returnValue = ""; } });
 $("#undo").onclick = titleAction(async () => {
@@ -425,16 +442,20 @@ $("#save").onclick = titleAction(async () => {
   }
   unsaved = false;
   $("#savebar").classList.add("done");
-  $("#dirty").textContent = r.warning ? "Notes saved. Subtitles may be out of date. " + r.warning
-    : D.choice?.source === "community" ? "Saved locally. Playback still uses only community notes."
-    : "Saved. Check the playback preview to see which notes are selected.";
+  $("#dirty").textContent = r.warning ? "Facts saved. Subtitles may be out of date. " + r.warning
+    : D.choice?.source === "community" ? "Saved locally. Playback still uses only community facts."
+    : "Saved. Check the playback preview to see which facts are selected.";
   if (!r.warning) hideBar = setTimeout(() => { if (!unsaved) $("#savebar").hidden = true; }, 6000);
   await load();
 }, true);
 const AI_NAMES = { anthropic: "Claude", gemini: "Gemini", openai: "your AI", ollama: "Ollama" };
 $("#get").onclick = titleAction(async () => {
+  if (T) {  // the community already has it: nothing to ask an AI for
+    await api(`/api/ui/items/${KEY}/run?community=true`, { method: "POST" });
+    return load();
+  }
   const ai = SETTINGS.ai_provider && SETTINGS.ai_provider !== "none" ? AI_NAMES[SETTINGS.ai_provider] || "your AI" : "";
-  if (ai && !confirm(`Get notes for this title? Checking the community doesn’t use your provider. If the community has none, ${ai} writes them on your own AI account, which costs money. A title you start by hand doesn't count toward your daily limit.`)) return;
+  if (ai && !confirm(`Get facts for this title? Checking the community is free. If the community has none, ${ai} writes them on your own AI account, which costs money. A title you start by hand doesn't count toward your daily limit.`)) return;
   await api(`/api/ui/items/${KEY}/run`, { method: "POST" });
   await load();
 });
@@ -453,16 +474,16 @@ function confirmChange(question, detail, action) {
     dialog.showModal();
   });
 }
-const usage = SETTINGS.ai_provider === "ollama" ? "This runs on your Ollama server." : "This uses your provider and may cost money.";
+const usage = SETTINGS.ai_provider === "ollama" ? "This runs on your Ollama server." : "This uses your AI and may cost money.";
 $("#more").onclick = titleAction(async () => {
   $(".more").open = false;
-  if (!confirm(`Look for new facts and keep every existing note? ${usage}`)) return;
+  if (!confirm(`Look for new facts and keep every existing fact? ${usage}`)) return;
   await api(`/api/ui/items/${KEY}/run?more=true`, { method: "POST" }); await load();
 });
 $("#regen").onclick = titleAction(async () => {
   $(".more").open = false;
   const replace = T.notes.length > 0;
-  const detail = replace ? "Notes you wrote, imported or checked stay. Older unchecked edits may be replaced. Choose Find more to keep every note. You can restore the previous set from Backups. " : "";
+  const detail = replace ? "Facts you wrote, imported or checked stay. Older unchecked edits may be replaced. Choose Find more to keep every fact. You can restore the previous set from Backups. " : "";
   if (!await confirmChange(replace ? "Replace unchecked drafts?" : "Create new drafts?",
       detail + usage, replace ? "Replace drafts" : "Create drafts")) return;
   await api(`/api/ui/items/${KEY}/run?regenerate=true`, { method: "POST" });
@@ -473,18 +494,41 @@ $("#publish").onclick = titleAction(async () => {
   show($("#msg"), D.source === "files" ? "Writing the subtitle files…" : `Sending to ${APP}…`);
   const r = await api(`/api/ui/items/${KEY}/publish`, { method: "POST" });
   await load();
-  show($("#msg"), r.message, r.status === "ready" ? "ok" : "bad");
+  show($("#msg"), r.status === "ready" ? `${D.source === "files" ? "Subtitle files updated" : "Sent to " + APP}. ${watchLine()}` : r.message, r.status === "ready" ? "ok" : "bad");
 });
+// Open until someone closes it. When facts can't appear yet, say so before anyone goes looking for them.
+let toldWatch = false;
+function showWatch() {
+  const st = D.state.status || "new", ready = st === "ready";
+  const chosen = T && ready ? T.notes.filter(n => (D.levels?.[D.choice?.level || "medium"] || []).includes(n.id)) : [];
+  const first = chosen.length ? Math.min(...chosen.map(n => n.start_ms)) : null;
+  const text = first !== null ? `The first fact appears about ${fmt(first)} in.${chosen.length > 1 ? ` ${chosen.length} in all.` : ""}`
+    : ready ? "No facts match your settings, so none will appear. Change the amount or kinds in Settings."
+    : st === "no-subs" ? "Facts can’t appear for this title yet. Your copy needs English text subtitles, so Factrack knows when to show each one."
+    : T ? `These facts won’t appear until you press ${$("#publish").hidden ? $("#get").textContent : D.send_label}.`
+    : st === "missing" ? "Nothing will appear for this title yet, because it has no facts."
+    : "Nothing will appear for this title yet. Press Get facts first.";
+  show($("#watch-note"), text, first !== null ? "ok" : "");
+  $("#watch .trackhelp").hidden = !ready;
+  if (toldWatch) return;
+  toldWatch = true;
+  let closed = false;
+  try { closed = localStorage.getItem("watch-closed") === "1"; } catch (e) {}
+  $("#watch").open = !ready || !closed;
+}
+$("#watch > summary").onclick = () => {  // the click happens before the panel toggles
+  try { localStorage.setItem("watch-closed", $("#watch").open ? "1" : "0"); } catch (e) {}
+};
 async function loadBackups() {
   const request = ++backupRequest;
   const list = await api(`/api/ui/items/${KEY}/backups`).catch(() => null);
   if (request !== backupRequest || !list) return;
   $("#bak-open").hidden = !list.length; $("#bak-open").textContent = `Backups (${list.length})`;
   $("#bak-list").innerHTML = list.map(b => `<div class="row" style="padding:6px 0;border-top:1px solid var(--line)">
-    <div class="grow">${esc(new Date(b.time * 1000).toLocaleString())} · ${b.notes} notes</div>
+    <div class="grow">${esc(new Date(b.time * 1000).toLocaleString())} · ${b.notes} facts</div>
     <button class="btn small" data-restore="${esc(b.id)}">Restore</button></div>`).join("");
   $all("#bak-list [data-restore]").forEach(el => el.onclick = titleAction(async () => {
-    if (!confirm("Put these notes back? What's there now is kept as another backup.")) return;
+    if (!confirm("Put these facts back? What's there now is kept as another backup.")) return;
     const r = await api(`/api/ui/items/${KEY}/restore?backup=${encodeURIComponent(el.dataset.restore)}&rev=${encodeURIComponent(D.track_rev)}`, { method: "POST" });
     await load();
     await loadBackups();
@@ -516,7 +560,7 @@ async function copyText(url, what) {
       if (id === copyRequest) status.textContent = `Copied ${what}.`;
     } catch {
       if (id !== copyRequest) return;
-      status.textContent = "Copy the selected text below. Your pasted notes are unchanged.";
+      status.textContent = "Copy the selected text below. Your pasted facts are unchanged.";
       field.hidden = false;
       field.value = t;
       field.focus();
@@ -525,8 +569,8 @@ async function copyText(url, what) {
   } catch (e) { if (id === copyRequest) status.textContent = e.message; }
 }
 $("#imp-copy").onclick = () => copyText(`/api/ui/items/${KEY}/import-template`, "the template");
-$("#imp-copy-notes").onclick = () => copyText(`/api/ui/items/${KEY}/import-template?with_notes=true`, "the template with your notes");
-$("#imp-export").onclick = () => copyText(`/api/ui/items/${KEY}/export`, "the current notes");
+$("#imp-copy-notes").onclick = () => copyText(`/api/ui/items/${KEY}/import-template?with_notes=true`, "the template with your facts");
+$("#imp-export").onclick = () => copyText(`/api/ui/items/${KEY}/export`, "the current facts");
 let shareRequest = 0;
 function resetShare() {
   ++shareRequest;
@@ -546,12 +590,12 @@ function shareAction(n) {
     const tooLong = Array.isArray(n.sources) && n.sources.some(s =>
       [...String(s?.quote || "").trim().replace(/\s+/g, " ")].length > D.share_quote_limit);
     return tooLong ? `<span class="hint">To share, shorten the proof quote to ${D.share_quote_limit} characters or fewer.</span>`
-      : '<span class="hint">Add a source name, link and proof quote to share this note.</span>';
+      : '<span class="hint">Add a source name, link and proof quote to share this fact.</span>';
   }
   if (url.length > D.share_limit)
     return `<button class="btn small" data-share-one="${esc(n.id)}">Share on GitHub</button>`;
   return `<a class="btn small" data-share-one="${esc(n.id)}" href="${esc(url)}" target="_blank" rel="noopener noreferrer"
-    title="Review this note and its proof on GitHub before submitting">Share on GitHub</a>`;
+    title="Review this fact and its proof on GitHub before submitting">Share on GitHub</a>`;
 }
 function draftLink(link, i, count) {
   const title = count > 1 ? `Open part ${i + 1} of ${count} on GitHub` : "Open draft on GitHub";
@@ -561,8 +605,8 @@ function draftLink(link, i, count) {
     const notes = url.searchParams.get("notes");
     url.searchParams.delete("notes");
     paste = `<p>This part is too long for a link. Copy the text below and paste it into the Notes box on GitHub.</p>
-      <textarea aria-label="Notes for part ${i + 1}" rows="4" readonly>${esc(notes)}</textarea>
-      <button type="button" class="btn small" data-copy-part>Copy notes</button> `;
+      <textarea aria-label="Facts for part ${i + 1}" rows="4" readonly>${esc(notes)}</textarea>
+      <button type="button" class="btn small" data-copy-part>Copy facts</button> `;
   }
   return `<div>${paste}<a class="btn small" target="_blank" rel="noopener noreferrer" href="${esc(url.href)}">${title}</a></div>`;
 }
@@ -572,21 +616,21 @@ async function prepareShare(note) {
   $("#share-all").disabled = true;
   $("#share-all").setAttribute("aria-expanded", "true");
   box.hidden = false;
-  box.textContent = "Preparing your saved notes…";
+  box.textContent = "Preparing your saved facts…";
   try {
     const q = new URLSearchParams({ rev: D.track_rev });
     if (note) q.set("note", note);
     const r = await api(`/api/ui/items/${KEY}/share?${q}`);
     if (id !== shareRequest || unsaved) return;
     if (!r.links.length) {
-      box.textContent = "No eligible notes remain. Reload to check the latest community notes.";
+      box.textContent = "No eligible facts remain. Reload to check the latest community facts.";
       return;
     }
     const repo = SETTINGS.community_repo || "cmgfender/factrack";
     const moment = (time, part) => `<b>${esc(time)}</b>` + (r.links.length > 1 ? " in part " + esc(String(part)) : "");
     const warnings = (r.similar || []).map(pair =>
-      `<p class="msg">Check the notes at ${moment(pair.first, pair.first_part || pair.part)} and ${moment(pair.second, pair.part)}. Both are included, but the community may skip one as a duplicate. If they describe different facts, make the distinction clear before submitting.</p>`).join("");
-    box.innerHTML = `<p><b>${r.notes} ${r.notes === 1 ? "note" : "notes"} for ${esc(repo)}</b></p>${warnings}
+      `<p class="msg">Check the facts at ${moment(pair.first, pair.first_part || pair.part)} and ${moment(pair.second, pair.part)}. Both are included, but the community may skip one as a duplicate. If they describe different facts, make the distinction clear before submitting.</p>`).join("");
+    box.innerHTML = `<p><b>${r.notes} ${r.notes === 1 ? "fact" : "facts"} for ${esc(repo)}</b></p>${warnings}
       <p class="hint">Sign in to GitHub and review ${r.links.length > 1 ? "each part separately" : "the draft"}. If sign-in takes you to the GitHub home page, open the draft again here. Check the timing, spoiler setting and proof. Confirm the licence, then submit ${r.links.length > 1 ? "each part once" : "the issue"}. The community reviews submissions before adding them.</p>
       <div class="row">${r.links.map((link, i) => draftLink(link, i, r.links.length)).join("")}</div>`;
     box.querySelectorAll("[data-copy-part]").forEach(btn => btn.onclick = async () => {
@@ -596,7 +640,7 @@ async function prepareShare(note) {
     });
     box.focus();
   } catch (e) {
-    if (id === shareRequest) box.textContent = e.message + " No notes were submitted.";
+    if (id === shareRequest) box.textContent = e.message + " No facts were submitted.";
   } finally {
     if (id === shareRequest) $("#share-all").disabled = false;
   }
@@ -613,19 +657,19 @@ function clearPreview() {
   $("#imp-out").replaceChildren();
 }
 $("#imp-text").oninput = clearPreview;
-function noteCount(n) { return n + (n === 1 ? " note" : " notes"); }
+function noteCount(n) { return n + (n === 1 ? " fact" : " facts"); }
 function importSummary(r, applied) {
   const list = (items, f) => items.length ? `<ul>${items.map(f).join("")}</ul>` : "";
   const summary = applied ? `Added ${r.notes.length} and updated ${r.updates.length}` :
-    [r.notes.length && `${r.notes.length} new ${r.notes.length === 1 ? "note" : "notes"}`,
+    [r.notes.length && `${r.notes.length} new ${r.notes.length === 1 ? "fact" : "facts"}`,
      r.updates.length && `${r.updates.length} ${r.updates.length === 1 ? "update" : "updates"}`].filter(Boolean).join(" · ") || "No changes";
   return `<p><b>${summary}</b>` +
     (r.unchanged.length ? ` · ${r.unchanged.length} unchanged` : "") +
     (r.duplicates.length ? ` · ${noteCount(r.duplicates.length)} already here` : "") +
     (r.problems.length ? ` · ${r.problems.length} need${r.problems.length === 1 ? "s" : ""} a fix` : "") + "</p>" +
-    (r.warning ? `<p class="msg bad">Notes saved. Subtitles may be out of date. ${esc(r.warning)}</p>` : "") +
-    (r.problems.length ? list(r.problems, p => `<li>${p.n ? `Note ${p.n}` : "The paste"}${p.text ? ` (“${esc(p.text)}”)` : ""}: ${esc(p.why)}</li>`) : "") +
-    (r.duplicates.length ? list(r.duplicates, d => `<li>Already here · Note ${d.n} (“${esc(d.text)}”)</li>`) : "") +
+    (r.warning ? `<p class="msg bad">Facts saved. Subtitles may be out of date. ${esc(r.warning)}</p>` : "") +
+    (r.problems.length ? list(r.problems, p => `<li>${p.n ? `Fact ${p.n}` : "The paste"}${p.text ? ` (“${esc(p.text)}”)` : ""}: ${esc(p.why)}</li>`) : "") +
+    (r.duplicates.length ? list(r.duplicates, d => `<li>Already here · Fact ${d.n} (“${esc(d.text)}”)</li>`) : "") +
     (r.timed_to ? `<p class="hint">Timed to ${esc(r.timed_to)}.</p>` : "");
 }
 async function importNotes(apply, mode = "add") {
@@ -639,7 +683,7 @@ async function importNotes(apply, mode = "add") {
   try {
     if (!apply) {
       clearPreview();
-      out.textContent = "Checking your notes…";
+      out.textContent = "Checking your facts…";
     }
     if (apply && mode === "replace") {
       // A note that repeats a local fact in Add mode can be new in Replace mode.
@@ -647,21 +691,21 @@ async function importNotes(apply, mode = "add") {
       const count = preview.notes.length + preview.updates.length;
       if (preview.problems.length || !count || !preview.local_count) {
         clearPreview();
-        out.innerHTML = '<p class="msg bad">Nothing replaced. Check the notes below and try again.</p>' + importSummary(preview, false);
+        out.innerHTML = '<p class="msg bad">Nothing replaced. Check the facts below and try again.</p>' + importSummary(preview, false);
         return;
       }
       const skipped = preview.total - count;
-      const detail = `This replaces ${preview.local_count} local ${preview.local_count === 1 ? "note" : "notes"} for ${D.label}, including checked notes. ` +
+      const detail = `This replaces ${preview.local_count} local ${preview.local_count === 1 ? "fact" : "facts"} for ${D.label}, including checked facts. ` +
         (skipped ? `${noteCount(skipped)} will be skipped. ` : "") +
-        "Community notes stay. You can restore your previous set from More → Backups.";
-      if (!await confirmChange(`Replace local notes with ${noteCount(count)}?`, detail, "Replace local notes")) return;
+        "Community facts stay. You can restore your previous set from More → Backups.";
+      if (!await confirmChange(`Replace local facts with ${noteCount(count)}?`, detail, "Replace local facts")) return;
     }
-    if (apply) out.textContent = "Saving notes…";
+    if (apply) out.textContent = "Saving facts…";
     const r = await send(apply);
     clearPreview();
     out.innerHTML = importSummary(r, r.applied);
     if (r.applied && mode === "replace") {
-      out.insertAdjacentHTML("afterbegin", '<p class="msg ok">Local notes replaced. Your previous set is in More → Backups.</p>');
+      out.insertAdjacentHTML("afterbegin", '<p class="msg ok">Local facts replaced. Your previous set is in More → Backups.</p>');
     }
     if (apply) {
       if (!r.applied) {
@@ -672,12 +716,12 @@ async function importNotes(apply, mode = "add") {
       $("#imp-check").disabled = !field.value.trim();
       if (mode === "replace") refreshBackups = true;
       try { await load(); }
-      catch (e) { out.insertAdjacentHTML("beforeend", `<p class="msg bad">Notes saved. ${esc(e.message)}</p>`); }
+      catch (e) { out.insertAdjacentHTML("beforeend", `<p class="msg bad">Facts saved. ${esc(e.message)}</p>`); }
       return;
     }
     const add = r.notes.length, update = r.updates.length;
     if (!add && !update) {
-      out.insertAdjacentHTML("afterbegin", `<p>${r.problems.length ? "Fix the problems below and check again." : "These notes are already here."}</p>`);
+      out.insertAdjacentHTML("afterbegin", `<p>${r.problems.length ? "Fix the problems below and check again." : "These facts are already here."}</p>`);
       return;
     }
     checkedPaste = { text, rev };
@@ -685,7 +729,7 @@ async function importNotes(apply, mode = "add") {
     $("#imp-actions").hidden = false;
     $("#imp-add").disabled = false;
     $("#imp-add").textContent = update ? (add ? `Add ${add} and update ${update}` : `Update ${noteCount(update)}`) : `Add ${noteCount(add)}`;
-    const hint = r.problems.length ? "You can save the valid notes now. Fix the problems before replacing the whole set." : "Nothing saved yet. All other notes stay.";
+    const hint = r.problems.length ? "You can save the valid facts now. Fix the problems before replacing the whole set." : "Nothing saved yet. All other facts stay.";
     out.insertAdjacentHTML("beforeend", `<p class="hint">${hint}</p>`);
     $("#imp-advanced").hidden = $("#imp-replace").disabled = !r.local_count || !!r.problems.length;
   } catch (e) {

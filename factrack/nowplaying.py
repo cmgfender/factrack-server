@@ -461,6 +461,8 @@ class Devices:
             # A hook is for a push service on the internet (a phone's Lock Screen relay). Pointed at this server's own
             # network, a paired device could make the server POST to the router or another box's admin page.
             raise ValueError("url must be an address on the internet, not on this server's own network")
+        if self.resolves_inside(parts.hostname):
+            raise ValueError("url must be an address on the internet, not on this server's own network")
         with self._lock:
             hooks = device.setdefault("hooks", [])
             if len(hooks) >= MAX_HOOKS:
@@ -469,6 +471,10 @@ class Devices:
             hooks.append(hook)
             self._save()
             return {"id": hook["id"]}
+
+    def resolves_inside(self, host: str) -> bool:
+        """Where a hook's name leads (tests replace this)."""
+        return _resolves_inside(host)
 
     def delete_hook(self, device: dict, hook_id: str) -> bool:
         with self._lock:
@@ -498,6 +504,27 @@ def _inside_address(host: str) -> bool:
             (".local", ".lan", ".home", ".home.arpa", ".internal", ".localdomain", ".localhost"))
     ip = getattr(ip, "ipv4_mapped", None) or ip
     return not ip.is_global
+
+
+def _resolves_inside(host: str) -> bool:
+    """True when a name that looks public leads to this server's own network: any address it resolves to is
+    private, loopback or link-local (a name pointed at 192.168.1.1, or a number written another way, 0x7f.1).
+    A name that doesn't resolve right now says nothing, and the send fails by itself."""
+    import ipaddress
+    import socket
+    try:
+        found = {info[4][0] for info in socket.getaddrinfo(host.strip("[]"), None, proto=socket.IPPROTO_TCP)}
+    except (OSError, UnicodeError):
+        return False
+    for addr in found:
+        try:
+            ip = ipaddress.ip_address(addr.split("%", 1)[0])
+        except ValueError:
+            continue
+        ip = getattr(ip, "ipv4_mapped", None) or ip
+        if not ip.is_global:
+            return True
+    return False
 
 
 def upcoming(notes: list[dict], position_ms: int) -> list[dict]:
@@ -625,6 +652,11 @@ class Follow:
         # A stop, seek, outage or change of receiver can invalidate queued work.
         if (self._stop.is_set() or self.watcher_for() is not watcher or (url, follow) not in self.devices.hooks()
                 or watcher.hook_version() != version):
+            return False, time.monotonic()
+        if getattr(self.devices, "resolves_inside", _resolves_inside)(urlsplit(url).hostname or ""):
+            # The name was public when the hook was added and has since been pointed at this network.
+            log.warning("Now-playing hook at %s now leads to this server's own network: not sent",
+                        urlsplit(url).hostname)
             return False, time.monotonic()
         try:
             response = self.client.post(url, json=body)

@@ -66,6 +66,7 @@ class Settings:
     fill_every_s: int = 120  # Maximalist: a stretch of dialogue this long with no note is filled
     notes_lang: str = "en"
     notes_categories: list = field(default_factory=list)  # categories or groups to show (trivia, goofs, details, other); empty: all
+    first_version: str = ""  # the release this server was set up with; Settings hides What's new from before it
     notes_spoilers: bool = True  # False leaves out notes that give away something later in the film
     notes_source: str = "both"  # server (only this server's notes) | both (plus new community notes) | community
     # Research on the web too: besides Wikipedia, the pages it cites and (with Claude or Gemini) what a web search
