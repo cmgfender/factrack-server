@@ -790,3 +790,16 @@ def test_a_show_is_named_the_way_its_folder_spells_it(tmp_path):
     (other / "A Different Name S01E04.mkv").write_bytes(b"v")
     items, _ = folders.scan([str(tmp_path)])
     assert sorted({i.show_title for i in items}) == ["A Different Name", "Marvel's Agents of S.H.I.E.L.D", "The Wire"]
+
+
+def test_a_pipe_named_like_a_subtitle_file_is_not_read(tmp_path):
+    """Reading a pipe never ends: the title stayed on "Finding subtitles" and every title after it waited."""
+    import os
+    from factrack import media
+    video = tmp_path / "Film (2000).mkv"
+    video.write_bytes(b"v")
+    os.mkfifo(tmp_path / "Film (2000).en.srt")
+    (tmp_path / "Subs").mkdir()
+    os.mkfifo(tmp_path / "Subs" / "2_English.srt")
+    os.symlink(tmp_path / "gone.srt", tmp_path / "Film (2000).eng.srt")
+    assert media.sidecar_candidates(video) == []
