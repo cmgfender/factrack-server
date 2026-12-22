@@ -725,3 +725,18 @@ def test_an_episode_file_without_a_name_is_called_by_its_number(tmp_path):
     (show / "Breaking Bad - S01E02 - Cat's in the Bag.mkv").write_bytes(b"v")
     items, _ = folders.scan([str(tmp_path)])
     assert sorted(i.label for i in items) == ["Breaking Bad S01E01 · Episode 1", "Breaking Bad S01E02 · Cat's in the Bag"]
+
+
+def test_a_film_in_parts_with_no_year_in_its_name_is_one_film_under_its_own_name(tmp_path):
+    from factrack import folders
+    for rel in ("Oz {imdb-tt0032138}/The Wizard of Oz - pt1.mkv", "Oz {imdb-tt0032138}/The Wizard of Oz - pt2.mkv",
+                "X/Some Film cd1.avi", "X/Some Film cd2.avi", "Heat (1995)/Heat (1995) - pt1.mkv",
+                "Heat (1995)/Heat (1995) - pt2.mkv", "Harry Potter and the Deathly Hallows Part 1.mkv",
+                "Harry Potter and the Deathly Hallows Part 2.mkv"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_bytes(b"v")
+    items, todo = folders.scan([str(tmp_path)])
+    assert sorted((i.label, len(i.files)) for i in items) == [
+        ("Harry Potter and the Deathly Hallows Part 1", 1), ("Harry Potter and the Deathly Hallows Part 2", 1),
+        ("Heat (1995)", 2), ("Some Film", 2), ("The Wizard of Oz", 2)]
+    assert "Some Film" in [t["title"] for t in todo]  # and looked up by the film's name, not "Some Film cd1"

@@ -187,6 +187,19 @@ def from_key(key: str | None) -> dict:
 
 
 def identify(video: Path, root: str = "", matches: dict | None = None, looked_up: dict | None = None) -> dict:
+    """What a file is (see _identify), with a part's number taken off a film's name: "Some Film cd1.avi" and
+    "Some Film cd2.avi" with no year in their names were two films called "Some Film cd1" and "Some Film cd2",
+    looked up by those names, and never joined as the two halves of one film."""
+    found = _identify(video, root, matches, looked_up)
+    title = found.get("title")
+    m = _PART.search(title) if found.get("kind") == "movie" and isinstance(title, str) and _PART.search(video.stem) else None
+    # ("Part 1" is left alone: with no year to go by, "Deathly Hallows Part 1" and "Part 2" are two films.)
+    if m and fk._tidy(title[:m.start()]) and not re.search(r"part", m.group(0), re.I):
+        found = {**found, "title": fk._tidy(title[:m.start()])}
+    return found
+
+
+def _identify(video: Path, root: str = "", matches: dict | None = None, looked_up: dict | None = None) -> dict:
     """What a file is: the owner's own pick first, then names and .nfo files, then an earlier lookup."""
     rel = str(video.relative_to(root)) if root and str(video).startswith(str(Path(root)) + os.sep) else video.name
     nfo, show_nfo = nfo_for(video)
