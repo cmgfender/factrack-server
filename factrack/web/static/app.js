@@ -42,20 +42,46 @@ function trackLabel(code) {
   try { const n = new Intl.DisplayNames(["en"], { type: "language" }).of(code); if (n && n.toLowerCase() !== code) return n; } catch (e) {}
   return code || "?";
 }
-function trackHelp(lang, combinedLang, combinedOn) {
-  const row = (code, what) => `<li><b>${esc(trackLabel(code))}</b> <span class="code">${esc(String(code).toUpperCase())}</span>: ${what}</li>`;
-  const combined = combinedOn && combinedLang && combinedLang !== lang;
-  return `<b>Watching in Plex, Jellyfin, Emby, Infuse and other apps.</b> Open the subtitles menu and pick the extra track:
-    <ul>${row(lang, "trivia only")}${combined ? row(combinedLang, "the dialogue with trivia mixed in, so you don't have to choose") : ""}</ul>
-    <span class="hint">The Plex app shows the name (e.g. "${esc(trackLabel(lang))} (SRT External)"), Plezy shows just the code
-    (${esc(String(lang).toUpperCase())}${combined ? " and " + esc(String(combinedLang).toUpperCase()) : ""}), and some apps say Unknown.
-    Why: Plex can't give a subtitle file its own name, so it names the track after its language code. Factrack uses codes
-    that aren't real languages so its tracks never replace your real subtitles. Not in the menu? In Plex, open the
-    title's ⋯ menu and choose Refresh Metadata, and make sure the library has "Use local assets" on.</span>`;
+// Where facts appear and how to turn them on, in the same words on every page. WATCH comes from base.html.
+const PLAYERS = { plex: "Plex", jellyfin: "Jellyfin", emby: "Emby" };
+const playerName = () => PLAYERS[window.WATCH?.kind] || "your player";
+function watchTracks(w = window.WATCH) {
+  const both = w.combined && w.combinedLang && w.combinedLang !== w.lang;
+  return { facts: trackLabel(w.lang), both: both ? trackLabel(w.combinedLang) : "" };
+}
+// One sentence for places with no room for the steps.
+function watchLine(title = "it") {
+  return `Play ${title} in ${playerName()}, open the subtitles menu and pick “${watchTracks().facts}”.`;
+}
+// A sketch of the subtitles menu, so the odd track name is recognised when it turns up.
+function trackMenu(w = window.WATCH) {
+  const t = watchTracks(w), tail = !w.kind || w.kind === "plex" ? " (SRT External)" : "";
+  const row = (name, what) => `<li class="pick"><b>${esc(name)}${tail}</b><span>${what}</span></li>`;
+  return `<div class="trackmenu"><div class="cap">Subtitles</div><ul><li>Off</li><li>English</li>
+    ${row(t.facts, "facts only")}${t.both ? row(t.both, "facts and the dialogue") : ""}</ul></div>`;
+}
+function trackHelp(w = window.WATCH) {
+  const app = esc(playerName()), t = watchTracks(w), codes = [w.lang, t.both && w.combinedLang].filter(Boolean).map(c => esc(String(c).toUpperCase()));
+  return `<div class="watchhow"><ol>
+      <li><b>Play the title in ${app}</b> as you always do, on a TV, phone or computer.</li>
+      <li><b>Open the subtitles menu</b> while it plays.</li>
+      <li><b>Pick “${esc(t.facts)}”.</b> That’s Factrack.${t.both ? ` Want normal subtitles too? Pick “${esc(t.both)}” instead.` : ""}</li>
+      <li><b>Keep watching.</b> Facts pop up where subtitles do${String(w.prefix || "").trim() ? `, starting with ${esc(w.prefix.trim())}` : ""}. There can be several minutes between them.</li>
+    </ol>${trackMenu(w)}</div>
+    <details class="watchmore"><summary>Can’t find it in the menu?</summary><ul>
+      <li>Some apps show only the code (${codes.join(" or ")}) or the word Unknown.</li>
+      <li>The title must say <b>Ready</b> in the Factrack Library.</li>
+      ${!w.kind || w.kind === "plex" ? "<li>In Plex, open the title’s ⋯ menu and choose Refresh Metadata. In the library’s settings, turn on “Use local assets”.</li>"
+        : w.kind === "files" ? "<li>Close the video and open it again, so the player sees the new subtitle file.</li>"
+        : `<li>In ${app}, open the title’s ⋯ menu and choose Refresh metadata.</li>`}
+      <li>Why the odd name? Players name a subtitle file after its language. Factrack uses codes that aren’t real languages, so it never replaces your own subtitles.</li>
+    </ul></details>`;
 }
 function renderTrackHelp(root = document) {
   $all(".trackhelp", root).forEach(el => {
-    el.innerHTML = trackHelp(el.dataset.lang, el.dataset.combinedLang, el.dataset.combined === "true");
+    const d = el.dataset;  // setup and Settings preview codes that aren't saved yet
+    el.innerHTML = trackHelp({ ...window.WATCH, ...(d.lang ? { lang: d.lang, combinedLang: d.combinedLang, combined: d.combined === "true" } : {}),
+      ...(d.prefix !== undefined ? { prefix: d.prefix } : {}) });
   });
 }
 document.addEventListener("DOMContentLoaded", () => renderTrackHelp());

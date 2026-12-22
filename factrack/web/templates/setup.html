@@ -15,7 +15,8 @@
     <!-- 1: Where the media is -->
     <section class="step card stack" data-s="0">
       <div><h1>Welcome to Factrack</h1>
-      <p class="sub">Trivia that pops up while you watch, each note with its proof. Setup takes about five minutes.</p></div>
+      <p class="sub">Factrack adds pop-up facts to movies and shows you already own. They appear on screen like subtitles, in the player you already use. Setup takes about five minutes.</p></div>
+      <div class="preview small"><div class="cap">ⓘ Morgan Freeman's character was written as an Irish redhead in the original novella.</div></div>
       <div><h2 style="margin:0 0 4px">Where is your media?</h2>
       <p class="hint" style="margin:0">Pick where your movies and shows live. Factrack reads one place at a time; you can switch to another later in Settings.</p></div>
       <div id="start-msg" class="msg" role="alert" hidden></div>
@@ -60,8 +61,11 @@
     <!-- 4: Display -->
     <section class="step card stack" data-s="3">
       <div><h1>How it shows up</h1>
-      <p class="sub">Trivia appears as an extra subtitle track. Turn it on like normal subtitles in Plex, Jellyfin, Emby, Infuse, Plezy, VLC or any other player.</p></div>
+      <p class="sub">Facts appear on the screen you’re watching, as an extra subtitle track. You turn them on from the subtitles menu.</p></div>
       <div class="preview"><div class="cap" id="prev-cap">ⓘ Morgan Freeman's character was written as an Irish redhead in the original novella.</div></div>
+      <div class="trackhelp" id="trackhelp"></div>
+      <details class="howto" id="track-names"><summary>Change the track names or the ⓘ</summary>
+      <p class="hint">Most people leave these alone.</p>
       <div class="grid2">
         <div><label for="sub-lang">Subtitle language code</label>
           <select id="sub-lang">
@@ -74,7 +78,9 @@
           <div class="hint">Players label subtitle tracks by language, so pick a code you never use for real subtitles.</div></div>
         <div><label for="sub-prefix">Prefix on each note</label><input type="text" id="sub-prefix">
           <div class="hint">Makes trivia easy to tell apart from dialogue.</div></div>
+        <div><label for="combined-lang">Code for the dialogue + trivia track</label><input type="text" id="combined-lang"></div>
       </div>
+      </details>
       <div class="grid2">
         <div><label for="level">How many notes</label><select id="level">
           <option value="light">Light (12+ min apart)</option>
@@ -87,9 +93,7 @@
           <option value="all">Include unchecked</option></select>
           <div class="hint" id="set-help">Without a ranking, all eligible notes can appear. Unchecked generated notes carry a warning.</div></div>
       </div>
-      <label class="choice"><input type="checkbox" id="combined"><div><b>Also make a "dialogue + trivia" track</b><span>One track with the dialogue subtitles and the notes together, so you don't have to choose. Uses the code below.</span></div></label>
-      <div><label for="combined-lang">Code for the dialogue + trivia track</label><input type="text" id="combined-lang" style="max-width:200px"></div>
-      <div class="trackhelp" id="trackhelp"></div>
+      <label class="choice"><input type="checkbox" id="combined"><div><b>Also make a "dialogue + trivia" track</b><span>One track with the dialogue subtitles and the notes together, so you don't have to choose.</span></div></label>
       <label class="choice"><input type="checkbox" id="auto-new"><div><b>Get notes for new titles automatically</b><span>Plex, Jellyfin and Emby are asked every 10 minutes whether a title arrived; media folders are looked at once a day at 3 AM (change when in Settings).</span></div></label>
       <div class="msg" id="display-msg" role="alert" hidden></div>
       <div class="step-actions"><button class="btn ghost" data-back>Back</button><button class="btn primary" id="next-3">Continue</button></div>
@@ -137,7 +141,7 @@ function go(n) {
   $all(".step").forEach(s => s.classList.toggle("on", +s.dataset.s === n));
   $all("#steps li").forEach(li => { const i = +li.dataset.s; li.classList.toggle("on", i === n); li.classList.toggle("done", i < n); });
   if (n === 1) loadLibs();
-  if (n === 3) displayOptions();
+  if (n === 3) { window.WATCH.kind = S.sources?.[0]?.kind || ""; displayOptions(); updatePreview(); }
   const heading = $(".step.on h1");
   heading.tabIndex = -1;
   heading.focus({ preventScroll: true });
@@ -326,20 +330,23 @@ function displayOptions() {
 $("#level").onchange = displayOptions;
 function updatePreview() { $("#prev-cap").textContent = $("#sub-prefix").value + "Morgan Freeman's character was written as an Irish redhead in the original novella.";
   const h = $("#trackhelp"); h.dataset.lang = ($("#sub-lang").value === "custom" ? $("#sub-lang-custom").value.trim() : $("#sub-lang").value) || "zxx";
-  h.dataset.combinedLang = $("#combined-lang").value.trim() || "mis"; h.dataset.combined = String($("#combined").checked); renderTrackHelp(); }
+  h.dataset.combinedLang = $("#combined-lang").value.trim() || "mis"; h.dataset.combined = String($("#combined").checked);
+  h.dataset.prefix = $("#sub-prefix").value; renderTrackHelp(); }
 $("#sub-prefix").oninput = updatePreview;
 ["#sub-lang-custom", "#combined-lang"].forEach(s => $(s).addEventListener("input", updatePreview));
 $("#combined").addEventListener("change", updatePreview);
 $("#sub-lang").onchange = () => { $("#sub-lang-custom").hidden = $("#sub-lang").value !== "custom"; updatePreview(); };
 submitStep("#next-3", "#display-msg", async () => {
+  $("#track-names").open ||= $("#sub-lang").value === "custom" ? $("#sub-lang-custom").value.trim() === $("#combined-lang").value.trim() : $("#sub-lang").value === $("#combined-lang").value.trim();
   const lang = $("#sub-lang").value === "custom" ? $("#sub-lang-custom").value.trim() : $("#sub-lang").value;
   const automatic = $("#auto-new").checked;
   const schedule = !S.setup_complete || automatic !== $("#auto-new").defaultChecked
     ? { nightly_scan: automatic, auto_new_media: automatic } : {};
-  await api("/api/ui/settings", { method: "POST", body: { sub_lang: lang || "zxx", sub_prefix: $("#sub-prefix").value,
+  const saved = await api("/api/ui/settings", { method: "POST", body: { sub_lang: lang || "zxx", sub_prefix: $("#sub-prefix").value,
     notes_level: $("#level").value, notes_set: $("#set").value, ...schedule, sub_combined: $("#combined").checked,
     sub_combined_lang: $("#combined-lang").value.trim() || "mis" } });
   $("#auto-new").defaultChecked = automatic;
+  Object.assign(window.WATCH, { lang: saved.sub_lang, combinedLang: saved.sub_combined_lang, combined: saved.sub_combined, prefix: saved.sub_prefix });
   go(4); loadSuggestions(); search();
 });
 
@@ -449,7 +456,8 @@ async function preview(key, id, community, previewOnly) {
     }
     show($("#try-msg"), [STATUS[st] || st, d.state.message].filter(Boolean).join(" · "), ["ready"].includes(st) ? "ok" : ["error", "no-subs", "no-sources", "missing", "skipped"].includes(st) ? "bad" : "");
     if (!["queued", "working"].includes(st)) {
-      if (d.track) $("#try-notes").innerHTML = `<div class="card stack"><b>${d.track.notes.length} ${d.track.notes.length === 1 ? "note" : "notes"}</b>` +
+      const how = st === "ready" ? `<div class="msg ok" id="try-watch"><b>To see them:</b> finish setup, then ${esc(watchLine(d.title || "it")).replace(/^P/, "p")}</div>` : "";
+      if (d.track) $("#try-notes").innerHTML = how + `<div class="card stack"><b>${d.track.notes.length} ${d.track.notes.length === 1 ? "note" : "notes"}</b>` +
         d.track.notes.slice(0, 5).map(n => `<div><span class="pill">${fmt(n.start_ms)}</span> ${esc(n.text)}</div>`).join("") +
         `<a class="btn small" href="{{ base }}/title/${key}">Review all notes</a></div>`;
       return;

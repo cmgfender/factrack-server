@@ -44,7 +44,7 @@ Use the same media folder your media server uses (or the folder your videos are 
 3. Trivia: start with **community tracks only** for the first test, so you see notes without spending anything.
 4. Make a track for one title from the wizard (pick Shawshank if you have it), then **Finish setup**.
 
-**You should see** the library page with a **Check setup** box at the top. Everything green, or only yellow, means
+**You should see** the library page with a **Check setup** box at the top and a card with your next step. **How to watch** in the menu shows where facts appear and how to turn them on. Everything green, or only yellow, means
 ready. Each red line says what to fix. The line for `cmgfender/factrack` should list the titles it has (Shawshank is
 one of them).
 

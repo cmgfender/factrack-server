@@ -48,9 +48,10 @@
   <div class="row"><span class="grow"></span><button class="btn ghost small" id="fix-clear" hidden>Go back to guessing from the name</button></div>
   <div class="msg" id="fix-msg" hidden></div>
 </section>
+<details class="howto" id="watch" style="margin-bottom:18px"><summary>How to see these facts while you watch</summary>
+  <p id="watch-note" class="msg" hidden></p>
+  <div class="trackhelp"></div></details>
 <div class="card guide" id="guide" hidden style="margin-bottom:18px"></div>
-<details class="howto" style="margin-bottom:18px"><summary>How do I see these notes while watching?</summary>
-  <div class="trackhelp" data-lang="{{ settings.sub_lang }}" data-combined-lang="{{ settings.sub_combined_lang }}" data-combined="{{ 'true' if settings.sub_combined else 'false' }}"></div></details>
 <div class="card stack" id="bak-card" hidden style="margin-bottom:18px"><h2>Backups</h2>
   <p class="hint" style="margin:0">Restore a previous set of local notes. Factrack saves your current set as a backup first.</p>
   <div id="bak-list"></div></div>
@@ -222,6 +223,7 @@ async function load() {
     $("#publish").hidden = $("#get").hidden = true;
     show($("#msg"), D.unmatched || "This title isn't matched yet.", "bad"); return;
   }
+  showWatch();
   // Only what makes sense for this title: with no notes, Get notes and Check community; with notes, the rest.
   $("#get").hidden = !!T; $("#publish").hidden = !T;
   for (const id of ["#more", "#regen", "#dl"]) $(id).hidden = !T;
@@ -473,8 +475,30 @@ $("#publish").onclick = titleAction(async () => {
   show($("#msg"), D.source === "files" ? "Writing the subtitle files…" : `Sending to ${APP}…`);
   const r = await api(`/api/ui/items/${KEY}/publish`, { method: "POST" });
   await load();
-  show($("#msg"), r.message, r.status === "ready" ? "ok" : "bad");
+  show($("#msg"), r.status === "ready" ? `${D.source === "files" ? "Subtitle files updated" : "Sent to " + APP}. ${watchLine()}` : r.message, r.status === "ready" ? "ok" : "bad");
 });
+// Open until someone closes it. When facts can't appear yet, say so before anyone goes looking for them.
+let toldWatch = false;
+function showWatch() {
+  const st = D.state.status || "new", ready = st === "ready";
+  const chosen = T && ready ? T.notes.filter(n => (D.levels?.[D.choice?.level || "medium"] || []).includes(n.id)) : [];
+  const first = chosen.length ? Math.min(...chosen.map(n => n.start_ms)) : null;
+  const text = first !== null ? `The first fact appears about ${fmt(first)} in.${chosen.length > 1 ? ` ${chosen.length} in all.` : ""}`
+    : ready ? "No facts match your settings, so none will appear. Change the amount or kinds in Settings."
+    : st === "no-subs" ? "Facts can’t appear for this title yet. Your copy needs English text subtitles, so Factrack knows when to show each one."
+    : T ? `These facts won’t appear until you press ${D.send_label}.`
+    : "Nothing will appear for this title yet. Press Get notes first.";
+  show($("#watch-note"), text, first !== null ? "ok" : "");
+  $("#watch .trackhelp").hidden = !ready;
+  if (toldWatch) return;
+  toldWatch = true;
+  let closed = false;
+  try { closed = localStorage.getItem("watch-closed") === "1"; } catch (e) {}
+  $("#watch").open = !ready || !closed;
+}
+$("#watch > summary").onclick = () => {  // the click happens before the panel toggles
+  try { localStorage.setItem("watch-closed", $("#watch").open ? "1" : "0"); } catch (e) {}
+};
 async function loadBackups() {
   const request = ++backupRequest;
   const list = await api(`/api/ui/items/${KEY}/backups`).catch(() => null);

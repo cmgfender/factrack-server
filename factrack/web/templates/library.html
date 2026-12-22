@@ -20,6 +20,7 @@
 <div class="msg bad" id="mediaerr" hidden style="margin-bottom:18px"></div>
 <div id="job-status" class="msg" role="status" hidden style="margin-bottom:18px;overflow-wrap:anywhere"></div>
 <div id="firstcheck" hidden></div>
+<section class="card watchnext" id="watchnext" aria-label="What to do next" hidden></section>
 <div class="card library-card">
   <div class="libtabs" id="libtabs" role="tablist"></div>
   <div class="overview" id="counts" role="group" aria-label="Library overview"></div>
@@ -64,7 +65,7 @@ function showRequest() {
   box.hidden = !it;
   if (!it) return;
   const state = status(it);
-  const text = state === "ready" ? "Your trivia track is ready."
+  const text = state === "ready" ? "Your facts are ready. " + watchLine(it.kind === "episode" ? "the episode" : "it")
     : state === "no-subs" ? "Add English text subtitles, then try again."
     : state === "missing" ? it.state.message || "No community notes found."
     : STATUS[state] || "Checking…";
@@ -219,7 +220,7 @@ function overview(scope) {
     community: "These titles appear in a community catalog. Choose Available to add to see which tracks you can get.",
     "community-subs": "These matches need English text subtitles. Choose Subtitle help for the next step.",
     available: "Pick a title to get community notes without using your provider.",
-    ready: "Choose the trivia subtitle track in your player.",
+    ready: `${esc(watchLine("one"))} <a href="{{ base }}/watch">How to watch</a>`,
     "no-subs": "Add English text subtitles to these titles so Factrack can time the notes."
   };
   const matchedReady = list.filter(it => covered(it) && status(it) === "ready").length;
@@ -238,8 +239,24 @@ function overview(scope) {
   return list;
 }
 
+// Until it's dismissed, say the one next step: add facts to a title, or where to find the facts it has.
+function showNext() {
+  const box = $("#watchnext"), ready = ITEMS.some(it => status(it) === "ready");
+  const step = ready ? "watch" : ITEMS.some(it => fits(it, "available")) ? "add" : "";
+  // Someone narrowing the list has found their way: keep the titles in view.
+  box.hidden = !step || Boolean(filter) || pref("next-" + step, "") === "done";
+  if (box.hidden || box.dataset.step === step) return;
+  box.dataset.step = step;
+  box.innerHTML = step === "watch"
+    ? `<div class="grow"><h2>Facts are ready to watch</h2><p>${esc(watchLine("a title marked Ready"))} Facts pop up on screen while it plays.</p></div>
+      <div class="row"><a class="btn primary small" href="{{ base }}/watch">Show me how</a><button type="button" class="btn small ghost">Got it</button></div>`
+    : `<div class="grow"><h2>Next: add facts to a title</h2><p>Press <b>Get notes</b> beside a title marked Available to add. When it says Ready, play it in ${esc(playerName())} and turn the facts on from the subtitles menu.</p></div>
+      <div class="row"><a class="btn small" href="{{ base }}/watch">How to watch</a><button type="button" class="btn small ghost">Got it</button></div>`;
+  $("button", box).onclick = () => { keep("next-" + step, "done"); box.hidden = true; };
+}
 function render() {
   if (!itemsLoaded) return;  // Typing during the first scan must not show an empty library.
+  showNext();
   const q = $("#q").value.trim().toLowerCase();
   const libs = Object.create(null);
   for (const it of ITEMS) (libs[libOf(it)] ||= []).push(it);

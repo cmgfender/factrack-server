@@ -8,7 +8,8 @@
 <link rel="icon" type="image/svg+xml" href="{{ base }}/static/favicon.svg">
 <link rel="icon" type="image/png" sizes="32x32" href="{{ base }}/static/favicon.png">
 <link rel="apple-touch-icon" href="{{ base }}/static/icon.png">
-<script>window.BASE = {{ base | tojson }};</script>
+<script>window.BASE = {{ base | tojson }};
+window.WATCH = {{ {"lang": settings.sub_lang, "combinedLang": settings.sub_combined_lang, "combined": settings.sub_combined, "prefix": settings.sub_prefix, "kind": media_kind | default("")} | tojson }};</script>
 <script src="{{ base }}/static/app.js?v={{ version }}"></script>
 {% if nav != "library" %}<script src="{{ base }}/static/media.js?v={{ version }}"></script>{% endif %}
 </head>
@@ -20,14 +21,14 @@
     <a href="{{ base }}/" class="{{ 'on' if nav == 'library' }}">Library</a>
     <a href="{{ base }}/now" class="{{ 'on' if nav == 'now' }}">Now playing</a>
     <a href="{{ base }}/settings" class="{{ 'on' if nav == 'settings' }}">Settings</a>
-    <a href="{{ base }}/api/docs">API</a>
+    <a href="{{ base }}/watch" class="{{ 'on' if nav == 'watch' }}">How to watch</a>
   </nav>
   {% endif %}
   <div class="spacer"></div>
   {% if media_label %}<div class="server">{{ media_label }}</div>{% endif %}
 </header>
 <main>{% block body %}{% endblock %}</main>
-<footer class="appfoot">Factrack {{ version }} · <a href="https://github.com/cmgfender/factrack-server#help-and-problems" target="_blank" rel="noopener">Help</a> · Not affiliated with Plex, Jellyfin or Emby</footer>
+<footer class="appfoot">Factrack {{ version }} · <a href="https://github.com/cmgfender/factrack-server#help-and-problems" target="_blank" rel="noopener">Help</a> · {% if settings.setup_complete %}<a href="{{ base }}/api/docs">API for app developers</a> · {% endif %}Not affiliated with Plex, Jellyfin or Emby</footer>
 {% block scripts %}{% endblock %}
 </body>
 </html>

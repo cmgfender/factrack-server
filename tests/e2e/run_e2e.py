@@ -1123,6 +1123,9 @@ def main(root: Path) -> None:
 
         # 5. Display
         expect(page.get_by_role("heading", name="How it shows up")).to_be_visible()
+        expect(page.locator("#trackhelp ol")).to_contain_text("Play the title in Plex")
+        expect(page.locator("#trackhelp .trackmenu")).to_contain_text("No linguistic content (SRT External)")
+        page.locator("#track-names > summary").click()
         page.locator("#sub-lang").select_option("mis")
         page.locator("#combined-lang").fill("mis")
         page.locator("#next-3").click()
@@ -1160,6 +1163,7 @@ def main(root: Path) -> None:
         page.get_by_role("button", name="Get notes").first.click()
         expect(page.locator("#try-notes")).to_contain_text("5 notes", timeout=30000)
         expect(page.get_by_role("button", name="Preview notes")).to_be_visible()
+        expect(page.locator("#try-watch")).to_contain_text("play The Lighthouse Keeper in Plex")
         shot("06-try-one", full=True)
         ok("made a track for one title from inside the wizard")
         page.route("**/api/ui/items/*/run?community=true",
@@ -1219,9 +1223,29 @@ def main(root: Path) -> None:
         check_library_filters(browser, shots)
         ok("mixed communities, episode filters, no usage, phone layout, saved or offline catalogs and empty state")
 
+        # 7b. Where facts appear and how to turn them on: the Library's next step, the page, and a title that can't show any
+        nxt = page.locator("#watchnext")
+        expect(nxt).to_contain_text("pick “No linguistic content”")
+        nxt.get_by_role("link", name="Show me how").click()
+        expect(page.locator(".trackmenu")).to_contain_text("Uncoded language (SRT External)")
+        expect(page.locator("#now-url")).to_have_text(BASE + "/now")
+        shot("07b-how-to-watch", full=True)
+        page.goto(BASE + "/")
+        nxt.get_by_role("button", name="Got it").click()
+        page.reload()
+        expect(page.locator("#groups")).to_contain_text("Fogbound")
+        expect(nxt).to_be_hidden()
+        page.goto(BASE + "/title/103")
+        expect(page.locator("#watch-note")).to_contain_text("can’t appear for this title yet")
+        expect(page.locator("#watch ol")).to_be_hidden()
+        page.goto(BASE + "/")
+        ok("a newcomer is told where facts appear and how to turn them on, and when a title can't show any")
+
         # 8. Review page with proof
         page.get_by_role("link", name="The Lighthouse Keeper (1994)").click()
         expect(page.locator(".note")).to_have_count(5, timeout=10000)
+        expect(page.locator("#watch-note")).to_contain_text("The first fact appears about")
+        expect(page.locator("#watch ol")).to_be_visible()
         expect(page.locator(".proof").first).to_contain_text("Pemaquid Point Light")
         expect(page.locator("#rej")).to_contain_text("the source doesn't say this")
         expect(page.locator("#rej")).to_contain_text("nobody says the line")

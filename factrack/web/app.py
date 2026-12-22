@@ -351,6 +351,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     def page(request: Request, name: str, **ctx):
         return templates.TemplateResponse(request, name, {"settings": store.settings.public(), "version": _version(),
+                                                          "media_kind": (store.settings.sources() or [""])[0],
                                                           "media_label": _media_label(), **ctx})
 
     def _media_label() -> str:
@@ -409,6 +410,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     @app.get("/settings", response_class=HTMLResponse)
     def settings_page(request: Request):
         return page(request, "settings.html", highlights=HIGHLIGHTS)
+
+    @app.get("/watch", response_class=HTMLResponse)
+    def watch_page(request: Request):
+        return page(request, "watch.html")
 
     @app.get("/title/{key}", response_class=HTMLResponse)
     def title_page(request: Request, key: str):

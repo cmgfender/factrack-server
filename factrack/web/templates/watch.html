@@ -1,0 +1,27 @@
+{% extends "base.html" %}{% set nav = "watch" %}
+{% block title %}How to watch · Factrack{% endblock %}
+{% block body %}
+<h1>How to watch</h1>
+<p class="sub">Keep using the player you have. Facts appear {% if media_kind == "files" %}on the screen you’re watching{% else %}in two places: on the screen you’re watching, or on your phone{% endif %}.</p>
+<div class="stack">
+  <section class="card stack"><h2>On your screen, as subtitles</h2>
+    <div class="preview small"><div class="cap">{{ settings.sub_prefix }}Morgan Freeman's character was written as an Irish redhead in the original novella.</div></div>
+    <div class="trackhelp"></div>
+    <div class="row"><a class="btn" href="{{ base }}/">Find a title marked Ready</a></div>
+  </section>
+  {% if media_kind != "files" %}
+  <section class="card stack"><h2>On your phone, while you watch on TV</h2>
+    <div class="watchhow"><ol>
+      <li><b>Open this address on your phone</b>, on the same network: <code id="now-url"></code></li>
+      <li><b>Play the title on your TV.</b> You don’t need to turn on any subtitles.</li>
+      <li><b>Read along.</b> Each fact shows up on the phone at the right moment.</li>
+    </ol></div>
+    <div class="row"><a class="btn" href="{{ base }}/now">Open Now playing</a></div>
+  </section>
+  {% endif %}
+</div>
+{% endblock %}
+{% block scripts %}<script>
+const nowUrl = $("#now-url");
+if (nowUrl) nowUrl.textContent = location.origin + BASE + "/now";
+</script>{% endblock %}
