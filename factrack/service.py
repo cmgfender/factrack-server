@@ -2946,7 +2946,7 @@ class Service:
             if {p for p in files if p.is_file()} != had:
                 self.refresh_in_app(item)
         except Exception as exc:  # one bad title shouldn't stop the rest
-            if self._folder_went(key, exc):
+            if self._folder_went(key, exc, item):
                 return 0
             message = str(exc) if isinstance(exc, FileExistsError) else "Check subtitle files and storage permissions."
             message = disk_trouble(exc) or message  # the same sentence Get facts gives
@@ -3097,10 +3097,21 @@ class Service:
         except (KeyError, OSError, ValueError):
             return False
 
-    def _folder_went(self, key: str, exc: Exception) -> bool:
+    def _folder_went(self, key: str, exc: Exception, item: PlexItem | None = None) -> bool:
         """A title's folder was deleted or renamed while its files were being written: no fault of the server's, so
         one line and no traceback. The next look at the library finds where it went. True when that is what failed."""
-        if not (isinstance(exc, FileNotFoundError) and self._beside_video(key, exc.filename)):
+        if not isinstance(exc, FileNotFoundError) or not exc.filename:
+            return False
+        if item is not None and not self._beside_video(key, exc.filename):
+            try:  # written for where its videos were when this began; the library has been read since
+                if Path(str(exc.filename)).parent in {v.parent for v in self._mapped(item)}:
+                    log.info("%s: its folder changed while its facts were written; the scan writes them again",
+                             item.label)
+                    return True
+            except (OSError, ValueError):
+                pass
+            return False
+        if not self._beside_video(key, exc.filename):
             return False
         log.warning("%s: its video's folder went away while its facts were written", self.items[key].label)
         self.store.set_state(key, status="error", message="This title's folder was moved or deleted while its facts "

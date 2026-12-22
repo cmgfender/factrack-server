@@ -694,3 +694,23 @@ def test_a_code_change_while_a_title_without_subtitles_waits_its_turn_still_clea
     home.svc.queue.put(key)
     home.idle()
     assert home.srt() == ["Film 2.qaa.srt", "Film 2.qab.srt"]
+
+
+def test_a_folder_renamed_during_a_display_change_is_not_an_error(home, caplog, monkeypatch):
+    """The change was writing for where the video was; the folders have been read since, and the title is fine."""
+    import logging
+    folder = home.film(1).parent
+    real = home.svc.write_sidecar
+
+    def moved_first(video, *args, **kwargs):
+        if video.parent == folder and folder.exists():
+            folder.rename(folder.with_name("Film 1 [moved] {imdb-tt0000001}"))
+            home.svc.scan()
+        return real(video, *args, **kwargs)
+    monkeypatch.setattr(home.svc, "write_sidecar", moved_first)
+    with caplog.at_level(logging.INFO, logger="factrack"):
+        home.set(sub_prefix="* ")
+        home.day()
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert home.state(1)["status"] == "ready" and len(home.store.state) == 2
+    assert home.srt() == ["Film 1.mis.srt", "Film 1.zxx.srt", "Film 2.mis.srt", "Film 2.zxx.srt"]
