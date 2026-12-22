@@ -482,6 +482,8 @@ def check_editor_recovery(browser):
                {"id": "two", "text": "A different scene.", "start_ms": 32000, "duration_ms": 13800}]
     data = {"label": "Harbour", "app": "Plex", "send_label": "Send to Plex", "state": {"status": "ready"},
             "track_key": "movies/tt9000001", "track_rev": "original",
+            "levels": {"light": [], "medium": [], "heavy": [], "maximalist": ["two"]},
+            "choice": {"source": "community", "level": "maximalist"}, "from": {"one": "yours", "two": "community"},
             "track": {"notes": samples, "rejected": [{"text": "The lamp was borrowed.", "reason": "missing proof"}]}}
     subs = [{"text": "Welcome to the harbour.", "start_ms": 8125, "end_ms": 9000}]
     page.route(item, lambda r: r.fulfill(json=data))
@@ -492,6 +494,11 @@ def check_editor_recovery(browser):
         page.goto(BASE + "/title/101")
         field = page.locator("[data-text='0']")
         expect(field).to_have_value(samples[0]["text"])
+        expect(page.locator("#levels-hint")).to_contain_text("1 note selected from the community")
+        expect(page.locator("#note-0 .badges")).to_contain_text("Local copy only")
+        expect(page.locator("#note-1 .badges")).to_contain_text("Selected for playback")
+        expect(page.locator("#note-1 .src")).to_contain_text("Selected at Maximalist")
+        expect(page.locator("#dl")).to_have_attribute("href", "/api/v1/tracks/movies/tt9000001/bundle?source=both")
         page.locator(".more summary").click()
         page.locator("#bak-open").click()
         page.locator("#bak-list button").click()
@@ -506,6 +513,8 @@ def check_editor_recovery(browser):
         timing.fill("0:08.375")
         timing.press("Tab")
         expect(timing).to_have_value("0:08.375")
+        expect(page.locator("#levels-hint")).to_be_hidden()
+        expect(page.locator("[data-playback]:visible")).to_have_count(0)
         timing.fill("0::")
         timing.press("Tab")
         expect(page.locator("#msg")).to_contain_text("original time is unchanged")
@@ -584,7 +593,11 @@ def check_editor_recovery(browser):
         assert imports[-1]["mode"] == "replace" and not any(i["apply"] for i in imports)
         field.fill("An edit while an import is open.")
         data["track_rev"] = "newer"
+        data["choice"] = {"source": "both", "level": "heavy"}
+        data["levels"]["heavy"] = ["one", "two"]
         page.locator("#undo").click()
+        expect(page.locator("#levels-hint")).to_contain_text("2 of 2 notes selected for playback")
+        expect(page.locator("#note-0 .src")).to_contain_text("Selected at Heavy")
         expect(page.locator("#imp-out")).to_contain_text("Check your paste again")
         expect(page.locator("#imp-text")).to_have_value(pasted)
         expect(page.locator("#imp-add")).to_be_disabled()
@@ -1179,7 +1192,7 @@ def main(root: Path) -> None:
                                                  "quote": "A cottage set was constructed next to the tower for filming."}},
             {"time": "0:00:20", "text": "This one has no proof."}]}))
         page.get_by_role("button", name="Check notes", exact=True).click()
-        expect(page.locator("#imp-out")).to_contain_text("1 new, 0 updated of 2", timeout=10000)
+        expect(page.locator("#imp-out")).to_contain_text("1 new note · 1 needs a fix", timeout=10000)
         expect(page.locator("#imp-out")).to_contain_text("Note 2 (“This one has no proof.”): No source.")
         expect(page.get_by_role("button", name="Add 1 note", exact=True)).to_be_enabled()
         expect(page.locator("#imp-advanced")).to_be_hidden()
