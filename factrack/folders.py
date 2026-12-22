@@ -154,6 +154,22 @@ def last_episode(stem: str, first: int | None) -> int | None:
     return last
 
 
+_FOLDER_TAGS = re.compile(r"\{[^}]*\}|\[[^\]]*\]|\((?:19|20)\d\d\)")
+
+
+def _as_its_folder_spells(video: Path, title: str) -> str:
+    """A show's name the way its folder spells it, when the folder and the file say the same name: files named
+    `marvels.agents.of.s.h.i.e.l.d.s01e01.mkv` in `Marvel's Agents of S.H.I.E.L.D/Season 1` listed the show as
+    "marvels agents of s h i e l d", and one differently spelled file made a second show in the library."""
+    def plain(text: str) -> str:
+        return "".join(c for c in text.casefold() if c.isalnum())
+    for folder in (video.parent, video.parent.parent):
+        name = " ".join(_FOLDER_TAGS.sub(" ", folder.name).split())
+        if name and name != title and plain(name) == plain(title) and not fk._SEASON_DIR.fullmatch(name):
+            return name
+    return title
+
+
 def to_item(video: Path, found: dict, root: str = "", episode: int | None = None) -> MediaItem:
     """A file as a library title, from what identify() (or a lookup, or the owner) said it is. `episode`: another
     episode the same file holds (S01E01-E02), as a title of its own, as Plex lists it."""
@@ -167,7 +183,7 @@ def to_item(video: Path, found: dict, root: str = "", episode: int | None = None
         # the numbers twice: "Breaking Bad S01E01 · Breaking Bad - S01E01")
         return MediaItem(kind="episode", title=_episode_title(video.stem) or (
                              f"Episode {number}" if number is not None else video.stem), year=None,
-                         show_title=found.get("title") or video.parent.name, show_imdb=ids.get("imdb"),
+                         show_title=found.get("shown") or found.get("title") or video.parent.name, show_imdb=ids.get("imdb"),
                          show_tmdb=ids.get("tmdb"), show_tvdb=ids.get("tvdb"), season=found.get("season"),
                          episode=episode if episode is not None else found.get("episode"), **common)
     return MediaItem(kind="movie", title=found.get("title") or video.stem, year=found.get("year"),
@@ -224,6 +240,8 @@ def _identify(video: Path, root: str = "", matches: dict | None = None, looked_u
             if key:
                 return {**found, "ids": ids, "key": key, "title": hit.get("title") or found["title"],
                         "year": hit.get("year") or found["year"], "by": hit.get("by") or "name"}
+    if found["kind"] == "episode" and found.get("title"):  # read from the names alone: no pick, no lookup
+        return {**found, "shown": _as_its_folder_spells(video, found["title"])}
     return found
 
 

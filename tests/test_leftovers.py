@@ -774,3 +774,19 @@ def test_a_title_without_subtitles_is_looked_at_again_only_when_something_beside
     sub.write_text(text, encoding="utf-8")  # Bazarr brings the subtitles
     home.day()
     assert home.state(1)["status"] == "ready"
+
+
+def test_a_show_is_named_the_way_its_folder_spells_it(tmp_path):
+    """Scene-named files listed the show as "marvels agents of s h i e l d", and one file in another spelling made a
+    second show in the library."""
+    from factrack import folders
+    show = tmp_path / "Marvel's Agents of S.H.I.E.L.D (2013) {tvdb-263365}" / "Season 1"
+    show.mkdir(parents=True)
+    (show / "marvels.agents.of.s.h.i.e.l.d.s01e01.720p.mkv").write_bytes(b"v")
+    (show / "Marvel's Agents of S.H.I.E.L.D - S01E02 - 0-8-4.mkv").write_bytes(b"v")
+    other = tmp_path / "The Wire" / "Season 1"
+    other.mkdir(parents=True)
+    (other / "the wire 1x03.mkv").write_bytes(b"v")
+    (other / "A Different Name S01E04.mkv").write_bytes(b"v")
+    items, _ = folders.scan([str(tmp_path)])
+    assert sorted({i.show_title for i in items}) == ["A Different Name", "Marvel's Agents of S.H.I.E.L.D", "The Wire"]
