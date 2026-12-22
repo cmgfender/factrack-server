@@ -154,6 +154,22 @@ table.items .m { color: var(--muted); font-size: 13px; }
   border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.12); }
 .more .menu .btn { justify-content: flex-start; border: 0; }
 .more .menu .btn[hidden] { display: none; }
+#title-actions .menu { width: 296px; }
+#title-actions .menu .btn { flex-direction: column; align-items: flex-start; text-align: left; gap: 2px; min-height: 44px; }
+#title-actions .menu small { color: var(--muted); font-weight: 400; line-height: 1.35; }
+#title-actions .menu #regen { border-top: 1px solid var(--line); }
+#imp { scroll-margin-top: 90px; overflow-wrap: anywhere; }
+#imp textarea { display: block; }
+#imp-out:empty { display: none; }
+#imp-advanced { margin-top: 16px; }
+#change-confirm { overflow-wrap: anywhere; }
+#change-confirm button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+@media (max-width: 700px) {
+  #title-actions { position: relative; }
+  #title-actions .more { position: static; }
+  #title-actions .menu { max-width: 100%; min-width: 0; }
+  #imp .btn, #change-confirm button { width: 100%; min-height: 44px; justify-content: center; }
+}
 /* Library: a long error stays one or two lines; hover shows all of it, the title page explains it */
 .m.clip { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; max-width: 46ch; }
 .more-rows { text-align: center; padding: 14px 0 4px; }

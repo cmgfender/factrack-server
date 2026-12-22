@@ -249,12 +249,14 @@ community note is left out. On a title's page:
   sentence that backs the note. Check any pair flagged as a possible duplicate. Sign in, review the draft and
   confirm the licence before submitting. Each part creates a separate issue that may be public. If a draft is too long, copy the supplied
   text into the **Notes** box. The community checks submissions before adding them.
-- **Import notes** gives you a template to paste into any AI chat, with or without the notes already there. Paste
-  its JSON answer back: **Check** shows what's new, what's an update (same id), what's a repeat and what's wrong.
-  **Add** merges them into your layer; **Replace** swaps your layer for them (the old one is kept as a backup).
+- **Import notes** lets you paste notes or start with a template. **Check notes** previews additions, updates,
+  repeats and problems. You can save the valid notes and fix the rest later. Matching IDs update existing notes.
+  To replace the whole local set, fix any problems first. Open **Replace all local notes instead** and select
+  **Review replacement** to compare the totals. **Keep current notes** cancels. The previous set is backed up
+  when you confirm. Community notes stay in place.
 - **Send to Plex** writes the subtitle files now. With *Send new AI notes to Plex automatically* off in Settings,
   new AI notes wait there as *Ready to review*.
-- **More > Ask the AI again** replaces unchecked drafts. Factrack keeps notes you wrote, imported or checked and
+- **More > Replace unchecked drafts** requests new drafts. Factrack keeps notes you wrote, imported or checked and
   corrections saved since the server began recording edits. Older unchecked corrections may look like untouched drafts.
   Use **Find more** to keep every note, or **Backups** to restore a previous version.
 - **More > Backups** lists earlier versions of your notes (saved before the AI rewrites them or an import replaces them). **Restore** puts one

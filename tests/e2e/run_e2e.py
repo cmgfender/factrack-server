@@ -548,15 +548,40 @@ def check_editor_recovery(browser):
             page.locator("#bak-list button").click()
         expect(page.locator("#msg")).to_contain_text("Backup conflict")
         assert "rev=original" in request.value.url
-        page.route(item + "/import", lambda r: r.fulfill(json={
-            "notes": [samples[0]], "updates": [], "total": 1, "unchanged": [], "duplicates": [], "problems": []}))
+        imports = []
+
+        def preview(route):
+            body = route.request.post_data_json
+            imports.append(body)
+            replacing = body["mode"] == "replace"
+            route.fulfill(json={"notes": samples if replacing else samples[:1], "updates": [], "total": 2,
+                                "local_count": 4, "unchanged": [] if replacing else [{}], "duplicates": [],
+                                "problems": [], "applied": body["apply"]})
+
+        page.route(item + "/import", preview)
+        page.route(item + "/import-template", lambda r: r.fulfill(body="Template for this title"))
+        page.evaluate("Object.defineProperty(navigator, 'clipboard', {value: undefined, configurable: true})")
         page.locator("#imp-open").click()
-        pasted = json.dumps({"notes": [samples[0]]})
+        expect(page.locator("#imp-check")).to_be_disabled()
+        pasted = json.dumps({"notes": samples})
         page.locator("#imp-text").fill(pasted)
-        with page.expect_request(item + "/import") as request:
-            page.locator("#imp-check").click()
-        assert request.value.post_data_json["rev"] == "original"
-        expect(page.locator("#imp-add")).to_be_enabled()
+        page.locator("#imp-check").click()
+        expect(page.locator("#imp-add")).to_have_text("Add 1 note")
+        assert imports[-1]["rev"] == "original" and not imports[-1]["apply"]
+        expect(page.locator("#imp-replace")).to_be_hidden()
+        page.locator("#imp-tools summary").click()
+        page.locator("#imp-copy").click()
+        expect(page.locator("#imp-manual")).to_have_value("Template for this title")
+        expect(page.locator("#imp-text")).to_have_value(pasted)
+        page.locator("#imp-advanced summary").click()
+        page.locator("#imp-replace").click()
+        expect(page.locator("#change-question")).to_contain_text("with 2 notes")
+        expect(page.locator("#change-detail")).to_contain_text("4 local notes")
+        expect(page.locator("#change-confirm [value=cancel]")).to_be_focused()
+        page.keyboard.press("Enter")
+        expect(page.locator("#change-confirm")).to_be_hidden()
+        expect(page.locator("#imp-text")).to_have_value(pasted)
+        assert imports[-1]["mode"] == "replace" and not any(i["apply"] for i in imports)
         field.fill("An edit while an import is open.")
         data["track_rev"] = "newer"
         page.locator("#undo").click()
@@ -565,6 +590,16 @@ def check_editor_recovery(browser):
         expect(page.locator("#imp-add")).to_be_disabled()
         expect(page.locator("#imp-replace")).to_be_disabled()
         assert len(dialogs) == 2 and not errors, errors
+
+        # Only explicit acceptance can send a replacement, and only once.
+        page.locator("#imp-check").click()
+        page.locator("#imp-advanced summary").click()
+        page.locator("#imp-replace").click()
+        page.locator("#change-accept").click()
+        expect(page.locator("#imp-out")).to_contain_text("Local notes replaced")
+        expect(page.locator("#imp-text")).to_have_value("")
+        assert [i for i in imports if i["apply"]] == [
+            {"text": pasted, "mode": "replace", "apply": True, "rev": "newer"}]
 
         # The new backup is created when the queued work finishes, after the first read.
         page.route(item + "/run?*", lambda r: r.fulfill(json={"status": "queued"}))
@@ -578,10 +613,22 @@ def check_editor_recovery(browser):
         page.route(item, completed, times=1)
         page.route(item, lambda r: r.fulfill(json=dict(data, state={"status": "queued"})), times=1)
         page.locator(".more summary").click()
+        menu = page.locator("#title-actions .menu")
+        assert menu.evaluate("el => el.getBoundingClientRect().left >= 0 && el.getBoundingClientRect().right <= innerWidth")
+        expect(page.locator("#more")).to_contain_text("Keep every note")
         page.locator("#regen").click()
+        expect(page.locator("#change-detail")).to_contain_text("Older unchecked edits")
+        page.keyboard.press("Escape")
+        expect(page.locator("#change-confirm")).to_be_hidden()
+        page.locator(".more summary").click()
+        page.locator("#regen").click()
+        page.locator("#change-accept").click()
+        expect(page.locator("#msg")).to_contain_text("Updating this title")
+        expect(page.locator("#publish")).to_be_disabled()
         expect(page.locator("#bak-list button")).to_have_count(2, timeout=9000)
         expect(page.locator("#bak-open")).to_have_text("Backups (2)")
-        assert len(dialogs) == 3 and "Older unchecked edits" in dialogs[-1] and not errors, errors
+        expect(page.locator("#publish")).to_be_enabled()
+        assert len(dialogs) == 2 and not errors, errors
     finally:
         page.close()
 
@@ -1131,10 +1178,12 @@ def main(root: Path) -> None:
             "category": "production", "source": {"name": "Wikipedia", "url": "https://en.wikipedia.org/wiki/X",
                                                  "quote": "A cottage set was constructed next to the tower for filming."}},
             {"time": "0:00:20", "text": "This one has no proof."}]}))
-        page.get_by_role("button", name="Check", exact=True).click()
+        page.get_by_role("button", name="Check notes", exact=True).click()
         expect(page.locator("#imp-out")).to_contain_text("1 new, 0 updated of 2", timeout=10000)
         expect(page.locator("#imp-out")).to_contain_text("Note 2 (“This one has no proof.”): No source.")
-        expect(page.get_by_role("button", name="Add to my notes")).to_be_enabled()
+        expect(page.get_by_role("button", name="Add 1 note", exact=True)).to_be_enabled()
+        expect(page.locator("#imp-advanced")).to_be_hidden()
+        expect(page.locator("#imp-replace")).to_be_disabled()
         page.locator("#imp").scroll_into_view_if_needed()
         shot("11-import")
         ok("pasted JSON notes are checked before anything is added, each problem named")
