@@ -25,9 +25,11 @@
 .np-bar i { display: block; height: 100%; background: var(--accent); width: 0; transition: width .9s linear; }
 @media (prefers-reduced-motion: reduce) { .np-bar i { transition: none; } }
 </style>
-<div class="np" aria-live="polite">
+<div class="np">
+  <div id="np-status" role="status" aria-atomic="true" style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)"></div>
   <div id="np-body"><div class="np-empty"><h2>Looking for what's playing…</h2></div></div>
   <div class="row" style="justify-content:center;margin-top:18px"><button class="btn small" id="np-awake" hidden>Keep this screen on</button></div>
+  <div id="np-awake-status" class="hint" role="status" style="text-align:center"></div>
   <p class="hint" style="text-align:center">Start something in any app that plays from your library: the Plex app, Infuse, Plezy, a smart TV or Factrack for Apple TV. Facts appear here at the right moment.</p>
 </div>
 {% endblock %}
@@ -79,6 +81,11 @@ const preference = "factrack.now.player" + (BASE ? ":" + BASE : "");
 const screen = s => JSON.stringify([s.id, s.player.id]);
 try { picked = localStorage.getItem(preference); } catch (e) {}
 const body = document.getElementById("np-body");
+const updates = document.getElementById("np-status");
+function announce(message) {
+  if (updates.textContent !== message) updates.textContent = message;
+}
+let lastMarkup = null;
 function pick(sessions) {
   const mine = sessions.filter(s => s.mine);
   const current = mine.find(s => screen(s) === selected);
@@ -100,6 +107,7 @@ function disconnect(temporary = false) {
     interrupted = { key: historyKey(session), seen: new Set(f.seen), until: performance.now() + STALE };
   }
   session = null; f.url = notesFor = null; ++loadId;
+  lastMarkup = null;
   f.notes = []; f.seen = []; f.skipped = [];
 }
 async function loadNotes(s) {
@@ -136,10 +144,11 @@ async function tick() {
   const t = performance.now();
   if (r.reading && !r.error) {
     disconnect();
+    announce("Reading your Plex library…");
     body.innerHTML = '<div class="np-empty"><h2>Reading your Plex library…</h2><p>Finding the version you’re watching.</p></div>';
     return;
   }
-  if (r.unavailable) { disconnect(); body.innerHTML = `<div class="np-empty"><h2>Nothing to follow</h2><p>${esc(r.unavailable)}</p></div>`; return; }
+  if (r.unavailable) { disconnect(); announce(r.unavailable); body.innerHTML = `<div class="np-empty"><h2>Nothing to follow</h2><p>${esc(r.unavailable)}</p></div>`; return; }
   const got = pick(r.sessions || []);
   // Even with an identical notes URL, another screen can be in a different scene.
   if (!got.session) {
@@ -160,10 +169,10 @@ function card(n, cls = "") {
   return `<div class="np-card ${cls}"><small>${fmt(n.start_ms)}${cls ? " · now" : ""}</small><p>${esc(n.text)}</p>${ai ? '<span class="np-ai" title="Written by AI and not yet checked by a person, so it may not be accurate. Check its proof.">AI, not checked</span>' : ""}</div>`;
 }
 function draw(ask = [], error = null) {
-  const wasOpen = !!body.querySelector("details")?.open;
   if (!session) {
+    const focused = document.activeElement?.dataset?.screen;
     if (ask.length) {
-      body.innerHTML = `<div class="np-empty"><h2>Which screen are you watching?</h2><div class="np-pick">${ask.map(s => `<button class="btn">${esc(s.player.name || s.player.product || "A player")} · ${esc(s.title)}</button>`).join("")}</div></div>`;
+      body.innerHTML = `<div class="np-empty"><h2>Which screen are you watching?</h2><div class="np-pick">${ask.map(s => `<button class="btn" data-screen="${esc(screen(s))}">${esc(s.player.name || s.player.product || "A player")} · ${esc(s.title)}</button>`).join("")}</div></div>`;
       body.querySelectorAll(".np-pick button").forEach((b, i) => b.onclick = () => {
         // Some servers omit the device ID or reuse it across sessions. The
         // session is enough for this page. Only remember an unambiguous device.
@@ -177,6 +186,8 @@ function draw(ask = [], error = null) {
         tick();
       });
     } else body.innerHTML = `<div class="np-empty"><h2>${error ? "Reconnecting…" : "Nothing is playing"}</h2><p>${esc(error || "Press play on any screen and this page follows along.")}</p></div>`;
+    if (focused) [...body.querySelectorAll("[data-screen]")].find(b => b.dataset.screen === focused)?.focus({ preventScroll: true });
+    announce(body.textContent);
     return;
   }
   const t = performance.now(), pos = clock(t), lost = f.state === "playing" && t - f.at + f.age > STALE;
@@ -193,25 +204,55 @@ function draw(ask = [], error = null) {
   const dur = f.notes.length ? Math.max(...f.notes.map(n => n.start_ms + n.duration_ms)) : 0;
   const seen = f.seen.filter(id => !on || id !== on.id).map(byId).filter(Boolean).reverse();
   const skipped = f.skipped.map(byId).filter(Boolean);
-  body.innerHTML = `<div class="np-head"><div class="grow"><div class="np-where">Now playing on ${esc(session.player.name || "your player")}${session.player.product ? " · " + esc(session.player.product) : ""}</div>
-      <h1>${ep}${esc(session.title)}</h1><span class="np-sync ${session.reconnecting ? "lost" : state}">${words} · ${fmt(pos)}</span></div></div>
-    ${dur ? `<div class="np-bar" aria-hidden="true"><i style="width:${Math.min(100, pos / dur * 100).toFixed(2)}%"></i></div>` : ""}
+  // Keep the controls and fact text in place while only the clock changes.
+  const markup = `<div class="np-head"><div class="grow"><div class="np-where">Now playing on ${esc(session.player.name || "your player")}${session.player.product ? " · " + esc(session.player.product) : ""}</div>
+      <h1>${ep}${esc(session.title)}</h1><span class="np-sync ${session.reconnecting ? "lost" : state}"></span></div></div>
+    ${dur ? `<div class="np-bar" aria-hidden="true"><i></i></div>` : ""}
     ${uncertain ? '<div class="np-warn">Factrack couldn’t verify the timing for this copy. Facts may appear early or late.</div>' : ""}
     ${loadError ? '<div class="np-warn">Couldn’t load the latest facts. Retrying shortly.</div>' : ""}
     ${!f.notes.length && !loadError ? `<div class="np-empty"><p>${refreshAt === Infinity ? "Loading facts…" : "No facts for this title yet."}</p></div>` : ""}
     ${on ? card(on, "np-now") : ""}
-    ${next ? `<div class="np-next">${state === "playing" && !session.waiting_for_position
-      ? "Next fact in " + fmt((next.start_ms - pos) / f.rate)
-      : "Next fact at " + fmt(next.start_ms)}</div>` : ""}
+    ${next ? '<div class="np-next"></div>' : ""}
     ${seen.map(n => card(n)).join("")}
     ${skipped.length ? `<details><summary>${skipped.length === 1 ? "1 fact" : skipped.length + " facts"} from before you joined or skipped past</summary>${skipped.reverse().map(n => card(n)).join("")}</details>` : ""}`;
-  const d = body.querySelector("details"); if (d && wasOpen) d.open = true;
+  if (markup !== lastMarkup) {
+    const old = lastMarkup && body.querySelector("details");
+    const wasFocused = old && old.querySelector("summary") === document.activeElement;
+    body.innerHTML = markup;
+    lastMarkup = markup;
+    const d = body.querySelector("details");
+    if (d && old?.open) d.open = true;
+    if (d && wasFocused) d.querySelector("summary").focus({ preventScroll: true });
+  }
+  const update = (selector, value) => {
+    const el = body.querySelector(selector);
+    if (el && el.textContent !== value) el.textContent = value;
+  };
+  update(".np-sync", words + " · " + fmt(pos));
+  if (next) update(".np-next", state === "playing" && !session.waiting_for_position
+    ? "Next fact in " + fmt((next.start_ms - pos) / f.rate) : "Next fact at " + fmt(next.start_ms));
+  const bar = body.querySelector(".np-bar i");
+  if (bar) bar.style.width = Math.min(100, pos / dur * 100).toFixed(2) + "%";
+  const current = body.querySelector(".np-now");
+  announce([session.player.name, session.title, words, body.querySelector(".np-warn")?.textContent,
+    body.querySelector(".np-empty")?.textContent, current?.querySelector(".np-ai")?.textContent, on?.text].filter(Boolean).join(". "));
 }
 const awake = document.getElementById("np-awake");
 if ("wakeLock" in navigator) {
   awake.hidden = false;
-  awake.onclick = async () => { try { wake = await navigator.wakeLock.request("screen"); awake.textContent = "Screen stays on"; awake.disabled = true;
-    wake.addEventListener("release", () => { awake.textContent = "Keep this screen on"; awake.disabled = false; }); } catch (e) {} };
+  awake.onclick = async () => {
+    const hint = document.getElementById("np-awake-status");
+    hint.textContent = "";
+    awake.disabled = true;
+    try {
+      wake = await navigator.wakeLock.request("screen");
+      awake.textContent = "Screen stays on";
+      wake.addEventListener("release", () => { awake.textContent = "Keep this screen on"; awake.disabled = false; });
+    } catch (e) {
+      hint.textContent = "Couldn’t keep this screen on. Keep this tab visible and try again.";
+      awake.disabled = false;
+    }
+  };
 }
 document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
 tick(); setInterval(() => { if (!document.hidden) tick(); }, 2000);

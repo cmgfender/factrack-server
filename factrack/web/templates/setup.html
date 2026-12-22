@@ -77,14 +77,15 @@
       </div>
       <div class="grid2">
         <div><label for="level">How many notes</label><select id="level">
-          <option value="light">Light: a few of the best</option>
-          <option value="medium">Medium: about one every 5 minutes</option>
-          <option value="heavy">Heavy: everything that fits</option>
-          <option value="maximalist">Maximalist: include unranked notes</option></select>
+          <option value="light">Light (12+ min apart)</option>
+          <option value="medium">Medium (about 5 min)</option>
+          <option value="heavy">Heavy (all that fit)</option>
+          <option value="maximalist">Maximalist</option></select>
           <div class="hint" id="level-help" role="status"></div></div>
         <div><label for="set">Which notes</label><select id="set">
-          <option value="official">Ranked notes when available</option>
-          <option value="all">Everything, including notes nobody has checked yet</option></select></div>
+          <option value="official">Ranked if available</option>
+          <option value="all">Include unchecked</option></select>
+          <div class="hint" id="set-help">Without a ranking, all eligible notes can appear. Unchecked generated notes carry a warning.</div></div>
       </div>
       <label class="choice"><input type="checkbox" id="combined"><div><b>Also make a "dialogue + trivia" track</b><span>One track with the dialogue subtitles and the notes together, so you don't have to choose. Uses the code below.</span></div></label>
       <div><label for="combined-lang">Code for the dialogue + trivia track</label><input type="text" id="combined-lang" style="max-width:200px"></div>
@@ -320,6 +321,7 @@ function displayOptions() {
   $("#level-help").textContent = max
     ? "Includes unchecked notes that fit your filters and timing." + (S.ai_provider === "none" ? "" : " Filling gaps can use your provider and counts toward your limits.")
     : "You can change the amount in Settings.";
+  $("#set-help").hidden = max;
 }
 $("#level").onchange = displayOptions;
 function updatePreview() { $("#prev-cap").textContent = $("#sub-prefix").value + "Morgan Freeman's character was written as an Irish redhead in the original novella.";

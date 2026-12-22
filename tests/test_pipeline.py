@@ -714,6 +714,55 @@ def _import_setup(tmp_path):
     return store, svc, TestClient(create_app(store, svc, background=False)), video
 
 
+def test_bulk_confirmation_rechecks_titles_and_usage_before_queueing(tmp_path):
+    store, svc, client, _ = _import_setup(tmp_path)
+    svc._ensure_worker = lambda: None
+    url = "/api/ui/run-missing"
+    preview = client.post(url, params={"preview": True}).json()
+    assert preview["titles"] == 1 and preview["ai_most"] == 0
+    store.update_settings(ai_provider="ollama", ai_daily_limit=2)
+    assert client.post(url, params={"confirmation": preview.get("confirmation", "old")}).status_code == 409
+    paid = client.post(url, params={"preview": True}).json()
+    assert paid["ai_most"] == 1
+    confirm = {"confirmation": paid["confirmation"]}
+    assert client.post(url, params={**confirm, "show": "Another show"}).status_code == 409
+    store.update_settings(research_web=not paid["research_web"])
+    assert client.post(url, params=confirm).status_code == 409
+    store.update_settings(research_web=paid["research_web"])
+    svc.items["7"].imdb = "tt0000008"  # Same key and same total, different film.
+    assert client.post(url, params=confirm).status_code == 409
+    assert not svc._triggers and svc.queue.empty()
+    svc.items["7"].imdb = "tt0000007"
+    assert client.post(url, params=confirm).json()["queued"] == 1
+    assert svc._triggers == {"7": "bulk"}
+    assert client.post(url, params=confirm).status_code == 409
+    assert svc.queue.qsize() == 1
+
+
+def test_bulk_no_usage_survives_provider_and_limit_changes_in_the_queue(tmp_path):
+    import time
+    for case in ("off", "exhausted"):
+        (tmp_path / case).mkdir()
+        store, svc, client, _ = _import_setup(tmp_path / case)
+        store.update_settings(notes_level="maximalist", ai_daily_limit=0, ai_monthly_limit=1)
+        if case == "exhausted":
+            store.update_settings(ai_provider="ollama")
+            store.add_usage(time=time.time(), manual=False)
+        start = svc._ensure_worker
+        svc._ensure_worker = lambda: None
+        url = "/api/ui/run-missing"
+        preview = client.post(url, params={"preview": True}).json()
+        assert preview["ai_most"] == 0
+        assert client.post(url, params={"confirmation": preview.get("confirmation", "old")}).json()["queued"] == 1
+        store.update_settings(ai_provider="ollama", ai_monthly_limit=0)
+        calls = []
+        svc.process = lambda key, trigger: calls.append((key, trigger, svc.ai_permission(trigger) is not None))
+        svc._maybe_fill = lambda key: calls.append("fill")
+        start()
+        svc.queue.join()
+        assert calls == [("7", "community", True)]
+
+
 def test_incomplete_replacement_leaves_current_notes_and_subtitles_alone(tmp_path):
     import json
 

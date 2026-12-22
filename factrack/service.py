@@ -2585,6 +2585,10 @@ class Service:
                         self.forget_community(item.track_key)
                 if trigger == "community":  # Check community: only the community's notes, never the AI
                     self.check_community(key)
+                elif trigger == "bulk-community":
+                    # Honor a no-usage preview even if limits reset or a provider is enabled while queued.
+                    # Use the usual subtitle and local track checks, without a follow-up Maximalist fill.
+                    self.process(key, trigger="community")
                 elif trigger == "regenerate":  # Regenerate: new AI notes even when the community has some
                     self.process(key, force_generate=True, trigger="manual")
                 elif trigger in FILL_TRIGGERS or trigger in MORE_TRIGGERS:
