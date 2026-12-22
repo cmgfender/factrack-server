@@ -1903,6 +1903,8 @@ class Service:
                 fresh = True
         if own is not None and source == "both":
             own = checked_wins(own, bundles)
+            if cues is not None and not _cue_dicts(cues):
+                own = on_their_clock(own, bundles[0])
         merged = self.merge_all(track_key, bundles, cues, own=own)
         if fresh and merged.get("editions"):
             # The maps to other cuts start from the first repository's clock. Notes the dialogue moved are no longer
@@ -3416,6 +3418,26 @@ def _near(a: dict, b: dict) -> bool:
 
 def same_note_fact(a: dict, b: dict) -> bool:
     return same_fact(str(a.get("text") or ""), str(b.get("text") or ""), near=_near(a, b))
+
+
+def on_their_clock(own: dict, community: dict) -> dict:
+    """For a copy with no dialogue to fit facts to (a second copy of a film, without subtitles): this server's notes
+    are timed on the copy they were written or edited on, which is no better a guess for this copy than the
+    community's own clock, and merging on ours leaves every community note out (its times can't be moved without
+    dialogue). So the copy of a title with one edited fact showed that fact alone, while the copy of a title nobody
+    edited showed them all. Here ours go on the community's clock instead: a note the community also has takes its
+    time there, the rest keep theirs, and the merge then adds the community's notes as they are."""
+    runtime = lambda b: (b.get("reference") or {}).get("runtime_ms")  # noqa: E731
+    if runtime(own) == runtime(community):
+        return own
+    theirs = {n["id"]: n for n in community.get("notes") or [] if fk_usable(n)}
+    notes = []
+    for n in own.get("notes") or []:
+        there = theirs.get(n.get("id")) if isinstance(n, dict) else None
+        if there is not None:
+            n = dict(n, **{k: copy.deepcopy(there[k]) for k in ("start_ms", "duration_ms", "anchor") if k in there})
+        notes.append(n)
+    return dict(own, notes=notes, reference=copy.deepcopy(community.get("reference") or {}))
 
 
 def checked_wins(own: dict, community: list[dict]) -> dict:

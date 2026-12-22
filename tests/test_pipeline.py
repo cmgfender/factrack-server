@@ -138,8 +138,10 @@ def test_source_both_adds_community_notes_fitted_to_this_copy(tmp_path):
     both = svc.bundle_for("movies/tt1", "both", cues)
     assert both["official"] == ["c1", "c2", "mine"]  # reviewed community notes lead, this server's fill the gaps
     assert {n["id"]: n["start_ms"] for n in both["notes"]} == {"mine": 252_000, "c1": 112_000, "c2": 412_000}
-    # Without this copy's dialogue the community times can't be trusted, so nothing is added.
-    assert [n["id"] for n in svc.bundle_for("movies/tt1", "both", [])["notes"]] == ["mine"]
+    # A copy with no dialogue can't be fitted: it gets the community's notes at the community's own times, as the
+    # copy of a title with nothing saved here does (it got this server's notes alone until 0.6.1).
+    bare = svc.bundle_for("movies/tt1", "both", [])
+    assert {n["id"]: n["start_ms"] for n in bare["notes"]} == {"mine": 252_000, "c1": 100_000, "c2": 400_000}
 
 
 def test_several_note_repositories_are_merged_and_fitted(tmp_path):

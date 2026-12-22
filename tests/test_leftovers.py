@@ -281,6 +281,22 @@ def test_the_count_is_the_copy_with_subtitles_not_a_copy_without(home):
     assert st["status"] == "ready" and st["notes"] == shown == 2
 
 
+def test_a_copy_without_subtitles_of_an_edited_title_gets_every_fact(home):
+    more = dict(_note("b", "Another fact."), start_ms=60_000, anchor={"text": "Goodbye."})
+    bundle = home.repo.bundles["movies/tt0000001"]
+    bundle.update(notes=bundle["notes"] + [more], official=["a", "b"])
+    home.svc.forget_community(None)
+    home.set(notes_level="maximalist")
+    home.day()
+    _edit(home, 1)
+    video = home.film(1)
+    (video.parent / "Film 1 - 4K.mkv").write_bytes(b"video")
+    home.day()
+    copy = (video.parent / "Film 1 - 4K.zxx.srt").read_text(encoding="utf-8")
+    assert "My own fact." in copy and "Another fact." in copy  # it showed the edited fact alone
+    assert "00:01:00,000 -->" in copy  # the community's fact at the community's time
+
+
 # ---- the update's one-time rewrite ----
 def test_titles_the_update_could_not_reach_are_written_again_later(home):
     before = home.film(1).with_name("Film 1.zxx.srt").read_text(encoding="utf-8")
