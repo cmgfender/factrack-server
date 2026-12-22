@@ -1069,7 +1069,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     @app.post("/api/ui/scan")
     def scan():
         try:
-            return {"items": service.scan()}
+            count = service.scan()
+            return {"items": count, "partial": bool(service.scan_errors)}
         except httpx.HTTPError as e:
             raise HTTPException(502, f"Plex didn't answer: {e}")
 
@@ -1138,28 +1139,40 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         return store.get_state(key)
 
     @app.post("/api/ui/run-missing")
-    def run_missing(library: str = "", show: str = "", preview: bool = False):
-        """Every title without notes (or only those in one Plex library, or one show): community notes first, with no provider usage,
-        the AI only within your limits. preview=true queues nothing and says what it would do and could cost."""
-        keys = [key for key, it in service.items.items()
-                if not (library and it.extra.get("library") != library or show and it.show_title != show)
-                and (store.get_state(key).get("status") or "new") in ("new", "missing", "error")]
+    def run_missing(library: str = "", show: str = "", preview: bool = False, confirmation: str | None = None):
+        """Preview a bulk job or start it. Clients that preview pass its confirmation back to check the scope."""
+        import hashlib
+        from copy import copy
+
+        items = [it for key, it in service.items.items()
+                 if not (library and it.extra.get("library") != library or show and it.show_title != show)
+                 and (store.get_state(key).get("status") or "new") in ("new", "missing", "error")]
         u = store.usage()
-        s = store.settings
+        s = copy(store.settings)
         left = [lim - used for lim, used in ((s.ai_daily_limit, u["auto_today"]), (s.ai_monthly_limit, u["auto_month"]))
                 if lim]
         ai_left = max(0, min(left)) if left else None
-        if preview:
-            ai_on = s.ai_provider != "none"
-            m = u["month"]
-            return {"titles": len(keys), "ai_on": ai_on, "provider": s.ai_provider, "model": s.ai_model if ai_on else "",
-                    "daily_limit": s.ai_daily_limit, "monthly_limit": s.ai_monthly_limit, "ai_left": ai_left,
-                    "ai_most": 0 if not ai_on else len(keys) if ai_left is None else min(len(keys), ai_left),
-                    "tokens_per_title": m["tokens"] // m["titles"] if m["titles"] else None,
-                    "research_web": s.research_web, "verify_notes": s.verify_notes}
-        for key in keys:
-            service.enqueue(key, "bulk")
-        return {"queued": len(keys), "ai_left": ai_left}
+        ai_on = s.ai_provider != "none"
+        most = 0 if not ai_on else len(items) if ai_left is None else min(len(items), ai_left)
+        if preview or confirmation is not None:
+            # Equal totals can hide a different title or a different provider. No credentials in this revision.
+            sources = service.community_sources()
+            scope = [service.connection_revision, library, show, sorted((it.rating_key, it.track_key) for it in items),
+                     sources, s.ai_provider, s.ai_model, s.ai_base_url, s.ai_daily_limit, s.ai_monthly_limit,
+                     most, s.research_web, s.verify_notes, s.notes_level, s.fill_every_s, s.ai_when]
+            revision = hashlib.sha256(json.dumps(scope).encode()).hexdigest()[:24]
+            if preview:
+                m = u["month"]
+                return {"titles": len(items), "confirmation": revision, "community_on": bool(sources),
+                        "ai_on": ai_on, "provider": s.ai_provider, "model": s.ai_model if ai_on else "",
+                        "daily_limit": s.ai_daily_limit, "monthly_limit": s.ai_monthly_limit, "ai_left": ai_left,
+                        "ai_most": most, "tokens_per_title": m["tokens"] // m["titles"] if m["titles"] else None,
+                        "research_web": s.research_web, "verify_notes": s.verify_notes}
+            if confirmation != revision:
+                raise HTTPException(409, "Titles or usage settings changed. Review the request again.")
+        trigger = "bulk" if most else "bulk-community"
+        queued = sum(service.enqueue_if_current(it, trigger) for it in items)
+        return {"queued": queued, "ai_left": ai_left}
 
     @app.get("/api/ui/usage")
     def usage():

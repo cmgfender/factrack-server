@@ -29,22 +29,22 @@
   <section class="card stack"><h2>How many notes</h2>
     <div class="grid2">
       <div id="amount"><label for="setting-notes-level">Amount</label><select data-k="notes_level" id="setting-notes-level">
-        <option value="light">Light: a few of the best, at least 12 minutes apart</option>
-        <option value="medium">Medium: about one every 5 minutes</option>
-        <option value="heavy">Heavy: everything that fits</option>
-        <option value="maximalist">Maximalist: include unranked notes</option></select></div>
+        <option value="light">Light (12+ min apart)</option>
+        <option value="medium">Medium (about 5 min)</option>
+        <option value="heavy">Heavy (all that fit)</option>
+        <option value="maximalist">Maximalist</option></select></div>
       <div id="fill-row"><label for="setting-fill-every-s">Maximalist: fill any stretch without a note for</label><select data-k="fill_every_s" data-num id="setting-fill-every-s">
         <option value="60">1 minute</option><option value="120">2 minutes</option>
         <option value="180">3 minutes</option><option value="300">5 minutes</option></select>
         <div class="hint" id="fill-help">Includes unchecked notes that fit your filters and timing.</div></div>
       <div id="set-row"><label for="setting-notes-set">Which notes</label><select data-k="notes_set" id="setting-notes-set">
-        <option value="official">Ranked notes when available</option>
-        <option value="all">Everything (adds notes nobody has checked yet)</option></select>
-        <div class="hint">If a title has no ranking, Factrack uses all eligible notes. Unchecked generated notes carry a warning.</div></div>
+        <option value="official">Ranked if available</option>
+        <option value="all">Include unchecked</option></select>
+        <div class="hint">Without a ranking, all eligible notes can appear. Unchecked generated notes carry a warning.</div></div>
       <div><label for="setting-notes-source">Where notes come from</label><select data-k="notes_source" id="setting-notes-source">
-        <option value="both">Community notes plus your own (recommended)</option>
-        <option value="server">Only notes made on this server</option>
-        <option value="community">Only community notes</option></select></div>
+        <option value="both">Community and yours</option>
+        <option value="server">This server only</option>
+        <option value="community">Community only</option></select></div>
       <div><label id="cat-label">Kinds of notes</label>
         <div class="row" id="cats" role="group" aria-labelledby="cat-label" style="flex-wrap:wrap;gap:14px">
           <label class="row" style="margin:0"><input type="checkbox" value="trivia"> Trivia</label>

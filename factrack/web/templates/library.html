@@ -5,10 +5,10 @@
   </div>
   <details class="more" id="lib-actions"><summary class="btn">Library actions</summary><div class="menu">
   <button class="btn" id="rescan" title="Added something? This picks it up now instead of at the next scheduled check.">Find new titles</button>
-  <button class="btn" id="run-missing" title="Looks for community notes for every title that has none; the AI writes the rest, within your limits in Settings.">Get notes for every title</button>
+  <button class="btn" id="run-missing" title="Review how many titles need notes and any provider usage before starting.">Get notes for every title</button>
   </div></details>
 </div>
-<dialog class="costwarn" id="costwarn" aria-labelledby="cw-title">
+<dialog class="costwarn" id="costwarn" aria-labelledby="cw-title" aria-describedby="cw-body">
   <form method="dialog" class="stack">
     <h2 id="cw-title" style="margin:0">Before you start</h2>
     <div id="cw-body"></div>
@@ -18,6 +18,7 @@
   </form>
 </dialog>
 <div class="msg bad" id="mediaerr" hidden style="margin-bottom:18px"></div>
+<div id="job-status" class="msg" role="status" hidden style="margin-bottom:18px;overflow-wrap:anywhere"></div>
 <div id="firstcheck" hidden></div>
 <div class="card library-card">
   <div class="libtabs" id="libtabs" role="tablist"></div>
@@ -269,13 +270,14 @@ function render() {
     : filter === "available" ? "No new community tracks to add here. Choose Community matches to see existing listings."
     : "No titles match this filter.";
   $("#groups").innerHTML = html || `<p class="empty">${ITEMS.length ? empty
-    : `No titles yet. Press <b>Find new titles</b>. If none show up, <a href="{{ base }}/settings#media">check where your media is</a>.`}</p>`;
+    : `No titles yet. <button type="button" class="btn small" id="empty-scan">Find new titles</button> If none show up, <a href="{{ base }}/settings#media">check where your media is</a>.`}</p>`;
   bind(list);
 }
 function bind(list) {
   $all("[data-run]").forEach(b => b.onclick = async () => {
     if (!b.hasAttribute("data-community") && !allowProvider({{ settings.ai_provider | tojson }}, b.closest("tr").querySelector(".t a").textContent)) return;
     b.disabled = true;
+    jobMessage("");
     try {
       const result = await api(`/api/ui/items/${b.dataset.run}/run${b.hasAttribute("data-community") ? "?community=true" : ""}`, { method: "POST" });
       lastRequest = b.dataset.run;
@@ -285,7 +287,8 @@ function bind(list) {
       load();
     } catch (e) {
       b.disabled = false;
-      $("#mediaerr").hidden = false; $("#mediaerr").textContent = "Couldn’t start this title. " + e.message;
+      jobMessage("Couldn’t confirm this title. Check its status before trying again.", "bad");
+      load();
     }
   });
   $all("[data-more]").forEach(b => b.onclick = () => { shown += PAGE; render(); });
@@ -302,14 +305,12 @@ function bind(list) {
       bind(list);
     }
   });
-  $all("[data-show-run]").forEach(b => b.onclick = async ev => {
-    ev.preventDefault(); ev.stopPropagation();
-    const q = `&show=${encodeURIComponent(b.dataset.showRun)}`;
-    if (!await confirmBulk(q, `in ${b.dataset.showRun}`)) return;
-    b.disabled = true;
-    const r = await api(`/api/ui/run-missing?${q.slice(1)}`, { method: "POST" });
-    b.textContent = r.queued ? `Queued ${r.queued}` : "Nothing to get"; setTimeout(load, 1500);
+  $all("[data-show-run]").forEach(b => {
+    b.disabled = busy;
+    b.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); startBulk(b); };
   });
+  const empty = $("#empty-scan");
+  if (empty) { empty.disabled = busy; empty.onclick = findTitles; }
 }
 
 async function loadCatalog(force) {
@@ -367,44 +368,105 @@ $("#sort").onchange = () => { keep("sort", $("#sort").value); render(); };
 document.addEventListener("click", e => {
   if (!$("#lib-actions").contains(e.target)) $("#lib-actions").open = false;
 });
-$("#rescan").onclick = async () => { $("#lib-actions").open = false; $("#rescan").disabled = true; try { await api("/api/ui/scan", { method: "POST" }); } finally { $("#rescan").disabled = false; load(true); } };
-const PROVIDERS = { anthropic: "Claude", gemini: "Gemini", openai: "your OpenAI-compatible AI", ollama: "Ollama" };
-// Getting notes for many titles at once can spend real money on the AI: say plainly how much could happen, first.
-async function confirmBulk(query, what) {
-  const p = await api(`/api/ui/run-missing?preview=true${query}`, { method: "POST" });
-  if (!p.titles) { $("#summary").textContent = `Every title ${what} already has notes or is being worked on.`; return false; }
+const feedback = $("#job-status");
+let busy = false;
+function jobMessage(message, kind = "") {
+  show(feedback, message, kind);
+  if (kind) feedback.scrollIntoView({ block: "nearest" });
+}
+function lockJobs(value) {
+  busy = value;
+  $all("#rescan, #empty-scan, #run-missing, [data-show-run]").forEach(b => b.disabled = value);
+}
+async function findTitles() {
+  if (busy) return;
+  $("#lib-actions").open = false;
+  lockJobs(true);
+  jobMessage("Looking for new titles…");
+  try {
+    const r = await api("/api/ui/scan", { method: "POST" });
+    if (r.partial) jobMessage("Some sources couldn’t be checked. Their titles may be out of date.", "bad");
+    else jobMessage(r.items ? `Scan complete. ${number(r.items)} title${r.items === 1 ? "" : "s"} in your library.`
+      : "Scan complete. No titles found. Check where your media is in Settings.", "ok");
+    await load(true);
+  } catch (e) {
+    jobMessage("Couldn’t finish the scan. Check your connection and try again.", "bad");
+  } finally {
+    lockJobs(false);
+    if (document.activeElement === document.body) ($("#empty-scan") || $("#lib-actions summary")).focus({ preventScroll: true });
+  }
+}
+$("#rescan").onclick = findTitles;
+const PROVIDERS = { anthropic: "Claude", gemini: "Gemini", openai: "your OpenAI-compatible provider", ollama: "Ollama" };
+function confirmBulk(p, what) {
   const ai = PROVIDERS[p.provider] || p.provider, tok = p.tokens_per_title;
   const noLimit = p.ai_on && p.ai_left === null;
-  let body = `<p>Factrack will look for notes for <b>${p.titles} title${p.titles === 1 ? "" : "s"}</b> ${esc(what)}.
-    Community notes come first and don’t use your provider.</p>`;
-  if (!p.ai_on) body += `<p>Only community notes will be used. No provider usage. Titles the community hasn't covered stay without notes.</p>`;
-  else {
-    body += `<div class="warnbox${noLimit ? " big" : ""}"><b>${noLimit ? "This could cost a lot." : "This uses your AI and costs money."}</b>
-      <p>For every title the community hasn't covered, ${esc(ai)} writes the notes on your own AI account, and you pay for it.
-      ${noLimit ? `<b>You have no daily or monthly limit, so the AI could write notes for all ${p.titles} titles.</b>`
-        : `Your limits let it write notes for <b>at most ${p.ai_most} title${p.ai_most === 1 ? "" : "s"}</b> right now; the rest get community notes only.`}</p>
-      ${tok ? `<p>So far this month a title has used about ${tok >= 1000 ? Math.round(tok / 1000) + "k" : tok} tokens of AI.${noLimit ? ` For ${p.titles} titles that's about ${Math.round(tok * p.titles / 1e6 * 10) / 10} million tokens.` : ""}</p>` : ""}
-      ${p.research_web ? `<p>Research on the web is on, which makes each title cost more.</p>` : ""}
-      <p class="hint" style="margin:0">${noLimit ? `<a href="{{ base }}/settings#ai">Set limits in Settings</a> to cap how many titles the AI writes a day or a month.`
-        : `Your limits: ${p.daily_limit ? p.daily_limit + " a day" : "none a day"}, ${p.monthly_limit ? p.monthly_limit + " a month" : "none a month"}. <a href="{{ base }}/settings#ai">Change them in Settings</a>.`}</p></div>`;
+  const local = p.provider === "ollama" || p.provider === "openai";
+  const community = p.community_on !== false;
+  let body = `<p>Check <b>${number(p.titles)} title${p.titles === 1 ? "" : "s"}</b> ${esc(what)}.
+    ${community ? "Community notes come first and don’t use your provider." : "Community notes are turned off."}</p>`;
+  if (!p.ai_most) {
+    body += `<p><b>No provider usage.</b> ${p.ai_on ? "You’ve reached a usage limit. " : ""}${community ?
+      "Titles without saved or community notes will stay as they are." :
+      "Only saved notes are available. You can turn on community notes in Settings."}</p>`;
+  } else {
+    const limits = [p.daily_limit && p.daily_limit + " per day", p.monthly_limit && p.monthly_limit + " per month"].filter(Boolean);
+    body += `<div class="warnbox${noLimit ? " big" : ""}"><b>${local ? "Your provider may charge for this." :
+      noLimit ? "This could cost a lot." : "Using your provider costs money."}</b>
+      <p>${esc(ai)} can write missing notes for <b>up to ${number(p.ai_most)} title${p.ai_most === 1 ? "" : "s"}</b> right now.
+      ${noLimit ? "You have no daily or monthly limit." : "Limits apply as each job starts and may reset while titles wait."}</p>
+      ${tok ? `<p>This month, each title has used about ${number(tok)} tokens on average.</p>` : ""}
+      ${p.research_web ? "<p>Web research is on and can increase usage.</p>" : ""}
+      <p class="hint">${noLimit ? "" : `Current limits are ${limits.join(" and ")}. `}<a href="{{ base }}/settings#ai">${noLimit ? "Set" : "Change"} limits in Settings</a>.</p></div>`;
   }
   $("#cw-body").innerHTML = body;
-  $("#cw-go").textContent = !p.ai_on ? "Get community notes" : noLimit ? `Yes, use AI for up to ${p.titles} titles` : "Get notes";
+  $("#cw-go").textContent = !p.ai_most ? (community ? "Get community notes" : "Check saved notes")
+    : noLimit ? "Use provider without limits" : "Get notes";
   $("#cw-go").classList.toggle("danger", noLimit);
   const d = $("#costwarn");
   d.returnValue = "";
   d.showModal();
-  if (noLimit) $("#costwarn [value=cancel]").focus();
+  if (p.ai_most) $("#costwarn [value=cancel]").focus();
   return new Promise(res => d.addEventListener("close", () => res(d.returnValue === "go"), { once: true }));
 }
-$("#run-missing").onclick = async () => {
+async function startBulk(button) {
+  if (busy) return;
+  const name = button.dataset.showRun;
+  const what = name ? "in " + name : "in your library";
+  const params = new URLSearchParams(name ? { show: name } : {});
   $("#lib-actions").open = false;
-  if (!await confirmBulk("", "in your library")) return;
-  const r = await api("/api/ui/run-missing", { method: "POST" });
-  $("#summary").textContent = `Queued ${r.queued} titles. Community notes come first; ` +
-    (r.ai_left === null ? "the AI writes the rest (no limit set)." : `the AI writes at most ${r.ai_left} more today, your limit.`);
-  setTimeout(load, 3000);
-};
+  lockJobs(true);
+  let submitted = false;
+  jobMessage("Checking titles and usage…");
+  try {
+    const p = await api(`/api/ui/run-missing?preview=true&${params}`, { method: "POST" });
+    if (!p.titles) { jobMessage(`No titles ${what} are waiting for notes. Check Needs attention for any problems.`, "ok"); return; }
+    if (!p.confirmation) throw new Error("Missing preview");
+    jobMessage("");
+    if (!await confirmBulk(p, what)) return;
+    submitted = true;
+    params.set("confirmation", p.confirmation);
+    jobMessage("Adding titles to the queue…");
+    const r = await api(`/api/ui/run-missing?${params}`, { method: "POST" });
+    if (r.queued !== p.titles) {
+      jobMessage(`The library changed. Queued ${r.queued} of ${p.titles}. Review the remaining titles.`, "bad");
+    } else {
+      jobMessage(`Queued ${number(r.queued)} title${r.queued === 1 ? "" : "s"} ${what}. ` +
+        (!p.ai_most ? "No provider usage." : "Provider usage follows your settings as each title starts."), "ok");
+    }
+    load();
+  } catch (e) {
+    jobMessage(!submitted ? "Couldn’t check titles and usage. Nothing was queued. Please try again." :
+      e.status === 409 ? "Titles or usage settings changed. Nothing was queued. Review the request again." :
+      "Couldn’t confirm what was queued. Check In progress before trying again.", "bad");
+    if (submitted) load();
+  } finally {
+    lockJobs(false);
+    if (document.activeElement === document.body)
+      (name && button.isConnected ? button : $("#lib-actions summary")).focus({ preventScroll: true });
+  }
+}
+$("#run-missing").onclick = e => startBulk(e.currentTarget);
 if (location.hash === "#check") {
   filter = ""; tab = ""; keep("tab", ""); keep("filter", ""); $("#sort").value = "matches";
 }

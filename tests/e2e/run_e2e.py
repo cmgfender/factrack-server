@@ -283,6 +283,95 @@ def check_library_filters(browser, shots):
     page.close()
 
 
+def check_library_jobs(browser, shots):
+    """A preview never starts work. Keep failed, uncertain and successful outcomes distinct."""
+    from urllib.parse import parse_qs, urlsplit
+
+    page = browser.new_page(viewport={"width": 360, "height": 800})
+    page.set_default_timeout(6000)
+    errors, previews, commits, held = [], [], [], []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    items = []
+    page.route("**/api/ui/items?*", lambda r: r.fulfill(json={"items": items}))
+    page.route("**/api/ui/community-matches", lambda r: r.fulfill(json={"sources": [], "matches": {}}))
+    result = {"titles": 1, "confirmation": "scope1", "ai_on": False, "provider": "none",
+              "ai_most": 0, "ai_left": 10, "community_on": True}
+
+    def run(route):
+        params = parse_qs(urlsplit(route.request.url).query)
+        if "preview" in params:
+            previews.append(params)
+            if len(previews) == 1:
+                return route.abort()
+            if len(previews) == 2:
+                held.append(route)
+                return
+            return route.fulfill(json=result)
+        commits.append(params)
+        if len(commits) == 1:
+            return route.fulfill(status=409, json={"detail": "Changed"})
+        if len(commits) == 2:
+            return route.fulfill(body="interrupted", content_type="application/json")
+        route.fulfill(json={"queued": 1, "ai_left": 10})
+
+    page.route("**/api/ui/run-missing*", run)
+    page.route("**/api/ui/scan", lambda r: r.fulfill(json={"items": 1, "partial": True}))
+    page.route("**/api/ui/scan", lambda r: r.abort(), times=1)
+    page.goto(BASE + "/")
+    message = page.locator("#job-status")
+    scan = page.locator("#empty-scan")
+    scan.click()
+    expect(message).to_contain_text("Couldn’t finish")
+    expect(scan).to_be_enabled()
+    name = "Rock & Roll + Encore"
+    items.append({"rating_key": "101", "track_key": "x", "kind": "episode", "show_title": name,
+                  "season": 1, "episode": 1, "title": "Pilot", "label": "Pilot", "state": {}, "extra": {}})
+    scan.click()
+    expect(message).to_contain_text("out of date")
+    show = page.locator("[data-show-run]")
+    show.click()
+    expect(message).to_contain_text("Nothing was queued")
+    with page.expect_request("**/api/ui/run-missing*"):
+        show.evaluate("b => { b.click(); b.click(); }")
+    expect(show).to_be_disabled()
+    for _ in range(60):
+        if held:
+            break
+        page.wait_for_timeout(50)
+    assert len(previews) == 2 and not commits and held
+    held[0].fulfill(json=result)
+    dialog = page.locator("#costwarn")
+    expect(dialog).to_contain_text(name)
+    expect(dialog).to_contain_text("No provider usage")
+    page.keyboard.press("Escape")
+    expect(show).to_be_enabled()
+    assert not commits
+    for outcome in ("Review the request again", "Check In progress", "No provider usage"):
+        show.click()
+        page.locator("#cw-go").click()
+        expect(message).to_contain_text(outcome)
+        expect(show).to_be_enabled()
+    assert commits == [{"show": [name], "confirmation": ["scope1"]}] * 3
+    result.update(ai_on=True, provider="ollama", ai_left=0)
+    page.locator("#lib-actions summary").click()
+    page.locator("#run-missing").click()
+    expect(dialog).to_contain_text("reached a usage limit")
+    expect(page.locator("#cw-go")).to_have_text("Get community notes")
+    page.screenshot(path=str(shots / "16-limit-reached.png"))
+    page.keyboard.press("Escape")
+    result.update(ai_left=None, ai_most=1)
+    page.locator("#lib-actions summary").click()
+    page.locator("#run-missing").click()
+    expect(dialog).to_contain_text("no daily or monthly limit")
+    expect(dialog).to_contain_text("may charge")
+    expect(dialog.locator("[value=cancel]")).to_be_focused()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+    page.keyboard.press("Enter")
+    expect(dialog).to_be_hidden()
+    assert len(commits) == 3 and not errors, (commits, errors)
+    page.close()
+
+
 def check_first_open(browser, root, shots):
     """Exercise first paint with a pending scan, then browse a large library without opening any files."""
     from factrack.plex import PlexItem
@@ -815,11 +904,27 @@ def check_screen_selection(browser):
                  {"id": "b", "text": "Dinner", "start_ms": 54000, "duration_ms": 18000}]
         page.route("**/screen-notes", lambda r: r.fulfill(json={"notes": notes, "fitted_to_file": True}))
         page.goto(BASE + "/now")
-        page.locator(".np-pick button").filter(has_text="Living room").click()
-        expect(page.locator(".np-now p")).to_have_text("Dinner")
-        expect(page.locator(".np-warn")).to_have_count(0)
+        choice = page.locator(".np-pick button").filter(has_text="Living room")
+        choice.focus()
         sessions.reverse()
         page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        expect(page.locator(".np-pick button").first).to_contain_text("Living room")
+        expect(choice).to_be_focused()
+        page.keyboard.press("Enter")
+        expect(page.locator(".np-now p")).to_have_text("Dinner")
+        expect(page.locator(".np-warn")).to_have_count(0)
+        expect(page.locator("#np-status")).to_contain_text("Dinner")
+        expect(page.locator("[aria-live] .np-sync")).to_have_count(0)
+        summary = page.locator("#np-body details summary")
+        summary.focus()
+        page.keyboard.press("Enter")
+        expect(page.locator("#np-body details")).to_have_attribute("open", "")
+        sessions.reverse()
+        two["state"] = "paused"
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        expect(page.locator(".np-sync")).to_contain_text("Paused")
+        expect(summary).to_be_focused()
+        expect(page.locator("#np-body details")).to_have_attribute("open", "")
         expect(page.locator(".np-where")).to_contain_text("Living room")
         # A different screen showing the same copy has its own history.
         one.update(position_ms=88000, state="paused", fitted=True)
@@ -829,6 +934,7 @@ def check_screen_selection(browser):
         expect(page.locator(".np-sync")).to_contain_text("Paused")
         expect(page.locator(".np-warn")).to_contain_text("verify the timing")
         expect(page.locator("details summary")).to_contain_text("2 facts")
+        expect(page.locator("#np-body details[open]")).to_have_count(0)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
         page.close()
 
@@ -1321,6 +1427,8 @@ def main(root: Path) -> None:
         expect(q).to_contain_text("No fact from 1:27:04 to 1:45:07")
         shot("12-quality")
         ok("community tiers show as a small medal in the Library and on the title page, with what the next tier needs")
+        check_library_jobs(browser, shots)
+        ok("library scans, duplicate clicks, changed usage limits and interrupted submissions")
         check_settings_saves(browser, shots)
         ok("Settings keeps limits and saved choices through invalid entries and interrupted saves")
         check_settings_updates(browser, shots)
@@ -1341,6 +1449,7 @@ def main(root: Path) -> None:
             check_first_open(webkit, root, shots)
             logs.setup(store)
             check_library_filters(webkit, shots)
+            check_library_jobs(webkit, shots)
             check_settings_saves(webkit, shots)
             check_settings_updates(webkit, shots)
             check_note_sharing(webkit)
