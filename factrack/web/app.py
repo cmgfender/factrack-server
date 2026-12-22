@@ -35,7 +35,7 @@ from .. import media as media_mod
 from ..llm import AI_DEFAULTS, ai_mismatch, explain as explain_ai_error, replacement_model
 from ..config import TRACK_KEY, Store
 from ..logs import version as _version
-from ..service import NOT_KEPT, LibrarySelectionError, Service, count_unchecked, friendly, title_row
+from ..service import NOT_KEPT, LibrarySelectionError, Service, count_unchecked, disk_trouble, friendly, title_row
 from .. import client
 from .. import highlights as highlights_mod
 from ..client import identify as client_identify
@@ -565,7 +565,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if new := replacement_model(provider, changes.get("ai_model", store.settings.ai_model),
                                     changes.get("ai_base_url", store.settings.ai_base_url)):
             changes["ai_model"] = new  # a retired model would only fail: save its replacement instead
-        before = {k: getattr(store.settings, k) for k in RENDER_KEYS}
+        # (which communities are read decides what a title shows as much as the display settings do: a title went
+        # on saying "Showing 12 facts, from the community", and showing them, after the community was switched off)
+        before = {k: getattr(store.settings, k) for k in RENDER_KEYS + ("community_enabled", "community_url",
+                                                                        "community_extra")}
         store.update_settings(**changes)
         if any(k.startswith("community_") for k in changes):
             service.forget_community(None)
@@ -573,7 +576,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             f"{k}=(hidden)" if k in ("plex_token", "ai_api_key", "github_token", "ai_api_keys") else f"{k}={changes[k]!r}"
             for k in changes))
         if any(getattr(store.settings, k) != v for k, v in before.items()):
-            threading.Thread(target=service.rerender_all, args=(before,), daemon=True).start()
+            threading.Thread(target=service.settings_changed, args=(before,), daemon=True).start()
         return store.settings.public()
 
     # ---------------- UI API: Plex ----------------
@@ -1321,9 +1324,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         """The edit is on disk even if the player's subtitle file cannot be updated."""
         try:
             state = service.send(key, **kwargs)
-        except OSError:
+        except OSError as e:
             log.exception("Updating subtitles after saving %s failed", key)
-            state = store.set_state(key, status="error", message="Check subtitle files and storage permissions.")
+            state = store.set_state(key, status="error", message=disk_trouble(e) or "Check subtitle files and storage permissions.")
         if state.get("status") not in ("ready", "empty"):
             return {"warning": state.get("message") or "The subtitle file could not be updated."}
         return {}
@@ -3006,6 +3009,14 @@ def main():
     import uvicorn
 
     from ..config import ConfigNotWritable
+    # An empty FACTRACK_PORT (a blank field in a container template) means the usual port; anything that isn't a
+    # port number gets one clear line, like an unwritable settings folder, not a traceback.
+    raw = os.environ.get("FACTRACK_PORT", "").strip() or "8642"
+    if not raw.isascii() or not raw.isdigit() or not 1 <= int(raw) <= 65535:
+        print(f"ERROR: FACTRACK_PORT must be a port number from 1 to 65535 (got {raw!r}). Leave it empty for 8642.",
+              file=sys.stderr, flush=True)
+        raise SystemExit(78)
+    port = int(raw)
     try:
         app = create_app()
     except ConfigNotWritable as e:  # one clear line in the container log, not a traceback
@@ -3013,8 +3024,8 @@ def main():
         raise SystemExit(78)  # EX_CONFIG
     # docker stop waits 10 s before it kills: an open now-playing stream must not hold the server past that, or the
     # last second of status changes is lost with it.
-    uvicorn.run(app, host=os.environ.get("FACTRACK_HOST", "0.0.0.0"),
-                port=int(os.environ.get("FACTRACK_PORT", "8642")), timeout_graceful_shutdown=5)
+    uvicorn.run(app, host=os.environ.get("FACTRACK_HOST", "").strip() or "0.0.0.0", port=port,
+                timeout_graceful_shutdown=5)
 
 
 if __name__ == "__main__":

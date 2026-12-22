@@ -45,10 +45,12 @@ def item_key(fid: str) -> str:
     return f"file-{fid}"
 
 
-def videos(roots: list[str], extras: list[Path] | None = None) -> list[Path]:
+def videos(roots: list[str], extras: list[Path] | None = None, strays: list[Path] | None = None,
+           codes: tuple[str, ...] = ()) -> list[Path]:
     """Every video file under the folders, in a stable order. Hidden files and folders, extras and samples are not
     titles (SPEC Appendix D); the extras beside a title (Heat (1995)-trailer.mkv) go in `extras`, if given. Doesn't
-    follow links to folders, so a loop can't trap it."""
+    follow links to folders, so a loop can't trap it. Subtitle files in one of `codes` (Film.zxx.srt) with no video
+    of that name beside them go in `strays`, if given: whose they are is for the caller to say."""
     out: list[Path] = []
     bad: list[str] = []
     discs: list[str] = []
@@ -61,6 +63,13 @@ def videos(roots: list[str], extras: list[Path] | None = None) -> list[Path]:
             discs += [_shown(dirpath) for d in dirnames if d.lower() in DISC_DIRS]
             dirnames[:] = sorted(d for d in dirnames
                                  if not d.startswith(".") and d.lower() not in SKIP_DIRS | DISC_DIRS)
+            if strays is not None and codes:
+                stems = {os.path.splitext(f)[0] for f in filenames if os.path.splitext(f)[1].lower() in VIDEO}
+                for f in filenames:
+                    parts = f.rsplit(".", 2)
+                    if (len(parts) == 3 and parts[2] == "srt" and parts[1] in codes and parts[0] not in stems
+                            and not f.startswith(".")):
+                        strays.append(Path(dirpath) / f)
             for f in sorted(filenames):
                 p = Path(dirpath) / f
                 if f.startswith(".") or p.suffix.lower() not in VIDEO or SAMPLE.search(p.stem):
@@ -226,12 +235,13 @@ def follow_moves(found_videos: list[Path], matches: dict) -> dict:
 
 
 def scan(roots: list[str], matches: dict | None = None, looked_up: dict | None = None,
-         extras: list[Path] | None = None, moved: dict | None = None) -> tuple[list[MediaItem], list[dict]]:
+         extras: list[Path] | None = None, moved: dict | None = None, strays: list[Path] | None = None,
+         codes: tuple[str, ...] = ()) -> tuple[list[MediaItem], list[dict]]:
     """Every title in the folders, and what still needs a lookup: [{"path", "title", "year", "kind"}]. The extras
     beside titles go in `extras`, and the owner's picks that followed their file to a new place in `moved` ({old
     path: new path}), if given."""
     items, todo, seen = [], [], {}
-    found_videos = list(videos(roots, extras))
+    found_videos = list(videos(roots, extras, strays, codes))
     matches = dict(matches or {})
     for old, new in follow_moves(found_videos, matches).items():
         matches[new] = matches.pop(old)

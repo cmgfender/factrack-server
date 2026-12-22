@@ -163,6 +163,8 @@ class ConfigNotWritable(OSError):
 
 
 class Store:
+    _unreadable: set = set()  # damaged files no copy could be made of, so each is reported once
+
     def __init__(self, root: str | Path | None = None):
         self.root = Path(root or os.environ.get("FACTRACK_CONFIG", "./data"))
         try:
@@ -556,25 +558,33 @@ class Store:
         except FileNotFoundError:
             return default
         except (ValueError, OSError, RecursionError) as e:  # damaged (a crash mid-write on an old version, a bad hand edit)
-            log.error("%s can't be read (%s); a copy is kept next to it as .broken", path.name, e)
-            Store._keep_broken(path)
+            if Store._keep_broken(path):
+                log.error("%s can't be read (%s); a copy is kept next to it as .broken", path.name, e)
             return default
         if default is not None and not isinstance(data, type(default)):
-            log.error("%s holds %s, not %s; a copy is kept next to it as .broken", path.name, type(data).__name__,
-                      type(default).__name__)
-            Store._keep_broken(path)
+            if Store._keep_broken(path):
+                log.error("%s holds %s, not %s; a copy is kept next to it as .broken", path.name, type(data).__name__,
+                          type(default).__name__)
             return default
         return data
 
     @staticmethod
-    def _keep_broken(path: Path) -> None:
-        """Keep a damaged file before anything overwrites it, so nothing is lost for good."""
+    def _keep_broken(path: Path) -> bool:
+        """Keep a damaged file before anything overwrites it, so nothing is lost for good. One copy per damaged
+        version of the file, named by when it was last changed: a damaged file is read again and again (a title's
+        notes on every refresh of its page), and a new copy and a new error line each time filled the disk and the
+        log. False when this version already has its copy."""
         import shutil
-        import time as _t
         try:
-            shutil.copy2(path, path.with_name(f"{path.name}.broken-{int(_t.time())}"))
-        except OSError:
-            pass
+            copy = path.with_name(f"{path.name}.broken-{int(path.stat().st_mtime)}")
+            if copy.exists():
+                return False
+            shutil.copy2(path, copy)
+        except OSError:  # can't even be looked at (permissions): say so once, not on every read
+            if str(path) in Store._unreadable:
+                return False
+            Store._unreadable.add(str(path))
+        return True
 
     @staticmethod
     def _write_json(path: Path, data, private: bool = False) -> None:

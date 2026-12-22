@@ -196,7 +196,7 @@ class Upgrade(unittest.TestCase):
             store.update_settings(community_enabled=False)
             svc = Service(store)
             calls = []
-            svc.rerender_all = lambda: calls.append(1) or 3
+            svc.rerender_all = lambda deferred=None: calls.append(1) or 3
             (store.root / "sidecars").mkdir()
             started = []
             with mock.patch.object(service_mod.threading, "Thread",
@@ -208,7 +208,7 @@ class Upgrade(unittest.TestCase):
             self.assertEqual(calls, [1])
             self.assertEqual((store.root / "subtitle-format").read_text().strip(), Service.SUBTITLE_FORMAT)
             again = Service(store)
-            again.rerender_all = lambda: calls.append(2) or 0
+            again.rerender_all = lambda deferred=None: calls.append(2) or 0
             started.clear()
             with mock.patch.object(service_mod.threading, "Thread",
                                    side_effect=lambda target, **kw: started.append(target) or mock.Mock()):
@@ -222,7 +222,7 @@ class Upgrade(unittest.TestCase):
             store = Store(Path(folder) / "config")
             svc = Service(store)
             calls, started = [], []
-            svc.rerender_all = lambda: calls.append(1) or 0
+            svc.rerender_all = lambda deferred=None: calls.append(1) or 0
             with mock.patch.object(service_mod.threading, "Thread",
                                    side_effect=lambda target, **kw: started.append(target) or mock.Mock()):
                 svc._upgrade_subtitles()
