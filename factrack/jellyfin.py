@@ -14,7 +14,6 @@ import httpx
 from .media import partial_track
 from .plex import MediaItem, PlexBadAnswer
 
-VERSION = "0.3"
 KINDS = ("jellyfin", "emby")
 PAGE = 500
 MAX_EPISODES_PER_FILE = 10  # a file said to hold more is taken as its first episode alone (a numbering mistake)
@@ -29,7 +28,10 @@ class MediaServerError(httpx.HTTPError):
 
 
 def _auth_value(device_id: str, token: str | None) -> str:
-    parts = [f'Client="Factrack"', 'Device="Factrack server"', f'DeviceId="{device_id}"', f'Version="{VERSION}"']
+    # (Jellyfin and Emby list this under Devices: the real version, where it said 0.3 for every release)
+    from .logs import version
+    shown = re.sub(r"[^0-9A-Za-z.+-]", "", version()) or "dev"
+    parts = ['Client="Factrack"', 'Device="Factrack server"', f'DeviceId="{device_id}"', f'Version="{shown}"']
     if token:
         parts.append(f'Token="{token}"')
     return "MediaBrowser " + ", ".join(parts)
