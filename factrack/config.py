@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import errno
 import os
 import re
 import threading
@@ -157,6 +158,11 @@ class ConfigNotWritable(OSError):
 
     def __init__(self, root: Path, cause: OSError):
         who = f"user {os.getuid()}, group {os.getgid()}" if hasattr(os, "getuid") else "this user"
+        if cause.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", None)):
+            # (a full disk was reported as a permission problem, with a chown that fixes nothing)
+            return super().__init__(
+                f"Factrack can't start: the disk holding its settings folder {root} is full. Free some space (on "
+                "Unraid: the disk or pool holding appdata), then start the container again. Nothing was lost.")
         super().__init__(
             f"Factrack can't write to its settings folder {root} ({cause.strerror or cause}). It runs as {who}. "
             "Check that the folder exists and that this user may write to it: on Unraid, the Config path in the "

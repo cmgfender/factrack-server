@@ -5,6 +5,7 @@ short (a restart, a community that didn't answer) is finished later."""
 import errno
 import json
 import time
+from pathlib import Path
 
 import httpx
 import pytest
@@ -803,3 +804,16 @@ def test_a_pipe_named_like_a_subtitle_file_is_not_read(tmp_path):
     os.mkfifo(tmp_path / "Subs" / "2_English.srt")
     os.symlink(tmp_path / "gone.srt", tmp_path / "Film (2000).eng.srt")
     assert media.sidecar_candidates(video) == []
+
+
+def test_a_full_settings_disk_is_called_full_at_start(tmp_path, monkeypatch):
+    """It was reported as a permission problem, with a chown that fixes nothing."""
+    import errno
+    from factrack.config import ConfigNotWritable, Store
+
+    def full(self, *a, **k):
+        raise OSError(errno.ENOSPC, "No space left on device")
+    monkeypatch.setattr(Path, "write_text", full)
+    with pytest.raises(ConfigNotWritable) as e:
+        Store(tmp_path / "config")
+    assert "is full" in str(e.value) and "chown" not in str(e.value)
