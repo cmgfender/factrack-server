@@ -39,7 +39,7 @@ as "No linguistic content"), and notes appear on screen. No new app, nothing to 
 
 Also: Light, Medium or Heavy amounts, spoilers off for first-time viewers, and **Now playing** on any phone.
 Built on the open [Factrack standard](https://charleschuckcharlie.com/factrack/standard); the
-[Apple TV app](#the-apple-tv-app) is in beta.
+[Apple TV app](https://github.com/cmgfender/factrack-server#the-apple-tv-app) is in beta.
 
 ## The Apple TV app
 
@@ -368,7 +368,7 @@ Text English subtitles for each title: a `.srt` next to the video, a text track 
 Picture-based (PGS) subtitles from Blu-ray rips can't be read.
 
 **Is there an Apple TV app?**
-Yes, in beta. [Factrack for Apple TV](#the-apple-tv-app) shows notes as pop-ups over your Plex library.
+Yes, in beta. [Factrack for Apple TV](https://github.com/cmgfender/factrack-server#the-apple-tv-app) shows notes as pop-ups over your Plex library.
 It's a separate app with a subscription, also when you use your own server. The server itself works with any player.
 
 **Is it free?**
