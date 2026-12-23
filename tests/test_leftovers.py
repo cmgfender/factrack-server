@@ -947,3 +947,12 @@ def test_a_title_without_subtitles_lists_its_facts_by_time(home):
     notes = home.c.get(f"/api/ui/items/{key}").json()["track"]["notes"]
     times = [n["start_ms"] for n in notes]
     assert len(times) > 1 and times == sorted(times)
+
+
+def test_the_api_description_holds_only_what_apps_call(home):
+    """It is open to anyone who can reach the server, and named every private call behind the pages."""
+    paths = home.c.get("/openapi.json").json()["paths"]
+    assert "/api/v1/tracks" in paths and "/healthz" in paths and "/.well-known/factrack" in paths
+    assert [p for p in paths if p.startswith("/api/ui") or p in ("/", "/settings", "/login", "/title/{key}")] == []
+    page = home.c.get("/api/docs").text
+    assert "/api/v1/media/files?limit=1" in page and 'library: "plex"' not in page  # examples come from this library

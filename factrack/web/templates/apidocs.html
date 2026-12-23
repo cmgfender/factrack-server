@@ -14,7 +14,25 @@ const GROUPS = [["Facts for a title", p => /^\/api\/v1\/(tracks|highlights|match
 const forApps = p => p.startsWith("/api/v1/") || p.startsWith("/.well-known/") || p === "/healthz";
 const typeOf = s => s?.type || (s?.anyOf || []).map(x => x.type).filter(t => t && t !== "null").join(" or ") || "text";
 const ENDLESS = /\/(events|stream)$/;  // a live feed or a whole video: nothing to print here
-const EXAMPLES = { library: "plex" };
+const EXAMPLES = {};
+// Ids that only another call gives: say which, in place of an empty box.
+const FROM = { request_id: "the request from POST /api/v1/pair", hook_id: "the id from POST /api/v1/now-playing/hooks", n: "a number from the subtitles list",
+  rating_key: "a ratingKey from your Plex library", name: "a file name, like Heat (1995).mkv" };
+const fill = (name, value) => { if (value != null && value !== "") $all(`input[name="${name}"]`).forEach(i => { if (!i.value) i.value = value; }); };
+// A title of this server's own in every box that needs one, so Try it works as the page opens. The library's titles
+// are listed only to someone signed in (or, for media folders, on the home network): without them the box stays empty.
+async function examples() {
+  const get = async path => { try { const r = await fetch(BASE + path); return r.ok ? await r.json() : null; } catch (e) { return null; } };
+  get("/api/v1/tracks").then(r => fill("track_id", (r?.tracks || [])[0]?.id));
+  const library = ((await get("/api/v1/media"))?.libraries || [])[0]?.id;
+  if (!library) return;
+  fill("library", library);
+  if (library === "files") return fill("item", ((await get("/api/v1/media/files?limit=1"))?.files || [])[0]?.id);
+  const first = ((await get("/api/ui/items?compact=true&limit=1"))?.items || [])[0]?.rating_key;
+  if (!first) return;
+  if (library === "plex") fill("rating_key", first);
+  fill("item", library === "plex" ? first : first.split("-").slice(1).join("-"));
+}
 let CALLS = [];
 function call(c, i) {
   const params = c.op.parameters || [], canTry = c.method === "get" && !ENDLESS.test(c.path);
@@ -22,7 +40,7 @@ function call(c, i) {
   return `<details class="api-call"><summary><span class="verb ${c.method}">${c.method.toUpperCase()}</span> <code>${esc(c.path)}</code> <span class="m">${esc(c.op.summary || "")}</span></summary>
     <div class="api-body">${about ? `<p>${esc(about)}</p>` : ""}
     ${canTry ? `<form data-call="${i}">` : ""}${params.length ? `<div class="api-params">${params.map(p => `<label>${esc(p.name)} <span class="hint">${esc(typeOf(p.schema))}${p.required ? ", needed" : ""}</span>
-      ${canTry ? `<input type="text" name="${esc(p.name)}" data-in="${esc(p.in)}" ${p.required ? "required" : ""} value="${esc(p.in === "path" ? EXAMPLES[p.name] || "" : "")}" ${p.schema?.default != null ? `placeholder="${esc(p.schema.default)}"` : ""}>` : ""}</label>`).join("")}</div>` : ""}
+      ${canTry ? `<input type="text" name="${esc(p.name)}" data-in="${esc(p.in)}" ${p.required ? "required" : ""} value="${esc(p.in === "path" ? EXAMPLES[p.name] || "" : "")}" ${p.schema?.default != null ? `placeholder="${esc(p.schema.default)}"` : FROM[p.name] ? `placeholder="${esc(FROM[p.name])}"` : ""}>` : ""}</label>`).join("")}</div>` : ""}
     ${canTry ? `<button class="btn small">Try it</button><div class="api-out" role="status"></div></form>` : ""}</div></details>`;
 }
 async function run(form) {
@@ -48,16 +66,13 @@ async function run(form) {
   try {
     const spec = await (await fetch("{{ base }}/openapi.json")).json();
     for (const [path, ops] of Object.entries(spec.paths)) if (forApps(path)) for (const [method, op] of Object.entries(ops)) CALLS.push({ path, method, op });
-    fetch(BASE + "/api/v1/tracks").then(r => r.ok ? r.json() : null).then(r => {  // a title of this server's own to try with
-      const id = (r?.tracks || [])[0]?.id;
-      if (id) $all('input[name="track_id"]').forEach(i => { if (!i.value) i.value = id; });
-    }).catch(() => {});
     const left = new Set(CALLS.keys());
     box.innerHTML = GROUPS.map(([name, mine]) => {
       const here = [...left].filter(i => mine(CALLS[i].path)); here.forEach(i => left.delete(i));
       return here.length ? `<section class="card"><h2>${name}</h2>${here.map(i => call(CALLS[i], i)).join("")}</section>` : "";
     }).join("");
     $all("form[data-call]", box).forEach(f => f.onsubmit = e => { e.preventDefault(); run(f); });
+    examples();
   } catch (e) { box.innerHTML = '<p class="empty">Couldn’t load the API description. Reload the page to try again.</p>'; }
 })();
 </script>

@@ -2772,6 +2772,18 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         threading.Thread(target=startup_library, daemon=True, name="startup-library").start()
         threading.Thread(target=_community_watcher, args=(store, service), daemon=True, name="community-watch").start()
         threading.Thread(target=_library_watcher, args=(store, service), daemon=True, name="library-watch").start()
+    described = app.openapi
+
+    def for_apps() -> dict:
+        """The API's description holds what apps call and nothing else. It is open to anyone who can reach the
+        server, so it named every private call behind the pages (settings, sign-in, the library) to a visitor who
+        wasn't signed in."""
+        if app.openapi_schema is None:
+            spec = described()
+            spec["paths"] = {path: ops for path, ops in spec.get("paths", {}).items()
+                             if path.startswith(("/api/v1/", "/.well-known/")) or path == "/healthz"}
+        return app.openapi_schema
+    app.openapi = for_apps
     return app
 
 
