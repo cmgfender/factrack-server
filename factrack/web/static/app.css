@@ -529,4 +529,4 @@ h1 .skel { margin: .2em 0; }
 .api-answer { margin: 0 0 12px; }
 .api-answer summary { cursor: pointer; }
 #turn-on { margin-top: 12px; }
-#turn-on .btn:not(.ghost) { background: var(--card); }
+#turn-on .btn:not(.ghost) { background: var(--panel); }
