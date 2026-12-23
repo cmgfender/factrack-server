@@ -2362,6 +2362,56 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             _webhook_play(key)
         return {"ok": True}
 
+    folder_lock, folder_news, folder_busy = threading.Lock(), {"files": set(), "last": 0.0, "first": 0.0}, []
+
+    @app.post("/api/v1/files/webhook")
+    async def files_webhook(request: Request):
+        """Radarr's and Sonarr's Connect > Webhook (Settings shows the address), for plain media folders: a film or
+        episode they import, upgrade, rename or delete is looked at within a minute, not at the next scheduled check."""
+        if not auth.same(request.query_params.get("key", ""), store.settings.webhook_key):
+            _wrong_webhook_key("Radarr or Sonarr")
+            raise HTTPException(403, "This webhook address needs its key. Copy it from Factrack's Settings page.")
+        try:
+            payload = await request.json()
+        except (ValueError, RecursionError):
+            payload = None
+        if not isinstance(payload, dict):
+            return {"ok": False}
+        event = str(payload.get("eventType") or "")[:40]
+        log.info("%s webhook: %s", str(payload.get("instanceName") or "Radarr/Sonarr")[:60], event or "no event")
+        if event not in FOLDER_EVENTS or not store.settings.auto_new_media or "files" not in store.settings.sources():
+            return {"ok": True}
+        got = [payload.get("movieFile"), payload.get("episodeFile"), *(payload.get("episodeFiles") or []
+               if isinstance(payload.get("episodeFiles"), list) else [])]
+        names = {_file_tail(f.get("path")) for f in got if isinstance(f, dict)} - {""}
+        with folder_lock:
+            now = time.monotonic()
+            folder_news["files"] |= names if len(folder_news["files"]) < 5000 else set()
+            folder_news["last"] = now
+            start = not folder_busy
+            if start:
+                folder_busy[:] = [True]
+                folder_news["first"] = now
+        if start:
+            threading.Thread(target=_folder_news, daemon=True).start()
+        return {"ok": True}
+
+    def _folder_news():
+        """One look at the folders once a run of imports has gone quiet (a season pack sends one per episode)."""
+        while True:
+            time.sleep(1)
+            with folder_lock:
+                now = time.monotonic()
+                if now - folder_news["last"] < FOLDER_QUIET_S and now - folder_news["first"] < FOLDER_WAIT_S:
+                    continue
+                names, folder_news["files"] = folder_news["files"], set()
+                folder_busy.clear()
+            break
+        try:
+            look_in_folders(store, service, names)
+        except Exception:  # noqa: BLE001 - the next scheduled check finds them
+            log.exception("Webhook: couldn't look at the media folders")
+
     @app.post("/api/v1/plex/webhook")
     async def plex_webhook(request: Request):
         """Point Plex (Settings > Webhooks, needs Plex Pass) here to pick up new media right away."""
@@ -2839,7 +2889,7 @@ def _check_settings(changes: dict, current) -> None:
     from ..config import Settings
     defaults = Settings()
     for k in list(changes):
-        if k not in Settings.__dataclass_fields__ or k == "sub_codes_past":  # (kept by the server itself)
+        if k not in Settings.__dataclass_fields__ or k in ("sub_codes_past", "sub_names_used"):  # (kept by the server itself)
             changes.pop(k)  # not a setting: ignored
             continue
         d, v = getattr(defaults, k), changes[k]
@@ -3047,6 +3097,40 @@ def library_watch(store: Store, service: Service, last: dict) -> list[str]:
             queued.append(key)
     if queued:
         log.info("New in the library: %d title%s queued", len(queued), "" if len(queued) == 1 else "s")
+    return queued
+
+
+FOLDER_EVENTS = {"Download", "ImportComplete", "Rename", "MovieFileDelete", "EpisodeFileDelete", "MovieDelete",
+                 "SeriesDelete"}  # what Radarr and Sonarr call an import or upgrade ("Download"), and the rest
+FOLDER_QUIET_S, FOLDER_WAIT_S = 20, 180
+
+
+def _file_tail(path) -> str:
+    """A file's folder and name, whatever the program calls the folders above (its container has its own paths)."""
+    parts = re.split(r"[/\\]+", path) if isinstance(path, str) else []
+    return "/".join(parts[-2:]).casefold()
+
+
+def look_in_folders(store: Store, service: Service, names: set[str]) -> list[str]:
+    """Read the media folders and queue the titles that are new, and those at `names` (folder/file) that changed."""
+    known = set(service.items)
+    service.scan()
+    queued = []
+    for key, item in list(service.items.items()):
+        named = any(_file_tail(f) in names for f in item.files)
+        if not named and (key in known or not known):  # (nothing known yet: everything would look new)
+            continue
+        status = store.get_state(key).get("status") or "new"
+        if status in ("new", "missing", "no-subs", "error"):
+            trigger = "new"
+        elif status in ("ready", "empty") and item.track_key and service.copy_changed(key, item):
+            trigger = "community"  # a better copy saved over the old one: fit again, never asking the AI
+        else:
+            continue
+        service.enqueue(key, trigger)
+        queued.append(key)
+    if queued:
+        log.info("Radarr/Sonarr: %d title%s queued", len(queued), "" if len(queued) == 1 else "s")
     return queued
 
 

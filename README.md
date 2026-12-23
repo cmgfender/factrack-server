@@ -129,7 +129,9 @@ What it writes next to each video file (every version Plex has, each fitted to i
 
 In any Plex app, pick one of those from the subtitles menu while playing. Plex can't give a subtitle file its own
 name, so apps name the track after its language code (some just say Unknown). The codes aren't real languages, so
-Factrack's tracks never replace your real subtitles.
+Factrack's tracks never replace your real subtitles. Jellyfin can show a name, so there the files are
+`Movie (Year).Factrack.zxx.srt` and `Movie (Year).Factrack with dialogue.mis.srt`, and the tracks read "Factrack" and
+"Factrack with dialogue".
 
 ## Where your media is
 
@@ -205,7 +207,8 @@ When Plex reports a unique active Media ID for a title with multiple copies, Now
 
 Interactive docs at `/api/docs`. The `…/generate` endpoints above also live at `/api/v1/media/{library}/{item}/generate`.
 Jellyfin (Webhook plugin) and Emby can call `/api/v1/media/webhook?kind=jellyfin|emby&key=…` (Settings shows it)
-for new titles. Plex Pass owners can add a Plex webhook to get tracks for new titles right away:
+for new titles. With plain media folders, Radarr and Sonarr can call `/api/v1/files/webhook?key=…` (Settings > Connect >
+Webhook, with On File Import, On File Upgrade and On Rename ticked). Plex Pass owners can add a Plex webhook to get tracks for new titles right away:
 copy its address from **Settings** (it ends in a secret `?key=…`, so strangers can't trigger work) into Plex under
 Settings > Webhooks. Upgrading from 0.3.1 or earlier? Copy the address again, because the old one without a key is
 now refused.

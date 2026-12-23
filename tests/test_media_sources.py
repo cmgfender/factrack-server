@@ -845,9 +845,10 @@ def test_split_film_and_double_episode_from_jellyfin_and_emby(tmp_path, kind, mo
     store.save_track("movies/tt0111161", dict(_bundle(), official=["n1", "n2"],
                                               notes=[_note("n1", 10_000, "A line from the first part."),
                                                      _note("n2", 3_610_000)]))
+    name = "Factrack." if kind == "jellyfin" else ""
     assert svc.publish(f"{kind}-m5")["status"] == "ready"
-    assert _starts(part_a.with_name("Gull Rock - part a.zxx.srt")) == [10_000]
-    assert _starts(part_b.with_name("Gull Rock - part b.zxx.srt")) == [10_000]  # 1 h 0 min 10 s into the film
+    assert _starts(part_a.with_name(f"Gull Rock - part a.{name}zxx.srt")) == [10_000]
+    assert _starts(part_b.with_name(f"Gull Rock - part b.{name}zxx.srt")) == [10_000]  # 1 h 0 min 10 s into the film
     # The later part's dialogue is the subtitles the app downloaded for that part
     cues, where = svc.file_dialogue(part_b, f"{kind}-m5")
     assert len(cues) == 2 and "downloaded" in where
@@ -861,7 +862,7 @@ def test_split_film_and_double_episode_from_jellyfin_and_emby(tmp_path, kind, mo
                                                          notes=[_note("n1", 100_000)]))
     store.set_state(f"{kind}-e9", status="ready")
     assert svc.publish(f"{kind}-e9-e2")["status"] == "ready"
-    assert _starts(double.with_name("Twin Peaks - S01E01-E02.zxx.srt")) == [100_000, 1_400_000]
+    assert _starts(double.with_name(f"Twin Peaks - S01E01-E02.{name}zxx.srt")) == [100_000, 1_400_000]
 
 
 def test_folders_file_holding_two_episodes_is_two_titles(tmp_path):

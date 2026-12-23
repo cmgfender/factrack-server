@@ -1,0 +1,77 @@
+"""Jellyfin shows a word before the language code as the track's name, so ours is called Factrack there. No network."""
+
+import pytest
+
+from factrack.config import Store
+from factrack.plex import PlexItem
+from factrack.service import Service
+
+NOTE = {"id": "n1", "start_ms": 5000, "duration_ms": 8000, "lang": "en", "text": "A fact.", "category": "production",
+        "anchor": {"text": "Hello there, friend.", "cue_start_ms": 5000}, "origin": "human", "reviewed": True,
+        "sources": [{"name": "S", "url": "https://example.org/a", "quote": "A fact."}]}
+FACTS, BOTH = "Film.Factrack.zxx.srt", "Film.Factrack with dialogue.mis.srt"
+
+
+@pytest.fixture
+def home(tmp_path):
+    video = tmp_path / "media" / "Film.mkv"
+    video.parent.mkdir()
+    video.write_bytes(b"0" * 2000)
+    video.with_name("Film.en.srt").write_text("1\n00:00:05,000 --> 00:00:07,000\nHello there, friend.\n")
+    store = Store(tmp_path / "config")
+    store.update_settings(setup_complete=True, community_enabled=False)
+    store.save_track("movies/tt1", {"title": "Film", "ids": {"imdb": "tt1"}, "official": ["n1"], "notes": [NOTE]})
+    service = Service(store)
+    service._ensure_worker = lambda: None
+    service.refresh_in_app = lambda item: True
+
+    def use(source):
+        key = "1" if source == "plex" else f"{source}-1"
+        service.items = {key: PlexItem(key, "Film", 2020, "movie", [str(video)], imdb="tt1", source=source)}
+        return service.process(key)
+
+    def files():
+        return {p.name for p in video.parent.glob("*.srt")} - {"Film.en.srt"}
+    return service, use, files, video
+
+
+def test_named_in_jellyfin_only(home):
+    _, use, files, _ = home
+    assert use("jellyfin")["status"] == "ready"
+    assert files() == {FACTS, BOTH}
+    for source in ("plex", "emby"):  # moved to another media server: one set of files, under its names
+        assert use(source)["status"] == "ready"
+        assert files() == {"Film.zxx.srt", "Film.mis.srt"}
+
+
+def test_files_from_before_are_renamed_by_the_update(home, monkeypatch):
+    service, use, files, _ = home
+    with monkeypatch.context() as m:
+        m.setattr(Service, "_track_codes", lambda self, item: ("zxx", "mis"))
+        use("jellyfin")
+    assert files() == {"Film.zxx.srt", "Film.mis.srt"}
+    service.rerender_all()
+    assert files() == {FACTS, BOTH}
+
+
+def test_an_edited_old_file_stays_the_only_one(home, monkeypatch):
+    service, use, files, video = home
+    with monkeypatch.context() as m:
+        m.setattr(Service, "_track_codes", lambda self, item: ("zxx", "mis"))
+        use("jellyfin")
+    mine = video.with_name("Film.zxx.srt")
+    mine.write_text(mine.read_text().replace("A fact.", "My own words."))
+    assert "edited by hand" in use("jellyfin")["message"]
+    assert FACTS not in files() and "My own words." in mine.read_text()
+    service.unedit("jellyfin-1")
+    assert files() == {FACTS, BOTH}
+
+
+def test_removed_with_the_title_and_when_switched_off(home):
+    service, use, files, video = home
+    use("jellyfin")
+    service.store.update_settings(sub_combined=False)
+    service.rerender_all()
+    assert files() == {FACTS}
+    service.drop_sidecars(service.items["jellyfin-1"])
+    assert files() == set()

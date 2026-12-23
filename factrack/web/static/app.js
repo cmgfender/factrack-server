@@ -65,6 +65,8 @@ const PLAYERS = { plex: "Plex", jellyfin: "Jellyfin", emby: "Emby" };
 const playerName = () => PLAYERS[window.WATCH?.kind] || "your player";
 function watchTracks(w = window.WATCH) {
   const both = w.combined && w.combinedLang && w.combinedLang !== w.lang;
+  // Jellyfin shows the name Factrack gives the file; Plex and Emby can't
+  if (w.kind === "jellyfin") return { facts: "Factrack", both: both ? "Factrack with dialogue" : "" };
   return { facts: trackLabel(w.lang), both: both ? trackLabel(w.combinedLang) : "" };
 }
 // One sentence for places with no room for the steps.
@@ -83,7 +85,7 @@ function trackHelp(w = window.WATCH) {
   return `<div class="watchhow"><ol>
       <li><b>Play the title in ${app}</b> as you always do, on a TV, phone or computer.</li>
       <li><b>Open the subtitles menu</b> while it plays.</li>
-      <li><b>Pick “${esc(t.facts)}”.</b> That’s Factrack.${t.both ? ` Want normal subtitles too? Pick “${esc(t.both)}” instead.` : ""}</li>
+      <li><b>Pick “${esc(t.facts)}”.</b> ${w.kind === "jellyfin" ? "That’s the facts." : "That’s Factrack."}${t.both ? ` Want normal subtitles too? Pick “${esc(t.both)}” instead.` : ""}</li>
       <li><b>Keep watching.</b> Facts pop up where subtitles do${String(w.prefix || "").trim() ? `, starting with ${esc(w.prefix.trim())}` : ""}. There can be several minutes between them.</li>
     </ol>${trackMenu(w)}</div>
     <details class="watchmore"><summary>Can’t find it in the menu?</summary><ul>
@@ -92,7 +94,7 @@ function trackHelp(w = window.WATCH) {
       ${!w.kind || w.kind === "plex" ? "<li>In Plex, open the title’s ⋯ menu and choose Refresh Metadata. In the library’s settings, turn on “Use local assets”.</li>"
         : w.kind === "files" ? "<li>Close the video and open it again, so the player sees the new subtitle file.</li>"
         : `<li>In ${app}, open the title’s ⋯ menu and choose Refresh metadata.</li>`}
-      <li>Why the odd name? Players name a subtitle file after its language. Factrack uses codes that aren’t real languages, so it never replaces your own subtitles.</li>
+      ${w.kind === "jellyfin" ? "" : `<li>Why the odd name? Players name a subtitle file after its language. Factrack uses codes that aren’t real languages, so it never replaces your own subtitles.</li>`}
     </ul></details>`;
 }
 function renderTrackHelp(root = document) {

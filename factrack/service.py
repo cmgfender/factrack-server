@@ -48,6 +48,8 @@ from . import fill as fill_mod
 
 log = logging.getLogger("factrack")
 
+FACTS_NAME, BOTH_NAME = "Factrack", "Factrack with dialogue"  # the tracks' names in Jellyfin
+
 # An app asked for notes for a title someone is about to watch: the AI writes the stretch from where they start
 # first (this long), saves those notes so the player can show them, then writes the rest of the title.
 LIVE_FIRST_MS = 20 * 60_000
@@ -462,7 +464,7 @@ class Service:
         return len(items)
 
     # Changed whenever an update writes subtitle files differently: titles already sent are written again once.
-    SUBTITLE_FORMAT = "2026-12-22.10"  # .10: each title's count of unchecked AI facts is of the facts it shows
+    SUBTITLE_FORMAT = "2026-12-23.11"  # .11: Jellyfin shows the track as "Factrack"
 
     UPGRADE_RETRY_S = 600  # titles the rewrite couldn't reach are tried again at a later scan, this far apart
 
@@ -742,22 +744,32 @@ class Service:
             log.info("Removed %d subtitle file%s left beside videos that are gone", removed, "" if removed == 1 else "s")
 
     def _all_codes(self) -> list[str]:
-        """Every code a file of ours can be under: the two tracks' codes now, and the ones they had before."""
+        """Every code a file of ours can be under: the two tracks' codes now, and the ones they had before. With
+        Jellyfin, also each code with a track name before it (_track_codes)."""
         s = self.store.settings
-        return [c for c in dict.fromkeys([s.sub_lang, s.sub_combined_lang, *s.sub_codes_past])
-                if isinstance(c, str) and re.fullmatch(r"[a-z]{2,3}", c)]
+        codes = [c for c in dict.fromkeys([s.sub_lang, s.sub_combined_lang, *s.sub_codes_past])
+                 if isinstance(c, str) and re.fullmatch(r"[a-z]{2,3}", c)]
+        return codes + ([f"{name}.{c}" for c in codes for name in (FACTS_NAME, BOTH_NAME)] if s.sub_names_used else [])
 
-    def _retired_codes(self) -> list[str]:
-        """Codes no file of ours belongs under now: earlier codes, and the dialogue + facts track's while it's off."""
+    def _track_codes(self, item: PlexItem | None) -> tuple[str, str]:
+        """What goes between the video's name and .srt for the facts track and the dialogue + facts one. Jellyfin
+        shows a word placed before the language as the track's name; Plex and Emby have no way to name one."""
         s = self.store.settings
-        now = {s.sub_lang} | ({s.sub_combined_lang} if s.sub_combined else set())
+        if item is None or item.source != "jellyfin":
+            return s.sub_lang, s.sub_combined_lang
+        return f"{FACTS_NAME}.{s.sub_lang}", f"{BOTH_NAME}.{s.sub_combined_lang}"
+
+    def _retired_codes(self, item: PlexItem | None = None) -> list[str]:
+        """Codes no file of ours belongs under now: earlier codes, and the dialogue + facts track's while it's off."""
+        facts, both = self._track_codes(item)
+        now = {facts} | ({both} if self.store.settings.sub_combined else set())
         return [c for c in self._all_codes() if c not in now]
 
     def _retire_old_files(self, item: PlexItem) -> int:
         """Remove a title's files of ours under codes no longer used. A title whose files can't be written again
         (it lost its dialogue subtitles) kept them under the old code for good, beside nothing that says so."""
         removed = 0
-        codes = self._retired_codes()
+        codes = self._retired_codes(item)
         if not codes:
             return 0
         try:
@@ -1941,9 +1953,8 @@ class Service:
         return not any(f.exists() for f in self._their_files(item))
 
     def _their_files(self, item: PlexItem) -> list[Path]:
-        s = self.store.settings
-        return [video.with_name(f"{video.stem}.{lang}.srt") for video in self.local_videos(item)
-                for lang in dict.fromkeys((s.sub_lang, s.sub_combined_lang))]
+        return [video.with_name(f"{video.stem}.{code}.srt") for video in self.local_videos(item)
+                for code in dict.fromkeys(self._track_codes(item))]
 
     def _nothing_known(self, track_key: str | None) -> bool:
         """Every switched-on repository's current index was read and none lists this title, and nothing is saved for
@@ -2911,9 +2922,12 @@ class Service:
         # Of the facts shown, how many the AI wrote and nobody checked: the Library's badge counts these. It counted
         # every fact the title has, so a title showing 13 facts said "17 AI, not checked".
         stats = {**stats, "unchecked": sum(1 for n in fitted.get("notes") or [] if isinstance(n, dict) and unchecked(n))}
-        dest = video.with_name(f"{video.stem}.{s.sub_lang}.srt")
+        facts_code, both_code = self._track_codes(self.items.get(rating_key) if rating_key else None)
+        if facts_code != s.sub_lang and not s.sub_names_used:
+            self.store.update_settings(sub_names_used=True)  # so these files are found again after a switch to Plex
+        dest = video.with_name(f"{video.stem}.{facts_code}.srt")
         outputs = {dest: to_srt(fitted, s.sub_prefix)}
-        combined = video.with_name(f"{video.stem}.{s.sub_combined_lang}.srt")
+        combined = video.with_name(f"{video.stem}.{both_code}.srt")
         if s.sub_combined and cues and combined != dest:
             # The film's own italics stay (narration, songs, voices off screen); the trivia sits under the dialogue
             # (an arrow in a line of dialogue could pass for a timing line in some players' readers)
@@ -2939,6 +2953,13 @@ class Service:
                     for render in (to_combined_srt(old, old_dialogue, previous["sub_prefix"]),
                                    legacy_to_combined_srt(legacy, old_dialogue, previous["sub_prefix"])):
                         self._adopt_legacy(combined, render)
+            # The same track under its other name: Jellyfin's before 0.7, or a named one after moving to Plex
+            renamed = [video.with_name(f"{video.stem}.{c}.srt") for c in self._all_codes()
+                       if c.rsplit(".", 1)[-1] in (s.sub_lang, s.sub_combined_lang)] if s.sub_names_used else []
+            renamed = [p for p in renamed if p not in outputs and p != combined and p.is_file()]
+            for path in renamed:
+                if self._receipt(path).is_file():
+                    self._refuse_to_replace(path)  # edited by hand: it stays, and no second track beside it
             for path in outputs:
                 self._refuse_to_replace(path)
             self._receipt(dest).parent.mkdir(exist_ok=True)
@@ -2976,6 +2997,9 @@ class Service:
                         self._remove_own(stale)
             if combined not in outputs and self._owned(combined):
                 self._remove_own(combined)
+            for path in renamed:
+                if self._owned(path):
+                    self._remove_own(path)
         return dest, stats
 
     def settings_changed(self, previous: dict) -> int:
@@ -3134,7 +3158,7 @@ class Service:
                 self.store.set_state(key, **self._no_facts(key, item, "No facts to show yet."))
                 return 0
             s = self.store.settings
-            codes = self._old_codes(previous) | {s.sub_lang, s.sub_combined_lang} - {None}
+            codes = self._old_codes(previous) | {*self._track_codes(item), s.sub_lang, s.sub_combined_lang} - {None}
             files = [v.with_name(f"{v.stem}.{code}.srt") for v in videos for code in codes]
             had = {p for p in files if p.is_file()}
             srt, stats = self.write_sidecars(videos, bundle, key, previous, cues=cues, cue_video=videos[0])
