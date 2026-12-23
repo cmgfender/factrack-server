@@ -205,3 +205,26 @@ def test_community_check_does_not_initialize_a_provider(tmp_path):
     assert run_scheduled(store, service) == ["2"]
     assert service._triggers["2"] == "community"
     assert service.check_community("2")["status"] == "missing"
+
+
+def test_a_long_job_goes_on_after_a_restart_in_the_same_order(tmp_path):
+    store, service, _ = setup_library(tmp_path)
+    for key, trigger in (("2", "bulk"), ("1", "bulk")):
+        service.enqueue(key, trigger)
+    store.flush_state()
+
+    def restart():
+        again = Service(Store(tmp_path))
+        again._ensure_worker = lambda: None
+        assert {again.store.get_state(k)["status"] for k in "12"} == {"new"}  # nothing runs before the library is read
+        with again._scan_lock:
+            again._apply_scan(["plex"], [], dict(service.items), {})
+        return again
+    again = restart()
+    assert [again.queue.get_nowait() for _ in range(2)] == ["2", "1"]
+    assert again._triggers == {"1": "bulk", "2": "bulk"}
+    again.store.set_state("2", status="working")  # what was being made when it went down waits for the next check
+    again.store.flush_state()
+    again = restart()
+    assert again._triggers == {"1": "bulk"} and "next scheduled check" in again.store.get_state("2")["message"]
+    service.enqueue("1", "app")  # a player that asked then isn't waiting any more

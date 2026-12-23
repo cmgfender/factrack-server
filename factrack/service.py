@@ -49,6 +49,7 @@ from . import fill as fill_mod
 
 log = logging.getLogger("factrack")
 
+RESUMED = ("bulk", "bulk-community", "new", "nightly", "community")  # jobs that go on by themselves after a restart
 FACTS_NAME, BOTH_NAME = "Factrack", "Factrack with dialogue"  # the tracks' names in Jellyfin
 
 # An app asked for notes for a title someone is about to watch: the AI writes the stretch from where they start
@@ -222,7 +223,11 @@ class Service:
         # notes) and was only being looked at again goes back to what it showed, with its notes, and is looked at
         # again (community notes only, never the AI) once the library has been read. Shown as "new" with its notes
         # still in Plex, it was left out of every community update until the next scheduled check.
+        # A title still waiting in a long job (Get facts for every title, a first look at a library) keeps its place
+        # and goes on by itself: a restart or an update in the middle left the rest undone until the next night. Not the
+        # one being worked on: if that is what brought the server down, it would do so again at every start.
         self._resume: set[str] = set()
+        self._resume_job: dict[str, tuple[int, str]] = {}  # title -> (its place in the queue, why it was queued)
         for stored, st in list(store.state.items()):
             key = stored.partition(":")[2] if stored.startswith("@") else stored
             if stored != store.state_key(key):
@@ -236,9 +241,13 @@ class Service:
                     # Keep the failure visible and eligible for the scheduled retry, even without a catalog entry.
                     message = st.get("retry_message") or "Retry interrupted by a restart. Press Get facts to retry."
                     store.set_state(key, status=st["before"], live=None, progress=1, message=message)
+                elif st["status"] == "queued" and st.get("queued_by") in RESUMED and type(st.get("place")) is int:
+                    store.set_state(key, status="new", message="Goes on shortly: the server restarted.")
+                    self._resume_job[key] = (st["place"], st["queued_by"])
                 else:
                     store.set_state(key, status="new", message="Stopped by a restart. It runs again at the next "
                                     "scheduled check, or press Get facts.")
+        self._place = 0  # counts the titles put in the queue, to keep their order over a restart
         self._display_lock = threading.Lock()  # one whole-library rewrite for a display change at a time
         self._display_resuming = False
         self._display_thread: threading.Thread | None = None
@@ -351,6 +360,7 @@ class Service:
                 self.items, self.libraries, self.scan_errors = {}, [], {}
                 self._title_groups = None
                 self._resume.clear()
+                self._resume_job.clear()
             return [source for source in active if source != kind] if not disconnect else []
 
     def restored(self) -> None:
@@ -361,6 +371,7 @@ class Service:
             self.items, self.libraries, self.scan_errors = {}, [], {}
             self._title_groups = None
             self._resume.clear()
+            self._resume_job.clear()
         with self._receipt_lock:
             self._receipts_by_digest = None
         self.forget_community(None)
@@ -447,6 +458,12 @@ class Service:
         for key in resume:  # interrupted by a restart (see __init__): the community's notes again, never the AI
             if (self.store.get_state(key).get("status") or "new") in ("ready", "empty", "missing"):
                 self.enqueue(key, "community")
+        job, self._resume_job = self._resume_job, {}
+        waiting = sorted((k for k in job if k in items and self.store.get_state(k).get("status") == "new"), key=job.get)
+        for key in waiting:
+            self.enqueue(key, job[key][1])
+        if waiting:
+            log.info("Going on with %d titles that were waiting when the server stopped", len(waiting))
         self._adopt_states(items)
         for key, it in items.items():
             st = self.store.get_state(key)
@@ -3273,7 +3290,9 @@ class Service:
         retry = {}
         if before in ("no-subs", "error") and was.get("status") == before:
             retry["retry_message"] = was.get("message")
-        self.store.set_state(rating_key, status="queued", message="Waiting", progress=0, live=None, before=before, **retry)
+        self._place += 1
+        self.store.set_state(rating_key, status="queued", message="Waiting", progress=0, live=None, before=before,
+                             queued_by=trigger, place=self._place, **retry)
         if trigger in ("app", "app-fill", "app-more"):
             self.queue.put_front(rating_key)
         else:
