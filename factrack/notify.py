@@ -19,6 +19,7 @@ KINDS = ("discord", "ntfy", "json")
 NAMES = {"discord": "Discord", "ntfy": "ntfy", "json": "The address"}
 QUIET_S = 30          # after the last title, once nothing else is waiting
 WAIT_S = 6 * 3600     # a first run over a big library can take days: say how it's going this often
+RETRY_S = (60, 600, 3600, 6 * 3600)  # after a message didn't get through
 SHOWN = 5             # titles named in one message
 DISCORD_MAX = 2000
 
@@ -76,6 +77,7 @@ class Notifier:
         self._first = self._last = 0.0
         self._thread: threading.Thread | None = None
         self._sources: dict[str, int] = {}  # source -> looks in a row it failed
+        self._unsent: list[tuple[float, int, tuple]] = []  # (when to try again, tries so far, what _send was given)
 
     def wanted(self, event: str) -> bool:
         s = self.store.settings
@@ -93,18 +95,34 @@ class Notifier:
             self._last = now
             if label not in (x for x, _ in self._waiting[event]):
                 self._waiting[event].append((label, message))
-            if self._thread is None or not self._thread.is_alive():
-                self._thread = threading.Thread(target=self._run, daemon=True, name="notify")
-                self._thread.start()
+            self._wake()
 
     def _run(self) -> None:
         while True:
             time.sleep(5)
             with self._lock:
-                if not any(self._waiting.values()):
+                if not any(self._waiting.values()) and not self._unsent:
                     self._thread = None
                     return
             self.tick()
+            self.retry()
+
+    def _wake(self) -> None:
+        """(with the lock held)"""
+        if self._thread is None or not self._thread.is_alive():
+            self._thread = threading.Thread(target=self._run, daemon=True, name="notify")
+            self._thread.start()
+
+    def retry(self) -> None:
+        """Messages that didn't get through: the internet was down for a while, or Discord asked to slow down."""
+        with self._lock:
+            now = self.clock()
+            due = [u for u in self._unsent if u[0] <= now]
+            self._unsent = [u for u in self._unsent if u[0] > now]
+        for _, tries, args in due:
+            over = args[0] == "problem" and not args[3] and not self._sources  # the media server is back since
+            if self.wanted(args[0]) and not over:
+                self._send(*args, tries=tries)
 
     def tick(self) -> None:
         """Send what's waiting once the queue has gone quiet, or it has waited long enough."""
@@ -139,12 +157,19 @@ class Notifier:
             if self._sources[source] == 2 and self.wanted("problem"):
                 self._send("problem", "Factrack can't read your media", why)
 
-    def _send(self, event: str, head: str, text: str, titles: list[str] = ()) -> None:
+    def _send(self, event: str, head: str, text: str, titles: list[str] = (), tries: int = 0) -> None:
         s = self.store.settings
         try:
             send(s.notify_url, s.notify_kind or kind_of(s.notify_url), event, head, text, titles, transport=self.transport)
         except (httpx.HTTPError, ValueError, UnicodeError) as e:
-            log.warning("Couldn't send a notification: %s", trouble(e))  # never the address: whoever has it can post
+            gone = isinstance(e, httpx.HTTPStatusError) and e.response.status_code < 500 and e.response.status_code != 429
+            again = not gone and isinstance(e, httpx.HTTPError) and tries < len(RETRY_S)
+            log.warning("Couldn't send a notification: %s%s", trouble(e),  # never the address: whoever has it can post
+                        ". Trying again later" if again else "")
+            if again:
+                with self._lock:
+                    self._unsent = [*self._unsent, (self.clock() + RETRY_S[tries], tries + 1, (event, head, text, titles))][-20:]
+                    self._wake()
 
 
 def trouble(e: Exception) -> str:

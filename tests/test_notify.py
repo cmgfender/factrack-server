@@ -117,3 +117,27 @@ def test_the_queue_reports_what_it_finished(tmp_path):
     service.enqueue("b", "manual")
     service.queue.join()
     assert heard == [("a (2020)", "new", "ready")] or heard == [("a (2020)", None, "ready")]
+
+
+def test_a_message_that_did_not_get_through_is_tried_again(world):
+    store, n, sent, clock, state = world
+    state["status"] = 503
+    n.title("A", "new", "ready")
+    clock[0] = 100
+    n.sources({"plex": "Plex doesn't answer."}), n.sources({"plex": "Plex doesn't answer."})
+    n.tick()
+    assert len(sent) == 2
+    n.retry()
+    assert len(sent) == 2  # not at once
+    n.sources({})  # Plex is back: that message is no longer true
+    state["status"] = 204
+    clock[0] = 200
+    n.retry(), n.retry()
+    assert len(sent) == 3 and "Facts are ready" in json.loads(sent[2].content)["content"]
+    state["status"] = 404  # the address is gone: trying again can't help
+    n.title("B", "new", "ready")
+    clock[0] = 300
+    n.tick()
+    clock[0] = 9999
+    n.retry()
+    assert len(sent) == 4

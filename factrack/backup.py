@@ -71,7 +71,10 @@ def make(store: Store, with_secrets: bool = False) -> bytes:
         receipts = {}  # which subtitle files are ours: one small file each on disk, thousands in a big library
         for p in (store.root / "sidecars").glob("*"):
             if _DIGEST.fullmatch(p.name) and not p.is_symlink():
-                receipts[p.name] = p.read_text(encoding="ascii", errors="replace").split()[:2]
+                try:
+                    receipts[p.name] = p.read_text(encoding="ascii", errors="replace").split()[:2]
+                except OSError:  # its subtitle file was removed just now
+                    continue
         z.writestr("subtitle-files.json", json.dumps(receipts))
     return buf.getvalue()
 
@@ -136,8 +139,12 @@ def merged_settings(now: Settings, saved: dict, sign_ins: bool, inside) -> dict:
     new = {k: v for k, v in saved.items() if k in current and type(v) is type(current[k])}
     for k in (*NEVER, "media_roots"):
         new[k] = current[k]
+    # Subtitle files written here since the backup stay ours: they are found by the names they were given.
+    new["sub_names_used"] = current["sub_names_used"] or new.get("sub_names_used", False)
+    new["sub_codes_past"] = list(dict.fromkeys(
+        c for c in [*new.get("sub_codes_past", []), *current["sub_codes_past"]] if isinstance(c, str)))
     if not sign_ins:
-        for k in (*TOKENS, "webhook_key", "client_id"):
+        for k in (*TOKENS, "notify_kind", "webhook_key", "client_id"):
             new[k] = current[k]
         new["ai_api_keys"] = current["ai_api_keys"]
         if current["ai_api_key"] or current["ai_api_keys"]:

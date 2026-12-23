@@ -136,3 +136,13 @@ def test_not_while_titles_are_being_made(server):
     data = web.post("/api/ui/backup", json={}).content
     service.queue.put("7")
     assert web.post("/api/ui/restore-backup", content=data).status_code == 409
+
+
+def test_files_written_since_the_backup_are_still_ours(server):
+    store, _, web = full(server)
+    data = web.post("/api/ui/backup", json={}).content
+    store.update_settings(sub_names_used=True, sub_codes_past=["qaa"], notify_url="https://ntfy.sh/mine", notify_kind="ntfy")
+    assert web.post("/api/ui/restore-backup", content=data).status_code == 200
+    s = store.settings
+    assert s.sub_names_used and "qaa" in s.sub_codes_past
+    assert (s.notify_url, s.notify_kind) == ("https://ntfy.sh/mine", "ntfy")  # the two belong together

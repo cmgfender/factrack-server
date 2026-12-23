@@ -76,3 +76,18 @@ def test_said_plainly_when_it_cannot(world):
     store.update_settings(sub_lang="eng")
     assert "marked as English" in web.post("/api/ui/items/1/turn-on").json()["detail"]
     assert web.post("/api/ui/items/99/turn-on").status_code == 404
+
+
+def test_an_episode_that_left_plex_does_not_stop_the_show(world, monkeypatch):
+    from factrack.plex import PlexServer
+    _, plex, web = world
+    plex["streams"] = {k: [stream(int(k) + 70, "zxx")] for k in "234"}
+    real = PlexServer.item
+
+    def item(self, key):
+        if key == "2":
+            r = httpx.Response(404, request=httpx.Request("GET", "http://plex"))
+            r.raise_for_status()
+        return real(self, key)
+    monkeypatch.setattr(PlexServer, "item", item)
+    assert web.post("/api/ui/items/3/turn-on?show=true").json() == {"done": 1, "waiting": 0}

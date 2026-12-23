@@ -13,8 +13,9 @@ import tempfile
 from functools import lru_cache
 from pathlib import Path
 
+from . import mkvindex
 from .client import VIDEO_EXTENSIONS
-from .srt import Cue
+from .srt import Cue, format_time
 
 ENGLISH = {"en", "eng", "english"}
 TEXT_CODECS = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"}
@@ -382,10 +383,51 @@ def video_duration_ms(video: Path) -> int | None:
         return None
 
 
+def clock_start_ms(video: Path) -> int:
+    """Where the file's clock starts. Players count from there: a disc's .m2ts often starts minutes in."""
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=start_time", "-of", "csv=p=0", str(video)],
+                         capture_output=True, text=True, timeout=120, check=True)
+    try:
+        return round(float(out.stdout.strip()) * 1000)
+    except (ValueError, OverflowError):
+        return 0
+
+
+def indexed_lines(video: Path, stream_index: int, text: bool = False) -> list[mkvindex.Line] | None:
+    """A subtitle track's lines through the file's own index: seconds, where reading it all takes minutes. None when
+    the file has no index that is sure to be whole."""
+    if video.suffix.lower() not in (".mkv", ".mk3d"):
+        return None
+    tracks = [s["index"] for s in _subtitle_streams(video)]
+    return mkvindex.lines(video, tracks.index(stream_index), len(tracks), text) if stream_index in tracks else None
+
+
+def _from_index(video: Path, stream_index: int, dest: Path) -> bool:
+    """The track written to `dest` as SubRip, as ffmpeg would, when the file's index can be used."""
+    found = indexed_lines(video, stream_index, text=True)
+    if not found or any(line.end_ms is None for line in found):
+        return False
+    zero, out = clock_start_ms(video), []
+    for line in found:
+        said = "\n".join(t for t in (line.text or "").splitlines() if t.strip())
+        if said and line.end_ms > zero:
+            out.append(f"{len(out) + 1}\n{format_time(max(0, line.start_ms - zero))} --> {format_time(line.end_ms - zero)}\n{said}\n")
+    if not out:
+        return False
+    dest.write_text("\n".join(out), encoding="utf-8")
+    return True
+
+
 def extract_stream(video: Path, stream_index: int, dest: Path, progress=None,
                    timeout_s: int = EXTRACT_TIMEOUT_S) -> Path:
-    """Copy one embedded text subtitle track out as SubRip. ffmpeg has to read the whole file to do it, so this
-    reports how far it has got (progress(percent)) and gives up after timeout_s instead of hanging forever."""
+    """Copy one embedded text subtitle track out as SubRip: through the file's index, or else with ffmpeg. That has
+    to read the whole file, so this reports how far it has got (progress(percent)) and gives up after timeout_s
+    instead of hanging forever."""
+    try:
+        if _from_index(video, stream_index, dest):
+            return dest
+    except (OSError, subprocess.SubprocessError):
+        pass  # (ffmpeg says what is wrong with the file)
     total = video_duration_ms(video) if progress else None
     cmd = ["ffmpeg", "-v", "error", "-nostats", "-progress", "pipe:1", "-y", "-i", str(video),
            "-map", f"0:{stream_index}", "-f", "srt", str(dest)]
@@ -562,6 +604,8 @@ def reference_stream(video: Path) -> dict | None:
 def stream_start_times(video: Path, index: int, image: bool = True, timeout_s: int = EXTRACT_TIMEOUT_S) -> list[int]:
     """When each line of one subtitle track appears (ms). Image subtitles also have an empty "clear" packet per
     line; those are left out by size where the size is known, and the matching below tolerates the rest."""
+    if (found := indexed_lines(video, index)) is not None:
+        return [line.start_ms for line in found if not image or line.size > 64]
     out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", str(index), "-show_entries",
                           "packet=pts_time,size", "-of", "csv=p=0", str(video)],
                          capture_output=True, text=True, timeout=timeout_s, check=True)
@@ -691,7 +735,7 @@ def _valid_fit(fit) -> bool:
 
 def match_to_video(sub: Path, video: Path, workdir: Path, tag: str, progress=None) -> tuple[Path, str]:
     """The subtitle file next to a video, its times moved to match the video's own subtitles when they differ."""
-    from .srt import format_time, read_srt
+    from .srt import read_srt
     plain = (sub, f"the subtitle file {sub.name}")
     try:
         mtime = int(video.stat().st_mtime)

@@ -225,7 +225,7 @@ class _Unchanged:
                 await send({**start, "status": 304, "headers": kept + [(b"etag", tag), (b"cache-control", b"no-cache")]})
                 return await send({"type": "http.response.body", "body": b""})
             if not any(k.lower() == b"cache-control" for k, _ in kept):
-                kept.append((b"cache-control", b"no-cache"))  # keep it, and ask whether it changed
+                kept.append((b"cache-control", b"private, no-cache"))  # keep it, and ask whether it changed
             await send({**start, "headers": kept + [(b"etag", tag)]})
             await send({"type": "http.response.body", "body": bytes(body)})
         await self.app(scope, receive, hold)

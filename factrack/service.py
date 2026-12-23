@@ -1139,7 +1139,13 @@ class Service:
         done, waiting = 0, []
         for i in items:
             changed = False
-            for part, stream in own_subtitle_streams(px.item(i.rating_key), {code}):
+            try:
+                parts = own_subtitle_streams(px.item(i.rating_key), {code})
+            except httpx.HTTPStatusError as e:
+                if e.response.status_code != 404 or len(items) == 1:
+                    raise
+                continue  # one episode left Plex since the last look: the others still get theirs
+            for part, stream in parts:
                 if track == "off" or stream is not None:
                     px.choose_subtitles(part, 0 if track == "off" else stream)
                     changed = True

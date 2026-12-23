@@ -15,7 +15,8 @@ from pathlib import Path
 
 from . import client
 from .client import CUT_SLACK_AFTER_MS, CUT_SLACK_BEFORE_MS
-from .media import EXTRACT_TIMEOUT_S, IMAGE_CODECS, _is_english, _subtitle_streams, dialogue_stream
+from .media import (EXTRACT_TIMEOUT_S, IMAGE_CODECS, _is_english, _subtitle_streams, clock_start_ms, dialogue_stream,
+                    indexed_lines)
 from .track import write_replacing
 
 CLEAR_BYTES = 64          # a PGS packet that only clears the screen is a few dozen bytes
@@ -37,19 +38,14 @@ def picture_streams(video: Path) -> list[int]:
     return [index for _, index in sorted(found)]
 
 
-def _start_ms(video: Path) -> int:
-    """Where the file's clock starts. Players count from there: a disc's .m2ts often starts minutes in."""
-    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=start_time", "-of", "csv=p=0", str(video)],
-                         capture_output=True, text=True, timeout=120, check=True)
-    try:
-        return round(float(out.stdout.strip()) * 1000)
-    except (ValueError, OverflowError):
-        return 0
-
-
 def read_line_times(video: Path, indexes: list[int]) -> list[list[int]]:
-    """When each line of these tracks appears (ms from the start), all in one pass: it reads the whole file."""
-    zero = _start_ms(video)
+    """When each line of these tracks appears (ms from the start), from the file's index, or else all
+    in one pass that reads the whole file."""
+    zero = clock_start_ms(video)
+    found = [indexed_lines(video, i) for i in indexes]
+    if all(f is not None for f in found):
+        return [sorted({line.start_ms - zero for line in f if line.size > CLEAR_BYTES and line.start_ms >= zero})
+                for f in found]
     out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "s", "-show_entries",
                           "packet=stream_index,pts_time,size", "-of", "json", str(video)],
                          capture_output=True, text=True, timeout=EXTRACT_TIMEOUT_S, check=True)
