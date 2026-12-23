@@ -15,7 +15,7 @@ public class PluginConfiguration : BasePluginConfiguration
     public string Language { get; set; } = "en";
 
     /// <summary>Gets or sets a value indicating whether facts that give away something later are shown.</summary>
-    public bool Spoilers { get; set; } = true;
+    public bool Spoilers { get; set; } // off until someone asks for them, as on the Factrack server
 
     /// <summary>Gets or sets a value indicating whether goofs are shown.</summary>
     public bool Goofs { get; set; } = true;

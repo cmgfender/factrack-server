@@ -26,6 +26,7 @@ internal static class Fitter
     private const long WindowMs = 15 * 60_000; // look for an anchor line this far either side of where it's expected
     private const long JoinGapMs = 1500; // two back-to-back cues this close may be one line split in two
     private const long WrongLineMs = 10_000; // a match this far off from both (agreeing) neighbours is the wrong copy of a line
+    private const long BesideMs = 5000; // how far from where its note was matched a line beside it is looked for
     private const long WrongRatio = 4; // ... or, when the neighbours drift apart, this many times further off than that
     private const int NearMinWords = 2; // a one-word near line is never tried
     private const int AnywhereMinWords = 3; // a line looked for in the whole copy needs this many words
@@ -312,6 +313,7 @@ internal static class Fitter
             offsets.Remove(i);
         }
 
+        offsets = Settled(notes, offsets, found, groups, speed);
         var matched = offsets.Keys.ToList();
         var uniform = matched.Count > 0 && offsets.Values.Max() - offsets.Values.Min() <= AgreeMs;
         // Last resort for an otherwise unverified clock. Never override a good match, infer a speed or lend this shift
@@ -448,6 +450,81 @@ internal static class Fitter
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Two releases break the same speech into subtitles differently, so a note's line can turn up as the second half of
+    /// a cue, or behind another line in one: matched, but seconds from its words. A match on its own like that, while the
+    /// lines beside it or the notes around it agree on another offset, takes theirs.
+    /// </summary>
+    private static SortedDictionary<int, long> Settled(
+        List<Dictionary<string, object?>> notes, SortedDictionary<int, long> offsets, SortedDictionary<int, (long Ref, long At)> found, Line[][] groups, double speed)
+    {
+        var order = offsets.Keys.ToList();
+        var settled = new SortedDictionary<int, long>(offsets);
+        for (var k = 0; k < order.Count; k++)
+        {
+            var (i, own) = (order[k], offsets[order[k]]);
+            var lines = Beside(i);
+            if (lines.Count(o => Math.Abs(o - own) <= CueToleranceMs) >= 2)
+            {
+                continue; // a line beside it says the same
+            }
+
+            var others = lines.Where(o => Math.Abs(o - own) > 2 * CueToleranceMs).ToList();
+            if (others.Count >= 2 && others.Max() - others.Min() <= CueToleranceMs)
+            {
+                settled[i] = FloorDiv(others.Min() + others.Max(), 2);
+                continue;
+            }
+
+            List<long> before = Around(i, order.Take(k).Reverse()), after = Around(i, order.Skip(k + 1));
+            List<long> near = [.. before.Concat(after).Order()];
+            if (near.Count == 0 || near.Any(o => Math.Abs(o - own) <= 2 * CueToleranceMs))
+            {
+                continue;
+            }
+
+            var middle = near[near.Count / 2];
+            int Agree(List<long> side) => side.Count(o => Math.Abs(o - middle) <= CueToleranceMs);
+            if (Agree(before) >= 1 && Agree(after) >= 1 && Agree(near) >= 3)
+            {
+                settled[i] = middle;
+            }
+        }
+
+        return settled;
+
+        List<long> Beside(int i)
+        {
+            var at = new List<long>();
+            foreach (var (words, refMs) in Anchors(notes[i]).DistinctBy(a => a.Ref))
+            {
+                var start = (long)(refMs * speed);
+                foreach (var group in groups)
+                {
+                    var hits = group.Where(l => Math.Abs(l.StartMs - start - offsets[i]) <= BesideMs && Similar(words, l.Words)).Select(l => l.StartMs).ToList();
+                    if (hits.Count > 0)
+                    {
+                        if (hits.Max() - hits.Min() <= AgreeMs)
+                        {
+                            at.Add(hits.Min() - start);
+                        }
+
+                        break;
+                    }
+                }
+            }
+
+            return at;
+        }
+
+        // Two notes on one line are one piece of evidence
+        List<long> Around(int i, IEnumerable<int> side)
+        {
+            var seen = new HashSet<(long, long)> { found[i] };
+            return side.Where(j => seen.Add(found[j])).Take(3).Select(j => offsets[j]).ToList();
+        }
     }
 
     /// <summary>
