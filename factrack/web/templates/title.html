@@ -53,6 +53,14 @@
 </section>
 <details class="howto" id="watch" style="margin-bottom:18px"><summary>How to see these facts while you watch</summary>
   <p id="watch-note" class="msg" hidden></p>
+  <div id="turn-on" class="stack" hidden>
+    <div class="row"><button class="btn" data-track="facts">Turn on facts in Plex</button>
+      <button class="btn" data-track="dialogue" id="turn-both">Turn on dialogue + facts</button>
+      <button class="btn ghost" data-track="off">Turn subtitles off</button></div>
+    <label id="turn-show" hidden><input type="checkbox" id="turn-all"> Every episode of this show that has facts</label>
+    <p class="hint" style="margin:0">This picks the track for the Plex account Factrack is signed in with, on all its devices. Other people pick it themselves, as below.</p>
+    <p class="msg" id="turn-msg" role="status" hidden></p>
+  </div>
   <div class="trackhelp"></div></details>
 <div class="card guide" id="guide" hidden style="margin-bottom:18px"></div>
 <div class="card stack" id="bak-card" hidden style="margin-bottom:18px"><h2>Backups</h2>
@@ -538,6 +546,18 @@ $("#publish").onclick = titleAction(async () => {
   await load();
   show($("#msg"), r.status === "ready" ? `${D.source === "files" ? "Subtitle files updated" : "Sent to " + APP}. ${watchLine()}` : r.message, r.status === "ready" ? "ok" : "bad");
 });
+for (const b of $all("#turn-on button")) b.onclick = async () => {
+  const all = D.kind === "episode" && $("#turn-all").checked, off = b.dataset.track === "off";
+  const buttons = $all("#turn-on button"); buttons.forEach(x => x.disabled = true);
+  show($("#turn-msg"), "Asking Plex…");
+  try {
+    const r = await api(`/api/ui/items/${KEY}/turn-on?track=${b.dataset.track}&show=${all}`, { method: "POST" });
+    const what = all ? `${r.done} episode${r.done === 1 ? "" : "s"}` : "this title";
+    const wait = r.waiting ? `${all ? r.waiting + " more: " : ""}Plex hasn’t noticed the new subtitle file yet. Factrack asked it to look. Try again in a minute.` : "";
+    show($("#turn-msg"), [r.done ? (off ? `Subtitles are off for ${what}.` : `On for ${what}. Press play in Plex and the facts appear. If it’s playing now, stop and start it again.`) : "", wait].filter(Boolean).join(" "), r.done ? "ok" : "bad");
+  } catch (e) { show($("#turn-msg"), e.message, "bad"); }
+  buttons.forEach(x => x.disabled = false);
+};
 // Open until someone closes it. When facts can't appear yet, say so before anyone goes looking for them.
 let toldWatch = false;
 function showWatch() {
@@ -552,6 +572,9 @@ function showWatch() {
     : "Nothing will appear for this title yet. Press Get facts first.";
   show($("#watch-note"), text, first !== null ? "ok" : "");
   $("#watch .trackhelp").hidden = !ready;
+  $("#turn-on").hidden = !ready || first === null || D.source !== "plex";
+  $("#turn-both").hidden = !SETTINGS.sub_combined || !!D.state.sync?.pictures;  // pictures: no words to show
+  $("#turn-show").hidden = D.kind !== "episode";
   if (toldWatch) return;
   toldWatch = true;
   let closed = false;

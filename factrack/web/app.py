@@ -1447,6 +1447,22 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             service.forget_community(service.items[key].track_key)
         return service.send(key)
 
+    @app.post("/api/ui/items/{key}/turn-on")
+    def turn_on_item(key: str, track: str = "facts", show: bool = False):
+        """Turn this title's facts track on (or off) in Plex, for the Plex account signed in here."""
+        if key not in service.items:
+            raise HTTPException(404)
+        try:
+            return service.turn_on_in_plex(key, track, show)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        except httpx.HTTPStatusError as e:
+            raise HTTPException(502, "Plex didn't allow the change. Sign in to Plex again in Settings, or pick the "
+                                "track in your Plex app." if e.response.status_code in (401, 403) else
+                                f"Plex answered with an error ({e.response.status_code}). Try again.") from e
+        except httpx.HTTPError as e:
+            raise HTTPException(502, "Plex didn't answer. Check that it's running, then try again.") from e
+
     @app.post("/api/ui/items/{key}/unedit")
     def unedit_item(key: str):
         """Use Factrack's facts again: files edited by hand are set aside (kept in the settings folder) and written

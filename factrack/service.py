@@ -31,7 +31,7 @@ from .generate import generate_notes
 from .media import (NoSubtitles, edition_name, embedded_text_streams, find_dialogue, glob_escape, sidecar_candidates,
                     stacked, unplaced_parts, video_duration_ms, VIDEO_EXTS)
 from .pictures import WHERE as PICTURES_WHERE, fit as fit_pictures, line_times
-from .plex import PlexItem, PlexServer, _files, _rows, map_path, media_app, optimized_copy, plex_subtitle_streams
+from .plex import PlexItem, PlexServer, _files, _rows, map_path, media_app, optimized_copy, own_subtitle_streams, plex_subtitle_streams
 from .jellyfin import KINDS as SERVER_KINDS, MediaServer
 from . import folders as folders_mod
 from . import lookup as lookup_mod
@@ -1088,6 +1088,42 @@ class Service:
             log.warning("%s: couldn't ask %s to refresh: %s", item.label, item.app, e)
             return False
         return True
+
+    def turn_on_in_plex(self, rating_key: str, track: str = "facts", whole_show: bool = False) -> dict:
+        """Pick this title's facts track in Plex for the account signed in here, only when asked: Plex then shows it on
+        every device of that account. `track`: "facts", "dialogue" (dialogue + facts) or "off"."""
+        item = self.items[rating_key]
+        if item.source != "plex":
+            raise ValueError("Only Plex lets another program turn on a subtitle track.")
+        s = self.store.settings
+        if track not in ("facts", "dialogue", "off"):
+            raise ValueError("track must be facts, dialogue or off")
+        if track == "dialogue" and not s.sub_combined:
+            raise ValueError("The dialogue + facts track is switched off in Settings > Display.")
+        code = (s.sub_combined_lang if track == "dialogue" else s.sub_lang).lower()
+        if track != "off" and code in ("en", "eng"):
+            raise ValueError("Your facts track is marked as English in Settings > Display, so Factrack can't tell it from "
+                             "the film's own subtitles in Plex. Pick it in your Plex app.")
+        items = [item]
+        if whole_show and item.kind == "episode":
+            items = [i for i in list(self.items.values()) if i.source == "plex" and i.kind == "episode" and i.track_key
+                     and i.track_key.rsplit("/", 1)[0] == item.track_key.rsplit("/", 1)[0]
+                     and self.store.get_state(i.rating_key).get("status") == "ready"]
+        px = self.plex()
+        done, waiting = 0, []
+        for i in items:
+            changed = False
+            for part, stream in own_subtitle_streams(px.item(i.rating_key), {code}):
+                if track == "off" or stream is not None:
+                    px.choose_subtitles(part, 0 if track == "off" else stream)
+                    changed = True
+            if changed:
+                done += 1
+            else:
+                waiting.append(i)
+        for i in waiting:  # the file is there but Plex hasn't looked yet
+            self.refresh_in_app(i)
+        return {"done": done, "waiting": len(waiting)}
 
     def local_video(self, item: PlexItem) -> Path | None:
         vids = self.local_videos(item)

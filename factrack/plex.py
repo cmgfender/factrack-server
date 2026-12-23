@@ -265,6 +265,20 @@ def plex_subtitle_streams(meta: dict, plex_file: str | None = None) -> list[dict
     return out
 
 
+def own_subtitle_streams(meta: dict, codes: set[str]) -> list[tuple[str, str | None]]:
+    """(part id, id of the subtitle file with one of these language codes, or None) for every file of a title.
+    Plex may name a code by its other form ("epo" for "eo"), so its short and long forms are both looked at."""
+    out = []
+    for m in _rows(meta, "Media"):
+        for p in _rows(m, "Part"):
+            if p.get("id") is None:
+                continue
+            mine = next((s for s in _rows(p, "Stream") if s.get("streamType") == 3 and s.get("key") and s.get("id") is not None
+                         and codes & {str(s.get(k) or "").lower() for k in ("languageCode", "languageTag")}), None)
+            out.append((str(p["id"]), str(mine["id"]) if mine else None))
+    return out
+
+
 class PlexServer:
     def __init__(self, url: str, token: str, client_id: str, transport: httpx.BaseTransport | None = None,
                  verify: bool = True):
@@ -360,6 +374,11 @@ class PlexServer:
 
     def refresh(self, rating_key: str) -> None:
         self.client.put(f"/library/metadata/{rating_key}/refresh").raise_for_status()
+
+    def choose_subtitles(self, part_id, stream_id) -> None:
+        """Turn on a subtitle track for one file (0: none), as picking it in a Plex app does. Plex remembers it for the
+        account this server is signed in with, on every device."""
+        self.client.put(f"/library/parts/{part_id}", params={"subtitleStreamID": stream_id, "allParts": 1}).raise_for_status()
 
 
 
