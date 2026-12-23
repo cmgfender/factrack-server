@@ -33,6 +33,24 @@ const STATUS = { new: "Not started", queued: "Queued", working: "Working", ready
   empty: "No facts", "no-subs": "No subtitles", "no-sources": "No sources", error: "Error", skipped: "Skipped", unmatched: "Not matched" };
 function pill(status) { status = status || "new"; return `<span class="pill ${esc(status)}">${esc(STATUS[status] || status)}</span>`; }
 
+// A title's poster, or a plain tile when there is none. Lists are drawn again often: remember which pictures came and
+// which didn't, so nothing flickers or is asked for twice.
+const POSTERS = { seen: new Set(), gone: new Set() };
+function posterImg(it) {
+  if (!it.poster) return "";
+  const src = `${BASE}/api/ui/items/${encodeURIComponent(it.rating_key)}/poster?v=${encodeURIComponent(it.poster)}`;
+  if (POSTERS.gone.has(src)) return "";
+  const seen = POSTERS.seen.has(src);
+  return `<img data-poster src="${esc(src)}" alt="" ${seen ? 'class="in"' : 'loading="lazy" decoding="async"'}>`;
+}
+const poster = (it, cls = "") => `<span class="poster ${cls}" aria-hidden="true">${posterImg(it)}</span>`;
+for (const type of ["load", "error"]) document.addEventListener(type, e => {
+  const img = e.target;
+  if (!img.matches?.("img[data-poster]")) return;
+  POSTERS[type === "load" ? "seen" : "gone"].add(img.getAttribute("src"));
+  if (type === "load") img.classList.add("in"); else img.remove();
+}, true);
+
 // Plex can't give a sidecar subtitle file its own title: every app names the track after its language code.
 // So say, in each app's words, which track is which.
 const TRACK_LABELS = { zxx: "No linguistic content", mis: "Uncoded language", und: "Unknown" };

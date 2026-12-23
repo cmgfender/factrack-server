@@ -147,8 +147,12 @@ def _video(path: Path, srt: Path | None) -> None:
     subprocess.run(cmd + [str(path)], check=True)
 
 
+PIXEL = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000"
+                      "000c49444154789c6338e0a0000002e401218125c8c80000000049454e44ae426082")
+
+
 def _movie(key, title, year, imdb, file):
-    return {"ratingKey": key, "title": title, "year": year, "Guid": [{"id": f"imdb://{imdb}"}],
+    return {"ratingKey": key, "title": title, "year": year, "thumb": f"/library/metadata/{key}/thumb/1", "Guid": [{"id": f"imdb://{imdb}"}],
             "Media": [{"Part": [{"file": file}]}]}
 
 
@@ -199,6 +203,8 @@ class World:
                     _movie("102", "Harbor Lights", 1996, "tt9000002", "/movies/Harbor Lights (1996)/Harbor Lights (1996).mkv"),
                     _movie("103", "Fogbound", 2001, "tt9000003", "/movies/Fogbound (2001)/Fogbound (2001).mkv"),
                 ]}})
+            if path == "/photo/:/transcode":  # one title has artwork, the rest answer that there is none
+                return httpx.Response(200, content=PIXEL) if "/101/" in req.url.params["url"] else httpx.Response(404)
             if path == "/status/sessions":
                 return httpx.Response(200, json={"MediaContainer": {"size": len(self.sessions), "Metadata": self.sessions}})
             if path.endswith("/refresh") and req.method == "PUT":

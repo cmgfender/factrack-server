@@ -34,6 +34,7 @@ from .plex import PlexItem, PlexServer, _files, _rows, map_path, media_app, opti
 from .jellyfin import KINDS as SERVER_KINDS, MediaServer
 from . import folders as folders_mod
 from . import lookup as lookup_mod
+from . import posters
 from . import web_sources
 from .sources import fetch_wikipedia, number_sources
 from .srt import Cue, read_srt
@@ -3330,7 +3331,7 @@ class Service:
         return {"rating_key": item.rating_key, "title": item.title, "label": item.label, "kind": item.kind,
                 "year": item.year, "show_title": item.show_title, "season": item.season, "episode": item.episode,
                 "track_key": item.track_key, "source": item.source, "app": item.app, "lookup": self.lookup_state(item),
-                "extra": {"library": item.extra.get("library")},
+                "extra": {"library": item.extra.get("library")}, "poster": posters.version(item),
                 "state": {k: state[k] for k in ("status", "notes", "message", "unchecked") if k in state}}
 
     def subtitle_source(self, item: PlexItem) -> str | None:
@@ -3358,7 +3359,7 @@ class Service:
         d.update(label=item.label, track_key=item.track_key, state=self.store.get_state(item.rating_key),
                  unmatched=None if item.track_key else item.unmatched_reason(), app=item.app,
                  send_label=send_label(item), matched_by=item.extra.get("by") if item.source == "files" else None,
-                 lookup=self.lookup_state(item))
+                 lookup=self.lookup_state(item), poster=posters.version(item))
         return d
 
 

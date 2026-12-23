@@ -430,7 +430,7 @@ function drawChoices() {
       : it.source === "files" ? "Finish setup, then use Fix match in the Library."
       : `Check this title’s match in ${esc(it.app || "your media server")}.`;
     return `<div class="row choice" style="cursor:default">
-      <div class="grow"><b>${esc(it.label)}</b><span>${esc(it.extra.library || "")}</span>${communityLine(it, suggestions)}</div>
+      ${poster(it)}<div class="grow"><b>${esc(it.label)}</b><span>${esc(it.extra.library || "")}</span>${communityLine(it, suggestions)}</div>
       ${it.track_key ? `${pill(status)}
         <button class="btn small" data-try="${esc(it.rating_key)}" ${ready || pending ? "data-preview" : match ? "data-community" : ""}>${action}${match && !ready && !pending ? " <small>Free</small>" : ""}</button>`
         : `<div class="hint">${hint}</div>`}</div>`;

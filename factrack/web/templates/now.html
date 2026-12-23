@@ -208,7 +208,7 @@ function draw(ask = [], error = null) {
   const seen = f.seen.filter(id => !on || id !== on.id).map(byId).filter(Boolean).reverse();
   const skipped = f.skipped.map(byId).filter(Boolean);
   // Keep the controls and fact text in place while only the clock changes.
-  const markup = `<div class="np-head"><div class="grow"><div class="np-where">Now playing on ${esc(session.player.name || "your player")}${session.player.product ? " · " + esc(session.player.product) : ""}</div>
+  const markup = `<div class="np-head">${session.poster ? poster(session) : ""}<div class="grow"><div class="np-where">Now playing on ${esc(session.player.name || "your player")}${session.player.product ? " · " + esc(session.player.product) : ""}</div>
       <h1>${ep}${esc(session.title)}</h1><span class="np-sync ${session.reconnecting ? "lost" : state}"></span></div></div>
     ${dur ? `<div class="np-bar" aria-hidden="true"><i></i></div>` : ""}
     ${uncertain ? '<div class="np-warn">Factrack couldn’t verify the timing for this copy. Facts may appear early or late.</div>' : ""}

@@ -2,8 +2,8 @@
 {% block title %}Title · Factrack{% endblock %}
 {% block body %}
 <p class="back"><a href="{{ base }}/">← Library</a></p>
-<div style="margin-bottom:14px"><h1 id="t">…</h1><p class="sub" style="margin:0" id="meta"></p><div id="quality"></div></div>
-<div class="row" id="title-actions" style="margin-bottom:18px">
+<div class="title-head"><div id="art"></div><div class="title-text"><h1 id="t">…</h1><p class="sub" style="margin:0" id="meta"></p><div id="quality"></div></div>
+<div class="row" id="title-actions">
   <button class="btn primary" id="get" hidden title="Looks for community facts first, which is free, then has the AI write some if none exist">Get facts</button>
   <button class="btn primary" id="publish" title="Write this title's subtitle files now and ask your media server to refresh it">Send to Plex</button>
   <button class="btn" id="imp-open" aria-expanded="false" aria-controls="imp">Import facts</button>
@@ -16,6 +16,7 @@
       <a class="btn ghost" id="dl" download title="Every fact as a Factrack JSON file">Download all facts</a>
     </div>
   </details>
+</div>
 </div>
 <div class="msg" id="msg" role="status" hidden></div>
 <dialog class="costwarn" id="change-confirm" aria-labelledby="change-question" aria-describedby="change-detail">
@@ -194,6 +195,7 @@ async function load() {
   $("#editor").hidden = $("#rej-card").hidden = $("#share-card").hidden = $("#guide").hidden = true;
   $("#t").textContent = D.label;
   document.title = D.label + " · Factrack";
+  if (!$("#art .poster")) $("#art").innerHTML = poster(D, "big");
   $("#meta").innerHTML = `${pill(!D.track_key && !D.state.status ? "unmatched" : D.state.status)} ${esc(D.state.message || "")}` + (D.state.subtitles ? `. Timed to ${esc(D.state.subtitles)}.` : "");
   if (D.track_key) {
     const source = D.choice?.source === "community" ? "?source=both" : "";

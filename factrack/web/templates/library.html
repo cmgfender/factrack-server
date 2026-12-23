@@ -121,12 +121,12 @@ function why(it) {
   return it.kind === "episode" && (it.season == null || it.episode == null) ? `No episode number in ${where}`
     : it.kind === "episode" ? `No show ID in ${where}` : `No IMDb or TMDB ID in ${where}`;
 }
-function row(it, name) {
+function row(it, name, art = false) {
   const w = why(it), available = fits(it, "available");
   // "Showing 11 of 32 facts (Medium), from the community" repeats the two counts beside it. Anything more is worth a line.
   const usual = status(it) === "ready" && /^Showing \d+ of \d+ facts? \(\w+\)(, from the community)?\.?$/.test(it.state.message || "");
   const message = available || usual ? "" : it.state.message || "";
-  return `<tr><td class="t"><a href="{{ base }}/title/${it.rating_key}">${esc(name)}</a>${unlisted(it) ? '<div class="m">No community match</div>' : communityLine(it, catalog)}${w ? `<div class="m">${esc(w)}</div>` : ""}</td>
+  return `<tr${art ? ' class="art"' : ""}><td class="t"><div class="named"><div class="grow"><a href="{{ base }}/title/${it.rating_key}">${esc(name)}</a>${unlisted(it) ? '<div class="m">No community match</div>' : communityLine(it, catalog)}${w ? `<div class="m">${esc(w)}</div>` : ""}</div>${art ? `<a class="toposter" href="{{ base }}/title/${it.rating_key}" tabindex="-1" aria-hidden="true">${poster(it)}</a>` : ""}</div></td>
     <td>${available ? '<span class="pill available">Available to add</span>' : pill(!it.track_key && status(it) === "new" ? "unmatched" : status(it))}${it.state.notes ? `<span class="mobile-notes"> · ${it.state.notes} shown</span>` : ""}${message ? `<div class="m clip" title="${esc(message)}">${esc(message)}</div>` : ""}</td>
     <td>${noteCell(it)}</td><td style="text-align:right">${action(it)}</td></tr>`;
 }
@@ -152,7 +152,7 @@ const priority = it => (covered(it) ? 2 : 0) + (status(it) === "ready" ? 1 : 0);
 function moviesHTML(list) {
   sortList(list, it => ({ name: it.title, rank: priority(it), year: it.year, notes: it.state.notes || 0, attention: BUCKET[status(it)] === "attention" ? 1 : 0 }));
   const page = list.slice(0, shown), left = list.length - page.length;
-  return `<table class="items">${HEAD}<tbody>${page.map(it => row(it, it.label)).join("")}</tbody></table>` +
+  return `<table class="items">${HEAD}<tbody>${page.map(it => row(it, it.label, true)).join("")}</tbody></table>` +
     (left > 0 ? `<div class="more-rows"><button class="btn" data-more>Show ${Math.min(left, PAGE)} more (${left} not shown)</button></div>` : "");
 }
 function showsHTML(list, all, autoOpen) {
@@ -169,6 +169,7 @@ function showsHTML(list, all, autoOpen) {
     const matches = whole.filter(covered).length;
     const isOpen = autoOpen || open.has(n);
     return `<details class="show" data-show="${esc(n)}" ${autoOpen ? "data-auto" : ""} ${isOpen ? "open" : ""}><summary>
+      ${poster(whole.find(e => e.poster) || whole[0])}
       <span class="sname">${esc(n)}</span>
       <span class="m">${eps.length < whole.length ? `<b>${eps.length} of ${whole.length} episodes match</b>` : `${whole.length} episode${whole.length === 1 ? "" : "s"}`} · ${withNotes} with facts` +
       (matches ? ` · <span class="match-count">${matches} community match${matches === 1 ? "" : "es"}</span>` : "") +

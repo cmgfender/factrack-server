@@ -44,6 +44,7 @@ from ..client import (CATEGORIES, CATEGORY_GROUPS, COMMUNITY_REPO, SOURCES, TS_Z
 from ..compile import LEVELS, SETS
 from ..fill import AMOUNTS, MAXIMALIST, pick
 from ..importer import SHARE_QUOTE_MAX, SHARE_URL_MAX, share_batches, share_note_url, share_proof
+from ..posters import Busy, Posters, kind_of, version as poster_version
 from ..render import to_srt, to_vtt
 from ..sync import sync_track
 from ..track import public_bundle, record_edits
@@ -1302,6 +1303,24 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         video = service.local_video(it)
         d["video"] = str(video) if video else None
         return d
+
+    posters = Posters(service)
+
+    @app.get("/api/ui/items/{key}/poster")
+    def item_poster(key: str):
+        """The title's poster (an episode's show's), small, from the media server or beside the video. Behind the
+        password like the pages. The address the pages use changes with the picture, so browsers may keep it."""
+        it = service.items.get(key)
+        try:
+            data = posters.fetch(it) if it else None
+        except Busy:
+            return Response(status_code=404, headers={"Cache-Control": "no-store"})  # none now; asked again next time
+        if data is None:
+            return Response(status_code=404, headers={"Cache-Control": "private, max-age=600"})
+        # (a picture beside a video can be replaced under the same name: look again after a day)
+        days = 1 if it.source == "files" else 30
+        return Response(data, media_type=kind_of(data), headers={
+            "Cache-Control": f"private, max-age={days * 86400}", "X-Content-Type-Options": "nosniff"})
 
     @app.get("/api/ui/items/{key}/backups")
     def item_backups(key: str):
@@ -2731,7 +2750,11 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if w is None:
             return {"sessions": [], "unavailable": "Your media is in plain folders, which have no players to "
                                                   "follow. Connect Plex, Jellyfin or Emby in Settings."}
-        return _now(w)
+        out = _now(w)
+        for s in out["sessions"]:
+            key = _media_key(w.library, s["item"])
+            s["rating_key"], s["poster"] = key, poster_version(service.items[key]) if key in service.items else None
+        return out
 
     @app.get("/now", response_class=HTMLResponse)
     def now_page(request: Request):

@@ -58,6 +58,31 @@ def open_facts(page):
     expect(page.locator("#expand")).to_have_text("Close all")
 
 
+def check_posters(browser):
+    """A title shows its poster; one without artwork keeps the plain tile, and neither is asked for again on a redraw."""
+    page = browser.new_page(viewport={"width": 390, "height": 844})
+    asked = []
+    page.on("request", lambda r: asked.append(r.url) if "/poster" in r.url else None)
+    page.goto(BASE + "/")
+    art = page.locator("tr.art", has_text="The Lighthouse Keeper")
+    bare = page.locator("tr.art", has_text="Fogbound")
+    expect(art.locator(".poster img.in")).to_have_count(1)
+    bare.scroll_into_view_if_needed()
+    expect(bare.locator(".poster")).to_be_visible()
+    expect(bare.locator(".poster img")).to_have_count(0)
+    page.wait_for_load_state("networkidle")
+    before = len(asked)
+    page.evaluate("render()")
+    expect(art.locator(".poster img.in")).to_have_count(1)
+    expect(bare.locator(".poster img")).to_have_count(0)
+    page.wait_for_timeout(300)
+    assert before == len(set(asked)) == len(asked), asked
+    art.locator(".toposter").click()
+    expect(page.locator("#art .poster img.in")).to_have_count(1)
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+    page.close()
+
+
 def check_fact_list(browser):
     """A checked fact reads as one line and opens to its editor; one that waits for a check is open already."""
     page = browser.new_page(viewport={"width": 390, "height": 844})
@@ -1522,6 +1547,8 @@ def main(root: Path) -> None:
         ok("Settings shows current changes, remembers dismissal and recovers interrupted reads")
         check_note_sharing(browser)
         ok("GitHub sharing uses saved notes, recovers failed requests and offers a copyable long draft")
+        check_posters(browser)
+        ok("titles show their posters, and a plain tile when there is no artwork")
         check_fact_list(browser)
         ok("facts read as a list, open to edit, and keep an edit when closed")
         check_editor_recovery(browser)
