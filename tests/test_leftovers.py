@@ -960,3 +960,29 @@ def test_the_api_description_holds_only_what_apps_call(home):
     assert [p for p in paths if p.startswith("/api/ui") or p in ("/", "/settings", "/login", "/title/{key}")] == []
     page = home.c.get("/api/docs").text
     assert "/api/v1/media/files?limit=1" in page and 'library: "plex"' not in page  # examples come from this library
+
+
+def test_plex_is_asked_one_small_question_about_a_title_without_subtitles(plex_home):
+    """Each scheduled check read the whole video again for every such title. Plex can download subtitles of its
+    own, so it is asked whether it has any now; the video is read again only when it does."""
+    home = plex_home
+    folder = home.media / "Film 1 (2001)"
+    (folder / "Film 1.en.srt").rename(folder / "Film 1.en.bak")
+    (folder / "Film 1.mkv").write_bytes(b"another copy")  # a new file, so its facts are fitted again: no subtitles
+    home.day()
+    assert home.store.get_state("101")["status"] == "no-subs"
+    streams, asked = [], []
+
+    def plex(request):
+        if request.url.path == "/library/metadata/101":
+            asked.append(1)
+            return httpx.Response(200, json={"MediaContainer": {"Metadata": [{
+                "ratingKey": "101", "title": "Film 1", "Media": [{"Part": [{
+                    "file": "/movies/Film 1 (2001)/Film 1.mkv", "Stream": streams}]}]}]}})
+        return home.plex(request)
+    home.svc.plex_transport = httpx.MockTransport(plex)
+    home.svc.scan()
+    assert appmod.run_scheduled(home.store, home.svc) == [] and asked
+    streams.append({"streamType": 3, "key": "/library/streams/9", "codec": "srt", "languageCode": "eng"})
+    assert appmod.run_scheduled(home.store, home.svc) == ["101"]  # Plex has downloaded some: look again
+    home.idle()

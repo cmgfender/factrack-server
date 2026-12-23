@@ -986,10 +986,28 @@ class Service:
     def scheduled_no_subs_same(self, key: str, item: PlexItem) -> bool:
         """In media folders, subtitles can only come as a file beside the video or inside a new video file. With
         neither changed since no subtitles were found, looking again finds none: every scheduled check read every
-        such video again, one after another, which on a large library held everything else up for a long time.
-        (Plex, Jellyfin and Emby can get subtitles of their own, so their titles are always looked at again.)"""
+        such video again, one after another, which on a large library held everything else up for a long time."""
         stamp = self.store.get_state(key).get("nosubs_stamp")
-        return item.source == "files" and bool(stamp) and self._no_subs_stamp(item) == stamp
+        if not stamp or self._no_subs_stamp(item) != stamp:
+            return False
+        if item.source == "files":
+            return True
+        # Plex, Jellyfin and Emby can download subtitles of their own, kept away from the video: one small question
+        # to the media server, in place of reading the whole video again. No answer: look the full way, as before.
+        try:
+            if item.source == "plex":
+                srv = self.plex()
+                try:
+                    return not plex_subtitle_streams(srv.item(item.rating_key))
+                finally:
+                    srv.client.close()
+            srv = self.media_server(item.source)
+            try:
+                return not srv.subtitle_streams(srv.item(item.extra.get("id") or ""))
+            finally:
+                srv.client.close()
+        except Exception:
+            return False
 
     def _no_subs_stamp(self, item: PlexItem) -> str | None:
         """The files as they are, and this version: a later version may read subtitles this one can't."""
