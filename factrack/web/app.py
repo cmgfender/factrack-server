@@ -2298,10 +2298,21 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                             "same_copy": False}
         raise HTTPException(404, "Couldn't tell which title that is")
 
+    wrong_key_said = [0.0]
+
+    def _wrong_webhook_key(app_name: str) -> None:
+        """Said once in ten minutes: a media server still holding an old address sends one for every play, and each
+        wrote its own warning."""
+        if time.monotonic() - wrong_key_said[0] > 600 or not wrong_key_said[0]:
+            wrong_key_said[0] = time.monotonic()
+            log.warning("%s webhook without the right key: ignored. Copy the webhook address from Factrack's Settings "
+                        "into %s again.", app_name, app_name)
+
     @app.post("/api/v1/media/webhook")
     async def media_webhook(request: Request, kind: str = "jellyfin"):
         """Jellyfin's Webhook plugin or Emby's webhooks (Settings shows the address): new titles get notes right away."""
         if not auth.same(request.query_params.get("key", ""), store.settings.webhook_key):
+            _wrong_webhook_key(plexmod.media_app(kind) if kind in jfmod.KINDS else "The media server")
             raise HTTPException(403, "This webhook address needs its key. Copy it from Factrack's Settings page.")
         if kind not in jfmod.KINDS:
             raise HTTPException(400, "kind must be jellyfin or emby")
@@ -2336,8 +2347,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     async def plex_webhook(request: Request):
         """Point Plex (Settings > Webhooks, needs Plex Pass) here to pick up new media right away."""
         if not auth.same(request.query_params.get("key", ""), store.settings.webhook_key):
-            log.warning("Plex webhook without the right key: ignored. Copy the webhook address from Settings into "
-                        "Plex (Settings > Webhooks).")
+            _wrong_webhook_key("Plex")
             raise HTTPException(403, "This webhook address needs its key. Copy it from Factrack's Settings page.")
         try:
             form = await request.form()

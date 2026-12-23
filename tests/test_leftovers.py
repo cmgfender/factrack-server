@@ -1005,3 +1005,13 @@ def test_a_server_already_set_up_starts_on_a_full_disk(tmp_path, monkeypatch):
     svc = Service(store, http_transport=httpx.MockTransport(lambda r: httpx.Response(404)))
     c = TestClient(appmod.create_app(store, svc, background=False), client=("192.168.1.50", 5000))
     assert c.get("/api/v1/tracks").status_code == 200 and c.get("/settings").status_code == 200
+
+
+def test_a_wrong_webhook_key_is_said_once_not_for_every_play(home, caplog):
+    """A media server still holding an old address sends one for every play, and each wrote its own warning."""
+    import logging
+    with caplog.at_level(logging.WARNING, logger="factrack"):
+        for _ in range(5):
+            assert home.c.post("/api/v1/plex/webhook?key=old", data={"payload": "{}"}).status_code == 403
+            assert home.c.post("/api/v1/media/webhook?key=old&kind=emby", json={}).status_code == 403
+    assert len([r for r in caplog.records if "without the right key" in r.getMessage()]) == 1
