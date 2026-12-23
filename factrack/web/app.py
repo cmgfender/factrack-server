@@ -1174,8 +1174,39 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             data["suggestions"] = [service.item_dict(it) for it in (good + unsure + without)[:6]]
         return data
 
+    # The Library asks every 2 seconds while titles are being made. `since` (the `mark` of its last answer) gets only the
+    # rows that changed: for 8,000 titles the whole list was 5 MB each time.
+    row_lock = threading.Lock()
+    rows_seen: dict[str, tuple[int, dict]] = {}  # title -> (the change number it last changed at, its row)
+    row_run = [os.urandom(4).hex(), 0, 0]  # this start of the server, the last change, the last one that needs a whole list
+
+    def _changed_rows(rows: dict[str, dict], since: str) -> tuple[str, list[dict] | None]:
+        """(mark, the rows changed since then), or None for the rows when the whole list is needed: another start of
+        the server, or titles came or went."""
+        with row_lock:
+            now = row_run[1] + 1
+            moved = False
+            for key, row in rows.items():
+                old = rows_seen.get(key)
+                if old is None or old[1] != row:
+                    if old is None or any(old[1][k] != row[k] for k in ("title", "kind", "show_title", "season", "episode")):
+                        row_run[2] = now  # new, or it sorts elsewhere now
+                    rows_seen[key] = (now, row)
+                    moved = True
+            for key in [k for k in rows_seen if k not in rows]:
+                del rows_seen[key]
+                row_run[2] = now
+                moved = True
+            if moved:
+                row_run[1] = now
+            run, _, at = since.partition("-")
+            last = int(at) if at.isascii() and at.isdigit() and len(at) < 16 else -1
+            whole = run != row_run[0] or not row_run[2] <= last <= row_run[1]
+            return f"{row_run[0]}-{row_run[1]}", None if whole else [row for n, row in rows_seen.values() if n > last]
+
     @app.get("/api/ui/items")
-    def items(q: str = "", status: str = "", limit: int = 0, include_quality: bool = True, compact: bool = False):
+    def items(q: str = "", status: str = "", limit: int = 0, include_quality: bool = True, compact: bool = False,
+              since: str | None = None):
         """limit > 0 sends only the first `limit` matches; 0 sends all (the Library groups and pages them itself).
         Each title's state carries `unchecked`: its AI notes nobody has checked yet."""
         ensure_scanned()
@@ -1185,8 +1216,14 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                           and "unchecked" not in store.get_state(it.rating_key)
                           and store.get_state(it.rating_key).get("status") in ("ready", "review", "empty")})
         out = []
+        mark, changed = None, None
+        if since is not None and compact and not (q or status or limit or include_quality):
+            mark, changed = _changed_rows({it.rating_key: service.library_row(it) for it in list(service.items.values())}, since)
+            if changed is not None:
+                return JSONResponse({"changed": changed, "mark": mark, "queue": service.queue.qsize(), "current": service.current,
+                                     "media_errors": sorted(set(service.scan_errors.values()))})
         lang = store.settings.notes_lang or "en"
-        for it in service.items.values():
+        for it in list(service.items.values()):
             d = service.library_row(it) if compact else service.item_dict(it)
             st = d["state"]
             if include_quality and d.get("track_key"):  # the Library reads all communities separately
@@ -1208,6 +1245,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             out = out[:limit]
         result = {"items": out, "matching": matching, "counts": counts, "queue": service.queue.qsize(),
                   "current": service.current, "media_errors": sorted(set(service.scan_errors.values()))}
+        if mark:
+            result["mark"] = mark
         return JSONResponse(result) if compact else result
 
     @app.post("/api/ui/items/{key}/run")
@@ -2583,6 +2622,25 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     @app.get("/healthz")
     async def health():  # answered on the event loop: busy request threads must not make Docker call it unhealthy
         return {"ok": True}
+
+    @app.get("/api/v1/status")
+    def server_status():
+        """Counts for a dashboard (Homepage, Home Assistant, Uptime Kuma). Numbers only: no titles, names or addresses."""
+        counts: dict[str, int] = {}
+        facts = unchecked = 0
+        for key in list(service.items):
+            st = store.get_state(key)
+            status = st.get("status") or "new"
+            counts[status] = counts.get(status, 0) + 1
+            if status == "ready":
+                facts += st.get("notes") if isinstance(st.get("notes"), int) else 0
+                unchecked += st.get("unchecked") if isinstance(st.get("unchecked"), int) else 0
+        kind = (store.settings.sources() or [None])[0]
+        return {"version": _version(), "titles": len(service.items), "with_facts": counts.get("ready", 0), "facts": facts,
+                "unchecked": unchecked, "to_review": counts.get("review", 0), "need_subtitles": counts.get("no-subs", 0),
+                "failed": counts.get("error", 0), "in_progress": counts.get("queued", 0) + counts.get("working", 0),
+                "media": {"kind": kind, "ok": bool(kind) and not service.scan_errors},
+                "ok": bool(kind) and not service.scan_errors}
 
     # ---------------- now playing (SPEC 10.1): phones and web pages beside any player ----------------
     from .. import nowplaying as np_mod

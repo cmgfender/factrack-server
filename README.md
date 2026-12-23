@@ -147,6 +147,29 @@ With an OpenSubtitles API key in settings (`opensubtitles_api_key`), a file's ha
 plain folders the server also plays the files to apps on your own network (`/api/v1/media/files/{id}/stream`); it
 refuses anything from outside your network, even behind a reverse proxy.
 
+### On your dashboard, and messages when something happens
+
+`http://your-server:8642/api/v1/status` gives this server's counts, with no titles in it and no sign-in. For
+[Homepage](https://gethomepage.dev), add to `services.yaml`:
+
+```yaml
+- Factrack:
+    href: http://tower:8642
+    widget:
+      type: customapi
+      url: http://tower:8642/api/v1/status
+      mappings:
+        - { field: with_facts, label: Titles with facts, format: number }
+        - { field: facts, label: Facts, format: number }
+        - { field: need_subtitles, label: Need subtitles, format: number }
+```
+
+In Home Assistant, a [RESTful sensor](https://www.home-assistant.io/integrations/sensor.rest/) with the same address and
+`value_template: "{{ value_json.with_facts }}"` does it.
+
+**Settings > Advanced > Notifications** sends one message a batch to Discord, ntfy or any program that takes JSON when new
+facts are ready, when AI facts wait for your review, or when your media server stops answering.
+
 ## For app developers
 
 | Endpoint | Returns |
@@ -154,6 +177,7 @@ refuses anything from outside your network, even behind a reverse proxy.
 | `GET /api/v1/media/{library}/{item}/notes` | Notes already picked and timed to that exact file. The easiest integration. `library` is `plex`, `jellyfin`, `emby` or `files` (from `GET /api/v1/media`); `item` is that library's own id (Plex's ratingKey, Jellyfin's or Emby's item id, a file id from `GET /api/v1/media/files`). `GET /api/v1/plex/{ratingKey}/notes` still works. For media folders, send the same zero-based `version` to `/stream`, `/subtitles` and `/notes` to select a particular video. Omitting it selects the first available file |
 | `GET /api/v1/media/files` | The titles in the media folders, each with its `id` and a `stream` address. A big collection comes in pages: `?limit=` (200 unless you ask, 5,000 at most) and `?offset=`, and the answer carries `total` and `next_offset` (null on the last page). Answers only on your own network, like the videos |
 | `GET /api/v1/media/files/{id}/subtitles` | The subtitle files beside that video (`Movie.en.srt`, `Movie.en.forced.srt`, `Subs/English.srt`), each with `language`, `forced`, `sdh`, `format` (srt, ass, ssa or vtt) and a `url` that serves the file as it is on disk. Factrack's own trivia tracks are left out. Answers only on your own network |
+| `GET /api/v1/status` | Counts for a dashboard: `titles`, `with_facts`, `facts`, `need_subtitles`, `failed`, `in_progress`, and `ok` (false while the media server doesn't answer). Numbers only, no titles |
 | `GET /api/v1/match?name=&hash=&size=` | Which title a file is, from its path or name and/or its OpenSubtitles hash and size. `same_copy: true` means this server's notes were made on that exact file |
 | `GET /api/v1/tracks/{imdb_id}` | The ready-to-play track (the server's chosen level) |
 | `GET /api/v1/tracks/{imdb_id}/bundle` | Every note plus the ranked official master, for apps that offer their own choices |

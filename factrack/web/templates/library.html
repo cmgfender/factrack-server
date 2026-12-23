@@ -80,7 +80,7 @@ function returnToPlace() {  // the community's answer can still reorder the list
 addEventListener("pagehide", () => {
   try { sessionStorage.setItem("lib-place", JSON.stringify({ q: $("#q").value, shown, open: [...open], y: scrollY })); } catch (e) {}
 });
-let itemsLoaded = false, catalog = null, catalogError = false, loadingCatalog = false, lastCatalog = 0, loadId = 0, catalogId = 0;
+let mark = "", itemsLoaded = false, catalog = null, catalogError = false, loadingCatalog = false, lastCatalog = 0, loadId = 0, catalogId = 0;
 let selectedSource = "", lastRequest = null;
 function showRequest() {
   const box = $("#last-request");
@@ -398,7 +398,7 @@ async function load(force = false) {
   loadCatalog(force);
   let r;
   try {
-    r = await api("/api/ui/items?include_quality=false&compact=true");
+    r = await api("/api/ui/items?include_quality=false&compact=true&since=" + encodeURIComponent(itemsLoaded ? mark : ""));
   } catch (e) {
     if (id !== loadId) return;
     $("#mediaerr").hidden = false;
@@ -407,14 +407,22 @@ async function load(force = false) {
     return;
   }
   if (id !== loadId) return;
-  ITEMS = r.items; itemsLoaded = true; showRequest();
+  mark = r.mark || "";
+  if (r.changed) {  // only what changed since the last answer
+    const news = new Map(r.changed.map(it => [it.rating_key, it]));
+    if (news.size) ITEMS = ITEMS.map(it => news.get(it.rating_key) || it);
+  } else ITEMS = r.items;
+  const same = r.changed && !r.changed.length;
+  itemsLoaded = true;
+  if (!same) showRequest();
   const errs = r.media_errors || [];
   $("#mediaerr").hidden = !errs.length;
   $("#mediaerr").innerHTML = errs.map(e => `${esc(e)} <a href="{{ base }}/settings#media">Settings</a>`).join("<br>");
   const episodes = ITEMS.filter(it => it.kind === "episode").length, movies = ITEMS.length - episodes;
   $("#summary").textContent = [movies && `${number(movies)} movie${movies === 1 ? "" : "s"}`,
     episodes && `${number(episodes)} episode${episodes === 1 ? "" : "s"}`].filter(Boolean).join(" · ") + (r.queue || r.current ? ` · ${r.queue + (r.current ? 1 : 0)} in progress` : "");
-  render(); returnToPlace();
+  if (!same) render();
+  returnToPlace();
   // Check often only while something is being made; otherwise once a minute, and not while the tab is hidden.
   clearTimeout(timer); timer = setTimeout(tick, (r.queue || r.current) ? 2000 : 60000);
 }
