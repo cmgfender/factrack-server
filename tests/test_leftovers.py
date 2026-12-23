@@ -986,3 +986,22 @@ def test_plex_is_asked_one_small_question_about_a_title_without_subtitles(plex_h
     streams.append({"streamType": 3, "key": "/library/streams/9", "codec": "srt", "languageCode": "eng"})
     assert appmod.run_scheduled(home.store, home.svc) == ["101"]  # Plex has downloaded some: look again
     home.idle()
+
+
+def test_a_server_already_set_up_starts_on_a_full_disk(tmp_path, monkeypatch):
+    """It refused to start, so apps and players lost their facts over a full appdata disk. It starts, serves what it
+    has, and each save says the disk is full. A first start on a full disk still stops with the reason."""
+    import errno
+    Store(tmp_path / "config").update_settings(setup_complete=True, notes_level="heavy")
+    real = Path.write_text
+
+    def full(self, *a, **k):
+        if ".write-test" in self.name:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real(self, *a, **k)
+    monkeypatch.setattr(Path, "write_text", full)
+    store = Store(tmp_path / "config")
+    assert store.disk_full and store.settings.notes_level == "heavy"
+    svc = Service(store, http_transport=httpx.MockTransport(lambda r: httpx.Response(404)))
+    c = TestClient(appmod.create_app(store, svc, background=False), client=("192.168.1.50", 5000))
+    assert c.get("/api/v1/tracks").status_code == 200 and c.get("/settings").status_code == 200

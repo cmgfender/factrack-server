@@ -19,6 +19,15 @@ FORMAT = "%(asctime)s %(levelname)-7s %(name)s: %(message)s"
 SECRET_KEYS = ("plex_token", "ai_api_key", "github_token")
 
 
+class _LogFile(logging.handlers.RotatingFileHandler):
+    """The log file. On a full or read-only disk a line that can't be written is dropped quietly: Python's own
+    answer is a traceback on the console for every line, which buried the one line saying the disk is full."""
+
+    def handleError(self, record):
+        if not isinstance(sys.exc_info()[1], OSError):
+            super().handleError(record)
+
+
 def version() -> str:
     """The version people see. A tagged image says exactly which (0.3.2-rc.6); an image built from main says
     0.3.2+main.abc1234, so a test build can't be mistaken for a release."""
@@ -77,7 +86,10 @@ def setup(store, level: int = logging.INFO) -> Path:
     """Send factrack's logs (and uvicorn's) to {config}/logs/factrack.log, 5 files of 2 MB, plus the console.
     Safe to call more than once."""
     d = log_dir(store.root)
-    d.mkdir(parents=True, exist_ok=True)
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except OSError:  # a full disk: the console still gets every line
+        pass
     path = d / "factrack.log"
     redact = _Redact(lambda: store.settings.secrets())
     # uvicorn sets up its own access log handlers when it starts; a filter on the logger itself stays.
@@ -92,7 +104,7 @@ def setup(store, level: int = logging.INFO) -> Path:
             if getattr(h, "_factrack", False):
                 lg.removeHandler(h)
                 h.close()
-        fh = logging.handlers.RotatingFileHandler(path, maxBytes=2_000_000, backupCount=4, encoding="utf-8")
+        fh = _LogFile(path, maxBytes=2_000_000, backupCount=4, encoding="utf-8", delay=True)
         fh.setFormatter(logging.Formatter(FORMAT))
         fh.addFilter(redact)
         fh._factrack = True

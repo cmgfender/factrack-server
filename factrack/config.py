@@ -178,6 +178,7 @@ class ConfigNotWritable(OSError):
 
 
 class Store:
+    disk_full = False  # started on a full disk (see __init__)
     _unreadable: set = set()  # damaged files no copy could be made of, so each is reported once
 
     def __init__(self, root: str | Path | None = None):
@@ -189,7 +190,14 @@ class Store:
             probe.write_text("ok", encoding="utf-8")
             probe.unlink()
         except OSError as e:  # the commonest first-run trouble on a NAS: say what to change, not a traceback
-            raise ConfigNotWritable(self.root, e) from e
+            # A full disk on a server that was set up before: start anyway. Apps and players keep getting their
+            # facts, every page still opens, and each save says the disk is full until there is room again.
+            if not (e.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", None)) and (self.root / "settings.json").is_file()):
+                raise ConfigNotWritable(self.root, e) from e
+            self.disk_full = True
+            log.error("The disk holding Factrack's settings folder %s is full. Factrack is running, but nothing can "
+                      "be saved until there is room: free some space (on Unraid: the disk or pool holding appdata).",
+                      self.root)
         self._lock = threading.RLock()
         # Bound memory even in large libraries. Only the final disk operations need these locks.
         self._track_locks = [threading.RLock() for _ in range(128)]

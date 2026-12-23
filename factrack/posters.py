@@ -22,6 +22,7 @@ log = logging.getLogger("factrack")
 
 WIDTH, HEIGHT = 300, 450  # sharp at the largest size the pages show, on a high-density screen
 MAX_BYTES = 12 * 1024 * 1024
+RAW_MAX_BYTES = 2 * 1024 * 1024  # the most sent as it is; a larger picture that can't be made smaller gets the plain tile
 TIMEOUT_S = 8
 AT_ONCE = 4  # a scrolled Library asks for dozens: leave request threads for everything else
 WAIT_S = 6
@@ -103,7 +104,8 @@ def _small(path: Path) -> bytes | None:
                 return out
         except (OSError, subprocess.SubprocessError):
             pass
-    return data
+    # Not made smaller (no ffmpeg here, or a picture it can't read): a Library page of these was megabytes a title.
+    return data if len(data) <= RAW_MAX_BYTES else None
 
 
 def _get(client: httpx.Client, path: str, params: dict | None = None) -> bytes | None:
