@@ -9,6 +9,7 @@ import ipaddress
 import json
 from urllib.parse import urlencode
 import logging
+import marshal
 import os
 import re
 import threading
@@ -1288,7 +1289,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     # The Library asks every 2 seconds while titles are being made. `since` (the `mark` of its last answer) gets only the
     # rows that changed: for 8,000 titles the whole list was 5 MB each time.
     row_lock = threading.Lock()
-    rows_seen: dict[str, tuple[int, dict]] = {}  # title -> (the change number it last changed at, its row)
+    # title -> (the change number it last changed at, a print of its row, one of where it sorts): not the rows, 1 KB each
+    rows_seen: dict[str, tuple[int, int, int]] = {}
     row_run = [os.urandom(4).hex(), 0, 0]  # this start of the server, the last change, the last one that needs a whole list
 
     def _changed_rows(rows: dict[str, dict], since: str) -> tuple[str, list[dict] | None]:
@@ -1298,11 +1300,12 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             now = row_run[1] + 1
             moved = False
             for key, row in rows.items():
-                old = rows_seen.get(key)
-                if old is None or old[1] != row:
-                    if old is None or any(old[1][k] != row[k] for k in ("title", "kind", "show_title", "season", "episode")):
+                old, what = rows_seen.get(key), hash(marshal.dumps(row, 2))
+                if old is None or old[1] != what:
+                    place = hash(tuple(row[k] for k in ("title", "kind", "show_title", "season", "episode")))
+                    if old is None or old[2] != place:
                         row_run[2] = now  # new, or it sorts elsewhere now
-                    rows_seen[key] = (now, row)
+                    rows_seen[key] = (now, what, place)
                     moved = True
             for key in [k for k in rows_seen if k not in rows]:
                 del rows_seen[key]
@@ -1313,7 +1316,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             run, _, at = since.partition("-")
             last = int(at) if at.isascii() and at.isdigit() and len(at) < 16 else -1
             whole = run != row_run[0] or not row_run[2] <= last <= row_run[1]
-            return f"{row_run[0]}-{row_run[1]}", None if whole else [row for n, row in rows_seen.values() if n > last]
+            return f"{row_run[0]}-{row_run[1]}", None if whole else [rows[k] for k, seen in rows_seen.items() if seen[0] > last]
 
     @app.get("/api/ui/items")
     def items(q: str = "", status: str = "", limit: int = 0, include_quality: bool = True, compact: bool = False,

@@ -11,8 +11,6 @@ import re
 from importlib import resources
 from pathlib import Path
 
-import jsonschema
-
 from .client import columns
 from .generate import copied_from
 
@@ -90,6 +88,7 @@ def validate_track(track: dict, path: Path | None = None) -> list[str]:
     if kind is None:
         return [f"format must be one of: {', '.join(KINDS)}"]
     problems = []
+    import jsonschema  # 9 MB that most servers never need: only facts written, imported or shared here are checked
     for err in sorted(jsonschema.Draft202012Validator(load_schema(kind)).iter_errors(track), key=lambda e: list(e.path)):
         where = "/".join(str(p) for p in err.path) or "(top level)"
         problems.append(f"{where}: {_plain(err)}")

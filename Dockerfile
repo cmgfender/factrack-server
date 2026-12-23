@@ -39,7 +39,8 @@ ENV FACTRACK_CONFIG=/config \
     PUID=99 \
     PGID=100 \
     FACTRACK_PORT=8642 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    MALLOC_ARENA_MAX=2
 VOLUME ["/config"]
 EXPOSE 8642
 # (by the shell: starting Python for this every minute was most of what an idle server used)

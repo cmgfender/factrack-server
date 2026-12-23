@@ -8,6 +8,7 @@ import logging
 import errno
 import os
 import re
+import sys
 import threading
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -221,6 +222,9 @@ class Store:
                 del entry["files"]
             if not isinstance(entry.get("sidecar"), (str, type(None))):
                 entry["sidecar"] = None
+            for k in ("status", "message", "trigger", "queued_by", "before"):  # the same few sentences, thousands of times
+                if type(entry.get(k)) is str:
+                    entry[k] = sys.intern(entry[k])
 
     # settings
     def _load_settings(self) -> Settings:

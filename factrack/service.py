@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import copy
+import ctypes
 import errno
+import gc
 import hashlib
 import json
 import logging
@@ -25,7 +27,7 @@ from pathlib import Path
 
 import httpx
 
-from . import llm as llm_mod
+from . import client as client_mod, llm as llm_mod
 from .config import Store
 from .generate import generate_notes
 from .media import (NoSubtitles, edition_name, embedded_text_streams, find_dialogue, glob_escape, sidecar_candidates,
@@ -48,6 +50,17 @@ from .client import _number as fk_number, usable as fk_usable
 from . import fill as fill_mod
 
 log = logging.getLogger("factrack")
+
+def _give_back_memory() -> None:
+    """After a job: what it used goes back to the system. Python's allocator keeps it otherwise, for good, and on a
+    machine with 1 GB the media server beside this one wants it."""
+    client_mod._words.cache_clear()  # the words of the last films' dialogue
+    gc.collect()
+    try:
+        ctypes.CDLL(None).malloc_trim(0)
+    except (OSError, AttributeError, TypeError):  # not Linux with glibc
+        pass
+
 
 RESUMED = ("bulk", "bulk-community", "new", "nightly", "community")  # jobs that go on by themselves after a restart
 FACTS_NAME, BOTH_NAME = "Factrack", "Factrack with dialogue"  # the tracks' names in Jellyfin
@@ -3306,9 +3319,13 @@ class Service:
         self._worker.start()
 
     def _run(self) -> None:
+        worked = False
         while True:
+            if worked and self.queue.empty():
+                worked = False
+                _give_back_memory()
             key = self.queue.get()
-            self.current = key
+            self.current, worked = key, True
             trigger = before = None
             changes = self._display_change[0]
             try:

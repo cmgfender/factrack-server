@@ -397,6 +397,7 @@ async function load(force = false) {
   const id = ++loadId;
   loadCatalog(force);
   let r;
+  const asked = performance.now();
   try {
     r = await api("/api/ui/items?include_quality=false&compact=true&since=" + encodeURIComponent(itemsLoaded ? mark : ""));
   } catch (e) {
@@ -407,6 +408,7 @@ async function load(force = false) {
     return;
   }
   if (id !== loadId) return;
+  const took = performance.now() - asked;
   mark = r.mark || "";
   if (r.changed) {  // only what changed since the last answer
     const news = new Map(r.changed.map(it => [it.rating_key, it]));
@@ -423,8 +425,10 @@ async function load(force = false) {
     episodes && `${number(episodes)} episode${episodes === 1 ? "" : "s"}`].filter(Boolean).join(" · ") + (r.queue || r.current ? ` · ${r.queue + (r.current ? 1 : 0)} in progress` : "");
   if (!same) render();
   returnToPlace();
-  // Check often only while something is being made; otherwise once a minute, and not while the tab is hidden.
-  clearTimeout(timer); timer = setTimeout(tick, (r.queue || r.current) ? 2000 : 60000);
+  // Check often only while something is being made; otherwise once a minute, and not while the tab is hidden. A slow
+  // server is asked less often: it has the titles to make.
+  const pause = Math.min(15000, Math.max(2000, 20 * took));
+  clearTimeout(timer); timer = setTimeout(tick, (r.queue || r.current) ? pause : 60000);
 }
 function tick() { if (document.hidden) timer = setTimeout(tick, 5000); else load(); }
 $("#clear-filters").onclick = () => {
