@@ -551,7 +551,13 @@ for (const b of $all("#turn-on button")) b.onclick = async () => {
   const buttons = $all("#turn-on button"); buttons.forEach(x => x.disabled = true);
   show($("#turn-msg"), "Asking Plex…");
   try {
-    const r = await api(`/api/ui/items/${KEY}/turn-on?track=${b.dataset.track}&show=${all}`, { method: "POST" });
+    const ask = () => api(`/api/ui/items/${KEY}/turn-on?track=${b.dataset.track}&show=${all}`, { method: "POST" });
+    let r = await ask();
+    for (let i = 0; !r.done && r.waiting && i < 3; i++) {  // Plex takes a few seconds to see a new file
+      show($("#turn-msg"), "Plex is looking for the new subtitle file…");
+      await new Promise(ok => setTimeout(ok, 5000));
+      r = await ask();
+    }
     const what = all ? `${r.done} episode${r.done === 1 ? "" : "s"}` : "this title";
     const wait = r.waiting ? `${all ? r.waiting + " more: " : ""}Plex hasn’t noticed the new subtitle file yet. Factrack asked it to look. Try again in a minute.` : "";
     show($("#turn-msg"), [r.done ? (off ? `Subtitles are off for ${what}.` : `On for ${what}. Press play in Plex and the facts appear. If it’s playing now, stop and start it again.`) : "", wait].filter(Boolean).join(" "), r.done ? "ok" : "bad");

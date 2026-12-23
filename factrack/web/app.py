@@ -643,7 +643,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if kind and kind not in notify.KINDS:
             raise HTTPException(400, "kind must be discord, ntfy or json")
         try:
-            url = notify.check_url(body["url"]) if "url" in body else s.notify_url
+            url = s.notify_url if "url" not in body else notify.check_url(body["url"]) if str(body["url"] or "").strip() else ""
         except ValueError as e:
             raise HTTPException(400, str(e))
         if not url:
