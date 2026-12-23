@@ -138,7 +138,7 @@ const unlisted = it => it.track_key && !covered(it) && catalog?.sources.length &
 function why(it) {
   if (it.track_key) return "";
   if (it.source === "files") return it.kind === "episode" && (it.season == null || it.episode == null)
-    ? "No episode number in the file name" : it.lookup === "searching" ? "Looking it up by name…" : "Couldn't tell which title this is";
+    ? (it.episode == null ? "No episode number in the file name" : "No season number in the file name") : it.lookup === "searching" ? "Looking it up by name…" : "Couldn't tell which title this is";
   const where = it.app;
   return it.kind === "episode" && (it.season == null || it.episode == null) ? `No episode number in ${where}`
     : it.kind === "episode" ? `No show ID in ${where}` : `No IMDb or TMDB ID in ${where}`;

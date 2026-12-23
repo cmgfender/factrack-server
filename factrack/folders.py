@@ -128,7 +128,19 @@ def _episode_title(stem: str) -> str:
     """'Breaking Bad - S01E02 - Cat's in the Bag' -> "Cat's in the Bag"."""
     m = fk._SXXEXX.search(stem) or fk._NXNN.search(stem)
     if not m:
-        return ""
+        # A show named by date or by a number alone (SPEC Appendix D): "2024-03-05 · A Guest", "Enter Naruto".
+        # Only for a file identify() took as an episode, so the same marker is found here.
+        dated = fk._DATED.search(stem)
+        m = dated or fk._NUMBERED.search(stem)
+        if not m:
+            return ""
+        rest = fk._clean_name(stem[m.end():])
+        r = fk._RELEASE.search(rest)
+        rest = fk._tidy(rest[:r.start()] if r else rest)
+        if not dated:
+            return rest
+        day = re.sub(r"[ ._]", "-", dated.group(0))
+        return f"{day} · {rest}" if rest else day
     rest = re.sub(r"^(?:[ ._-]?e\d{1,4})+", "", stem[m.end():], flags=re.I)  # S01E01E02
     rest = fk._clean_name(rest)
     r = fk._RELEASE.search(rest)

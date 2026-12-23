@@ -1015,3 +1015,24 @@ def test_a_wrong_webhook_key_is_said_once_not_for_every_play(home, caplog):
             assert home.c.post("/api/v1/plex/webhook?key=old", data={"payload": "{}"}).status_code == 403
             assert home.c.post("/api/v1/media/webhook?key=old&kind=emby", json={}).status_code == 403
     assert len([r for r in caplog.records if "without the right key" in r.getMessage()]) == 1
+
+
+def test_shows_named_by_date_or_by_number_alone_are_listed_as_shows(tmp_path):
+    """They were films to look up by the show's name, so a daily show filled the film list and could be matched
+    to a film of the same name. They are episodes of their show; a numbered sequel stays a film."""
+    from factrack import folders
+    names = ["TV/The Daily Show/The Daily Show - 2024-03-05 - A Guest.mkv", "TV/The Daily Show/The Daily Show - 2024-03-06.mkv",
+             "Anime/One Piece/[SubsPlease] One Piece - 1071 (1080p) [ABCD1234].mkv", "Anime/Naruto/Naruto - 012 - Enter Naruto.mkv",
+             "Movies/Star Wars - 04 - A New Hope.mkv", "Movies/Blade Runner - 2049.mkv"]
+    for n in names:
+        (tmp_path / n).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / n).write_bytes(n.encode() * 40)
+    items = folders.scan([str(tmp_path)])[0]
+    shown = sorted((i.kind, i.show_title or "", i.title, i.season, i.episode) for i in items)
+    assert shown == [("episode", "Naruto", "Enter Naruto", None, 12),
+                     ("episode", "One Piece", "Episode 1071", None, 1071),
+                     ("episode", "The Daily Show", "2024-03-05 · A Guest", None, None),
+                     ("episode", "The Daily Show", "2024-03-06", None, None),
+                     ("movie", "", "Blade Runner", None, None),
+                     ("movie", "", "Star Wars - 04 - A New Hope", None, None)]
+    assert all(i.track_key is None for i in items if i.kind == "episode")  # never a guessed season
