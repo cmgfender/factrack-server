@@ -10,6 +10,7 @@ import os
 import re
 import sys
 import threading
+import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -212,7 +213,7 @@ class Store:
         self.settings = self._load_settings()
         self.load_state(self._read_json(self.root / "state.json", {}))
         self._state_dirty, self._state_wake, self._state_io = False, threading.Event(), threading.Lock()
-        self._state_size = 0  # of state.json as last written
+        self._state_size, self._state_written = 0, 0.0  # of state.json, and when
 
     def load_state(self, state: dict) -> None:
         self.state: dict[str, dict] = {k: v for k, v in state.items() if isinstance(v, dict)}
@@ -396,11 +397,11 @@ class Store:
         self._state_wake.set()
 
     def _write_state_later(self) -> None:
-        import time as _t
         while True:
             self._state_wake.wait()
             self._state_wake.clear()
-            _t.sleep(max(self.STATE_WRITE_S, min(60, self._state_size / self.STATE_BYTES_S)))
+            rest = min(60, self._state_size / self.STATE_BYTES_S) - (time.monotonic() - self._state_written)
+            time.sleep(max(self.STATE_WRITE_S, rest))
             try:
                 self.flush_state()
             except OSError as e:  # a full or read-only disk: say so, keep the changes, try again at the next one
@@ -416,7 +417,7 @@ class Store:
                 text = json.dumps(self.state, ensure_ascii=False, separators=(",", ":"), default=str) + "\n"
             try:
                 self._write_text(self.root / "state.json", text)
-                self._state_size = len(text)
+                self._state_size, self._state_written = len(text), time.monotonic()
             except OSError:
                 self._state_dirty = True
                 raise

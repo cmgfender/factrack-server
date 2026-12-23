@@ -260,6 +260,7 @@ class Service:
                 else:
                     store.set_state(key, status="new", message="Stopped by a restart. It runs again at the next "
                                     "scheduled check, or press Get facts.")
+        self._nothing_yet = 0  # titles this job looked at that have no facts, for one line in the log
         self._place = 0  # counts the titles put in the queue, to keep their order over a restart
         self._display_lock = threading.Lock()  # one whole-library rewrite for a display change at a time
         self._display_resuming = False
@@ -2327,15 +2328,27 @@ class Service:
         was = self.store.get_state(rating_key)
         was = was.get("before") if was.get("status") in ("queued", "working") else was.get("status")
 
+        # A long job looks at every title, and most have nothing: two lines each for thousands of them pushed everything
+        # else out of the log (and onto the disk). They're counted, and said in one line at the end.
+        started = trigger not in RESUMED
+        starting = "%s: starting (asked by %s; files: %s)", item.label, trigger, ", ".join(item.files) or "none"
+        if started:
+            log.info(*starting)
+
         def st(key, **fields):
-            if "status" in fields or "message" in fields:
+            nonlocal started
+            if not started and fields.get("status") == "missing":
+                self._nothing_yet += 1
+            elif "status" in fields or "message" in fields:
+                if not started:
+                    started = True
+                    log.info(*starting)
                 lvl = logging.WARNING if fields.get("status") in ("error", "no-subs", "no-sources", "skipped") else logging.INFO
                 if fields.get("status") == "no-subs" == was:  # looked again on the schedule: no news is not a warning
                     lvl = logging.INFO
                 log.log(lvl, "%s: %s%s", item.label, f"[{fields['status']}] " if "status" in fields else "",
                         fields.get("message", ""))
             return self.store.set_state(key, **fields)
-        log.info("%s: starting (asked by %s; files: %s)", item.label, trigger, ", ".join(item.files) or "none")
         from_ms = self._from_ms.pop(rating_key, None) if trigger == "app" else None
         s = self.store.settings
         if not item.track_key:
@@ -3323,6 +3336,9 @@ class Service:
         while True:
             if worked and self.queue.empty():
                 worked = False
+                if self._nothing_yet:
+                    log.info("Titles looked at that have no facts yet: %d", self._nothing_yet)
+                    self._nothing_yet = 0
                 _give_back_memory()
             key = self.queue.get()
             self.current, worked = key, True

@@ -26,5 +26,10 @@ cd "$src"
   --disable-protocols --enable-protocol=file,pipe
 make -j"$(nproc)" ffmpeg ffprobe >/dev/null
 $strip ffmpeg ffprobe
-mkdir -p "$dest"
-cp ffmpeg ffprobe "$dest/"
+mkdir -p "$dest/bin" "$dest/share/doc/ffmpeg"
+cp ffmpeg ffprobe "$dest/bin/"
+# Its license, and which source it was made from, go along with it.
+cp COPYING.LGPLv2.1 "$dest/share/doc/ffmpeg/"
+version=$(dpkg-parsechangelog -S Version 2>/dev/null || cat RELEASE)
+echo "FFmpeg $version, from Debian's source (https://sources.debian.org/src/ffmpeg/), built by docker/build-ffmpeg.sh in
+https://github.com/cmgfender/factrack-server. No changes to the source." > "$dest/share/doc/ffmpeg/SOURCE"

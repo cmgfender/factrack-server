@@ -22,7 +22,7 @@ RUN apt-get update \
  && apt-get upgrade -y \
  && apt-get install -y --no-install-recommends tzdata zlib1g \
  && rm -rf /var/lib/apt/lists/*
-COPY --from=ffmpeg /out/ /usr/local/bin/
+COPY --from=ffmpeg /out/ /usr/local/
 
 # Installed, not run from a copy of the source: installing also compiles it. A copy in /app was compiled again at every
 # start, since the user it runs as can't save the result there.

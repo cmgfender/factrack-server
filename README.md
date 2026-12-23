@@ -439,9 +439,12 @@ source, so all of it can be read and checked.
 
 MIT. Community facts are CC BY-SA 4.0 (see the [Factrack repository](https://github.com/cmgfender/factrack)).
 
-The Docker image is built on the official Python image and Debian's `ffmpeg` package, each under its own license;
-their sources are at [hub.docker.com/_/python](https://hub.docker.com/_/python) and
-[sources.debian.org](https://sources.debian.org/src/ffmpeg/).
+The Docker image is built on the official Python image and holds a small FFmpeg made from Debian's source for it, each
+under its own license (FFmpeg: LGPL 2.1 or later). Python's source is at
+[hub.docker.com/_/python](https://hub.docker.com/_/python), FFmpeg's at
+[sources.debian.org](https://sources.debian.org/src/ffmpeg/), and how it is built is in
+[`docker/build-ffmpeg.sh`](docker/build-ffmpeg.sh). The image names the exact version and holds the license in
+`/usr/local/share/doc/ffmpeg/`.
 
 When it researches on the web, factrack-server names itself
 (`factrack-server/<version> (+https://github.com/cmgfender/factrack-server)`) and skips pages a site's robots.txt
