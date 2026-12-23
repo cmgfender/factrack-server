@@ -170,3 +170,14 @@ def test_big_artwork_is_made_small(tmp_path):
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=1000x1500,noise=alls=40", "-frames:v", "1", str(big)], check=True)
     data = posters.Posters(Service(Store(tmp_path / "config"))).fetch(item)
     assert big.stat().st_size > 500_000 and posters.kind_of(data) == "image/jpeg" and len(data) < 150_000
+
+
+def test_a_signed_out_media_server_is_not_remembered_as_no_poster(tmp_path):
+    """401 was answered like "this title has no picture", which browsers keep: posters stayed missing after signing
+    in again. With no address at all, every poster answered with a server error."""
+    store, _, c, _ = plex_app(tmp_path, lambda r: httpx.Response(401))
+    r = c.get("/api/ui/items/1/poster")
+    assert r.status_code == 404 and r.headers["cache-control"] == "no-store"
+    store.update_settings(plex_url="")  # signing out, or switching to another media server, with the page still open
+    r = c.get("/api/ui/items/1/poster")
+    assert r.status_code == 404 and r.headers["cache-control"] == "no-store"
