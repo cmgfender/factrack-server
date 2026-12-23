@@ -211,6 +211,7 @@ class Store:
         self.settings = self._load_settings()
         self.load_state(self._read_json(self.root / "state.json", {}))
         self._state_dirty, self._state_wake, self._state_io = False, threading.Event(), threading.Lock()
+        self._state_size = 0  # of state.json as last written
 
     def load_state(self, state: dict) -> None:
         self.state: dict[str, dict] = {k: v for k, v in state.items() if isinstance(v, dict)}
@@ -336,8 +337,10 @@ class Store:
     # state.json holds every title's status: megabytes on a big TV library. Written whole on every change (each
     # progress step, each title queued), it was most of the server's disk writes and held the lock others wait on
     # (65 ms a change at 20,000 episodes, more on a parity array). Changes now reach the disk together, at most
-    # STATE_WRITE_S after they're made, and at exit.
+    # STATE_WRITE_S after they're made (later for a big file, see below), and at exit.
     STATE_WRITE_S = 1.0
+    STATE_BYTES_S = 200_000  # and on average no faster than this: a big library's file is megabytes, whole each time,
+    #                          and a long job changes it every second. An SD card or an old disk has other work to do
 
     def state_key(self, key: str) -> str:
         """An item ID is local to a server. Public IDs and title-based note files stay unchanged."""
@@ -393,7 +396,7 @@ class Store:
         while True:
             self._state_wake.wait()
             self._state_wake.clear()
-            _t.sleep(self.STATE_WRITE_S)
+            _t.sleep(max(self.STATE_WRITE_S, min(60, self._state_size / self.STATE_BYTES_S)))
             try:
                 self.flush_state()
             except OSError as e:  # a full or read-only disk: say so, keep the changes, try again at the next one
@@ -409,6 +412,7 @@ class Store:
                 text = json.dumps(self.state, ensure_ascii=False, separators=(",", ":"), default=str) + "\n"
             try:
                 self._write_text(self.root / "state.json", text)
+                self._state_size = len(text)
             except OSError:
                 self._state_dirty = True
                 raise

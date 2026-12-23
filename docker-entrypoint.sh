@@ -17,8 +17,9 @@ if [ -n "$UMASK" ]; then
   esac
 fi
 if [ "$(id -u)" = "0" ] && [ "$PUID" != "0" ]; then
-  # Earlier versions ran as root: hand the settings folder over (it's small).
-  chown -R "$PUID:$PGID" "${FACTRACK_CONFIG:-/config}" 2>/dev/null || true
+  # Earlier versions ran as root, and a file put here by hand may be anyone's: hand over only those. (A big library has
+  # thousands of files here, and chown -R writes to every one at every start.)
+  find "${FACTRACK_CONFIG:-/config}" \( ! -uid "$PUID" -o ! -gid "$PGID" \) -exec chown -h "$PUID:$PGID" {} + 2>/dev/null || true
   export HOME="${FACTRACK_CONFIG:-/config}"
   exec setpriv --reuid="$PUID" --regid="$PGID" --clear-groups "$@"
 fi

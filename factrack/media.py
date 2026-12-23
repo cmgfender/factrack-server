@@ -264,21 +264,49 @@ def dialogue_stream(disposition: dict, title: str, own: str = "") -> bool:
     return not partial_track(title, own)
 
 
+_probes: dict[tuple, dict] = {}  # what ffprobe said of the last files looked at
+_probes_lock = threading.Lock()
+
+
+def _probe(video: Path) -> dict:
+    """The video's subtitle tracks, length and clock, asked for in one go and remembered while the file stays as it
+    is: starting ffprobe is most of what a title costs, and one title asks three or four times. {} when it can't be read."""
+    try:
+        st = video.stat()
+        key = (str(video), st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    except OSError:
+        key = None
+    with _probes_lock:
+        if key in _probes:
+            return _probes[key]
+    try:  # a sleeping network drive can hang a read: give up rather than hold the queue forever
+        out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "s", "-show_streams", "-show_format",
+                              "-of", "json", str(video)], capture_output=True, text=True, timeout=120)
+        report = json.loads(out.stdout) if out.returncode == 0 else {}
+    except (OSError, subprocess.SubprocessError, ValueError):
+        report = {}
+    if not isinstance(report, dict):
+        report = {}
+    if key and report:
+        with _probes_lock:
+            while len(_probes) >= 64:
+                _probes.pop(next(iter(_probes)))
+            _probes[key] = report
+    return report
+
+
+def _format(video: Path) -> dict:
+    found = _probe(video).get("format")
+    return found if isinstance(found, dict) else {}
+
+
 def _subtitle_streams(video: Path) -> list[dict]:
     if not shutil.which("ffprobe"):
         return []
-    try:  # a sleeping network drive can hang a read: give up rather than hold the queue forever
-        out = subprocess.run(
-            ["ffprobe", "-v", "error", "-select_streams", "s", "-show_streams", "-of", "json", str(video)],
-            capture_output=True, text=True, timeout=120,
-        )
-        report = json.loads(out.stdout) if out.returncode == 0 else {}
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return []
-    streams = report.get("streams") if isinstance(report, dict) else None
+    streams = _probe(video).get("streams")
     if not isinstance(streams, list):
         return []
-    return [s for s in streams if isinstance(s, dict) and type(s.get("index")) is int and s["index"] >= 0
+    return [dict(s) for s in streams if isinstance(s, dict) and type(s.get("index")) is int and s["index"] >= 0
             and isinstance(s.get("codec_name"), str) and isinstance(s.get("tags") or {}, dict)
             and isinstance(s.get("disposition") or {}, dict)]
 
@@ -376,20 +404,16 @@ def unplaced_parts(videos: list[Path], known: list[list[Path]] = ()) -> set[Path
 
 def video_duration_ms(video: Path) -> int | None:
     try:
-        out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "json", str(video)],
-                             capture_output=True, text=True, timeout=60)
-        return int(float(json.loads(out.stdout or "{}")["format"]["duration"]) * 1000)
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        return int(float(_format(video)["duration"]) * 1000)
+    except (ValueError, KeyError, TypeError, OverflowError):
         return None
 
 
 def clock_start_ms(video: Path) -> int:
     """Where the file's clock starts. Players count from there: a disc's .m2ts often starts minutes in."""
-    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=start_time", "-of", "csv=p=0", str(video)],
-                         capture_output=True, text=True, timeout=120, check=True)
     try:
-        return round(float(out.stdout.strip()) * 1000)
-    except (ValueError, OverflowError):
+        return round(float(_format(video)["start_time"]) * 1000)
+    except (ValueError, KeyError, TypeError, OverflowError):
         return 0
 
 

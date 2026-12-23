@@ -1294,6 +1294,7 @@ DOUBLE = ((0x1100, 0x115F), (0xA960, 0xA97F), (0xAC00, 0xD7A3), (0x1F300, 0x1F64
           (0x1F900, 0x1F9FF), (0x1FA70, 0x1FAFF))
 
 
+@functools.lru_cache(maxsize=4096)
 def is_double(ch: str) -> bool:
     o = ord(ch)
     return o >= 0x1100 and (is_wide(ch) or any(a <= o <= b for a, b in DOUBLE))
@@ -1301,12 +1302,16 @@ def is_double(ch: str) -> bool:
 
 def columns(text: str) -> int:
     """How wide a line is: double-width characters (Chinese, Japanese, Korean, emoji) count two, others one."""
+    if text.isascii() or max(text) < "\u1100":  # nothing double-width: most lines, and wrapping asks this most
+        return len(text)
     return sum(2 if is_double(c) else 1 for c in text)
 
 
 def _units(text: str) -> list[tuple[str, str]]:
     """(separator, piece) pairs a line may break between. Words are split at spaces; a word with wide
     characters may also break before or after each of them, except where kinsoku forbids."""
+    if text.isascii() or max(text) < "\u2e80":  # nothing wide: only spaces part it
+        return [(" ", word) for word in text.split(" ")]
     out = []
     for word in text.split(" "):
         piece, sep = "", " "

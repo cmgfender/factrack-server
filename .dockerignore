@@ -1,4 +1,10 @@
 .git
+.github
 data
 tests
+docs
+unraid
+examples
 **/__pycache__
+*.egg-info
+build
