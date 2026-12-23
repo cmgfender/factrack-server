@@ -109,7 +109,9 @@ def _small(path: Path) -> bytes | None:
 def _get(client: httpx.Client, path: str, params: dict | None = None) -> bytes | None:
     """One picture from the media server, or None when it has none there."""
     with client.stream("GET", path, params=params, timeout=TIMEOUT_S) as r:
-        if r.status_code in (408, 429) or r.status_code >= 500:
+        # (401, 403: the sign-in ran out. That is not "this title has no picture", which browsers keep for a while:
+        # posters stayed missing after signing in again.)
+        if r.status_code in (401, 403, 408, 429) or r.status_code >= 500:
             r.raise_for_status()
         if r.status_code != 200:
             return None
@@ -146,7 +148,9 @@ class Posters:
             self._resting[item.source] = time.monotonic() + REST_S
             log.info("No posters for now: %s didn't answer (%s)", item.app, type(e).__name__)
             raise Busy from e
-        except (httpx.HTTPError, OSError) as e:
+        except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError) as e:
+            # (ValueError, InvalidURL: no media server address just now, as while its owner signs out or switches
+            # to another one. Each poster on the page answered with a server error and a traceback in the log.)
             raise Busy from e
         finally:
             self._slots.release()

@@ -1266,6 +1266,11 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         # Read the revision first. A write during fitting must never give old text a newer revision.
         d["track_rev"] = _track_rev(it.track_key) if it.track_key else ""
         bundle, cues = service.bundle_for_item(it, view)
+        if bundle and not cues and isinstance(bundle.get("notes"), list):
+            # A title with no subtitles to fit to listed its facts in the order they were written (42:30, 1:53:37,
+            # 1:09:26), under a line that reads "from start to end"; every other title lists them by time.
+            when = lambda n: n.get("start_ms") if isinstance(n, dict) and isinstance(n.get("start_ms"), int) else 0  # noqa: E731
+            bundle = {**bundle, "notes": sorted(bundle["notes"], key=when)}
         d["track"] = bundle
         if bundle:  # where each note comes from, so the page can label it and offer Share only for ours
             theirs = set(service.community_ids(it.track_key))

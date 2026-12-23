@@ -933,3 +933,17 @@ def test_three_display_changes_in_a_row_are_all_followed(home):
     assert {"zxx", "qaa"} <= set(third["old_codes"]) and second["sub_lang"] == third["sub_lang"] == "zxx"
     home.set(notes_level="heavy")
     assert home.srt() == ["Film 1.mis.srt", "Film 1.qab.srt", "Film 2.mis.srt", "Film 2.qab.srt"]
+
+
+def test_a_title_without_subtitles_lists_its_facts_by_time(home):
+    """They came in the order they were written (42:30, 1:53:37, 1:09:26); every other title lists them by time."""
+    home.film(1).with_name("Film 1.en.srt").unlink()
+    home.repo.bundles["movies/tt0000001"]["notes"] = [
+        dict(_note(i, f"Fact {i} about the film."), start_ms=ms) for i, ms in (("a", 42_000), ("b", 90_000), ("c", 7_000))]
+    home.svc._community.clear()
+    home.day()
+    assert home.state(1)["status"] == "no-subs"
+    key = next(k for k, i in home.svc.items.items() if i.title.startswith("Film 1"))
+    notes = home.c.get(f"/api/ui/items/{key}").json()["track"]["notes"]
+    times = [n["start_ms"] for n in notes]
+    assert len(times) > 1 and times == sorted(times)
