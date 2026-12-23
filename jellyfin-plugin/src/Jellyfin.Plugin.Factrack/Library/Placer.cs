@@ -3,19 +3,28 @@ using Jellyfin.Plugin.Factrack.Format;
 namespace Jellyfin.Plugin.Factrack.Library;
 
 /// <summary>One video file and what is known about it.</summary>
-internal sealed record Copy(IReadOnlyList<DialogueCue> Dialogue, long? LengthMs, string? Edition);
+internal sealed record Copy(IReadOnlyList<DialogueCue> Dialogue, long? LengthMs, string? Edition)
+{
+    /// <summary>Without readable dialogue: when each line of its picture subtitles appears, for each such track.</summary>
+    public IReadOnlyList<IReadOnlyList<long>> Pictures { get; init; } = [];
+}
 
 /// <summary>Puts a title's facts at their moments in one copy of it. Null means there is nothing to place them by.</summary>
 internal static class Placer
 {
-    public static Dictionary<string, object?>? Film(Dictionary<string, object?> track, Copy copy)
+    public static Dictionary<string, object?>? Film(Dictionary<string, object?> track, Copy copy, Dictionary<string, object?>? title = null)
     {
         if (copy.Dialogue.Count > 0)
         {
             return Fitter.Sync(track, copy.Dialogue.Select(c => c.ToCue()), copy.Edition, copy.LengthMs).Track;
         }
 
-        // Without dialogue only a track that maps the very edition this copy says it is can be placed
+        if (Format.Pictures.Fit(track, title ?? track, copy.Pictures, copy.LengthMs) is { } placed)
+        {
+            return placed;
+        }
+
+        // Without either only a track that maps the very edition this copy says it is can be placed
         return Cuts.Of(track).Count > 1 && Cuts.Pick(track, copy.Edition) != null ? Cuts.Move(track, copy.Edition).Track : null;
     }
 

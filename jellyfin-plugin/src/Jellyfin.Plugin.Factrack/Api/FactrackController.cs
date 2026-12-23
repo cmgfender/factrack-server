@@ -31,10 +31,24 @@ public class FactrackController(FactsService facts, ITaskManager tasks) : Contro
             state.Checked,
             state.Problem,
             WithFacts = state.Titles.Values.Count(t => t.Files.Count > 0),
-            Titles = state.Titles.Values.Where(t => t.Problem != null).OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
-                .Take(200).Select(t => new { t.Name, t.Problem })
+            Waiting = state.Titles.Values.Count(t => t.Waiting && t.Files.Count == 0),
+            WithProblems = state.Titles.Values.Count(t => t.Problem != null),
+#if NET10_0_OR_GREATER
+            Tracks = new[] { "Factrack", "Factrack with dialogue" }
+#else
+            Tracks = new[] { "Factrack.zxx", "Factrack with dialogue.mis" } // how Jellyfin 10.11 lists them
+#endif
         });
     }
+
+    /// <summary>Every title the community has facts for: how many it shows, or why it shows none.</summary>
+    /// <returns>The titles, by name.</returns>
+    [HttpGet("Titles")]
+    [Produces("application/json")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public ActionResult<object> Titles()
+        => Ok(facts.Status().Titles.OrderBy(t => t.Value.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(t => new { Id = t.Key.ToString("N"), t.Value.Name, Facts = t.Value.Files.Count > 0 ? t.Value.Facts : 0, t.Value.Problem }));
 
     /// <summary>Check the library now.</summary>
     /// <returns>Nothing.</returns>

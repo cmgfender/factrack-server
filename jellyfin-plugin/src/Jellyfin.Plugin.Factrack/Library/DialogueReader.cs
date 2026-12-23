@@ -48,9 +48,24 @@ public sealed class DialogueReader
             .OrderBy(s => s.IsExternal).ThenBy(s => SubtitleNames.Rank(s.Language)).ThenBy(s => s.IsHearingImpaired)
             .ThenBy(s => s.IsExternal ? s.Path : string.Empty, StringComparer.Ordinal).ThenBy(s => s.Index).ToList();
 
+    /// <summary>
+    /// The video's own picture subtitle tracks that can be the dialogue, best first: 0 for its first subtitle track, 1
+    /// for its second. Jellyfin's own numbers don't say where a track is: they move when files beside the video come
+    /// and go, and ours do.
+    /// </summary>
+    internal static List<int> Pictures(MediaSourceInfo source)
+    {
+        var inside = (source.MediaStreams ?? []).Where(s => s.Type == MediaStreamType.Subtitle && !s.IsExternal).OrderBy(s => s.Index).ToList();
+        return Tracks(source).Where(s => !s.IsExternal && !s.IsTextSubtitleStream).OrderBy(s => SubtitleNames.Rank(s.Language)).ThenBy(s => s.Index).Select(s => inside.IndexOf(s)).ToList();
+    }
+
+    /// <summary>Does placing facts mean reading the whole video?</summary>
+    internal static bool Slow(MediaSourceInfo source) => Pictures(source).Count > 0 && Candidates(source).All(s => s.IsExternal);
+
     /// <summary>What the dialogue depends on: it changes when a subtitle file is added, replaced or removed.</summary>
     internal static string Signature(MediaSourceInfo source)
-        => string.Join('|', Candidates(source).Select(s => s.IsExternal ? $"{s.Path}:{Stamp(s.Path)}" : $"{s.Codec}:{s.Language}:{s.Title}"));
+        => string.Join('|', Candidates(source).Select(s => s.IsExternal ? $"{s.Path}:{Stamp(s.Path)}" : $"{s.Codec}:{s.Language}:{s.Title}"))
+            + "|" + string.Join(',', Pictures(source));
 
     /// <summary>A file's size and time, or nothing when it is gone.</summary>
     internal static string Stamp(string path)
@@ -115,8 +130,18 @@ public sealed class DialogueReader
     /// </summary>
     private async Task<IReadOnlyList<DialogueCue>> OnTheVideosClock(List<DialogueCue> cues, MediaStream file, MediaSourceInfo source, CancellationToken cancel)
     {
-        var pictures = Tracks(source).Where(s => !s.IsExternal && !s.IsTextSubtitleStream).OrderBy(s => SubtitleNames.Rank(s.Language)).ThenBy(s => s.Index).FirstOrDefault();
-        if (pictures == null || await LineTimes(source.Path, pictures.Index, cancel).ConfigureAwait(false) is not { Count: > 0 } video)
+        IReadOnlyList<long>? video;
+        try
+        {
+            video = (await PictureTimes(source, cancel).ConfigureAwait(false)).FirstOrDefault();
+        }
+        catch (DialogueUnreadableException e)
+        {
+            _log.LogWarning("{Path}: {Message} Until then its subtitle file is used as it is", source.Path, e.Message);
+            return cues;
+        }
+
+        if (video == null)
         {
             return cues;
         }
@@ -139,43 +164,65 @@ public sealed class DialogueReader
             .Where(c => c.EndMs > c.StartMs).ToList();
     }
 
-    /// <summary>When each picture subtitle appears. Reads the whole video, so the answer is kept.</summary>
-    private async Task<List<long>> LineTimes(string video, int index, CancellationToken cancel)
+    /// <summary>
+    /// When each line of the video's own picture subtitles appears, for each such track that can be the dialogue,
+    /// best first. Reads the whole video, so the answer is kept.
+    /// </summary>
+    internal async Task<IReadOnlyList<IReadOnlyList<long>>> PictureTimes(MediaSourceInfo source, CancellationToken cancel)
     {
-        var kept = Path.Combine(_folder, "times-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{video}\n{Stamp(video)}\n{index}")))[..32] + ".json");
+        var tracks = Pictures(source);
+        if (tracks.Count == 0)
+        {
+            return [];
+        }
+
+        // By size and time saved, not by name: a renamed or moved file needn't be read again
+        var kept = Path.Combine(_folder, "times-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{Stamp(source.Path)}\n{string.Join(',', tracks)}")))[..32] + ".json");
         try
         {
-            return JsonSerializer.Deserialize<List<long>>(await File.ReadAllTextAsync(kept, cancel).ConfigureAwait(false)) ?? [];
+            return JsonSerializer.Deserialize<List<List<long>>>(await File.ReadAllTextAsync(kept, cancel).ConfigureAwait(false)) ?? [];
         }
         catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException)
         {
             // not read yet
         }
 
-        _log.LogInformation("Checking when the picture subtitles inside {Path} appear. Large files take a few minutes, only the first time", video);
+        _log.LogInformation("Checking when the picture subtitles inside {Path} appear. Large files take a few minutes, only the first time", source.Path);
         using var probe = new Process
         {
             StartInfo = new(_encoder.ProbePath) { RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true }
         };
-        foreach (var a in new[] { "-v", "error", "-select_streams", index.ToString(CultureInfo.InvariantCulture), "-show_entries", "packet=pts_time,size", "-of", "csv=p=0", video })
+        foreach (var a in new[] { "-v", "error", "-select_streams", "s", "-show_entries", "packet=stream_index,pts_time,size:stream=index:format=start_time", "-of", "csv", source.Path })
         {
             probe.StartInfo.ArgumentList.Add(a);
         }
 
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancel);
         limit.CancelAfter(_probeTime);
-        var times = new List<long>();
+        var times = new SortedDictionary<int, SortedSet<long>>(); // every subtitle track in the file, in order
+        long zero = 0; // players count from where the file's clock starts: a disc's .m2ts often starts minutes in
         try
         {
             probe.Start();
             while (await probe.StandardOutput.ReadLineAsync(limit.Token).ConfigureAwait(false) is { } line)
             {
                 var parts = line.Trim().Split(',');
-                // a picture that only clears the screen is a few dozen bytes
-                if (double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out var s) && Math.Abs(s) < 1e9
-                    && !(parts.Length > 1 && int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var size) && size <= 64))
+                if (parts.Length == 2 && parts[0] == "format" && Ms(parts[1]) is { } start)
                 {
-                    times.Add((long)Math.Round(s * 1000));
+                    zero = start;
+                }
+                else if (parts.Length >= 2 && parts[0] is "packet" or "stream" && int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var index))
+                {
+                    if (!times.TryGetValue(index, out var track))
+                    {
+                        times[index] = track = [];
+                    }
+
+                    if (parts.Length >= 4 && Ms(parts[2]) is { } at
+                        && !(int.TryParse(parts[3], NumberStyles.None, CultureInfo.InvariantCulture, out var size) && size <= 64)) // only clears the screen
+                    {
+                        track.Add(at);
+                    }
                 }
             }
 
@@ -185,17 +232,21 @@ public sealed class DialogueReader
         {
             probe.Kill(true);
             cancel.ThrowIfCancellationRequested();
-            throw new TimeoutException("reading the video took over 45 minutes");
+            throw new DialogueUnreadableException("Reading the video took over 45 minutes, so it was stopped. The next check tries again.", null);
         }
 
         if (probe.ExitCode != 0)
         {
-            return [];
+            throw new DialogueUnreadableException("The video couldn't be read to its end. The next check tries again.", null);
         }
 
-        times.Sort();
+        var all = times.Values.ToList();
+        var found = tracks.Where(t => t < all.Count).Select(t => all[t].Select(ms => ms - zero).Where(ms => ms >= 0).ToList()).Where(t => t.Count > 0).ToList();
         Directory.CreateDirectory(_folder);
-        await File.WriteAllTextAsync(kept, JsonSerializer.Serialize(times), cancel).ConfigureAwait(false);
-        return times;
+        await File.WriteAllTextAsync(kept, JsonSerializer.Serialize(found), cancel).ConfigureAwait(false);
+        return found;
+
+        static long? Ms(string seconds)
+            => double.TryParse(seconds, NumberStyles.Float, CultureInfo.InvariantCulture, out var s) && Math.Abs(s) < 1e9 ? (long)Math.Round(s * 1000) : null;
     }
 }

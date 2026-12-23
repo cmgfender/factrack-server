@@ -33,8 +33,8 @@ internal static class Fitter
     private const int EnoughNotes = 8; // with this many notes to go by, one or two matches among many absences are chance
     private const int LongOdds = 20; // a clock with this many times more subtitles behind it outweighs a line that disagrees
     private const long CueToleranceMs = 150;
-    private const long MaxLeadMs = 1000;
-    private const long WideLeadMs = 60_000; // a release may open with other logos
+    public const long MaxLeadMs = 1000;
+    public const long WideLeadMs = 60_000; // a release may open with other logos
     private const long MaxStartsPerRef = 8;
 
     /// <summary>Same speed; film shown at PAL 25 fps; PAL slowed to film.</summary>
@@ -698,7 +698,7 @@ internal static class Fitter
     /// Translated dialogue can keep the same cue boundaries. Require a clear, widely supported clock before changing
     /// speed or applying a small offset. Never infer speed from end credits.
     /// </summary>
-    private static Clock? TimingFit(List<Dictionary<string, object?>> notes, List<Cue> cues, long maxLead)
+    internal static Clock? TimingFit(List<Dictionary<string, object?>> notes, List<Cue> cues, long maxLead)
     {
         var anchors = notes.ConvertAll(n => n.Obj("anchor"));
         var refs = anchors.SelectMany(a => a.Arr("near").Prepend(a)).OfType<Dictionary<string, object?>>()
@@ -819,5 +819,5 @@ internal static class Fitter
 
     private readonly record struct Line(long StartMs, string[] Words);
 
-    private sealed record Clock(double Speed, long Shift, Dictionary<long, long> Agreed, int Count);
+    internal sealed record Clock(double Speed, long Shift, Dictionary<long, long> Agreed, int Count);
 }

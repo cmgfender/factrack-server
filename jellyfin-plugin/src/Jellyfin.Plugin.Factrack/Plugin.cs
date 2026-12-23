@@ -25,6 +25,9 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
     /// <summary>Gets the running plugin.</summary>
     public static Plugin? Instance { get; private set; }
 
+    /// <summary>Raised when someone uninstalls the plugin, while it still runs. An update doesn't raise it.</summary>
+    internal event Action? Uninstalling;
+
     /// <inheritdoc />
     public override string Name => "Factrack";
 
@@ -33,6 +36,13 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 
     /// <inheritdoc />
     public override string Description => "Facts about the film or episode you're watching, at the moment they matter, as a subtitle track.";
+
+    /// <inheritdoc />
+    public override void OnUninstalling()
+    {
+        Uninstalling?.Invoke();
+        base.OnUninstalling();
+    }
 
     /// <inheritdoc />
     public IEnumerable<PluginPageInfo> GetPages() =>

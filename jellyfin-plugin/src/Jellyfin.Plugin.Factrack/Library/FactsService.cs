@@ -29,6 +29,12 @@ public sealed class TitleState
     /// <summary>Gets or sets the files written.</summary>
     public List<string> Files { get; set; } = [];
 
+    /// <summary>Gets or sets how many facts the title shows.</summary>
+    public int Facts { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether it waits for Jellyfin to look inside the video.</summary>
+    public bool Waiting { get; set; }
+
     /// <summary>Gets or sets why there are no facts, or what needs a look.</summary>
     public string? Problem { get; set; }
 }
@@ -62,6 +68,7 @@ public sealed class FactsService : IDisposable
     private readonly ILogger<FactsService> _log;
     private readonly string _statePath;
     private readonly SemaphoreSlim _turn = new(1, 1);
+    private readonly CancellationTokenSource _leaving = new();
     private readonly Lazy<LibraryState> _state;
     private (DateTime At, string Names, Catalog Catalog)? _catalog;
 
@@ -95,7 +102,30 @@ public sealed class FactsService : IDisposable
     private static PluginConfiguration Settings => Plugin.Instance?.Configuration ?? new();
 
     /// <inheritdoc />
-    public void Dispose() => _turn.Dispose();
+    public void Dispose()
+    {
+        _turn.Dispose();
+        _leaving.Dispose();
+    }
+
+    /// <summary>The plugin is being uninstalled: stop, and take away every file it wrote.</summary>
+    public void Leave()
+    {
+        _leaving.Cancel();
+        var turn = _turn.Wait(TimeSpan.FromSeconds(20));
+        try
+        {
+            RemoveEverything();
+        }
+        finally
+        {
+            SaveState();
+            if (turn)
+            {
+                _turn.Release();
+            }
+        }
+    }
 
     /// <summary>What was done so far, for the settings page.</summary>
     /// <returns>A copy of the state.</returns>
@@ -113,6 +143,8 @@ public sealed class FactsService : IDisposable
     /// <returns>A task.</returns>
     public async Task RunAll(IProgress<double> progress, CancellationToken cancel)
     {
+        using var either = CancellationTokenSource.CreateLinkedTokenSource(cancel, _leaving.Token);
+        cancel = either.Token;
         await _turn.WaitAsync(cancel).ConfigureAwait(false);
         try
         {
@@ -126,7 +158,8 @@ public sealed class FactsService : IDisposable
 
             var catalog = await Catalog(settings, true, cancel).ConfigureAwait(false);
             var items = Items(null).Where(i => Wanted(i, settings)).Select(i => (Item: i, Paths: TitlePaths(i, catalog)))
-                .Where(t => t.Paths.Any(p => p != null)).OrderBy(t => _state.Value.Titles.ContainsKey(t.Item.Id)).ToList(); // new ones first
+                .Where(t => t.Paths.Any(p => p != null))
+                .OrderBy(t => _state.Value.Titles.ContainsKey(t.Item.Id) ? 1 : t.Item.GetMediaSources(false).Any(DialogueReader.Slow) ? 2 : 0).ToList(); // new ones first, but those that take long last
             for (var i = 0; i < items.Count; i++)
             {
                 cancel.ThrowIfCancellationRequested();
@@ -162,6 +195,8 @@ public sealed class FactsService : IDisposable
     /// <returns>A task.</returns>
     public async Task RunSome(IReadOnlyCollection<Guid> ids, CancellationToken cancel)
     {
+        using var either = CancellationTokenSource.CreateLinkedTokenSource(cancel, _leaving.Token);
+        cancel = either.Token;
         await _turn.WaitAsync(cancel).ConfigureAwait(false);
         try
         {
@@ -258,7 +293,7 @@ public sealed class FactsService : IDisposable
     private async Task Process(Video item, List<string?> paths, Catalog catalog, PluginConfiguration settings, CancellationToken cancel)
     {
         var before = _state.Value.Titles.GetValueOrDefault(item.Id);
-        var after = new TitleState { Name = item is Episode e ? $"{e.SeriesName} S{e.ParentIndexNumber:00}E{e.IndexNumber:00}" : item.Name, Files = before?.Files ?? [] };
+        var after = new TitleState { Name = item is Episode e ? $"{e.SeriesName} S{e.ParentIndexNumber:00}E{e.IndexNumber:00}{(e.IndexNumberEnd > e.IndexNumber ? $"-E{e.IndexNumberEnd:00}" : null)}" : item.Name, Files = before?.Files ?? [] };
         try
         {
             var titles = new List<List<Dictionary<string, object?>>?>();
@@ -289,7 +324,11 @@ public sealed class FactsService : IDisposable
 
             if (groups.Count == 0 || groups.Any(g => g.Any(f => f.Source.MediaStreams is not { Count: > 0 })))
             {
-                return; // the drive is away, or Jellyfin hasn't looked inside the file yet: it says so when it has
+                // What is there stays. Jellyfin says when it has looked inside
+                after.Facts = before?.Facts ?? 0;
+                after.Waiting = groups.Count > 0;
+                after.Problem = groups.Count == 0 ? "The video can't be reached just now." : null;
+                return;
             }
 
             foreach (var f in groups.SelectMany(g => g))
@@ -350,11 +389,13 @@ public sealed class FactsService : IDisposable
         foreach (var f in group)
         {
             var cues = await _dialogue.Read(f.Item, f.Source, cancel).ConfigureAwait(false);
-            copies.Add(new Copy(cues, f.Source.RunTimeTicks / TimeSpan.TicksPerMillisecond, SubtitleNames.Edition(f.Source.Path) ?? (versions ? f.Source.Name : null)));
+            var pictures = cues.Count == 0 && group.Count == 1 && titles.Count == 1 ? await _dialogue.PictureTimes(f.Source, cancel).ConfigureAwait(false) : [];
+            copies.Add(new Copy(cues, f.Source.RunTimeTicks / TimeSpan.TicksPerMillisecond, SubtitleNames.Edition(f.Source.Path) ?? (versions ? f.Source.Name : null)) { Pictures = pictures });
         }
 
         var said = copies[0].Dialogue.Select(c => c.ToCue()).ToList();
-        var tracks = titles.ConvertAll(bundles => bundles != null && Merger.All(bundles, group.Count == 1 && titles.Count == 1 ? said : null) is { } merged ? Pick(merged, settings) : null);
+        var merged = titles.ConvertAll(bundles => bundles == null ? null : Merger.All(bundles, group.Count == 1 && titles.Count == 1 ? said : null));
+        var tracks = merged.ConvertAll(m => m == null ? null : Pick(m, settings));
         if (!tracks.Any(t => t != null && Picker.Notes(t).Any()))
         {
             state.Problem = "The community has no facts for this title with these settings.";
@@ -363,13 +404,22 @@ public sealed class FactsService : IDisposable
 
         var fitted = tracks.Count > 1 ? Placer.Episodes(tracks, copies[0]) is { } both ? [both] : null
             : group.Count > 1 ? Placer.Parts(tracks[0]!, copies)
-            : Placer.Film(tracks[0]!, copies[0]) is { } one ? [one] : null;
+            : Placer.Film(tracks[0]!, copies[0], merged[0]) is { } one ? [one] : null;
         if (fitted == null)
         {
-            state.Problem = "No English text subtitles to time the facts with. Add an .srt next to the video.";
+            state.Problem = copies.Any(c => c.Pictures.Count > 0)
+                ? "Its only English subtitles are pictures, and the times they appear don't match these facts closely enough to place them. An English .srt next to the video fixes that."
+                : "No English subtitles to time the facts with. Add an .srt next to the video.";
             return;
         }
 
+        if (!fitted.Any(t => Picker.Notes(t).Any()))
+        {
+            state.Problem = "None of these facts match what is said in this copy. It may be another cut, or its subtitles belong to another film.";
+            return;
+        }
+
+        state.Facts = Math.Max(state.Facts, fitted.Sum(t => Picker.Notes(t).Count()));
         for (var i = 0; i < fitted.Count; i++)
         {
             if (Picker.Notes(fitted[i]).Any())

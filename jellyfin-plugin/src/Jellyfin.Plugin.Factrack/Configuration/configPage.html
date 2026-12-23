@@ -6,22 +6,27 @@
     <div data-role="content">
         <div class="content-primary">
             <h2 class="sectionTitle">Factrack</h2>
-            <p>Facts about the film or episode you're watching, at the moment they matter. While something plays, open its subtitle menu and pick <b>Factrack</b>, or <b>Factrack with dialogue</b> to keep the subtitles too.</p>
+            <p>Facts about the film or episode you're watching, at the moment they matter. While something plays, open its subtitle menu and pick <b id="ftOne">Factrack</b>, or <b id="ftTwo">Factrack with dialogue</b> to keep the subtitles too.</p>
 
             <div class="verticalSection">
                 <h3 class="sectionTitle" id="ftState" aria-live="polite">Loading…</h3>
                 <p id="ftDetail" class="fieldDescription"></p>
                 <button is="emby-button" type="button" id="ftCheck" class="raised"><span>Check for facts now</span></button>
-                <details id="ftTitles" style="margin-top:1em" hidden>
-                    <summary style="cursor:pointer;padding:.5em 0" id="ftTitlesName"></summary>
-                    <ul id="ftList"></ul>
+                <details id="ftReady" style="margin-top:1em" hidden>
+                    <summary style="cursor:pointer;padding:.5em 0">See the titles with facts</summary>
+                    <div id="ftReadyList"></div>
                 </details>
+                <details id="ftProblems" hidden>
+                    <summary style="cursor:pointer;padding:.5em 0" id="ftProblemsName"></summary>
+                    <div id="ftProblemList"></div>
+                </details>
+                <p id="ftAlone" class="fieldDescription" hidden></p>
             </div>
 
             <form id="FactrackConfigForm">
                 <div class="checkboxContainer checkboxContainer-withDescription">
                     <label class="emby-checkbox-label"><input is="emby-checkbox" type="checkbox" id="Enabled" /><span>Add facts to my library</span></label>
-                    <div class="fieldDescription checkboxFieldDescription">Turn this off before you remove the plugin: it takes away every file Factrack wrote.</div>
+                    <div class="fieldDescription checkboxFieldDescription">Turning this off takes away every file Factrack wrote. So does uninstalling the plugin.</div>
                 </div>
                 <div class="selectContainer">
                     <select is="emby-select" id="Amount" label="How many facts">
@@ -62,7 +67,7 @@
             var id = '7c3f0a52-5a0e-4d0b-9a63-1f1f6d8f2b7e';
             var switches = ['Enabled', 'WithDialogue', 'Spoilers', 'Goofs', 'NextToVideos'];
             var page = document.querySelector('#FactrackConfigPage');
-            var timer;
+            var timer, listed;
             function el(name) { return page.querySelector('#' + name); }
             function count(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
             function show(s) {
@@ -70,14 +75,48 @@
                     : s.WithFacts ? count(s.WithFacts, 'title has facts', 'titles have facts')
                     : s.Checked ? 'No facts yet for the titles in your library' : 'Your library hasn\'t been checked yet';
                 el('ftDetail').textContent = s.Problem || (s.Checked ? 'Last checked ' + new Date(s.Checked).toLocaleString() + '. New facts are looked for every 6 hours.' : 'The first check starts by itself, soon after Jellyfin starts.');
+                if (s.Waiting) { el('ftDetail').textContent += ' ' + count(s.Waiting, 'more title follows', 'more titles follow') + ' when Jellyfin\'s own library scan has looked inside.'; }
                 el('ftCheck').disabled = s.Running;
-                el('ftTitles').hidden = !s.Titles.length;
-                el('ftTitlesName').textContent = count(s.Titles.length, 'title needs a look', 'titles need a look');
-                el('ftList').replaceChildren.apply(el('ftList'), s.Titles.map(function (t) {
-                    var li = document.createElement('li');
-                    li.textContent = t.Name + ': ' + t.Problem;
-                    return li;
-                }));
+                el('ftOne').textContent = s.Tracks[0];
+                el('ftTwo').textContent = s.Tracks[1];
+                el('ftReady').hidden = !s.WithFacts;
+                el('ftProblems').hidden = !s.WithProblems;
+                el('ftProblemsName').textContent = count(s.WithProblems, 'title needs a look', 'titles need a look');
+                if (s.Checked !== listed && (el('ftReady').open || el('ftProblems').open)) { titles(s.Checked); }
+            }
+            function item(t) {
+                var li = document.createElement('li'), a = document.createElement('a');
+                a.textContent = t.Name;
+                a.href = '#/details?id=' + t.Id;
+                a.className = 'button-link';
+                li.append(a, t.Facts ? ': ' + count(t.Facts, 'fact', 'facts') : '');
+                return li;
+            }
+            function list(titles) {
+                var ul = document.createElement('ul');
+                ul.append.apply(ul, titles.map(item));
+                return ul;
+            }
+            function titles(checked) {
+                listed = checked;
+                ApiClient.getJSON(ApiClient.getUrl('Factrack/Titles')).then(function (all) {
+                    var why = new Map();
+                    all.forEach(function (t) { if (t.Problem) { why.set(t.Problem, (why.get(t.Problem) || []).concat(t)); } });
+                    el('ftReadyList').replaceChildren(list(all.filter(function (t) { return t.Facts; })));
+                    el('ftProblemList').replaceChildren.apply(el('ftProblemList'), Array.from(why).sort(function (a, b) { return b[1].length - a[1].length; }).map(function (w) {
+                        var div = document.createElement('div'), p = document.createElement('p');
+                        p.textContent = w[0];
+                        div.append(p, list(w[1].map(function (t) { return { Id: t.Id, Name: t.Name }; })));
+                        return div;
+                    }));
+                }, function () { listed = null; });
+            }
+            function people(users) {
+                // Jellyfin's Default mode turns on any subtitle file beside a video
+                var names = users.filter(function (u) { return u.Configuration && u.Configuration.SubtitleMode === 'Default'; }).map(function (u) { return u.Name; });
+                el('ftAlone').hidden = !names.length;
+                el('ftAlone').textContent = 'Facts can come on by themselves for ' + (names.length > 4 ? names.length + ' people' : names.join(', '))
+                    + ', because Jellyfin\'s Default subtitle mode turns on any subtitle file. Each person can pick another mode in their own settings, under Subtitles.';
             }
             function status() {
                 clearTimeout(timer);
@@ -89,6 +128,7 @@
             page.addEventListener('pageshow', function () {
                 Dashboard.showLoadingMsg();
                 status();
+                ApiClient.getUsers().then(people);
                 Promise.all([ApiClient.getPluginConfiguration(id), ApiClient.getJSON(ApiClient.getUrl('Library/VirtualFolders'))]).then(function (r) {
                     var c = r[0], skipped = c.SkippedLibraries || [];
                     switches.forEach(function (k) { el(k).checked = c[k]; });
@@ -109,6 +149,9 @@
                     }));
                     Dashboard.hideLoadingMsg();
                 });
+            });
+            ['ftReady', 'ftProblems'].forEach(function (name) {
+                el(name).addEventListener('toggle', function () { if (el(name).open) { titles(listed); } });
             });
             page.addEventListener('pagehide', function () { clearTimeout(timer); });
             el('ftCheck').addEventListener('click', function () {

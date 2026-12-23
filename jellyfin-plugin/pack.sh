@@ -26,7 +26,8 @@ for framework, abi, jellyfin in (("net10.0", "12.0.0.0", "12"), ("net9.0", "10.1
     entry = {"version": version, "changelog": "First version", "targetAbi": abi, "timestamp": now}
     with zipfile.ZipFile(f"dist/{name}", "w", zipfile.ZIP_DEFLATED) as z:
         z.write(f"src/Jellyfin.Plugin.Factrack/bin/Release/{framework}/Jellyfin.Plugin.Factrack.dll", "Jellyfin.Plugin.Factrack.dll")
-        z.writestr("meta.json", json.dumps({**about, **entry}, indent=2))
+        z.write("logo.png")
+        z.writestr("meta.json", json.dumps({**about, **entry, "imagePath": "logo.png"}, indent=2))
     # Jellyfin checks downloads against an MD5
     digest = hashlib.md5(open(f"dist/{name}", "rb").read()).hexdigest()
     versions.append({**entry, "sourceUrl": f"{address}/{name}", "checksum": digest})

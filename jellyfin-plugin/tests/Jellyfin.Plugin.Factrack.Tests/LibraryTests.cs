@@ -129,6 +129,51 @@ public sealed class LibraryTests : IDisposable
     }
 
     [Fact]
+    public void PictureSubtitlesPlaceFactsByWhenTheyAppear()
+    {
+        var film = Film(20);
+        foreach (var (n, i) in Picker.Notes(film).Select((n, i) => (n, i)))
+        {
+            n["start_ms"] = n.Long("start_ms") + (i * 7919 % 25_000); // people don't speak on the minute
+            n.Obj("anchor")["cue_start_ms"] = n.Long("start_ms") - 1000;
+        }
+
+        var lines = Picker.Notes(film).Select(n => n.Obj("anchor").Long("cue_start_ms")).ToList();
+        Copy Rip(IEnumerable<long> times, long? length = 1_207_000) => new([], length, null) { Pictures = [times.ToList()] };
+
+        Assert.Equal(Starts(film).Select(s => s + 7000), Starts(Placer.Film(film, Rip(lines.Select(t => t + 7000)))!));
+
+        // Few facts shown, all of them evidence
+        var few = new Map(film) { ["notes"] = film.Arr("notes").Take(3).ToList() };
+        Assert.Null(Placer.Film(few, Rip(lines)));
+        Assert.Equal(Starts(few), Starts(Placer.Film(few, Rip(lines), film)!));
+
+        // Another film, another length, a length nobody knows, a scene cut out of the middle: refused
+        Assert.Null(Placer.Film(film, Rip(lines.Select((t, i) => t + (i * 104_729 % 50_000)))));
+        Assert.Null(Placer.Film(film, Rip(lines, 4_000_000)));
+        Assert.Null(Placer.Film(film, Rip(lines, null)));
+        Assert.Null(Placer.Film(film, Rip(lines.Where(t => t is < 600_000 or > 840_000).Select(t => t < 600_000 ? t : t - 240_000))));
+
+        // Only the ending differs: only its facts are left out
+        Assert.Equal(Starts(film).Take(17), Starts(Placer.Film(film, Rip(lines.Select((t, i) => i < 18 ? t : t + 90_000), 1_290_000))!));
+    }
+
+    [Fact]
+    public void OnlyAVideoWithoutTextSubtitlesIsReadWhole()
+    {
+        MediaStream pictures = Track(2, "eng", null, codec: "hdmv_pgs_subtitle"), german = Track(1, "ger", null, codec: "hdmv_pgs_subtitle");
+        Assert.True(DialogueReader.Slow(new() { Path = At("Film.mkv"), MediaStreams = [german, pictures] }));
+        Assert.Equal([1], DialogueReader.Pictures(new() { Path = At("Film.mkv"), MediaStreams = [german, pictures] }));
+
+        // Files beside the video take the first numbers, and the tracks inside move up: still the same track
+        MediaSourceInfo beside = new() { Path = At("Film.mkv"), MediaStreams = [Track(0, "zxx", At("Film.Factrack.zxx.srt")), Track(3, "ger", null, codec: "hdmv_pgs_subtitle"), Track(4, "eng", null, codec: "hdmv_pgs_subtitle")] };
+        Assert.Equal([1], DialogueReader.Pictures(beside));
+        Assert.Equal(DialogueReader.Signature(new() { Path = At("Film.mkv"), MediaStreams = [german, pictures] }), DialogueReader.Signature(beside));
+        Assert.False(DialogueReader.Slow(new() { Path = At("Film.mkv"), MediaStreams = [german] }));
+        Assert.False(DialogueReader.Slow(new() { Path = At("Film.mkv"), MediaStreams = [pictures, Track(3, "eng", null)] }));
+    }
+
+    [Fact]
     public void AFileFromAnotherReleaseIsMovedToTheVideosTimes()
     {
         var random = new Random(1);

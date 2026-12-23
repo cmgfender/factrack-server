@@ -7,8 +7,8 @@ internal sealed record Cut(string? Edition, long? RuntimeMs, List<(long From, lo
 internal static class Cuts
 {
     public const long ShortMs = 2000; // a note cut shorter than this can't be read
-    private const long SlackBeforeMs = 900_000; // a copy runs up to 15 minutes past its last line (end credits)
-    private const long SlackAfterMs = 60_000; // and never ends much before it
+    public const long SlackBeforeMs = 900_000; // a copy runs up to 15 minutes past its last line (end credits)
+    public const long SlackAfterMs = 60_000; // and never ends much before it
     private static readonly HashSet<string> _filler = ["cut", "edition", "version", "the", "s"];
 
     /// <summary>The reference first, then each well-formed entry of editions.</summary>

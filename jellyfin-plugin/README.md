@@ -26,17 +26,21 @@ The first check starts by itself about half a minute later. To see how it's goin
 ## Good to know
 
 - **When it runs.** Every 6 hours, about a minute after a title is added or changed, and when you save the settings.
-- **A title needs English text subtitles**, inside the video or as an `.srt` beside it, because the facts are timed by
-  what is said. Without them the settings page lists the title instead of guessing.
+- **A title needs English subtitles**, inside the video or as an `.srt` beside it, because the facts are timed by what is
+  said. The picture subtitles of a Blu-ray or DVD work too when the times they appear clearly match. The first time,
+  that means reading the whole video, so those titles come last. When nothing matches, the settings page says so
+  instead of guessing.
 - **Your files are safe.** The plugin keeps a receipt of what it wrote. It never replaces or removes a file that it
   didn't write, or that someone edited since.
 - **Facts come on by themselves?** With the subtitle mode set to *Default*, Jellyfin turns on any subtitle file that
-  sits beside a video. To choose for yourself, open your user settings, then **Subtitles**, and pick another mode.
+  sits beside a video. The settings page says who has that mode. To choose for yourself, open your user settings, then
+  **Subtitles**, and pick another one.
 - **Read-only library?** The files are kept in Jellyfin's own data folder and show up the same way.
 - **You already run a Factrack server?** Titles it writes for are left alone. One of the two is enough.
 - **Private.** Your library's titles aren't sent anywhere as a list. GitHub sees requests for the facts of the titles
   that have some, as with any download. Nothing is generated: every fact comes from the community.
-- **To remove it**, turn off **Add facts to my library** and save, which takes its files away. Then uninstall it.
+- **To remove it**, uninstall it in Jellyfin. That takes its files away too. (Deleting the plugin's folder by hand
+  doesn't, so turn off **Add facts to my library** and save first.)
 
 ## Build
 

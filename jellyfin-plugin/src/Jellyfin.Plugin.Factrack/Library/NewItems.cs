@@ -19,11 +19,8 @@ namespace Jellyfin.Plugin.Factrack.Library;
 public sealed class NewItems(ILibraryManager library, ITaskManager tasks, FactsService facts, ILogger<NewItems> log) : BackgroundService
 {
     private static readonly TimeSpan _quiet = TimeSpan.FromSeconds(30); // a new title changes several times while Jellyfin looks it up
-    private static readonly TimeSpan _longest = TimeSpan.FromMinutes(10); // but a big scan never holds the first ones up for long
 
-    private readonly HashSet<Guid> _waiting = [];
-    private DateTime _first;
-    private DateTime _last;
+    private readonly Dictionary<Guid, DateTime> _waiting = []; // when each last changed: a big scan never holds up the ones it is done with
 
     /// <inheritdoc />
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -33,6 +30,7 @@ public sealed class NewItems(ILibraryManager library, ITaskManager tasks, FactsS
         if (Plugin.Instance is { } plugin)
         {
             plugin.ConfigurationChanged += SettingsChanged;
+            plugin.Uninstalling += facts.Leave;
         }
 
         try
@@ -49,13 +47,13 @@ public sealed class NewItems(ILibraryManager library, ITaskManager tasks, FactsS
                 List<Guid> ready;
                 lock (_waiting)
                 {
-                    if (_waiting.Count == 0 || (DateTime.UtcNow - _last < _quiet && DateTime.UtcNow - _first < _longest))
-                    {
-                        continue;
-                    }
+                    ready = _waiting.Where(w => DateTime.UtcNow - w.Value >= _quiet).Select(w => w.Key).ToList();
+                    ready.ForEach(id => _waiting.Remove(id));
+                }
 
-                    ready = [.. _waiting];
-                    _waiting.Clear();
+                if (ready.Count == 0)
+                {
+                    continue;
                 }
 
                 try
@@ -79,6 +77,7 @@ public sealed class NewItems(ILibraryManager library, ITaskManager tasks, FactsS
             if (Plugin.Instance is { } running)
             {
                 running.ConfigurationChanged -= SettingsChanged;
+                running.Uninstalling -= facts.Leave;
             }
         }
     }
@@ -91,9 +90,7 @@ public sealed class NewItems(ILibraryManager library, ITaskManager tasks, FactsS
         {
             lock (_waiting)
             {
-                _last = DateTime.UtcNow;
-                _first = _waiting.Count == 0 ? _last : _first;
-                _waiting.Add(change.Item.Id);
+                _waiting[change.Item.Id] = DateTime.UtcNow;
             }
         }
     }
