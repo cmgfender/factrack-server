@@ -14,7 +14,8 @@ dialogue**; Jellyfin 10.11 shows **Factrack.zxx** and **Factrack with dialogue.m
 
 ## Install
 
-You need Jellyfin 12, or 10.11. Each has its own zip.
+You need Jellyfin 12, or 10.11. Each has its own zip. With the wrong one, Jellyfin's plugin page says *Not Supported* or
+*Malfunctioned*.
 
 1. In Jellyfin's data folder, open `plugins` and make a folder named `Factrack`.
 2. Unzip the file for your Jellyfin into it.
@@ -28,8 +29,10 @@ The first check starts by itself about half a minute later. To see how it's goin
 - **When it runs.** Every 6 hours, about a minute after a title is added or changed, and when you save the settings.
 - **A title needs English subtitles**, inside the video or as an `.srt` beside it, because the facts are timed by what is
   said. The picture subtitles of a Blu-ray or DVD work too when the times they appear clearly match. The first time,
-  that means reading the whole video, so those titles come last. When nothing matches, the settings page says so
-  instead of guessing.
+  that means reading the whole video, so those titles come last, and none is started while someone is watching. When
+  nothing matches, the settings page says so instead of guessing.
+- **Not for this one?** On the settings page, open the list of titles and press **Leave alone** next to a film or show.
+  Its facts go away until you add them again.
 - **Your files are safe.** The plugin keeps a receipt of what it wrote. It never replaces or removes a file that it
   didn't write, or that someone edited since.
 - **Facts come on by themselves?** With the subtitle mode set to *Default*, Jellyfin turns on any subtitle file that
@@ -39,10 +42,14 @@ The first check starts by itself about half a minute later. To see how it's goin
 - **You already run a Factrack server?** Titles it writes for are left alone. One of the two is enough.
 - **Private.** Your library's titles aren't sent anywhere as a list. GitHub sees requests for the facts of the titles
   that have some, as with any download. Nothing is generated: every fact comes from the community.
+- **Something wrong?** The bottom of the settings page has details to copy into a bug report. They name none of your
+  titles, files or people.
 - **To remove it**, uninstall it in Jellyfin. That takes its files away too. (Deleting the plugin's folder by hand
   doesn't, so turn off **Add facts to my library** and save first.)
 
 ## Build
+
+The version is in `Directory.Build.props`. Its last part is added per build: 11 for Jellyfin 10.11, 12 for Jellyfin 12.
 
 ```sh
 ./pack.sh                                             # dist/: both zips and the catalog entry (.NET 10 SDK, Python 3)

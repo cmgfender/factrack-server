@@ -20,10 +20,14 @@
                     <summary style="cursor:pointer;padding:.5em 0" id="ftProblemsName"></summary>
                     <div id="ftProblemList"></div>
                 </details>
+                <details id="ftSkipped" hidden>
+                    <summary style="cursor:pointer;padding:.5em 0" id="ftSkippedName"></summary>
+                    <div id="ftSkippedList"></div>
+                </details>
                 <p id="ftAlone" class="fieldDescription" hidden></p>
             </div>
 
-            <form id="FactrackConfigForm">
+            <form id="FactrackConfigForm" style="margin-top:2em">
                 <div class="checkboxContainer checkboxContainer-withDescription">
                     <label class="emby-checkbox-label"><input is="emby-checkbox" type="checkbox" id="Enabled" /><span>Add facts to my library</span></label>
                     <div class="fieldDescription checkboxFieldDescription">Turning this off takes away every file Factrack wrote. So does uninstalling the plugin.</div>
@@ -60,6 +64,12 @@
                 </details>
                 <button is="emby-button" type="submit" class="raised button-submit block emby-button"><span>Save</span></button>
             </form>
+            <details id="ftReport">
+                <summary style="cursor:pointer;padding:.5em 0">Something wrong? Details for a bug report</summary>
+                <p class="fieldDescription">Copy this into your report. It names none of your titles, files or people.</p>
+                <textarea id="ftReportText" class="textarea-mono emby-textarea" rows="8" readonly style="width:100%;box-sizing:border-box" aria-label="Details for a bug report"></textarea>
+                <button is="emby-button" type="button" id="ftCopy" class="raised"><span>Copy</span></button>
+            </details>
         </div>
     </div>
     <script type="text/javascript">
@@ -76,21 +86,48 @@
                     : s.Checked ? 'No facts yet for the titles in your library' : 'Your library hasn\'t been checked yet';
                 el('ftDetail').textContent = s.Problem || (s.Checked ? 'Last checked ' + new Date(s.Checked).toLocaleString() + '. New facts are looked for every 6 hours.' : 'The first check starts by itself, soon after Jellyfin starts.');
                 if (s.Waiting) { el('ftDetail').textContent += ' ' + count(s.Waiting, 'more title follows', 'more titles follow') + ' when Jellyfin\'s own library scan has looked inside.'; }
+                if (s.Held) { el('ftDetail').textContent += ' ' + count(s.Held, 'disc rip waits', 'disc rips wait') + ' until nobody is watching, because reading one keeps the disk busy for minutes.'; }
                 el('ftCheck').disabled = s.Running;
                 el('ftOne').textContent = s.Tracks[0];
                 el('ftTwo').textContent = s.Tracks[1];
                 el('ftReady').hidden = !s.WithFacts;
                 el('ftProblems').hidden = !s.WithProblems;
                 el('ftProblemsName').textContent = count(s.WithProblems, 'title needs a look', 'titles need a look');
-                if (s.Checked !== listed && (el('ftReady').open || el('ftProblems').open)) { titles(s.Checked); }
+                if (s.Checked !== listed) { titles(s.Checked); }
             }
             function item(t) {
-                var li = document.createElement('li'), a = document.createElement('a');
+                var li = document.createElement('li'), a = document.createElement('a'), b = document.createElement('button');
                 a.textContent = t.Name;
                 a.href = '#/details?id=' + t.Id;
                 a.className = 'button-link';
-                li.append(a, t.Facts ? ': ' + count(t.Facts, 'fact', 'facts') : '');
+                li.append(a, t.About ? ': ' + t.About : '');
+                if (t.Button) {
+                    b.type = 'button';
+                    b.textContent = t.Button;
+                    b.setAttribute('aria-label', t.Button + ': ' + t.Name);
+                    b.style.cssText = 'margin-left:1em;padding:.2em .6em;background:none;color:inherit;border:1px solid;border-radius:.3em;opacity:.7;cursor:pointer;font:inherit;font-size:85%';
+                    b.addEventListener('click', function () {
+                        b.disabled = true;
+                        ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('Factrack/Titles/' + t.Id + '/LeaveAlone', { alone: t.Alone }) }).then(function () {
+                            titles(listed);
+                            setTimeout(status, 1000);
+                        }, function () { b.disabled = false; });
+                    });
+                    li.append(b);
+                    li.style.margin = '.4em 0';
+                }
                 return li;
+            }
+            function groups(all) {
+                var by = new Map();
+                all.forEach(function (t) {
+                    var g = by.get(t.Group) || { Id: t.Group, Name: t.GroupName, Titles: 0, Facts: 0, Show: t.Group !== t.Id, Button: 'Leave alone', Alone: true };
+                    g.Titles++;
+                    g.Facts += t.Facts;
+                    g.About = count(g.Facts, 'fact', 'facts') + (g.Show ? ' in ' + count(g.Titles, 'episode', 'episodes') : '');
+                    by.set(t.Group, g);
+                });
+                return Array.from(by.values());
             }
             function list(titles) {
                 var ul = document.createElement('ul');
@@ -99,10 +136,14 @@
             }
             function titles(checked) {
                 listed = checked;
-                ApiClient.getJSON(ApiClient.getUrl('Factrack/Titles')).then(function (all) {
-                    var why = new Map();
+                ApiClient.getJSON(ApiClient.getUrl('Factrack/Titles')).then(function (r) {
+                    var why = new Map(), alone = r.LeftAlone.map(function (t) { return t.Id; });
+                    var all = r.Titles.filter(function (t) { return alone.indexOf(t.Group) < 0; });
+                    el('ftSkipped').hidden = !alone.length;
+                    el('ftSkippedName').textContent = count(alone.length, 'film or show is left alone', 'films and shows are left alone');
+                    el('ftSkippedList').replaceChildren(list(r.LeftAlone.map(function (t) { return { Id: t.Id, Name: t.Name, Button: 'Add facts again', Alone: false }; })));
                     all.forEach(function (t) { if (t.Problem) { why.set(t.Problem, (why.get(t.Problem) || []).concat(t)); } });
-                    el('ftReadyList').replaceChildren(list(all.filter(function (t) { return t.Facts; })));
+                    el('ftReadyList').replaceChildren(list(groups(all.filter(function (t) { return t.Facts; }))));
                     el('ftProblemList').replaceChildren.apply(el('ftProblemList'), Array.from(why).sort(function (a, b) { return b[1].length - a[1].length; }).map(function (w) {
                         var div = document.createElement('div'), p = document.createElement('p');
                         p.textContent = w[0];
@@ -150,8 +191,14 @@
                     Dashboard.hideLoadingMsg();
                 });
             });
-            ['ftReady', 'ftProblems'].forEach(function (name) {
-                el(name).addEventListener('toggle', function () { if (el(name).open) { titles(listed); } });
+            el('ftReport').addEventListener('toggle', function () {
+                if (el('ftReport').open) {
+                    ApiClient.ajax({ type: 'GET', url: ApiClient.getUrl('Factrack/Report'), dataType: 'text' }).then(function (t) { el('ftReportText').value = t; });
+                }
+            });
+            el('ftCopy').addEventListener('click', function () {
+                el('ftReportText').select(); // the newer way to copy only works over https
+                el('ftCopy').querySelector('span').textContent = document.execCommand('copy') ? 'Copied' : 'Press Ctrl+C to copy';
             });
             page.addEventListener('pagehide', function () { clearTimeout(timer); });
             el('ftCheck').addEventListener('click', function () {

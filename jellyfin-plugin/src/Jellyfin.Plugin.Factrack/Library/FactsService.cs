@@ -35,6 +35,15 @@ public sealed class TitleState
     /// <summary>Gets or sets a value indicating whether it waits for Jellyfin to look inside the video.</summary>
     public bool Waiting { get; set; }
 
+    /// <summary>Gets or sets a value indicating whether it waits until nobody is watching.</summary>
+    public bool Held { get; set; }
+
+    /// <summary>Gets or sets the film or show it can be left alone as.</summary>
+    public Guid Group { get; set; }
+
+    /// <summary>Gets or sets the name of that film or show.</summary>
+    public string GroupName { get; set; } = string.Empty;
+
     /// <summary>Gets or sets why there are no facts, or what needs a look.</summary>
     public string? Problem { get; set; }
 }
@@ -137,6 +146,28 @@ public sealed class FactsService : IDisposable
         }
     }
 
+    /// <summary>The films and shows left alone, by name.</summary>
+    /// <returns>Their ids and names.</returns>
+    public IReadOnlyList<(Guid Id, string Name)> LeftAlone()
+        => Settings.SkippedTitles.Select(s => Guid.TryParse(s, out var id) ? _library.GetItemById(id) : null).OfType<BaseItem>()
+            .Select(i => (i.Id, i.Name)).OrderBy(i => i.Name, StringComparer.OrdinalIgnoreCase).ToList();
+
+    /// <summary>May giving this title its facts take minutes?</summary>
+    /// <param name="id">Its Jellyfin id.</param>
+    /// <returns>Whether the whole video may have to be read.</returns>
+    public bool Slow(Guid id) => _library.GetItemById(id) is Video video && Slow(video);
+
+    /// <summary>The titles that wait until nobody is watching, once nobody is.</summary>
+    /// <returns>Their Jellyfin ids.</returns>
+    public IReadOnlyCollection<Guid> Resumable()
+    {
+        lock (_state)
+        {
+            var held = _state.Value.Titles.Where(t => t.Value.Held).Select(t => t.Key).ToList();
+            return held.Count == 0 || _dialogue.SomeoneWatching ? [] : held;
+        }
+    }
+
     /// <summary>Check the whole library.</summary>
     /// <param name="progress">Told how far along it is.</param>
     /// <param name="cancel">Stops it.</param>
@@ -146,6 +177,7 @@ public sealed class FactsService : IDisposable
         using var either = CancellationTokenSource.CreateLinkedTokenSource(cancel, _leaving.Token);
         cancel = either.Token;
         await _turn.WaitAsync(cancel).ConfigureAwait(false);
+        var turn = true;
         try
         {
             var settings = Settings;
@@ -159,17 +191,29 @@ public sealed class FactsService : IDisposable
             var catalog = await Catalog(settings, true, cancel).ConfigureAwait(false);
             var items = Items(null).Where(i => Wanted(i, settings)).Select(i => (Item: i, Paths: TitlePaths(i, catalog)))
                 .Where(t => t.Paths.Any(p => p != null))
-                .OrderBy(t => _state.Value.Titles.ContainsKey(t.Item.Id) ? 1 : t.Item.GetMediaSources(false).Any(DialogueReader.Slow) ? 2 : 0).ToList(); // new ones first, but those that take long last
+                .OrderBy(t => _state.Value.Titles.ContainsKey(t.Item.Id) ? 1 : Slow(t.Item) ? 2 : 0).ToList(); // new ones first, but those that take long last
+            var known = _state.Value.Titles.Keys.ToList();
             for (var i = 0; i < items.Count; i++)
             {
                 cancel.ThrowIfCancellationRequested();
-                await Process(items[i].Item, items[i].Paths, catalog, settings, cancel).ConfigureAwait(false);
+                // Looked up again: it may have been matched to another title since
+                if (_library.GetItemById(items[i].Item.Id) is Video item && TitlePaths(item, catalog) is var paths && paths.Any(p => p != null))
+                {
+                    await Process(item, paths, catalog, settings, cancel).ConfigureAwait(false);
+                }
+
                 progress.Report(100.0 * (i + 1) / items.Count);
+
+                // Titles just added go first: reading a shelf of discs can take a day
+                turn = false;
+                _turn.Release();
+                await _turn.WaitAsync(cancel).ConfigureAwait(false);
+                turn = true;
             }
 
             // Titles that left the library, that the community dropped, or in a library now left alone
             var kept = items.Select(t => t.Item.Id).ToHashSet();
-            foreach (var id in _state.Value.Titles.Keys.Where(id => !kept.Contains(id)).ToList())
+            foreach (var id in known.Where(id => !kept.Contains(id) && _state.Value.Titles.ContainsKey(id)))
             {
                 Withdraw(id);
             }
@@ -185,7 +229,10 @@ public sealed class FactsService : IDisposable
         finally
         {
             SaveState();
-            _turn.Release();
+            if (turn)
+            {
+                _turn.Release();
+            }
         }
     }
 
@@ -275,8 +322,12 @@ public sealed class FactsService : IDisposable
     }
 
     private bool Wanted(Video item, PluginConfiguration settings)
-        => settings.SkippedLibraries.Length == 0 || !_library.GetCollectionFolders(item)
-            .Any(f => settings.SkippedLibraries.Any(s => Guid.TryParse(s, out var id) && id == f.Id));
+        => !settings.SkippedTitles.Any(s => Guid.TryParse(s, out var id) && id == Group(item)) && (settings.SkippedLibraries.Length == 0 || !_library.GetCollectionFolders(item)
+            .Any(f => settings.SkippedLibraries.Any(s => Guid.TryParse(s, out var id) && id == f.Id)));
+
+    private static bool Slow(Video item) => item.GetMediaSources(false).Any(DialogueReader.Slow);
+
+    private static Guid Group(Video item) => item is Episode { SeriesId: var show } && show != Guid.Empty ? show : item.Id;
 
     private async Task<Catalog> Catalog(PluginConfiguration settings, bool fresh, CancellationToken cancel)
     {
@@ -293,11 +344,12 @@ public sealed class FactsService : IDisposable
     private async Task Process(Video item, List<string?> paths, Catalog catalog, PluginConfiguration settings, CancellationToken cancel)
     {
         var before = _state.Value.Titles.GetValueOrDefault(item.Id);
-        var after = new TitleState { Name = item is Episode e ? $"{e.SeriesName} S{e.ParentIndexNumber:00}E{e.IndexNumber:00}{(e.IndexNumberEnd > e.IndexNumber ? $"-E{e.IndexNumberEnd:00}" : null)}" : item.Name, Files = before?.Files ?? [] };
+        var after = new TitleState { Name = item is Episode e ? $"{e.SeriesName} S{e.ParentIndexNumber:00}E{e.IndexNumber:00}{(e.IndexNumberEnd > e.IndexNumber ? $"-E{e.IndexNumberEnd:00}" : null)}" : item.Name, Files = before?.Files ?? [], Group = Group(item), GroupName = (item as Episode)?.SeriesName ?? item.Name };
         try
         {
             var titles = new List<List<Dictionary<string, object?>>?>();
-            var stamp = new StringBuilder(FormatVersion).Append(JsonSerializer.Serialize(settings));
+            var stamp = new StringBuilder(FormatVersion).Append(JsonSerializer.Serialize(
+                new { settings.Amount, settings.Language, settings.Spoilers, settings.Goofs, settings.WithDialogue, settings.NextToVideos }));
             foreach (var path in paths)
             {
                 if (path == null)
@@ -339,6 +391,7 @@ public sealed class FactsService : IDisposable
             after.Stamp = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(stamp.ToString())));
             if (before?.Stamp == after.Stamp && before.Files.All(File.Exists))
             {
+                (before.Group, before.GroupName) = (after.Group, after.GroupName);
                 after = before;
                 return;
             }
@@ -362,6 +415,10 @@ public sealed class FactsService : IDisposable
             {
                 _log.LogInformation("{Title}: {Problem}", after.Name, after.Problem);
             }
+        }
+        catch (SomeoneWatchingException)
+        {
+            (after.Held, after.Facts, after.Problem, after.Stamp) = (true, before?.Facts ?? 0, null, string.Empty); // what is there stays
         }
         catch (Exception e2) when (e2 is DialogueUnreadableException or IOException or UnauthorizedAccessException)
         {
@@ -388,7 +445,12 @@ public sealed class FactsService : IDisposable
         var copies = new List<Copy>();
         foreach (var f in group)
         {
-            var cues = await _dialogue.Read(f.Item, f.Source, cancel).ConfigureAwait(false);
+            var (cues, sure) = await _dialogue.Read(f.Item, f.Source, cancel).ConfigureAwait(false);
+            if (!sure)
+            {
+                state.Stamp = string.Empty; // the next check tries again
+            }
+
             var pictures = cues.Count == 0 && group.Count == 1 && titles.Count == 1 ? await _dialogue.PictureTimes(f.Source, cancel).ConfigureAwait(false) : [];
             copies.Add(new Copy(cues, f.Source.RunTimeTicks / TimeSpan.TicksPerMillisecond, SubtitleNames.Edition(f.Source.Path) ?? (versions ? f.Source.Name : null)) { Pictures = pictures });
         }
@@ -589,9 +651,8 @@ public sealed class FactsService : IDisposable
             lock (_state)
             {
                 File.WriteAllText(_statePath + ".new", JsonSerializer.Serialize(_state.Value));
+                File.Move(_statePath + ".new", _statePath, true);
             }
-
-            File.Move(_statePath + ".new", _statePath, true);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

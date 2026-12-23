@@ -7,6 +7,7 @@ using Jellyfin.Plugin.Factrack.Format;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.MediaEncoding;
+using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Dto;
 using MediaBrowser.Model.Entities;
 using Microsoft.Extensions.Logging;
@@ -16,6 +17,9 @@ namespace Jellyfin.Plugin.Factrack.Library;
 /// <summary>A copy has dialogue subtitles, but they couldn't be read just now.</summary>
 internal sealed class DialogueUnreadableException(string message, Exception? inner) : Exception(message, inner);
 
+/// <summary>Someone is watching, and what is needed would keep the disk busy for minutes.</summary>
+internal sealed class SomeoneWatchingException : Exception;
+
 /// <summary>Finds and reads a copy's own English dialogue subtitles.</summary>
 public sealed class DialogueReader
 {
@@ -23,21 +27,27 @@ public sealed class DialogueReader
 
     private readonly ISubtitleEncoder _subtitles;
     private readonly IMediaEncoder _encoder;
+    private readonly ISessionManager _sessions;
     private readonly ILogger<DialogueReader> _log;
     private readonly string _folder;
 
     /// <summary>Initializes a new instance of the <see cref="DialogueReader"/> class.</summary>
     /// <param name="subtitles">Jellyfin's subtitle reader, which keeps what it takes out of videos.</param>
     /// <param name="encoder">Knows where ffprobe is.</param>
+    /// <param name="sessions">Says who is watching.</param>
     /// <param name="paths">Jellyfin's folders.</param>
     /// <param name="log">The log.</param>
-    public DialogueReader(ISubtitleEncoder subtitles, IMediaEncoder encoder, IApplicationPaths paths, ILogger<DialogueReader> log)
+    public DialogueReader(ISubtitleEncoder subtitles, IMediaEncoder encoder, ISessionManager sessions, IApplicationPaths paths, ILogger<DialogueReader> log)
     {
         _subtitles = subtitles;
         _encoder = encoder;
+        _sessions = sessions;
         _log = log;
         _folder = Path.Combine(paths.CachePath, "factrack");
     }
+
+    /// <summary>Gets a value indicating whether someone is watching or listening to something right now.</summary>
+    internal bool SomeoneWatching => _sessions.Sessions.Any(s => s.NowPlayingItem != null && s.PlayState?.IsPaused != true);
 
     /// <summary>
     /// The tracks that can be the dialogue, best first. The video's own come before files beside it: a file is often
@@ -71,8 +81,8 @@ public sealed class DialogueReader
     internal static string Stamp(string path)
         => new FileInfo(path) is { Exists: true } f ? FormattableString.Invariant($"{f.Length}-{f.LastWriteTimeUtc.Ticks}") : string.Empty;
 
-    /// <summary>The copy's dialogue; empty when it has none.</summary>
-    internal async Task<IReadOnlyList<DialogueCue>> Read(BaseItem item, MediaSourceInfo source, CancellationToken cancel)
+    /// <summary>The copy's dialogue, empty when it has none, and whether its times could be checked against the video.</summary>
+    internal async Task<(IReadOnlyList<DialogueCue> Cues, bool Checked)> Read(BaseItem item, MediaSourceInfo source, CancellationToken cancel)
     {
         Exception? trouble = null;
         foreach (var track in Candidates(source))
@@ -82,17 +92,17 @@ public sealed class DialogueReader
                 var cues = Subtitles.ReadFile(await Bytes(item, source, track, cancel).ConfigureAwait(false));
                 if (cues.Count > 0)
                 {
-                    return track.IsExternal ? await OnTheVideosClock(cues, track, source, cancel).ConfigureAwait(false) : cues;
+                    return track.IsExternal ? await OnTheVideosClock(cues, track, source, cancel).ConfigureAwait(false) : (cues, true);
                 }
             }
-            catch (Exception e) when (!cancel.IsCancellationRequested)
+            catch (Exception e) when (e is not SomeoneWatchingException && !cancel.IsCancellationRequested)
             {
                 _log.LogWarning("Couldn't read subtitle track {Index} of {Path}: {Message}", track.Index, source.Path, e.Message);
                 trouble = e;
             }
         }
 
-        return trouble == null ? [] : throw new DialogueUnreadableException("Its subtitles couldn't be read: " + trouble.Message, trouble);
+        return trouble == null ? ([], true) : throw new DialogueUnreadableException("Its subtitles couldn't be read: " + trouble.Message, trouble);
     }
 
     private static IEnumerable<MediaStream> Tracks(MediaSourceInfo source)
@@ -128,7 +138,7 @@ public sealed class DialogueReader
     /// A file's times checked against the picture subtitles inside the video, and moved when they differ. (Text ones
     /// inside the video would have been read instead of the file.)
     /// </summary>
-    private async Task<IReadOnlyList<DialogueCue>> OnTheVideosClock(List<DialogueCue> cues, MediaStream file, MediaSourceInfo source, CancellationToken cancel)
+    private async Task<(IReadOnlyList<DialogueCue> Cues, bool Checked)> OnTheVideosClock(List<DialogueCue> cues, MediaStream file, MediaSourceInfo source, CancellationToken cancel)
     {
         IReadOnlyList<long>? video;
         try
@@ -138,30 +148,30 @@ public sealed class DialogueReader
         catch (DialogueUnreadableException e)
         {
             _log.LogWarning("{Path}: {Message} Until then its subtitle file is used as it is", source.Path, e.Message);
-            return cues;
+            return (cues, false);
         }
 
         if (video == null)
         {
-            return cues;
+            return (cues, true);
         }
 
         var fit = Timing.Fit(cues.Where(c => Subtitles.Spoken(c.Text)).Select(c => c.StartMs), video);
         if (fit == null)
         {
             _log.LogWarning("{File}: its times don't match the video's own subtitles, so facts may come at the wrong moment", file.Path);
-            return cues;
+            return (cues, true);
         }
 
         if (fit.Negligible(cues[^1].StartMs))
         {
-            return cues;
+            return (cues, true);
         }
 
         _log.LogInformation("{File}: moved {Seconds:0.0} s to match the video", file.Path, fit.MovedBy(0) / 1000);
-        return cues.Select(c => (Cue: c, By: fit.MovedBy(c.StartMs))).Where(c => c.Cue.EndMs + c.By > 0)
+        return (cues.Select(c => (Cue: c, By: fit.MovedBy(c.StartMs))).Where(c => c.Cue.EndMs + c.By > 0)
             .Select(c => c.Cue with { StartMs = Math.Max(0, (long)(c.Cue.StartMs + c.By)), EndMs = (long)(c.Cue.EndMs + c.By) })
-            .Where(c => c.EndMs > c.StartMs).ToList();
+            .Where(c => c.EndMs > c.StartMs).ToList(), true);
     }
 
     /// <summary>
@@ -187,6 +197,11 @@ public sealed class DialogueReader
             // not read yet
         }
 
+        if (SomeoneWatching)
+        {
+            throw new SomeoneWatchingException();
+        }
+
         _log.LogInformation("Checking when the picture subtitles inside {Path} appear. Large files take a few minutes, only the first time", source.Path);
         using var probe = new Process
         {
@@ -204,6 +219,15 @@ public sealed class DialogueReader
         try
         {
             probe.Start();
+            try
+            {
+                probe.PriorityClass = ProcessPriorityClass.BelowNormal; // whatever Jellyfin does for people goes first
+            }
+            catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+            {
+                _log.LogDebug(e, "The priority stays as it is");
+            }
+
             while (await probe.StandardOutput.ReadLineAsync(limit.Token).ConfigureAwait(false) is { } line)
             {
                 var parts = line.Trim().Split(',');

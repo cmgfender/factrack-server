@@ -29,6 +29,9 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>Gets or sets the ids of the libraries to leave alone.</summary>
     public string[] SkippedLibraries { get; set; } = [];
 
+    /// <summary>Gets or sets the ids of the films and shows to leave alone.</summary>
+    public string[] SkippedTitles { get; set; } = [];
+
     /// <summary>Gets or sets where facts come from, best first: a GitHub repository (owner/name) or a web address.</summary>
     public string[] Communities { get; set; } = [];
 }

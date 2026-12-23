@@ -22,6 +22,8 @@ public sealed class NewItems(ILibraryManager library, ITaskManager tasks, FactsS
 
     private readonly Dictionary<Guid, DateTime> _waiting = []; // when each last changed: a big scan never holds up the ones it is done with
 
+    private readonly Queue<Guid> _discs = []; // titles that may take minutes: one at a time, after everything quick
+
     /// <inheritdoc />
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -41,6 +43,7 @@ public sealed class NewItems(ILibraryManager library, ITaskManager tasks, FactsS
                 tasks.QueueIfNotRunning<FactsTask>();
             }
 
+            var looked = DateTime.UtcNow;
             while (true)
             {
                 await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken).ConfigureAwait(false);
@@ -49,6 +52,25 @@ public sealed class NewItems(ILibraryManager library, ITaskManager tasks, FactsS
                 {
                     ready = _waiting.Where(w => DateTime.UtcNow - w.Value >= _quiet).Select(w => w.Key).ToList();
                     ready.ForEach(id => _waiting.Remove(id));
+                }
+
+                var slow = ready.Where(facts.Slow).ToHashSet();
+                ready.RemoveAll(slow.Contains);
+                foreach (var id in slow.Where(id => !_discs.Contains(id)))
+                {
+                    _discs.Enqueue(id);
+                }
+
+                // Titles that waited until nobody is watching
+                if (_discs.Count == 0 && DateTime.UtcNow - looked >= TimeSpan.FromMinutes(1))
+                {
+                    facts.Resumable().ToList().ForEach(_discs.Enqueue);
+                    looked = DateTime.UtcNow;
+                }
+
+                if (ready.Count == 0 && _discs.TryDequeue(out var disc))
+                {
+                    ready.Add(disc);
                 }
 
                 if (ready.Count == 0)
@@ -82,7 +104,7 @@ public sealed class NewItems(ILibraryManager library, ITaskManager tasks, FactsS
         }
     }
 
-    private void SettingsChanged(object? sender, BasePluginConfiguration settings) => tasks.QueueScheduledTask<FactsTask>();
+    private void SettingsChanged(object? sender, BasePluginConfiguration settings) => tasks.CancelIfRunningAndQueue<FactsTask>(); // from the start: titles that stay the same take no time
 
     private void Noticed(object? sender, ItemChangeEventArgs change)
     {

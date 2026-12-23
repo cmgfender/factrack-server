@@ -291,4 +291,12 @@ public sealed class LibraryTests : IDisposable
             return Task.FromResult(answer);
         }
     }
+
+    [Theory]
+    [InlineData("My Film.Factrack.zxx.srt was edited by hand, so it is left as it is.", "A file was edited by hand, so it is left as it is.")]
+    [InlineData("Access to the path '/films/My Film/My Film.srt' is denied.", "Access to the path (path) is denied.")]
+    [InlineData(@"Can't read D:\Films\My Film.mkv", "Can't read (path)")]
+    [InlineData("https://facts.example/x?key=1 didn't answer", "(address) didn't answer")]
+    [InlineData("No English subtitles to time the facts with. Add an .srt next to the video.", "No English subtitles to time the facts with. Add an .srt next to the video.")]
+    public void ABugReportNamesNoFiles(string problem, string shown) => Assert.Equal(shown, Api.FactrackController.Anonymous(problem));
 }
