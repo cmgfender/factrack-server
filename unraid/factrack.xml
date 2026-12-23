@@ -12,8 +12,8 @@
   <TemplateURL>https://raw.githubusercontent.com/cmgfender/factrack-server/main/unraid/factrack.xml</TemplateURL>
   <Icon>https://raw.githubusercontent.com/cmgfender/factrack-server/main/unraid/icon.png</Icon>
   <License>MIT</License>
-  <Overview>Rediscover the movies and shows you already own: trivia pops up while you watch, and every note shows its proof. If your player shows subtitles, it shows Factrack.[br][br]Keep your player: Factrack writes a small subtitle file next to each video, and your media server offers it like any other subtitle. So it works in the Plex app, Jellyfin, Emby, Infuse, Plezy, VLC or a smart TV. Pick the trivia track from the subtitles menu (Plex lists it as &quot;No linguistic content&quot;) and notes appear on screen. No new app, nothing to install on your TV.[br][br][b]Why you'll like it[/b][br]- Every note is proved: a word-for-word source quote and a link.[br]- Your whole library, automatically: new titles get notes within minutes, no Plex Pass needed.[br]- Free, private, open source: community notes need no account, no ads, no tracking.[br]- Light, Medium or Heavy amounts, spoilers off for first-time viewers, and Now playing on any phone.[br][br][b]How it works[/b][br]1. Point it at your library: Plex (recommended), or Jellyfin, Emby or plain folders (experimental).[br]2. It gathers the community's checked notes. Optionally, an AI you choose (Claude, Gemini, OpenAI-compatible or Ollama) fills gaps with your own key, within limits you set; notes its source doesn't back up are thrown out.[br]3. It times them to your copy's dialogue, so they land on the right line.[br]4. Press play in your usual player and pick the trivia track.[br][br]Setup: set Media to the same share your media server uses (read/write), apply, open the WebUI, and the wizard takes about five minutes. Set a password in its last step.[br][br]AI disclosure: Factrack is written with the help of AI coding assistants (Anthropic's Claude), directed and reviewed by its maintainer. Every change passes the test suite before an image is published, and the code is open source under the MIT license.[br][br]Not affiliated with Plex, Jellyfin, Emby or Lime Technology.</Overview>
-  <Requires>The Media path must be the same share your media server uses, read/write: Factrack writes a small trivia .srt next to each video. Your media server should read local subtitle files (in Plex: the library's "Use local assets" agent setting).</Requires>
+  <Overview>Rediscover the movies and shows you already own: facts pop up while you watch, and every fact shows its proof. If your player shows subtitles, it shows Factrack.[br][br]Keep your player: Factrack writes a small subtitle file next to each video, and your media server offers it like any other subtitle. So it works in the Plex app, Jellyfin, Emby, Infuse, Plezy, VLC or a smart TV. Pick the facts track from the subtitles menu (Plex lists it as &quot;No linguistic content&quot;) and facts appear on screen. No new app, nothing to install on your TV.[br][br][b]Why you'll like it[/b][br]- Every fact is proved: a word-for-word source quote and a link.[br]- Your whole library, automatically: new titles get facts within minutes, no Plex Pass needed.[br]- Free, private, open source: community facts need no account, no ads, no tracking.[br]- Light, Medium or Heavy amounts, spoilers off for first-time viewers, and Now playing on any phone.[br][br][b]How it works[/b][br]1. Point it at your library: Plex (recommended), or Jellyfin, Emby or plain folders (experimental).[br]2. It gathers the community's checked facts. Optionally, an AI you choose (Claude, Gemini, OpenAI-compatible or Ollama) fills gaps with your own key, within limits you set; facts its source doesn't back up are thrown out.[br]3. It times them to your copy's dialogue, so they land on the right line.[br]4. Press play in your usual player and pick the facts track.[br][br]Setup: set Media to the same share your media server uses (read/write), apply, open the WebUI, and the wizard takes about five minutes. Set a password in its last step.[br][br]AI disclosure: Factrack is written with the help of AI coding assistants (Anthropic's Claude), directed and reviewed by its maintainer. Every change passes the test suite before an image is published, and the code is open source under the MIT license.[br][br]Not affiliated with Plex, Jellyfin, Emby or Lime Technology.</Overview>
+  <Requires>The Media path must be the same share your media server uses, read/write: Factrack writes a small .srt of facts next to each video. Your media server should read local subtitle files (in Plex: the library's "Use local assets" agent setting).</Requires>
   <Category>MediaApp:Video Tools:Utilities</Category>
   <Changes>### 0.6.1 (2026-12-23)
 - Posters in the Library, on title pages and in Now playing, from your own media server.
@@ -43,146 +43,8 @@
 - Open large libraries faster and keep searches made while the server reads titles.
 - Keep trivia in time with translated dialogue and clear upcoming notifications when playback stalls.
 
-### 0.5.0 (2026-12-21)
-- See which movies and episodes have community notes, which you can add and which are ready to watch.
-- Find just the community matches that need subtitles. Setup suggests matching titles first.
-
-### 0.4.30 (2026-12-20)
-- Holds upcoming trivia notifications when a player stops reporting or the media server goes offline.
-
-### 0.4.29 (2026-12-20)
-- Ignores broken subtitle timing, preserves note delays across playback speeds and speeds up combined subtitles.
-
-### 0.4.28 (2026-12-20)
-- Prevents late playback reports from undoing a stop or seek and keeps Now Playing in sync at slow speeds.
-
-### 0.4.27 (2026-12-20)
-- Keeps refreshed notes when older requests finish late and improves timing on overlapping translated lines.
-
-### 0.4.26 (2026-12-20)
-- Reduces startup work and memory use on large libraries and speeds up subtitle matching.
-
-### 0.4.25 (2026-12-20)
-- Checks which Plex copy is playing before the first live notification after a restart.
-
-### 0.4.24 (2026-12-20)
-- Keeps live trivia separate when Plex viewers watch different versions of one title.
-
-### 0.4.23 (2026-12-20)
-- Fits trivia to the Plex version a player requests and reports unavailable copies.
-
-### 0.4.22 (2026-12-20)
-- Retries unreadable subtitle caches and skips invalid dialogue cues.
-- Keeps verified timing for unchanged copies and reduces repeat video probes.
-
-### 0.4.21 (2026-12-20)
-- Keeps title page refreshes out of the generation queue.
-- Clears outdated library totals after a confirmed withdrawal and keeps your exports intact.
-
-### 0.4.20 (2026-12-20)
-- Skips unnecessary video reads during scheduled checks and keeps subtitle retries visible after restarts.
-- Keeps community updates free of generation requests and ignores stale work after switching libraries.
-- Shows when Settings is still waiting for the first library scan.
-
-### 0.4.19 (2026-12-20)
-- Keeps libraries, folder mappings and title status separate when you switch media servers.
-- Keeps your working connection if a save fails and matches same-name Plex servers by address.
-
-### 0.4.18 (2026-12-20)
-- Keeps previous libraries and folder mappings if a new selection cannot be read.
-- Lets setup retry a failed save and protects the working Plex connection during sign-in.
-
-### 0.4.17 (2026-12-20)
-- Speeds up repeat requests while keeping each movie cut's timing separate.
-- Uses the requested video version for notes when playing from media folders.
-
-### 0.4.16 (2026-12-20)
-- Fits notes separately for each movie cut, including multiple versions of a title in the same library.
-- Keeps a subtitle read error on one title from stopping updates for the rest of the library.
-
-### 0.4.15 (2026-12-20)
-- Protects older subtitle copies from automatic cleanup and replacement after an edit or interrupted write.
-- Checks current file records when a video moves with its subtitles.
-
-### 0.4.14 (2026-12-20)
-- Fixes drifting notes when subtitles are translated or end at different points in the credits.
-- Checks cue timing across multiple scenes before changing speed. Reports when a fit could not be established.
-- Preserves subtitle choices, processes additional multipart copies and protects existing files when a write fails.
-
-### 0.4.13 (2026-12-20)
-- Setup waits for the correct library list and offers a retry when a connection fails.
-- Parent folders include all their subfolders. Resume setup after restarting without losing your media list.
-- Fixes subtitle validation, password retries, provider switching, saved scan schedules and stale note previews.
-
-### 0.4.12 (2026-12-19)
-- Fitting notes again after a copy changes never asks the AI, and reads no subtitle files to notice it.
-- Subtitle files served to players are labelled with their real character set.
-
-### 0.4.11 (2026-12-19)
-- "Signs &amp; Songs", lyrics and foreign-parts subtitle tracks are no longer used as the dialogue.
-- Libraries copied from a Mac (hidden ._ files) keep their Subs folder subtitles.
-- Subtitle files with old Mac line ends are read; a video name too long for a subtitle file says so.
-- A better copy saved under the same name (or re-synced subtitles) gets its notes fitted again.
-
-### 0.4.10 (2026-12-19)
-- Plex, Jellyfin or Emby on a Mac: titles with accented names (Amélie) get their trivia track.
-
-### 0.4.9 (2026-12-19)
-- Trivia files that moved with their video (a renamed folder, a new media path) are updated again.
-- Plex's optimized copies (Plex Versions) get no trivia file.
-- Fix match follows a renamed or moved folder.
-
-### 0.4.8 (2026-12-19)
-- Plain folders: trailers and other extras beside a film no longer get the film's notes.
-- A show that shares its name with another (The Office, The Twilight Zone) is never guessed: pick it with Fix match.
-- An app asking by a file name two shows share gets its own show.
-
-### 0.4.7 (2026-12-19)
-- A film or episode upgraded to a new file (Radarr, Sonarr) gets its trivia track again.
-- New subtitle files after a display change show up in Plex, Jellyfin and Emby right away.
-- A commentary subtitle track is never used as the film's dialogue.
-
-### 0.4.6 (2026-12-19)
-- Subtitle files named .SRT (capital letters) are read as the film's dialogue.
-- Plex, Jellyfin or Emby on Windows: folder mappings work.
-- Titles showing an error are tried again at the scheduled check.
-
-### 0.4.5 (2026-12-19)
-- A title matched again (Fix Match, Identify) no longer keeps the old film's trivia.
-- Titles marked "No subtitles" are looked at again once subtitles arrive.
-- Changing a track's code removes the files under the old code.
-
-### 0.4.4 (2026-12-19)
-- Jellyfin and Emby: each part of a film split into parts gets its own notes, and both episodes of a double-episode file get theirs.
-- Community tracks for films with several cuts can be saved in the note editor again.
-- Stray control characters are kept out of subtitle files; Chinese, Japanese and Korean reading speed is counted right.
-- DVD and Blu-ray folders are no longer split into many titles.
-
-### 0.4.3 (2026-12-19)
-- Subtitle files: on another cut of a film, a note ends with its own scene instead of running into the next.
-- One very long word no longer squeezes a note into a narrow column; the "ⓘ" stays with the first word.
-- Korean and emoji are counted as two columns wide, so Korean notes fit the screen.
-
-### 0.4.2 (2026-12-19)
-- Subtitle files: the "(AI, not checked)" label always stays on one line.
-- A film in parts with a part missing no longer gets the whole film's notes in the later part.
-- A subtitle folder named both Subs and subs is read once.
-
-### 0.4.1 (2026-12-19)
-- Subtitle files: other cuts of a film (theatrical, extended) are timed to the cut you have, even without subtitles.
-- Films split into parts (pt1, pt2) and double episodes in one file get the right notes in each.
-- The dialogue + trivia track keeps the trivia in one place under the dialogue, keeps the film's italics, and reads more subtitle files (UTF-16, missing blank lines).
-- Notes never overlap or flash by after a cut scene, and never end on a lone word.
-- Dialogue is never read from forced subtitles or another title's file; files from 0.3 are replaced after updating, not refused.
-
-### 0.4.0 (2026-12)
-- First Community Apps release.
-- Jellyfin, Emby and plain media folders (experimental), next to Plex.
-- New titles get notes within 10 minutes, without Plex Pass.
-- Now playing: trivia on your phone for whatever is playing.
-- Gemini as an AI provider, and optional web research.
-- Protects your own subtitle files; safer with damaged files, full disks and big libraries.
-- Works behind a reverse proxy under a sub-path. :latest follows releases only; :main follows every merge.</Changes>
+Earlier versions: https://github.com/cmgfender/factrack-server/releases
+  </Changes>
   <MinVer>6.9.0</MinVer>
   <DonateText>Support Factrack on Patreon</DonateText>
   <DonateLink>https://www.patreon.com/cw/charleschuckcharlie</DonateLink>
@@ -194,8 +56,8 @@
   <Screenshot>https://raw.githubusercontent.com/cmgfender/factrack-server/main/unraid/screenshots/5-ai-limits.png</Screenshot>
   <WebUI>http://[IP]:[PORT:8642]/</WebUI>
   <Config Name="Web UI port" Target="8642" Default="8642" Mode="tcp" Description="Port for the Factrack web UI and the API player apps use." Type="Port" Display="always" Required="true" Mask="false">8642</Config>
-  <Config Name="Media" Target="/media" Default="/mnt/user/media" Mode="rw" Description="Your media share (the same files Plex, Jellyfin or Emby use). Factrack reads subtitles and writes a small trivia .srt next to each video, so it needs read/write." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/media</Config>
-  <Config Name="Config" Target="/config" Default="/mnt/user/appdata/factrack" Mode="rw" Description="Settings, your own notes and a cache. Back this folder up." Type="Path" Display="advanced" Required="true" Mask="false">/mnt/user/appdata/factrack</Config>
+  <Config Name="Media" Target="/media" Default="/mnt/user/media" Mode="rw" Description="Your media share (the same files Plex, Jellyfin or Emby use). Factrack reads subtitles and writes a small .srt of facts next to each video, so it needs read/write." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/media</Config>
+  <Config Name="Config" Target="/config" Default="/mnt/user/appdata/factrack" Mode="rw" Description="Settings, your own facts and a cache. Back this folder up." Type="Path" Display="advanced" Required="true" Mask="false">/mnt/user/appdata/factrack</Config>
   <Config Name="PUID" Target="PUID" Default="99" Mode="" Description="User the server runs as (99 is Unraid's nobody). 0 runs as root." Type="Variable" Display="advanced" Required="false" Mask="false">99</Config>
   <Config Name="PGID" Target="PGID" Default="100" Mode="" Description="Group the server runs as (100 is Unraid's users)." Type="Variable" Display="advanced" Required="false" Mask="false">100</Config>
   <Config Name="UMASK" Target="UMASK" Default="" Mode="" Description="Optional. Permissions for the subtitle files it writes next to your videos, as in other containers: 000 lets anyone on your shares change or delete them, 022 (the default when empty) only the owner." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>

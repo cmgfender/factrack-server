@@ -2,40 +2,40 @@
 
 ### If your player shows subtitles, it shows Factrack.
 
-**Rediscover the movies and shows you already own.** Trivia pops up while you watch, and every note shows its proof.
+**Rediscover the movies and shows you already own.** Facts pop up while you watch, and every fact shows its proof.
 
-![A trivia note popping up under the dialogue, as a subtitle](docs/demo.gif)
+![A trivia fact popping up under the dialogue, as a subtitle](docs/demo.gif)
 
 <sub>The subtitle file Factrack writes, playing over a made-up film.</sub>
 
 Keep the player you have. The server writes a small subtitle file next to each
 video, and your media server offers it like any other subtitle. So it works in the Plex app, Jellyfin, Emby, Infuse,
-Plezy, VLC or a smart TV, on your TV, phone or computer. Open the subtitles menu, pick the trivia track (Plex lists it
-as "No linguistic content"), and notes appear on screen. No new app, nothing to install on your TV.
+Plezy, VLC or a smart TV, on your TV, phone or computer. Open the subtitles menu, pick the facts track (Plex lists it
+as "No linguistic content"), and facts appear on screen. No new app, nothing to install on your TV.
 
-- **Every note is proved:** a word-for-word source quote and a link.
-- **Your whole library, automatically:** new titles get notes within minutes.
+- **Every fact is proved:** a word-for-word source quote and a link.
+- **Your whole library, automatically:** new titles get facts within minutes.
 - **Free, private, open source:** no account, no ads, no tracking.
 
 **[Install on Unraid](https://ca.unraid.net/apps/factrack-1cw3r1v1aerls7)** · [Docker](https://github.com/cmgfender/factrack-server#run-it-on-unraid-or-any-docker-host) ·
 [Official site](https://charleschuckcharlie.com/factrack/server) ·
 [Community](https://charleschuckcharlie.com/factrack/community)
 
-**First visit** · Open **Library → Available to add** and pick a title. **Get facts** there is free: the community already has them. **Community matches** includes titles already on your server and those that still need English text subtitles. **Ready to watch** shows prepared trivia tracks. The counts overlap and each episode counts separately.
+**First visit** · Open **Library → Available to add** and pick a title. **Get facts** there is free: the community already has them. **Community matches** includes titles already on your server and those that still need English text subtitles. **Ready to watch** shows prepared facts tracks. The counts overlap and each episode counts separately.
 
-| The Library on your server | A title's notes, each with its proof | Optional: notes on your phone too |
+| The Library on your server | A title's facts, each with its proof | Optional: facts on your phone too |
 |---|---|---|
-| ![Library](https://raw.githubusercontent.com/cmgfender/factrack-server/main/unraid/screenshots/1-library.png) | ![Notes with proof](https://raw.githubusercontent.com/cmgfender/factrack-server/main/unraid/screenshots/2-notes-with-proof.png) | ![Now playing](https://raw.githubusercontent.com/cmgfender/factrack-server/main/unraid/screenshots/3-now-playing-phone.png) |
+| ![Library](https://raw.githubusercontent.com/cmgfender/factrack-server/main/unraid/screenshots/1-library.png) | ![Facts with proof](https://raw.githubusercontent.com/cmgfender/factrack-server/main/unraid/screenshots/2-notes-with-proof.png) | ![Now playing](https://raw.githubusercontent.com/cmgfender/factrack-server/main/unraid/screenshots/3-now-playing-phone.png) |
 
 <sub>Screenshots from the end-to-end test, with made-up films.</sub>
 
 ## How it works
 
 1. **Point it at your library.** Plex, or Jellyfin, Emby or plain folders (experimental). Setup takes about five minutes.
-2. **It gathers notes.** The community's checked notes first. An AI you choose can fill gaps with your own key;
-   any note its source doesn't back up is thrown out.
-3. **It times them to your copy,** so notes land on the right line in any cut or rip.
-4. **Press play in your usual player** and pick the trivia subtitle track.
+2. **It gathers facts.** The community's checked facts first. An AI you choose can fill gaps with your own key;
+   any fact its source doesn't back up is thrown out.
+3. **It times them to your copy,** so facts land on the right line in any cut or rip.
+4. **Press play in your usual player** and pick the Factrack subtitle track.
 
 Also: Light, Medium or Heavy amounts, spoilers off for first-time viewers, and **Now playing** on any phone.
 Built on the open [Factrack standard](https://charleschuckcharlie.com/factrack/standard); the
@@ -87,15 +87,15 @@ docker run -d --name factrack -p 8642:8642 \
 
 Open `http://YOUR-SERVER:8642`. The setup wizard starts with **where your media is**: sign in to Plex, Jellyfin
 (with a Quick Connect code) or Emby, or pick folders of video files. Then it walks through picking libraries (it finds
-your media folders automatically), choosing where trivia comes from (community tracks only, Claude, Gemini, any
+your media folders automatically), choosing where facts come from (community tracks only, Claude, Gemini, any
 OpenAI-compatible API, or Ollama), how it shows up, and making a first track. An Unraid template is in [`unraid/`](https://github.com/cmgfender/factrack-server/blob/main/unraid/factrack.xml).
 
-New titles get notes within minutes: the server asks Plex, Jellyfin or Emby every 10 minutes whether anything
+New titles get facts within minutes: the server asks Plex, Jellyfin or Emby every 10 minutes whether anything
 was added (no Plex Pass needed), and reacts at once to a webhook if you set one up. Media folders are looked at on
 each scheduled check (once a day at 3 AM by default, in the server's time zone: Unraid passes its own as `TZ`).
 
 When setup finishes, the server checks everything a first run depends on (your media server or folders, that it can see and write next to
-your video files, subtitles, note repositories, AI settings) and says what to fix. Run it again any time from
+your video files, subtitles, fact repositories, AI settings) and says what to fix. Run it again any time from
 **Settings > Check setup**.
 
 It runs as user 99, group 100 (Unraid's `nobody:users`), so the files it writes match the rest of your shares. Set
@@ -124,8 +124,8 @@ What it writes next to each video file (every version Plex has, each fitted to i
 
 | File | What it is | Plex app shows | Plezy shows |
 | --- | --- | --- | --- |
-| `Movie (Year).zxx.srt` | Trivia only | No linguistic content | ZXX |
-| `Movie (Year).mis.srt` | The film's own dialogue and the trivia together, so you don't have to choose | Uncoded language | MIS |
+| `Movie (Year).zxx.srt` | Facts only | No linguistic content | ZXX |
+| `Movie (Year).mis.srt` | The film's own dialogue and the facts together, so you don't have to choose | Uncoded language | MIS |
 
 In any Plex app, pick one of those from the subtitles menu while playing. Plex can't give a subtitle file its own
 name, so apps name the track after its language code (some just say Unknown). The codes aren't real languages, so
@@ -142,7 +142,7 @@ Factrack's tracks never replace your real subtitles. Jellyfin can show a name, s
 | **Emby** | Emby's provider ids. Sign in with a user name and password | Next to the video; Emby is asked to refresh | Experimental |
 | **Folders** | Ids in the folder or file name (`{imdb-tt0113277}`), `.nfo` files, then a search of Wikidata by name and year ([SPEC Appendix D](https://github.com/cmgfender/factrack/blob/main/SPEC.md#appendix-d-finding-the-title-of-a-video-file)). Wrong or missing? **Fix match** on the title page | Next to the video, for any player | Experimental |
 
-Factrack reads one place at a time: connecting another (Settings › Where your media is) replaces the current one, and notes already written are kept. Folders must be inside `/media` in the container.
+Factrack reads one place at a time: connecting another (Settings › Where your media is) replaces the current one, and facts already written are kept. Folders must be inside `/media` in the container.
 With an OpenSubtitles API key in settings (`opensubtitles_api_key`), a file's hash is tried before its name. For
 plain folders the server also plays the files to apps on your own network (`/api/v1/media/files/{id}/stream`); it
 refuses anything from outside your network, even behind a reverse proxy.
@@ -191,6 +191,10 @@ facts are ready, when AI facts wait for your review, or when your media server s
 | `POST /api/v1/plex/{ratingKey}/generate?more=true` | Find more: the title keeps every note, and the AI looks for facts none of them covers, anywhere in the film, placed clear of the existing notes. Also at the spec's `POST /api/v1/tracks/{path}/more` (poll `GET` of the same address). Poll the same way |
 | `GET /api/v1/plex/{ratingKey}/generate` | How that's going: `state` (idle, queued, working, done, failed, unavailable), `message`, `progress` (0 to 1), `notes`, `covered`, `can_start` and `reason` |
 
+The API and the open format call a fact a *note*. `/openapi.json` describes every answer, field by field, and `/api/docs`
+shows it with your own titles. Facts and lists carry an `ETag`: send it back as `If-None-Match`, and an unchanged answer is
+an empty `304`.
+
 **Notes for a title that has none.** If `/.well-known/factrack` says `"generate": true`, a player can offer a button
 before playback. `POST …/generate` queues the title ahead of everything else, and the AI writes the stretch the viewer
 is about to watch first, so they can press play right away. Poll `GET …/generate` every few seconds and show its
@@ -237,15 +241,15 @@ copy its address from **Settings** (it ends in a secret `?key=…`, so strangers
 Settings > Webhooks. Upgrading from 0.3.1 or earlier? Copy the address again, because the old one without a key is
 now refused.
 
-## How notes are made
+## How facts are made
 
 1. Reads the movie's own English subtitles: a file next to it, a text track inside it, or the subtitles Plex downloaded
-   for it. That's the timeline notes get pinned to.
+   for it. That's the timeline facts get pinned to.
 2. Gathers sources: the Wikipedia article (found exactly via the IMDb ID) plus any text files you add.
-3. Asks an AI for notes. Every note must quote a subtitle line and copy its evidence word for word from a source.
-4. Code throws out any note whose quote isn't in the subtitles or whose evidence isn't in the source.
-5. A second AI pass fact-checks each note against its evidence and drops anything unsupported.
-6. Writes the track, a trivia `.srt` next to your video, and a report of what was kept and dropped and why.
+3. Asks an AI for facts. Every fact must quote a subtitle line and copy its evidence word for word from a source.
+4. Code throws out any fact whose quote isn't in the subtitles or whose evidence isn't in the source.
+5. A second AI pass fact-checks each fact against its evidence and drops anything unsupported.
+6. Writes the track, a `.srt` of facts next to your video, and a report of what was kept and dropped and why.
 
 ## Try it
 
@@ -260,9 +264,9 @@ factrack generate \
 
 This writes `The Shawshank Redemption (1994).zxx.srt` next to the video. In Plex, refresh the movie's metadata, then
 pick the extra subtitle track. Plex can't give a subtitle file its own name, so apps name it after the language code:
-the Plex app shows "No linguistic content" (`.zxx`, trivia only) and "Uncoded language" (`.mis`, dialogue and trivia),
+the Plex app shows "No linguistic content" (`.zxx`, facts only) and "Uncoded language" (`.mis`, dialogue and facts),
 Plezy shows ZXX and MIS, and some apps say Unknown. The codes aren't real languages, so they never replace real subtitles.
-Read `tt0111161.report.txt` to see every note, its evidence, and what was rejected.
+Read `tt0111161.report.txt` to see every fact, its evidence, and what was rejected.
 
 Use `--out ./out` to write somewhere else while testing.
 
@@ -270,55 +274,55 @@ Use `--out ./out` to write somewhere else while testing.
 
 Save any page's text to a `.txt` file and pass it with `--source`, for example an interview or a magazine article.
 An optional first line `URL: https://...` records where it came from. Don't use IMDb or other trivia sites: the
-community doesn't accept them as proof, so notes that rest on them can't be shared.
-Notes are always rewritten in the AI's own words, never copied.
+community doesn't accept them as proof, so facts that rest on them can't be shared.
+Facts are always rewritten in the AI's own words, never copied.
 
-## Where notes come from
+## Where facts come from
 
-By default the server reads the shared repository, `cmgfender/factrack`. In **Settings > Advanced settings > Community notes** you can:
+By default the server reads the shared repository, `cmgfender/factrack`. In **Settings > Advanced settings > Community facts** you can:
 
 - **Change the default** to a fork, your group's repository, or a mirror (any host serving the same `dist` files).
-  Leave it empty to go back. Shared notes go to whichever repository is the default.
-- **Add more repositories.** They are read after the default, in order. Each adds the notes the ones before it
+  Leave it empty to go back. Shared facts go to whichever repository is the default.
+- **Add more repositories.** They are read after the default, in order. Each adds the facts the ones before it
   don't have, fitted to your copy of the film using its dialogue. Switch one off, remove it, or make it the default.
 - **Read a private repository.** Add a GitHub token (fine-grained, read-only Contents). It is sent to GitHub hosts
   over HTTPS only, never to a mirror or another host.
 
-## Your notes and the community's
+## Your facts and the community's
 
 A title shows two layers, merged each time it's used:
 
-- **The community's notes**, read fresh from the repositories (cached for an hour). They are never copied onto your
-  server, so new notes and fixes from the community reach you on the next scheduled check.
-- **Your layer**: notes written here (by you, the AI or an import), your edits of community notes, and the community
-  notes you hid. It lives in `tracks/{title}.json` and `tracks/{title}.layer` in the settings folder, and a
+- **The community's facts**, read fresh from the repositories (cached for an hour). They are never copied onto your
+  server, so new facts and fixes from the community reach you on the next scheduled check.
+- **Your layer**: facts written here (by you, the AI or an import), your edits of community facts, and the community
+  facts you hid. It lives in `tracks/{title}.json` and `tracks/{title}.layer` in the settings folder, and a
   repository never changes it.
 
-Community notes lead the ranking, your notes fill the gaps, and a note of yours that says the same thing as a
-community note is left out. On a title's page:
+Community facts lead the ranking, your facts fill the gaps, and a fact of yours that says the same thing as a
+community fact is left out. On a title's page:
 
-- **Share with the community** appears when you have saved notes to contribute. Use **Share on GitHub** beside
-  one note or **Review & share** for the group. Opening a draft sends the note, timing and first eligible proof
+- **Share with the community** appears when you have saved facts to contribute. Use **Share on GitHub** beside
+  one fact or **Review & share** for the group. Opening a draft sends the fact, timing and first eligible proof
   to GitHub. All sources stay in your local copy. If a proof quote exceeds 400 characters, shorten it to the
-  sentence that backs the note. Check any pair flagged as a possible duplicate. Sign in, review the draft and
+  sentence that backs the fact. Check any pair flagged as a possible duplicate. Sign in, review the draft and
   confirm the licence before submitting. Each part creates a separate issue that may be public. If a draft is too long, copy the supplied
   text into the **Notes** box. The community checks submissions before adding them.
 - **Import facts** lets you paste facts or start with a template. **Check facts** previews additions, updates,
-  repeats and problems. You can save the valid notes and fix the rest later. Matching IDs update existing notes.
-  To replace the whole local set, fix any problems first. Open **Replace all local notes instead** and select
-  **Review replacement** to compare the totals. **Keep current notes** cancels. The previous set is backed up
-  when you confirm. Community notes stay in place.
-- **Send to Plex** writes the subtitle files now. With *Send new AI notes to Plex automatically* off in Settings,
-  new AI notes wait there as *Ready to review*.
-- **More > Replace unchecked drafts** requests new drafts. Factrack keeps notes you wrote, imported or checked and
+  repeats and problems. You can save the valid facts and fix the rest later. Matching IDs update existing facts.
+  To replace the whole local set, fix any problems first. Open **Replace all local facts instead** and select
+  **Review replacement** to compare the totals. **Keep current facts** cancels. The previous set is backed up
+  when you confirm. Community facts stay in place.
+- **Send to Plex** writes the subtitle files now. With *Send new AI facts to Plex automatically* off in Settings,
+  new AI facts wait there as *Ready to review*.
+- **More > Replace unchecked drafts** requests new drafts. Factrack keeps facts you wrote, imported or checked and
   corrections saved since the server began recording edits. Older unchecked corrections may look like untouched drafts.
-  Use **Find more** to keep every note, or **Backups** to restore a previous version.
+  Use **Find more** to keep every fact, or **Backups** to restore a previous version.
 - **Settings > Advanced > Backup** downloads everything (settings, your facts, each title's status) as one file, and puts
   it back on this server or another. It leaves out sign-ins and keys unless you tick them, which needs a password set.
-- **More > Backups** lists earlier versions of your notes (saved before the AI rewrites them or an import replaces them). **Restore** puts one
-  back and keeps the current notes as another backup.
+- **More > Backups** lists earlier versions of your facts (saved before the AI rewrites them or an import replaces them). **Restore** puts one
+  back and keeps the current facts as another backup.
 
-Settings > Advanced settings > *Schedule* > *Scheduled check* sets how often the server looks for new titles and new community notes (every
+Settings > Advanced settings > *Schedule* > *Scheduled check* sets how often the server looks for new titles and new community facts (every
 hour to once a week, starting at an hour you pick).
 
 ## Other AI providers
@@ -330,17 +334,17 @@ hour to once a week, starting at an hour you pick).
 | Any OpenAI-compatible API (OpenAI, OpenRouter, LM Studio, vLLM) | `FACTRACK_PROVIDER=openai`, `FACTRACK_BASE_URL`, `FACTRACK_MODEL` (default `gpt-6.2-sol` on OpenAI itself), `FACTRACK_API_KEY` |
 | Ollama | `FACTRACK_PROVIDER=ollama`, `FACTRACK_MODEL=llama3.1:70b`, optional `FACTRACK_BASE_URL=http://unraid:11434/v1` |
 
-Local models invent more facts and are worse at copying evidence exactly, so expect more rejected notes.
+Local models invent more facts and are worse at copying evidence exactly, so expect more rejected facts.
 
 When Google or OpenAI retires a model, a saved setting that still names it moves to the replacement the next time the server starts, and the log says so (for example `gemini-2.5-pro` becomes `gemini-4-carbon`, `gpt-5` becomes `gpt-6.2-sol`). A retired `FACTRACK_MODEL` is swapped the same way, with a warning to update it.
 
 ### Research on the web too
 
-By default the AI writes notes only from the title's Wikipedia article. Settings > *Research on the web too* also
+By default the AI writes facts only from the title's Wikipedia article. Settings > *Research on the web too* also
 gives it up to 5 more articles: the ones Wikipedia cites, and (with Claude or Gemini) what their web search finds.
 The proof rules don't change:
 
-- The server fetches each page itself, and a note is kept only if its proof quote is found word for word in that
+- The server fetches each page itself, and a fact is kept only if its proof quote is found word for word in that
   page's text. The proof links to the page and records the day it was read.
 - IMDb and other trivia sites are never read (the community doesn't accept them as proof), nor Wikipedia mirrors,
   social media or video sites. One page per site.
@@ -350,7 +354,7 @@ It costs more per title, because the AI reads more.
 
 ## Options
 
-`factrack generate --help` lists everything. Useful ones: `--max-notes 20`, `--min-gap 60` (seconds between notes),
+`factrack generate --help` lists everything. Useful ones: `--max-notes 20`, `--min-gap 60` (seconds between facts),
 `--no-verify` (skip the fact-check pass), `--lang zxx` (subtitle language code), `--source FILE` (repeatable).
 
 ## Development
@@ -367,8 +371,8 @@ The end-to-end test uses real video files (made with ffmpeg) and a simulated Ple
 ## FAQ
 
 **What is the Factrack server?**
-A free, open-source, self-hosted server that adds trivia notes to the movies and shows in your library. Every note
-carries its proof (the exact source passage and a link), and notes reach any player as an extra subtitle track.
+A free, open-source, self-hosted server that adds facts to the movies and shows in your library. Every fact
+carries its proof (the exact source passage and a link), and facts reach any player as an extra subtitle track.
 
 **How do I install it on Unraid?**
 Open **Apps** in the Unraid web UI, search for **Factrack** and click **Install** ([its Community Apps page](https://ca.unraid.net/apps/factrack-1cw3r1v1aerls7)). Point **Media** at the share your
@@ -383,13 +387,13 @@ No. New titles are found by asking your media server every 10 minutes. A Plex we
 makes it faster.
 
 **Do I need an AI key?**
-No. Community notes are free and need no key. An AI key (Claude, Gemini, any OpenAI-compatible API or Ollama) only
-lets the server write notes for titles the community hasn't covered, within daily and monthly limits you set.
+No. Community facts are free and need no key. An AI key (Claude, Gemini, any OpenAI-compatible API or Ollama) only
+lets the server write facts for titles the community hasn't covered, within daily and monthly limits you set.
 
-**Why can't I find the trivia subtitle track?**
+**Why can't I find the Factrack subtitle track?**
 Check that the server's media folder is the same share your media server uses, with read/write access, and that the
 Plex library uses local media assets. Then refresh the title's metadata. Plex can't name a subtitle file, so apps
-show it by its code: "No linguistic content" (ZXX) is trivia only, "Uncoded language" (MIS) is dialogue and trivia.
+show it by its code: "No linguistic content" (ZXX) is facts only, "Uncoded language" (MIS) is dialogue and facts.
 **Settings > Check setup** says what to fix.
 
 **Which subtitles does it need?**
@@ -399,7 +403,7 @@ they appear to place community facts. When those times don't clearly match, it a
 The AI and the dialogue + facts track always need text.
 
 **Is there an Apple TV app?**
-Yes, in beta. [Factrack for Apple TV](https://github.com/cmgfender/factrack-server#the-apple-tv-app) shows notes as pop-ups over your Plex library.
+Yes, in beta. [Factrack for Apple TV](https://github.com/cmgfender/factrack-server#the-apple-tv-app) shows facts as pop-ups over your Plex library.
 It's a separate app with a subscription, also when you use your own server. The server itself works with any player.
 
 **Is it free?**
@@ -409,7 +413,7 @@ Yes. The server is MIT-licensed, with no accounts, ads or tracking, and everythi
 
 The Factrack server is free and open source. If it's useful to you, you can support it on
 **[Patreon](https://www.patreon.com/cw/charleschuckcharlie)**. Support pays for development time and the tools behind
-it, so the server stays free and independent. Not able to give? A GitHub star, a bug report, or a note added or fixed
+it, so the server stays free and independent. Not able to give? A GitHub star, a bug report, or a fact added or fixed
 in the [community](https://charleschuckcharlie.com/factrack/community) helps too.
 
 ## How Factrack is made (AI disclosure)
@@ -424,8 +428,8 @@ source, so all of it can be read and checked.
 - **Something broke?** Open **Settings > Check setup**, press **Download diagnostics** (it leaves out your tokens and
   keys) and attach the zip to a [new issue](https://github.com/cmgfender/factrack-server/issues/new/choose). The log
   is `logs/factrack.log` in the settings folder.
-- **A note is wrong?** Edit or delete it on the title's page (that changes only your server). To fix it for everyone,
-  use [Report a wrong note](https://github.com/cmgfender/factrack/issues/new?template=wrong-note.yml).
+- **A fact is wrong?** Edit or delete it on the title's page (that changes only your server). To fix it for everyone,
+  use [Report a wrong fact](https://github.com/cmgfender/factrack/issues/new?template=wrong-note.yml).
 - **A security problem?** Please report it privately: see [SECURITY.md](https://github.com/cmgfender/factrack-server/blob/main/SECURITY.md).
 - **Anything else:** help@charleschuckcharlie.com for help, info@charleschuckcharlie.com for everything else.
 - **Unraid:** [the Community Apps listing](https://ca.unraid.net/apps/factrack-1cw3r1v1aerls7) links here; the template is [`unraid/factrack.xml`](https://github.com/cmgfender/factrack-server/blob/main/unraid/factrack.xml) and
@@ -433,7 +437,7 @@ source, so all of it can be read and checked.
 
 ## License
 
-MIT. Community notes are CC BY-SA 4.0 (see the [Factrack repository](https://github.com/cmgfender/factrack)).
+MIT. Community facts are CC BY-SA 4.0 (see the [Factrack repository](https://github.com/cmgfender/factrack)).
 
 The Docker image is built on the official Python image and Debian's `ffmpeg` package, each under its own license;
 their sources are at [hub.docker.com/_/python](https://hub.docker.com/_/python) and
