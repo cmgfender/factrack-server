@@ -1,0 +1,53 @@
+# Factrack for Jellyfin
+
+Facts about the film or episode you're watching, at the moment they matter. This plugin adds them to your library from
+inside Jellyfin, with no Factrack server.
+
+It reads the [Factrack community](https://github.com/cmgfender/factrack), times each title's facts to your own copy
+using its subtitles, and writes two subtitle tracks next to the video:
+
+- `Film.Factrack.zxx.srt`: the facts
+- `Film.Factrack with dialogue.mis.srt`: the dialogue with the facts under it
+
+While something plays, open the subtitle menu and pick one. Jellyfin 12 calls them **Factrack** and **Factrack with
+dialogue**; Jellyfin 10.11 shows **Factrack.zxx** and **Factrack with dialogue.mis**.
+
+## Install
+
+You need Jellyfin 12, or 10.11. Each has its own zip.
+
+1. In Jellyfin's data folder, open `plugins` and make a folder named `Factrack`.
+2. Unzip the file for your Jellyfin into it.
+3. Restart Jellyfin.
+
+The first check starts by itself about half a minute later. To see how it's going or change anything, open
+**Dashboard → Plugins → Factrack**.
+
+## Good to know
+
+- **When it runs.** Every 6 hours, about a minute after a title is added or changed, and when you save the settings.
+- **A title needs English text subtitles**, inside the video or as an `.srt` beside it, because the facts are timed by
+  what is said. Without them the settings page lists the title instead of guessing.
+- **Your files are safe.** The plugin keeps a receipt of what it wrote. It never replaces or removes a file that it
+  didn't write, or that someone edited since.
+- **Facts come on by themselves?** With the subtitle mode set to *Default*, Jellyfin turns on any subtitle file that
+  sits beside a video. To choose for yourself, open your user settings, then **Subtitles**, and pick another mode.
+- **Read-only library?** The files are kept in Jellyfin's own data folder and show up the same way.
+- **You already run a Factrack server?** Titles it writes for are left alone. One of the two is enough.
+- **Private.** Your library's titles aren't sent anywhere as a list. GitHub sees requests for the facts of the titles
+  that have some, as with any download. Nothing is generated: every fact comes from the community.
+- **To remove it**, turn off **Add facts to my library** and save, which takes its files away. Then uninstall it.
+
+## Build
+
+```sh
+./pack.sh                                             # dist/: both zips and the catalog entry (.NET 10 SDK, Python 3)
+dotnet test tests/Jellyfin.Plugin.Factrack.Tests      # needs a checkout of cmgfender/factrack beside this repository,
+                                                      # or FACTRACK_VECTORS set to its tests/vectors
+```
+
+The code in `Format/` follows the [Factrack spec](https://github.com/cmgfender/factrack/blob/main/SPEC.md) and passes
+its shared test vectors. A change to how facts are timed has to be made in the other Factrack libraries too.
+
+This source is MIT, like the rest of Factrack. The built plugin links to Jellyfin's libraries, so the zips are covered
+by the GPLv3.

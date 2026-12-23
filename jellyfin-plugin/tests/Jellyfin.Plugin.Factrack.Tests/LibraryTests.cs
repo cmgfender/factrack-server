@@ -1,0 +1,249 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Reflection;
+using System.Text;
+using Jellyfin.Plugin.Factrack.Format;
+using Jellyfin.Plugin.Factrack.Library;
+using MediaBrowser.Common.Configuration;
+using MediaBrowser.Model.Dto;
+using MediaBrowser.Model.Entities;
+using Microsoft.Extensions.Logging.Abstractions;
+using Map = System.Collections.Generic.Dictionary<string, object?>;
+
+namespace Jellyfin.Plugin.Factrack.Tests;
+
+public sealed class LibraryTests : IDisposable
+{
+    private readonly string _folder = Directory.CreateTempSubdirectory("factrack").FullName;
+
+    public void Dispose() => Directory.Delete(_folder, true);
+
+    [Fact]
+    public void OnlyFilesStillAsWrittenAreReplacedOrRemoved()
+    {
+        var files = Files();
+        var path = At("Film.Factrack.zxx.srt");
+        Assert.Equal(Written.Changed, files.Write(path, "one"));
+        Assert.Equal(Written.Same, files.Write(path, "one"));
+        Assert.Equal(Written.Changed, Files().Write(path, "two")); // after a restart too
+        File.AppendAllText(path, " and mine");
+        Assert.Equal(Written.Edited, Files().Write(path, "three"));
+        Assert.False(Files().Remove(path));
+        Assert.Equal("two and mine", File.ReadAllText(path));
+
+        var theirs = At("Other.Factrack.zxx.srt");
+        File.WriteAllText(theirs, "theirs");
+        Assert.Equal(Written.NotOurs, files.Write(theirs, "one"));
+        Assert.False(files.Remove(theirs));
+        Assert.Equal("theirs", File.ReadAllText(theirs));
+        Assert.Empty(Directory.GetFiles(_folder, ".*")); // nothing half written stays behind
+    }
+
+    [Fact]
+    public void ALinkIsNeverFollowed()
+    {
+        var real = At("real.srt");
+        File.WriteAllText(real, "theirs");
+        File.CreateSymbolicLink(At("Film.Factrack.zxx.srt"), real);
+        Assert.Equal(Written.NotOurs, Files().Write(At("Film.Factrack.zxx.srt"), "one"));
+        Assert.Equal("theirs", File.ReadAllText(real));
+    }
+
+    [Fact]
+    public void AFileThatMovedWithItsVideoIsStillOurs()
+    {
+        Files().Write(At("Film.Factrack.zxx.srt"), "one");
+        Directory.CreateDirectory(At("new"));
+        File.Move(At("Film.Factrack.zxx.srt"), At("new/Film.Factrack.zxx.srt"));
+        Assert.Equal(Written.Changed, Files().Write(At("new/Film.Factrack.zxx.srt"), "two"));
+        Assert.True(Files().Remove(At("new/Film.Factrack.zxx.srt")));
+    }
+
+    [Fact]
+    public void ARemovedFileIsForgotten()
+    {
+        var files = Files();
+        files.Write(At("Film.Factrack.zxx.srt"), "one");
+        Assert.True(files.Remove(At("Film.Factrack.zxx.srt")));
+        Assert.Empty(Files().Paths);
+    }
+
+    [Theory]
+    [InlineData("English", "Film", false)]
+    [InlineData("English Forced", "Film", true)]
+    [InlineData("Director's commentary", "Film", true)]
+    [InlineData("Signs & Songs", "Film", true)]
+    [InlineData("Full dialogue, songs", "Film", false)]
+    [InlineData("Signs English", "Signs (2002)", false)]
+    public void TracksThatArentTheDialogueAreKnownByName(string name, string video, bool partial)
+        => Assert.Equal(partial, SubtitleNames.Partial(name, video));
+
+    [Fact]
+    public void TheVideosOwnDialogueComesFirst()
+    {
+        var source = new MediaSourceInfo
+        {
+            Path = At("Film.mkv"),
+            MediaStreams =
+            [
+                Track(0, "eng", At("Film.eng.srt")), Track(1, "zxx", At("Film.Factrack.zxx.srt")), Track(2, "ger", null), Track(3, null, null),
+                Track(4, "eng", null, forced: true), Track(5, "eng", null), Track(6, "eng", null, codec: "hdmv_pgs_subtitle")
+            ]
+        };
+        Assert.Equal([5, 3, 0], DialogueReader.Candidates(source).Select(s => s.Index));
+    }
+
+    [Fact]
+    public void AFilmInTwoPartsKeepsEveryFactAtItsMoment()
+    {
+        var film = Film(20);
+        var whole = Said(film);
+        List<Copy> parts =
+        [
+            new(whole.Where(c => c.StartMs < 600_000).ToList(), 600_000, null),
+            new(whole.Where(c => c.StartMs >= 600_000).Select(c => c with { StartMs = c.StartMs - 600_000, EndMs = c.EndMs - 600_000 }).ToList(), 700_000, null)
+        ];
+        var pieces = Placer.Parts(film, parts)!;
+        long[] all = [.. Starts(pieces[0]), .. Starts(pieces[1]).Select(s => s + 600_000)];
+        Assert.Equal(Starts(film), all);
+        Assert.All(Starts(pieces[1]), s => Assert.InRange(s, 0, 700_000));
+    }
+
+    [Fact]
+    public void TwoEpisodesInOneFileEachGetTheirFacts()
+    {
+        Map first = Film(10, "alpha"), second = Film(10, "bravo");
+        const long Gap = 1_234_000; // where the second really starts, a little after the first one's listed end
+        var said = Said(first).Concat(Said(second).Select(c => c with { StartMs = c.StartMs + Gap, EndMs = c.EndMs + Gap })).ToList();
+        var both = Placer.Episodes([first, second], new(said, 2_500_000, null))!;
+        Assert.Equal([.. Starts(first), .. Starts(second).Select(s => s + Gap)], Starts(both));
+        Assert.Equal(20, Picker.Notes(both).Select(n => n["id"]).Distinct().Count());
+        Assert.Equal(Starts(second).Select(s => s + Gap), Starts(Placer.Episodes([null, second], new(said, 2_500_000, null))!));
+    }
+
+    [Fact]
+    public void WithoutDialogueNothingIsGuessed()
+    {
+        Assert.Null(Placer.Film(Film(5), new([], 1_200_000, null)));
+        Assert.Null(Placer.Episodes([Film(5)], new([], 1_200_000, null)));
+    }
+
+    [Fact]
+    public void AFileFromAnotherReleaseIsMovedToTheVideosTimes()
+    {
+        var random = new Random(1);
+        List<long> video = [];
+        for (long t = 30_000; t < 5_400_000; t += random.Next(1500, 9000))
+        {
+            video.Add(t);
+        }
+
+        var fit = Timing.Fit(video.Select(t => t - 7000), video)!; // 7 seconds early
+        Assert.All(video, t => Assert.InRange(t - 7000 + fit.MovedBy(t - 7000) - t, -60, 60));
+        List<long> other = [];
+        for (long t = 10_000; t < 5_400_000; t += random.Next(1500, 9000))
+        {
+            other.Add(t);
+        }
+
+        Assert.Null(Timing.Fit(other, video));
+    }
+
+    [Fact]
+    public async Task TheCommunityIsReadOnceAndKept()
+    {
+        var web = new Web();
+        web.Files["api.github.com/repos/a/b/commits/dist"] = new string('a', 40);
+        web.Files[$"raw.githubusercontent.com/a/b/{new string('a', 40)}/index.json"] =
+            """{"format":"factrack-index/0.2","titles":[{"path":"movies/tt1","ids":{"tmdb":9},"notes":1},{"path":"../../etc","notes":1},{"path":"movies/tt2","notes":0}]}""";
+        web.Files[$"raw.githubusercontent.com/a/b/{new string('a', 40)}/movies/tt1/bundle.json"] = Encoding.UTF8.GetString(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(Film(2)));
+        var community = new Community(web, Paths(), NullLogger<Community>.Instance);
+        var catalog = await community.ReadCatalog(["a/b"], default);
+        Assert.Equal(["movies/tt1"], catalog.Repositories[0].Paths);
+        Assert.Equal("movies/tt1", catalog.Repositories[0].ByTmdb["movies/9"]);
+        var (bundles, print) = await community.ReadTitle(catalog, "movies/tt1", default);
+        Assert.Equal(2, Picker.Notes(Assert.Single(bundles)).Count());
+
+        web.Asked.Clear();
+        Assert.Equal(print, (await community.ReadTitle(await community.ReadCatalog(["a/b"], default), "movies/tt1", default)).Print);
+        Assert.Equal(["api.github.com/repos/a/b/commits/dist"], web.Asked); // same commit: nothing else to ask
+
+        web.Down = true;
+        await Assert.ThrowsAsync<CommunityDownException>(() => new Community(web, Paths(), NullLogger<Community>.Instance).ReadCatalog(["a/b"], default));
+    }
+
+    [Fact]
+    public async Task AnAddressThatIsntACommunityIsAnErrorNotAnEmptyOne()
+    {
+        var web = new Web();
+        await Assert.ThrowsAsync<CommunityDownException>(() => new Community(web, Paths(), NullLogger<Community>.Instance).ReadCatalog(["https://example.org/facts/"], default));
+        Assert.Equal(["example.org/facts/index.json"], web.Asked);
+    }
+
+    private static MediaStream Track(int index, string? language, string? path, bool forced = false, string codec = "subrip")
+        => new() { Type = MediaStreamType.Subtitle, Index = index, Language = language, Path = path, IsExternal = path != null, IsForced = forced, Codec = codec };
+
+    private static List<long> Starts(Map track) => Picker.Notes(track).Select(n => n.Long("start_ms")).ToList();
+
+    /// <summary>A title with a fact a minute, each beside a line of dialogue of its own.</summary>
+    private static Map Film(int facts, string word = "charlie") => new()
+    {
+        ["format"] = "factrack/0.2",
+        ["title"] = "Film",
+        ["reference"] = new Map { ["runtime_ms"] = 1_200_000L },
+        ["official"] = Enumerable.Range(0, facts).Select(i => (object?)$"n{i}").ToList(),
+        ["notes"] = Enumerable.Range(0, facts).Select(i => (object?)new Map
+        {
+            ["id"] = $"n{i}", ["start_ms"] = (i * 60_000L) + 30_000, ["duration_ms"] = 6000L, ["text"] = $"Fact number {i}.", ["reviewed"] = true,
+            ["anchor"] = new Map { ["text"] = Line(word, i), ["cue_start_ms"] = (i * 60_000L) + 29_000 }
+        }).ToList()
+    };
+
+    private static string Line(string word, int i) => $"The {word} {(char)('a' + i)}{(char)('k' + (i % 9))}ing {word}s went to town number {i * 37}";
+
+    private static List<DialogueCue> Said(Map film) => Picker.Notes(film).Select(n => n.Obj("anchor"))
+        .Select(a => new DialogueCue(a.Long("cue_start_ms"), a.Long("cue_start_ms") + 2500, a.Str("text")!, [a.Str("text")!], [a.Str("text")!])).ToList();
+
+    private string At(string name) => Path.Combine(_folder, name);
+
+    private Sidecars Files() => new(At("receipts"));
+
+    private IApplicationPaths Paths()
+    {
+        var paths = DispatchProxy.Create<IApplicationPaths, FakePaths>();
+        ((FakePaths)(object)paths).Folder = _folder;
+        return paths;
+    }
+
+    public class FakePaths : DispatchProxy
+    {
+        public string Folder { get; set; } = string.Empty;
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) => Folder;
+    }
+
+    private sealed class Web : HttpMessageHandler, IHttpClientFactory
+    {
+        public Dictionary<string, string> Files { get; } = [];
+
+        public List<string> Asked { get; } = [];
+
+        public bool Down { get; set; }
+
+        public HttpClient CreateClient(string name) => new(this, false);
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var url = request.RequestUri!.Host + request.RequestUri.AbsolutePath;
+            Asked.Add(url);
+            if (Down)
+            {
+                throw new HttpRequestException("no internet");
+            }
+
+            var answer = new HttpResponseMessage(Files.ContainsKey(url) ? HttpStatusCode.OK : HttpStatusCode.NotFound) { Content = new StringContent(Files.GetValueOrDefault(url, string.Empty)) };
+            answer.Headers.ETag = new EntityTagHeaderValue("\"1\"");
+            return Task.FromResult(answer);
+        }
+    }
+}

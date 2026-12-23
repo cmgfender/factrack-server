@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html>
+<head><title>Factrack</title></head>
+<body>
+<div id="FactrackConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-select,emby-checkbox,emby-textarea">
+    <div data-role="content">
+        <div class="content-primary">
+            <h2 class="sectionTitle">Factrack</h2>
+            <p>Facts about the film or episode you're watching, at the moment they matter. While something plays, open its subtitle menu and pick <b>Factrack</b>, or <b>Factrack with dialogue</b> to keep the subtitles too.</p>
+
+            <div class="verticalSection">
+                <h3 class="sectionTitle" id="ftState" aria-live="polite">Loading…</h3>
+                <p id="ftDetail" class="fieldDescription"></p>
+                <button is="emby-button" type="button" id="ftCheck" class="raised"><span>Check for facts now</span></button>
+                <details id="ftTitles" style="margin-top:1em" hidden>
+                    <summary style="cursor:pointer;padding:.5em 0" id="ftTitlesName"></summary>
+                    <ul id="ftList"></ul>
+                </details>
+            </div>
+
+            <form id="FactrackConfigForm">
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label class="emby-checkbox-label"><input is="emby-checkbox" type="checkbox" id="Enabled" /><span>Add facts to my library</span></label>
+                    <div class="fieldDescription checkboxFieldDescription">Turn this off before you remove the plugin: it takes away every file Factrack wrote.</div>
+                </div>
+                <div class="selectContainer">
+                    <select is="emby-select" id="Amount" label="How many facts">
+                        <option value="light">Light: one now and then</option>
+                        <option value="medium">Medium: about one every five minutes</option>
+                        <option value="heavy">Heavy: nearly all of the best ones</option>
+                        <option value="everything">Everything, including facts nobody has ranked yet</option>
+                    </select>
+                </div>
+                <div class="checkboxList paperList" style="padding:.5em 1em;margin-bottom:1.5em">
+                    <label class="emby-checkbox-label"><input is="emby-checkbox" type="checkbox" id="WithDialogue" /><span>Also add a track with the dialogue and the facts together</span></label>
+                    <label class="emby-checkbox-label"><input is="emby-checkbox" type="checkbox" id="Spoilers" /><span>Show facts that give away something later</span></label>
+                    <label class="emby-checkbox-label"><input is="emby-checkbox" type="checkbox" id="Goofs" /><span>Show goofs</span></label>
+                </div>
+                <h3 class="checkboxListLabel">Libraries</h3>
+                <div id="ftLibraries" class="checkboxList paperList" style="padding:.5em 1em;margin-bottom:1.5em"></div>
+                <details style="margin-bottom:1.5em">
+                    <summary style="cursor:pointer;padding:.5em 0">More settings</summary>
+                    <div class="inputContainer">
+                        <input is="emby-input" type="text" id="Language" label="Language of the facts" maxlength="12" />
+                        <div class="fieldDescription">A code such as en, es or fr. Most facts are in English today.</div>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label class="emby-checkbox-label"><input is="emby-checkbox" type="checkbox" id="NextToVideos" /><span>Keep the files next to the videos</span></label>
+                        <div class="fieldDescription checkboxFieldDescription">Other apps can then use them too. Off, or where Jellyfin can't write, they are kept in Jellyfin's own data folder.</div>
+                    </div>
+                    <div class="inputContainer">
+                        <textarea is="emby-textarea" id="Communities" label="Where facts come from" class="textarea-mono emby-textarea" rows="3" placeholder="cmgfender/factrack"></textarea>
+                        <div class="fieldDescription">One per line, best first: a GitHub repository (owner/name) or a web address. Empty means the Factrack community.</div>
+                    </div>
+                </details>
+                <button is="emby-button" type="submit" class="raised button-submit block emby-button"><span>Save</span></button>
+            </form>
+        </div>
+    </div>
+    <script type="text/javascript">
+        (function () {
+            var id = '7c3f0a52-5a0e-4d0b-9a63-1f1f6d8f2b7e';
+            var switches = ['Enabled', 'WithDialogue', 'Spoilers', 'Goofs', 'NextToVideos'];
+            var page = document.querySelector('#FactrackConfigPage');
+            var timer;
+            function el(name) { return page.querySelector('#' + name); }
+            function count(n, one, many) { return n + ' ' + (n === 1 ? one : many); }
+            function show(s) {
+                el('ftState').textContent = s.Running ? 'Checking your library' + (s.Progress ? ', ' + Math.round(s.Progress) + '%' : '') + '…'
+                    : s.WithFacts ? count(s.WithFacts, 'title has facts', 'titles have facts')
+                    : s.Checked ? 'No facts yet for the titles in your library' : 'Your library hasn\'t been checked yet';
+                el('ftDetail').textContent = s.Problem || (s.Checked ? 'Last checked ' + new Date(s.Checked).toLocaleString() + '. New facts are looked for every 6 hours.' : 'The first check starts by itself, soon after Jellyfin starts.');
+                el('ftCheck').disabled = s.Running;
+                el('ftTitles').hidden = !s.Titles.length;
+                el('ftTitlesName').textContent = count(s.Titles.length, 'title needs a look', 'titles need a look');
+                el('ftList').replaceChildren.apply(el('ftList'), s.Titles.map(function (t) {
+                    var li = document.createElement('li');
+                    li.textContent = t.Name + ': ' + t.Problem;
+                    return li;
+                }));
+            }
+            function status() {
+                clearTimeout(timer);
+                return ApiClient.getJSON(ApiClient.getUrl('Factrack/Status')).then(function (s) {
+                    show(s);
+                    if (document.body.contains(page)) { timer = setTimeout(status, s.Running ? 2000 : 15000); }
+                }, function () { el('ftState').textContent = 'Couldn\'t ask Jellyfin how it\'s going'; });
+            }
+            page.addEventListener('pageshow', function () {
+                Dashboard.showLoadingMsg();
+                status();
+                Promise.all([ApiClient.getPluginConfiguration(id), ApiClient.getJSON(ApiClient.getUrl('Library/VirtualFolders'))]).then(function (r) {
+                    var c = r[0], skipped = c.SkippedLibraries || [];
+                    switches.forEach(function (k) { el(k).checked = c[k]; });
+                    el('Amount').value = c.Amount;
+                    el('Language').value = c.Language;
+                    el('Communities').value = (c.Communities || []).join('\n');
+                    el('ftLibraries').replaceChildren.apply(el('ftLibraries'), r[1].filter(function (f) {
+                        return !f.CollectionType || f.CollectionType === 'movies' || f.CollectionType === 'tvshows' || f.CollectionType === 'mixed';
+                    }).map(function (f) {
+                        var label = document.createElement('label'), box;
+                        label.className = 'emby-checkbox-label';
+                        label.innerHTML = '<input is="emby-checkbox" type="checkbox" /><span></span>';
+                        box = label.querySelector('input');
+                        box.dataset.library = f.ItemId;
+                        box.checked = skipped.indexOf(f.ItemId) < 0;
+                        label.querySelector('span').textContent = f.Name;
+                        return label;
+                    }));
+                    Dashboard.hideLoadingMsg();
+                });
+            });
+            page.addEventListener('pagehide', function () { clearTimeout(timer); });
+            el('ftCheck').addEventListener('click', function () {
+                ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('Factrack/Check') }).then(function () { setTimeout(status, 500); });
+            });
+            el('FactrackConfigForm').addEventListener('submit', function (e) {
+                e.preventDefault();
+                Dashboard.showLoadingMsg();
+                ApiClient.getPluginConfiguration(id).then(function (c) {
+                    switches.forEach(function (k) { c[k] = el(k).checked; });
+                    c.Amount = el('Amount').value;
+                    c.Language = el('Language').value.trim() || 'en';
+                    c.Communities = el('Communities').value.split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
+                    c.SkippedLibraries = Array.from(page.querySelectorAll('[data-library]')).filter(function (b) { return !b.checked; }).map(function (b) { return b.dataset.library; });
+                    return ApiClient.updatePluginConfiguration(id, c);
+                }).then(function (r) { Dashboard.processPluginConfigurationUpdateResult(r); setTimeout(status, 1000); });
+                return false;
+            });
+        }());
+    </script>
+</div>
+</body>
+</html>
