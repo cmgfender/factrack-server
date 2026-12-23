@@ -121,7 +121,7 @@ def check_library_place(browser):
     expect(page.locator("#q")).to_have_value("")
     page.goto(BASE + "/api/docs")
     expect(page.locator(".api-call").first).to_be_visible()
-    page.locator(".api-call", has_text="/healthz").locator("summary").click()
+    page.locator(".api-call", has_text="/healthz").locator("> summary").click()
     page.locator(".api-call", has_text="/healthz").get_by_role("button", name="Try it").click()
     expect(page.locator(".api-out").filter(has_text="200")).to_be_visible()
     assert not errors, errors
