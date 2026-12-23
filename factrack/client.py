@@ -476,6 +476,7 @@ AGREE_MS = 1500  # neighbouring shifts this close count as the same shift
 WINDOW_MS = 15 * 60_000  # look for an anchor line this far either side of where it's expected
 JOIN_GAP_MS = 1500  # two back-to-back cues this close may be one line split in two
 WRONG_LINE_MS = 10_000  # a match this far off from both (agreeing) neighbours found the wrong copy of a line
+BESIDE_MS = 5000  # how far from where its note was matched a line beside it is looked for
 WRONG_RATIO = 4  # ... or, when the neighbours drift apart, this many times further off than they are from each other
 NEAR_MIN_WORDS = 2  # a one-word near line is never tried
 ANYWHERE_MIN_WORDS = 3  # a line looked for in the whole copy needs this many words
@@ -755,6 +756,59 @@ def _strays(found, anywhere) -> set[int]:
     return out
 
 
+def _settled(notes, offsets, found, groups, speed) -> dict[int, int]:
+    """Two releases break the same speech into subtitles differently, so a note's line can turn up as the second half
+    of a cue, or behind another line in one: matched, but seconds from its words. A match on its own like that, while
+    the lines beside it or the notes around it agree on another offset, takes theirs."""
+    order = sorted(offsets)
+    out = dict(offsets)
+
+    def beside(i):
+        seen, at_offset = set(), []
+        for text, ref in _anchors(notes[i]):
+            if ref in seen:
+                continue
+            seen.add(ref)
+            base = int(ref * speed)
+            for group in groups:
+                hits = [start for start, line in group.candidates(text)
+                        if abs(start - base - offsets[i]) <= BESIDE_MS and similar(text, line)]
+                if hits:
+                    if max(hits) - min(hits) <= AGREE_MS:
+                        at_offset.append(min(hits) - base)
+                    break
+        return at_offset
+
+    def around(i, side):
+        near, seen = [], {found[i]}
+        for j in side:  # two notes on one line are one piece of evidence
+            if found[j] not in seen:
+                seen.add(found[j])
+                near.append(offsets[j])
+                if len(near) == 3:
+                    break
+        return near
+
+    for k, i in enumerate(order):
+        own = offsets[i]
+        lines = beside(i)
+        if sum(abs(o - own) <= _CUE_TOLERANCE_MS for o in lines) >= 2:
+            continue  # a line beside it says the same
+        others = [o for o in lines if abs(o - own) > 2 * _CUE_TOLERANCE_MS]
+        if len(others) >= 2 and max(others) - min(others) <= _CUE_TOLERANCE_MS:
+            out[i] = (min(others) + max(others)) // 2
+            continue
+        before, after = around(i, reversed(order[:k])), around(i, order[k + 1:])
+        near = sorted(before + after)
+        if not near or any(abs(o - own) <= 2 * _CUE_TOLERANCE_MS for o in near):
+            continue
+        middle = near[len(near) // 2]
+        agree = [sum(abs(o - middle) <= _CUE_TOLERANCE_MS for o in side) for side in (before, after)]
+        if min(agree) >= 1 and sum(agree) >= 3:
+            out[i] = middle
+    return out
+
+
 def sync(track: dict, cues: list[dict], edition: str | None = None,
          duration_ms: int | None = None) -> tuple[dict, dict]:
     """Fit a compiled track to this copy using its own dialogue subtitles (from parse_srt).
@@ -887,7 +941,7 @@ def sync(track: dict, cues: list[dict], edition: str | None = None,
         gap = max(WRONG_LINE_MS, WRONG_RATIO * abs(offsets[p] - offsets[q]))
         return abs(offsets[i] - offsets[p]) > gap and abs(offsets[i] - offsets[q]) > gap
     wrong = {i for p, i, q in triples if far(i, p, q)}
-    offsets = {i: o for i, o in offsets.items() if i not in wrong}
+    offsets = _settled(notes, {i: o for i, o in offsets.items() if i not in wrong}, found, groups, speed)
     matched = sorted(offsets)
     uniform = bool(matched) and max(offsets.values()) - min(offsets.values()) <= AGREE_MS
     # Last resort for an otherwise unverified clock. Never override a good match,
