@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import html
 import ipaddress
@@ -24,7 +25,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from fastapi.templating import Jinja2Templates
 
-from . import auth
+from . import apischema, auth
 from .updates import HIGHLIGHTS
 
 from .. import backup as backup_mod
@@ -192,6 +193,44 @@ class _BodyLimit:
         await self.app(scope, replay, send)
 
 
+class _Unchanged:
+    """An ETag on the facts and lists apps ask for again and again, and an empty 304 when theirs is still current: a
+    phone that checks a title for new facts gets a few bytes instead of the whole track."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] != "GET" or not apischema.has_etag(scope.get("path", "")):
+            return await self.app(scope, receive, send)
+        start, body = None, bytearray()
+
+        async def hold(message):
+            nonlocal start
+            if message["type"] == "http.response.start":
+                start = message
+                if message["status"] != 200:
+                    await send(message)
+                return
+            if start is None or start["status"] != 200:
+                return await send(message)
+            body.extend(message.get("body", b""))
+            if message.get("more_body"):
+                return
+            tag = b'W/"' + hashlib.sha256(body).hexdigest()[:24].encode() + b'"'  # weak: compressed on the way or not
+            kept = [(k, v) for k, v in start["headers"] if k.lower() != b"etag"]
+            theirs = dict(scope["headers"]).get(b"if-none-match", b"")
+            if theirs.strip() == b"*" or tag[2:] in {t.strip().removeprefix(b"W/") for t in theirs.split(b",")}:
+                kept = [(k, v) for k, v in kept if k.lower() not in (b"content-length", b"content-type")]
+                await send({**start, "status": 304, "headers": kept + [(b"etag", tag), (b"cache-control", b"no-cache")]})
+                return await send({"type": "http.response.body", "body": b""})
+            if not any(k.lower() == b"cache-control" for k, _ in kept):
+                kept.append((b"cache-control", b"no-cache"))  # keep it, and ask whether it changed
+            await send({**start, "headers": kept + [(b"etag", tag)]})
+            await send({"type": "http.response.body", "body": bytes(body)})
+        await self.app(scope, receive, hold)
+
+
 class _AppsOnlyCORS(CORSMiddleware):
     """Apps on other origins may read the public API (/api/v1), never the settings pages' API."""
 
@@ -341,7 +380,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             log.warning("%s %s -> %s: %s", request.method, request.url.path, exc.status_code, exc.detail)
         return await http_exception_handler(request, exc)
     # Web players on any site may read the public API and send dialogue to /fit (it computes, never saves).
-    app.add_middleware(_AppsOnlyCORS, allow_origins=["*"], allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
+    app.add_middleware(_Unchanged)
+    app.add_middleware(_AppsOnlyCORS, allow_origins=["*"], allow_methods=["GET", "POST"],
+                       allow_headers=["Content-Type", "If-None-Match"], expose_headers=["ETag"])
     # Big lists (a Library of thousands of titles) go out compressed; a phone on Wi-Fi notices.
     app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=3)
     app.add_middleware(_BodyLimit)  # a body that's too big is refused before anything reads it
@@ -3026,6 +3067,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             spec = described()
             spec["paths"] = {path: ops for path, ops in spec.get("paths", {}).items()
                              if path.startswith(("/api/v1/", "/.well-known/")) or path == "/healthz"}
+            apischema.describe(spec)
         return app.openapi_schema
     app.openapi = for_apps
     return app
