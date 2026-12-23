@@ -836,3 +836,22 @@ def test_damage_inside_the_saved_files_does_not_stop_the_server(tmp_path):
     assert s.notes_level == "heavy"  # what fits is kept
     assert store.get_state("file-1") == {"status": "ready", "sidecar": None}
     assert "files" not in store.get_state("file-2")
+
+
+def test_a_facts_file_edited_by_hand_is_said_to_be_edited_not_failed(home):
+    """The file is left alone on purpose, but the title read "Subtitle update failed" after any rewrite."""
+    own = home.film(1).with_name("Film 1.zxx.srt")
+    mine = own.read_text(encoding="utf-8") + "\n999\n09:00:00,000 --> 09:00:02,000\nMy own line.\n"
+    own.write_text(mine, encoding="utf-8")
+    home.set(notes_level="heavy")  # every title is written again
+    state = home.state(1)
+    assert state["status"] == "ready"
+    assert "edited by hand" in state["message"] and "failed" not in state["message"]
+    assert own.read_text(encoding="utf-8") == mine
+    key = next(k for k, i in home.svc.items.items() if i.title.startswith("Film 1"))
+    assert home.svc.publish(key)["status"] == "ready"  # Get facts says the same, and still leaves it alone
+    assert "edited by hand" in home.state(1)["message"] and own.read_text(encoding="utf-8") == mine
+    own.unlink()  # the way back the message names
+    assert "edited by hand" not in home.svc.publish(key)["message"]
+    assert "My own line." not in own.read_text(encoding="utf-8")
+    assert home.state(2)["status"] == "ready" and "edited" not in home.state(2)["message"]

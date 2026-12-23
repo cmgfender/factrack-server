@@ -122,6 +122,10 @@ _DISK_TROUBLE = {
 }
 
 
+class HandEdited(FileExistsError):
+    """A facts file Factrack wrote has been changed by its owner since. It is never written over."""
+
+
 def disk_trouble(e: BaseException) -> str | None:
     """The plain sentence for a full, read-only or forbidden folder, or None for any other error."""
     if isinstance(e, OSError) and e.errno in _DISK_TROUBLE:
@@ -2393,6 +2397,9 @@ class Service:
             return self.store.set_state(rating_key, status="error", message=self.no_video_message(item))
         try:
             srt, sync = self.write_sidecars(videos, track, rating_key, vars(s), cues=cues, cue_video=cue_video)
+        except HandEdited as e:  # the title is as its owner left it: said plainly, not as an error
+            log.info("%s: %s", item.label, e)
+            return self.store.set_state(rating_key, status="ready", progress=1, message=str(e))
         except FileExistsError as e:
             log.warning("%s: %s", item.label, e)
             return self.store.set_state(rating_key, status="error", message=str(e))
@@ -2514,6 +2521,10 @@ class Service:
         except FileNotFoundError:
             return
         if not self._owned(path) and not (self._empty(path) and not self._receipt(path).exists()):
+            if path.is_file() and not path.is_symlink() and self._receipt(path).is_file():
+                # Factrack wrote a file here and it has been changed since: the owner's own edit, not a fault.
+                raise HandEdited(f"{path.name} was edited by hand, so Factrack leaves it as it is. To get "
+                                 "Factrack's facts back, delete that file and press Get facts.")
             raise FileExistsError(f"{path.name} {self._SUBTITLE_CONFLICT}, so it was left alone. "
                                   "Choose unused subtitle codes in Settings > Display and save to retry.")
 
@@ -2963,6 +2974,10 @@ class Service:
             # shows in the media app only once it looks at the folder again. A file rewritten in place needs nothing.
             if {p for p in files if p.is_file()} != had:
                 self.refresh_in_app(item)
+        except HandEdited as exc:  # ("Subtitle update failed" read like a fault for a file left alone on purpose)
+            self.store.set_state(key, message=str(exc))
+            log.info("%s: %s", key, exc)
+            return 0
         except Exception as exc:  # one bad title shouldn't stop the rest
             if self._folder_went(key, exc, item):
                 return 0
