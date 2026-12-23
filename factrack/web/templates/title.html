@@ -6,6 +6,7 @@
 <div class="row" id="title-actions">
   <button class="btn primary" id="get" hidden title="Looks for community facts first, which is free, then has the AI write some if none exist">Get facts</button>
   <button class="btn primary" id="publish" title="Write this title's subtitle files now and ask your media server to refresh it">Send to Plex</button>
+  <button class="btn" id="unedit" hidden title="Sets your edited file aside (a copy is kept in Factrack's settings folder) and writes Factrack's facts in its place">Use Factrack's facts again</button>
   <button class="btn" id="imp-open" aria-expanded="false" aria-controls="imp">Import facts</button>
   <details class="more"><summary class="btn">More</summary>
     <div class="menu">
@@ -224,6 +225,7 @@ async function load() {
   APP = D.app === "your player" ? "Your player" : D.app; $("#publish").textContent = D.send_label;
   fixMatch();
   $("#imp-open").hidden = $(".more").hidden = $(".howto").hidden = !D.track_key;
+  $("#unedit").hidden = !(D.edited || []).length;
   if (!D.track_key) {  // not matched to a title, so there's nothing to fetch, import or send yet
     $("#publish").hidden = $("#get").hidden = true;
     show($("#msg"), D.unmatched || "This title isn't matched yet.", "bad"); return;
@@ -483,6 +485,12 @@ $("#save").onclick = titleAction(async () => {
   await load();
 }, true);
 const AI_NAMES = { anthropic: "Claude", gemini: "Gemini", openai: "your AI", ollama: "Ollama" };
+$("#unedit").onclick = titleAction(async () => {
+  const names = (D.edited || []).join(", ");
+  if (!confirm(`Replace ${names} with Factrack's facts? Your edited file is set aside, not lost: a copy is kept in Factrack's settings folder, under edited-files.`)) return;
+  await api(`/api/ui/items/${KEY}/unedit`, { method: "POST" });
+  return load();
+});
 $("#get").onclick = titleAction(async () => {
   if (T) {  // the community already has it: nothing to ask an AI for
     await api(`/api/ui/items/${KEY}/run?community=true`, { method: "POST" });

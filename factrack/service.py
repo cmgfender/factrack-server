@@ -652,6 +652,32 @@ class Service:
         path.unlink(missing_ok=True)
         self._change_receipt(self._receipt(path), None)
 
+    def edited_files(self, item: PlexItem) -> list[Path]:
+        """Facts files beside this title that Factrack wrote and their owner has changed since."""
+        out = []
+        for video in self.local_videos(item):
+            for code in self._all_codes():
+                path = video.with_name(f"{video.stem}.{code}.srt")
+                try:
+                    if (path.is_file() and not path.is_symlink() and self._receipt(path).is_file()
+                            and not self._owned(path)):
+                        out.append(path)
+                except OSError:
+                    continue
+        return out
+
+    def unedit(self, key: str) -> dict:
+        """Give a title Factrack's own facts again in place of files edited by hand. Each edited file is kept, once,
+        in the settings folder (edited-files/), so pressing the button never loses someone's work."""
+        item = self.items[key]
+        keep = self.store.root / "edited-files"
+        with self._sidecar_lock:
+            for path in self.edited_files(item):
+                keep.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, keep / f"{hashlib.sha256(str(path).encode()).hexdigest()[:8]}-{path.name}")
+                self._remove_own(path)
+        return self.send(key)
+
     def drop_sidecars(self, item: PlexItem) -> int:
         """Remove our subtitle files beside a title (they hold another title's notes). Another title sharing the file
         (the other episode of a double episode) has its own notes written again."""
@@ -2525,7 +2551,7 @@ class Service:
             if path.is_file() and not path.is_symlink() and self._receipt(path).is_file():
                 # Factrack wrote a file here and it has been changed since: the owner's own edit, not a fault.
                 raise HandEdited(f"{path.name} was edited by hand, so Factrack leaves it as it is. To get "
-                                 "Factrack's facts back, delete that file and press Get facts.")
+                                 "Factrack's facts back, open this title and press Use Factrack's facts again.")
             raise FileExistsError(f"{path.name} {self._SUBTITLE_CONFLICT}, so it was left alone. "
                                   "Choose unused subtitle codes in Settings > Display and save to retry.")
 
@@ -3171,6 +3197,31 @@ class Service:
             self.store.set_state(key, status=before, live=None, progress=1, message=st.get("retry_message") or (
                 "Its video left the library before its facts were looked at."))
         log.info("%s is no longer in the library; skipped", key)
+        self._follow_rename(key)
+
+    def _follow_rename(self, key: str) -> None:
+        """A video renamed just as its title waited its turn or was being written: the scan saw a title never seen
+        (the old one was busy, so nothing was handed over) and it had no facts until the next scheduled check. Now
+        that the old one is let go, what was known of it goes to the new name and its facts are written (never the
+        AI), by the same rule as _adopt_renamed: the same match, the old video gone, the new one in the same folder
+        or under the same file name, and only one such title."""
+        st = self.store.get_state(key)
+        if not key.startswith("file-") or key in self.items or not isinstance(st.get("files"), list) or not (
+                st.get("status") in ("ready", "empty") or st.get("sidecar")):
+            return
+        part = lambda k: k[len("file-"):].partition("-e")[2]  # noqa: E731
+        before = [Path(f) for f in st["files"] if isinstance(f, str)]
+        if not before or any(os.path.lexists(f) for f in before):
+            return
+        news = [k for k, it in list(self.items.items())
+                if k.startswith("file-") and it.track_key == st.get("track_key") and part(k) == part(key)
+                and (self.store.get_state(k).get("status") or "new") == "new" and not self.store.get_state(k).get("sidecar")
+                and k not in self._triggers and self.current != k
+                and any(a.parent == Path(b).parent or a.name == Path(b).name for a in before for b in it.files)]
+        if len(news) != 1:
+            return
+        self.store.move_state(key, news[0])
+        self._files_changed(news[0], self.items[news[0]], st["files"])
 
     # ---- Maximalist: fill the empty stretches ----
     def gaps_for(self, track_key: str, cues=None) -> list[tuple[int, int]]:

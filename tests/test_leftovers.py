@@ -572,10 +572,10 @@ def test_a_title_that_leaves_while_it_waits_is_skipped_without_an_error(home, ca
         home.svc.queue.put(key)
         home.idle()
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
-    assert home.store.get_state(key).get("status") == "ready"
-    home.svc.scan()  # and the next look at the folders knows the new name as the same title
-    home.idle()
+    # and the new name is known as the same title at once, with its facts (it waited for the next scheduled check)
+    assert home.store.get_state(key) == {}
     assert home.state(1)["status"] == "ready" and "Film 1 1080p.zxx.srt" in home.srt()
+    assert "Film 1.zxx.srt" not in home.srt()
 
 
 def test_a_video_renamed_while_its_title_was_worked_on_is_known_again(home):
@@ -851,9 +851,13 @@ def test_a_facts_file_edited_by_hand_is_said_to_be_edited_not_failed(home):
     key = next(k for k, i in home.svc.items.items() if i.title.startswith("Film 1"))
     assert home.svc.publish(key)["status"] == "ready"  # Get facts says the same, and still leaves it alone
     assert "edited by hand" in home.state(1)["message"] and own.read_text(encoding="utf-8") == mine
-    own.unlink()  # the way back the message names
-    assert "edited by hand" not in home.svc.publish(key)["message"]
+    assert home.c.get(f"/api/ui/items/{key}").json()["edited"] == ["Film 1.zxx.srt"]
+    after = home.c.post(f"/api/ui/items/{key}/unedit").json()  # the way back the message names: one button
+    assert after["status"] == "ready" and "edited by hand" not in after["message"]
     assert "My own line." not in own.read_text(encoding="utf-8")
+    kept = list((home.root / "config" / "edited-files").iterdir())
+    assert len(kept) == 1 and kept[0].read_text(encoding="utf-8") == mine  # nobody's work is lost
+    assert home.c.get(f"/api/ui/items/{key}").json()["edited"] == []
     assert home.state(2)["status"] == "ready" and "edited" not in home.state(2)["message"]
 
 

@@ -1272,6 +1272,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             when = lambda n: n.get("start_ms") if isinstance(n, dict) and isinstance(n.get("start_ms"), int) else 0  # noqa: E731
             bundle = {**bundle, "notes": sorted(bundle["notes"], key=when)}
         d["track"] = bundle
+        d["edited"] = [p.name for p in service.edited_files(it)] if "edited by hand" in (st.get("message") or "") else []
         if bundle:  # where each note comes from, so the page can label it and offer Share only for ours
             theirs = set(service.community_ids(it.track_key))
             from ..service import checked_wins
@@ -1442,6 +1443,14 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if service.items[key].track_key:
             service.forget_community(service.items[key].track_key)
         return service.send(key)
+
+    @app.post("/api/ui/items/{key}/unedit")
+    def unedit_item(key: str):
+        """Use Factrack's facts again: files edited by hand are set aside (kept in the settings folder) and written
+        anew."""
+        if key not in service.items:
+            raise HTTPException(404)
+        return service.unedit(key)
 
     def _import_context(key: str):
         it = service.items.get(key)
