@@ -894,3 +894,29 @@ def test_an_ai_answer_that_cannot_be_read_is_said_in_words():
             llm.extract_json(reply)
         said = llm.explain(e.value)
         assert said.startswith("The AI's answer couldn't be read") and "Error" not in said
+
+
+def test_an_ai_gateway_that_answers_with_bare_text_still_gets_the_right_message(monkeypatch):
+    """A proxy in front of the provider answered 401 with "Unauthorized" as bare text: the title showed
+    "AttributeError: 'str' object has no attribute 'get'" in place of "The provider didn't accept this key"."""
+    from factrack import llm
+
+    def answer(status, body):
+        return lambda *a, **k: httpx.Response(status, content=json.dumps(body).encode(),
+                                              request=httpx.Request("POST", "https://ai.example/v1"))
+    ai = llm.OpenAICompatibleLLM(model="m", base_url="https://ai.example/v1", api_key="k")
+    monkeypatch.setattr(httpx, "post", answer(401, "Unauthorized"))
+    with pytest.raises(llm.ProviderError) as e:
+        ai.complete("s", "u")
+    assert llm.explain(e.value).startswith("The provider didn't accept this key")
+    monkeypatch.setattr(httpx, "post", answer(200, {"choices": [{"message": {"content": ["not", "text"]}}]}))
+    with pytest.raises(RuntimeError, match="didn't answer like an AI service"):
+        ai.complete("s", "u")
+    for status, body in ((429, []), (200, None), (200, {"candidates": True}), (200, {"candidates": [{"content": 5}]})):
+        gemini = llm.GeminiLLM(api_key="k", transport=httpx.MockTransport(
+            lambda r, status=status, body=body: httpx.Response(status, json=body)))
+        try:
+            assert gemini.complete("s", "u") == ""
+        except RuntimeError:  # ProviderError is one too: said in words either way
+            pass
+        assert gemini.find_pages("Film") == []

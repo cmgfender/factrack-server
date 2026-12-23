@@ -191,6 +191,20 @@ def _stream(messages, kwargs):
         return stream.get_final_message()
 
 
+def _error_of(r: httpx.Response) -> dict:
+    """What a provider's error answer says, as {"message", "code" or "status" or "type"}. A gateway in front of the
+    provider answers with bare text or a list: that showed "AttributeError: 'str' object has no attribute 'get'"
+    in place of what went wrong (a refused key, a rate limit)."""
+    try:
+        body = r.json()
+    except ValueError:
+        return {}
+    err = body.get("error") if isinstance(body, dict) else body
+    if isinstance(err, dict):
+        return err
+    return {"message": err} if isinstance(err, str) and err else {}
+
+
 class ProviderError(RuntimeError):
     """An AI provider's refusal, with its own reason (status, error code, message)."""
 
@@ -256,15 +270,14 @@ class OpenAICompatibleLLM:
             raise RuntimeError(f"{self.base_url} has no model {self.model!r} (or no chat endpoint). "
                                "Check the model and base URL in Settings.")
         if r.status_code >= 400:
-            try:
-                err = r.json().get("error") or {}
-                err = err if isinstance(err, dict) else {"message": str(err)}
-            except ValueError:
-                err = {}
+            err = _error_of(r)
             raise ProviderError(r.status_code, str(err.get("code") or err.get("type") or ""),
                                 str(err.get("message") or r.reason_phrase))
         try:
-            return r.json()["choices"][0]["message"]["content"] or ""
+            said = r.json()["choices"][0]["message"]["content"] or ""
+            if not isinstance(said, str):
+                raise TypeError("content isn't text")
+            return said
         except (ValueError, KeyError, IndexError, TypeError) as e:  # a proxy's login page, or a server that isn't one
             raise RuntimeError(f"{self.base_url} didn't answer like an AI service. Check the base URL in Settings.") from e
 
@@ -288,28 +301,38 @@ class GeminiLLM:
         if r.status_code == 404:
             raise RuntimeError(f"Gemini has no model {model!r}. Pick another model in Settings.")
         if r.status_code >= 400:
-            try:
-                err = r.json().get("error") or {}
-                err = err if isinstance(err, dict) else {"message": str(err)}
-            except ValueError:
-                err = {}
+            err = _error_of(r)
             raise ProviderError(r.status_code, str(err.get("status") or ""), str(err.get("message") or r.reason_phrase))
         try:
-            return r.json()
+            data = r.json()
         except ValueError as e:
             raise RuntimeError("Gemini didn't answer like an AI service. Try again later.") from e
+        if not isinstance(data, dict):
+            raise RuntimeError("Gemini didn't answer like an AI service. Try again later.")
+        return data
+
+    @staticmethod
+    def _candidate(data: dict) -> tuple[dict, list[dict]]:
+        """The first answer and its parts, whatever shape the reply has."""
+        found = data.get("candidates")
+        cand = found[0] if isinstance(found, list) and found and isinstance(found[0], dict) else {}
+        content = cand.get("content")
+        parts = content.get("parts") if isinstance(content, dict) else None
+        return cand, [p for p in parts if isinstance(p, dict) and isinstance(p.get("text", ""), str)] \
+            if isinstance(parts, list) else []
 
     def complete(self, system: str, user: str) -> str:
         data = self._call({"systemInstruction": {"parts": [{"text": system}]},
                            "contents": [{"role": "user", "parts": [{"text": user}]}]})
-        cand = (data.get("candidates") or [{}])[0]
-        if cand.get("finishReason") in ("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "RECITATION") or (
-                not cand and (data.get("promptFeedback") or {}).get("blockReason")):
+        cand, parts = self._candidate(data)
+        feedback = data.get("promptFeedback")
+        reason = cand.get("finishReason") if isinstance(cand.get("finishReason"), str) else ""
+        if reason in ("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "RECITATION") or (
+                not cand and isinstance(feedback, dict) and feedback.get("blockReason")):
             raise RuntimeError("The model declined this request.")
-        if cand.get("finishReason") == "MAX_TOKENS":
+        if reason == "MAX_TOKENS":
             raise RuntimeError("The model ran out of output room; try fewer facts.")
-        return "".join(p.get("text", "") for p in (cand.get("content") or {}).get("parts") or []
-                       if isinstance(p, dict) and not p.get("thought"))
+        return "".join(p.get("text", "") for p in parts if not p.get("thought"))
 
     def find_pages(self, what: str, avoid: tuple[str, ...] = ()) -> list[str]:
         """Addresses of web pages about {what}, from Gemini's Google Search grounding."""
@@ -318,12 +341,14 @@ class GeminiLLM:
                                "tools": [{"google_search": {}}]})
         except (ProviderError, RuntimeError):
             return []
-        cand = (data.get("candidates") or [{}])[0]
-        chunks = (cand.get("groundingMetadata") or {}).get("groundingChunks") or []
+        cand, parts = self._candidate(data)
+        meta = cand.get("groundingMetadata")
+        chunks = meta.get("groundingChunks") if isinstance(meta, dict) else None
         # Grounding links are Google redirects to the page; fetching follows them to the page itself.
-        urls = [(c.get("web") or {}).get("uri") for c in chunks if isinstance(c, dict)]
-        text = "".join(p.get("text", "") for p in (cand.get("content") or {}).get("parts") or [] if isinstance(p, dict))
-        return [u for u in urls if u] + re.findall(r"https?://[^\s)\]>\"']+", text)
+        urls = [c["web"].get("uri") for c in chunks if isinstance(c, dict) and isinstance(c.get("web"), dict)] \
+            if isinstance(chunks, list) else []
+        text = "".join(p.get("text", "") for p in parts)
+        return [u for u in urls if isinstance(u, str) and u] + re.findall(r"https?://[^\s)\]>\"']+", text)
 
 
 def from_env(provider: str | None = None, model: str | None = None, base_url: str | None = None) -> LLM:
