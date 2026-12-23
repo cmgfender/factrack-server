@@ -471,7 +471,7 @@ def test_check_setup_names_each_problem_and_its_fix(tmp_path):
     assert c["Dialogue subtitles"]["status"] == "warn" and "Other (2001)" in c["Dialogue subtitles"]["detail"]
     assert "Subtitles > Search" in c["Dialogue subtitles"]["fix"]
     assert c["Facts from Factrack community"]["detail"] == "1 title, 1 of them in your libraries"
-    assert c["AI"]["status"] == "warn"
+    assert c["AI"]["status"] == "ok"  # community facts only is a choice, not a problem
     assert not list(media.glob(".factrack-write-test*"))  # the write test cleans up after itself
 
     store.update_settings(ai_provider="anthropic", ai_model="claude-x")

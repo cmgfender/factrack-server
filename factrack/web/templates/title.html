@@ -1,6 +1,7 @@
 {% extends "base.html" %}{% set nav = "library" %}
+{% block title %}Title · Factrack{% endblock %}
 {% block body %}
-<p><a href="{{ base }}/" class="hint">← Library</a></p>
+<p class="back"><a href="{{ base }}/">← Library</a></p>
 <div style="margin-bottom:14px"><h1 id="t">…</h1><p class="sub" style="margin:0" id="meta"></p><div id="quality"></div></div>
 <div class="row" id="title-actions" style="margin-bottom:18px">
   <button class="btn primary" id="get" hidden title="Looks for community facts first, which is free, then has the AI write some if none exist">Get facts</button>
@@ -81,7 +82,7 @@
   </div>
 </div>
 <div class="card" id="editor" hidden>
-  <div class="row"><h2 class="grow" id="notes-h">Facts</h2><button class="btn small" id="add" title="Write a fact of your own at a moment you choose">Add a fact</button></div>
+  <div class="row"><h2 class="grow" id="notes-h">Facts</h2><button class="btn small ghost" id="expand" hidden>Open all</button><button class="btn small" id="add" title="Write a fact of your own at a moment you choose">Add a fact</button></div>
   <p class="hint" id="levels-hint" style="margin-top:0"></p>
   <div class="tl-label hint">Where the facts fall, from start to end. Click a mark to jump to its fact.
     <span class="key"><i class="k ok"></i> checked</span> <span class="key"><i class="k"></i> not checked yet</span></div>
@@ -114,6 +115,7 @@ function fixMatch() {
 }
 // Keep the original rejection until its replacement survives Save.
 const restored = new Map();
+const openNotes = new Set(), seenNotes = new Set();  // by id, kept across saves
 const rejectedNotes = () => (T.rejected || []).filter(r => !restored.has(r));
 let busy = false, unsaved = false, hideBar, nextPoll, savedText = new Map();
 let refreshBackups = false, backupRequest = 0;
@@ -191,7 +193,8 @@ async function load() {
   resetShare();
   $("#editor").hidden = $("#rej-card").hidden = $("#share-card").hidden = $("#guide").hidden = true;
   $("#t").textContent = D.label;
-  $("#meta").innerHTML = `${pill(D.state.status)} ${esc(D.state.message || "")}` + (D.state.subtitles ? `. Timed to ${esc(D.state.subtitles)}.` : "");
+  document.title = D.label + " · Factrack";
+  $("#meta").innerHTML = `${pill(!D.track_key && !D.state.status ? "unmatched" : D.state.status)} ${esc(D.state.message || "")}` + (D.state.subtitles ? `. Timed to ${esc(D.state.subtitles)}.` : "");
   if (D.track_key) {
     const source = D.choice?.source === "community" ? "?source=both" : "";
     $("#dl").href = BASE + `/api/v1/tracks/${D.track_key}/bundle${source}`;
@@ -223,17 +226,19 @@ async function load() {
     $("#publish").hidden = $("#get").hidden = true;
     show($("#msg"), D.unmatched || "This title isn't matched yet.", "bad"); return;
   }
-  showWatch();
   // Only what makes sense for this title: with no notes, Get notes and Check community; with notes, the rest.
   // One name for one action: Get facts until this title's files exist, the send button once they do (or wait for review).
   const made = T && (["ready", "review", "empty"].includes(D.state.status) || D.state.sidecar);
   $("#get").hidden = !!made; $("#publish").hidden = !made;
   $("#get").textContent = D.state.status === "missing" && !T ? "Check again" : ["no-subs", "error"].includes(D.state.status) ? "Try again" : "Get facts";
+  showWatch();  // (it names the button above, so it comes after)
   for (const id of ["#more", "#regen", "#dl"]) $(id).hidden = !T;
   if (!T) {
     const ai = SETTINGS.ai_provider !== "none";
-    if (D.state.status !== "missing" || ai)
-      show($("#msg"), ai ? "No facts yet. Get facts checks the community first, which is free, then asks your AI." : "No facts yet. Get facts checks the community, which is free.");
+    const press = $("#get").textContent;
+    if (D.state.status === "no-subs") show($("#msg"), "");  // the line under the title says what to do, step by step
+    else if (D.state.status !== "missing" || ai)
+      show($("#msg"), ai ? `No facts yet. ${press} checks the community first, which is free, then asks your AI.` : `No facts yet. ${press} checks the community, which is free.`);
     else {
       $("#meta").innerHTML = pill("missing");  // the box below says it, with links
       $("#watch").hidden = true;
@@ -291,7 +296,7 @@ function render() {
     ? `${noteCount(selected.size)} selected from the community. Your local facts and edits stay here. Playback uses the community originals.`
     : `${selected.size} of ${noteCount(T.notes.length)} selected for playback.`;
   $("#levels-hint").innerHTML = `<b>${summary}</b> <a href="{{ base }}/settings#amount">Change playback settings</a> · ${esc(lvlName)}.` +
-    (communityOnly ? "" : " Raising priority helps a fact get picked when two are close together. Its time stays the same.") + gapLine;
+    (communityOnly ? "" : " Open a fact to see its proof, change it or report a problem.") + gapLine;
   $("#levels-hint").hidden = unsaved || !T.notes.length;
   const fillLink = $("#fill");
   if (fillLink) fillLink.onclick = titleAction(async e => {
@@ -306,15 +311,28 @@ function render() {
   const mineToCheck = n => !isCommunity(n) && !isShared(n);
   const todo = T.notes.filter(n => mineToCheck(n) && !n.reviewed).length;
   const nComm = T.notes.filter(isCommunity).length, nShared = T.notes.filter(isShared).length;
-  const commLine = (nComm ? `<div class="hint">Use <b>Report a problem</b> to flag a community fact for review. ${communityOnly ? "Hide applies when you use community facts plus your own." : "Hide removes it from your mix after you save."}</div>` : "")
+  const commLine = (nComm && communityOnly ? `<div class="hint">Use <b>Report a problem</b> to flag a community fact for review. Hide applies when you use community facts plus your own.</div>` : "")
     + (nShared ? `<div class="hint">${noteCount(nShared)} awaiting community review.</div>` : "");
-  $("#guide").hidden = !T.notes.length;
+  $("#guide").hidden = !T.notes.length || !(todo || commLine);  // nothing to do: go straight to the facts
   $("#guide").innerHTML = (todo
     ? `<b>${todo === 1 ? "1 fact needs" : todo + " facts need"} checking.</b> Read each fact and its proof. If the source supports the fact, tick <b>This is right</b>. Otherwise, edit or delete it. Finish with <b>Save changes</b>.`
     : "<b>No local facts need checking.</b>") + commLine;
   const end = (T.reference || {}).runtime_ms || T.reference_runtime_ms || Math.max(...T.notes.map(n => n.start_ms + n.duration_ms), 1);
-  $("#tl").innerHTML = G.map(([a, b]) => `<div class="gap" style="left:${(a / end * 100).toFixed(2)}%;width:${((b - a) / end * 100).toFixed(2)}%" title="No fact from ${fmt(a)} to ${fmt(b)}"></div>`).join("") + T.notes.map((n, i) => `<div class="tick ${unchecked(n) ? "unreviewed" : ""}" data-i="${i}" style="left:${(n.start_ms / end * 100).toFixed(2)}%" title="${fmt(n.start_ms)}"></div>`).join("");
+  $("#tl").innerHTML = G.map(([a, b]) => `<div class="gap" style="left:${(a / end * 100).toFixed(2)}%;width:${((b - a) / end * 100).toFixed(2)}%" title="No fact from ${fmt(a)} to ${fmt(b)}"></div>`).join("") + T.notes.map((n, i) => `<div class="tick ${unchecked(n) ? "unreviewed" : ""}" data-i="${i}" style="left:calc((100% - 4px) * ${Math.min(1, n.start_ms / end).toFixed(4)})" title="${fmt(n.start_ms)}"></div>`).join("");
   $all(".tick").forEach(t => t.onclick = () => { const el = $(`#note-${t.dataset.i}`); el.scrollIntoView({ behavior: "smooth", block: "center" }); el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); });
+  // Facts read as a list. One that waits for a check opens by itself, and so does any fact someone opens or adds.
+  for (const n of T.notes) {
+    if (seenNotes.has(n.id)) continue;
+    seenNotes.add(n.id);
+    if (mineToCheck(n) && !n.reviewed) openNotes.add(n.id);
+  }
+  const allOpen = T.notes.every(n => openNotes.has(n.id));
+  $("#expand").hidden = !T.notes.length;
+  $("#expand").textContent = allOpen ? "Close all" : "Open all";
+  $("#expand").onclick = () => {
+    if (allOpen) openNotes.clear(); else T.notes.forEach(n => openNotes.add(n.id));
+    render();
+  };
   $("#notes").innerHTML = T.notes.map((n, i) => {
     const line = nearestLine(n.start_ms);
     const from = (D.from || {})[n.id];
@@ -326,6 +344,13 @@ function render() {
     const selection = shownAt.length === amounts.length ? "Selected at every amount"
       : shownAt.length ? "Selected at " + shownAt.join(", ") : "Excluded by playback settings or spacing";
     const rank = T.official.indexOf(n.id);
+    if (!openNotes.has(n.id)) {
+      const skipped = !unsaved && !localOnly && !selected.has(n.id), proof = (n.sources || []).map(s => s.name).filter(Boolean);
+      const facts = [skipped || localOnly ? playback : "", proof[0] ? "Proof: " + esc(proof[0]) + (proof.length > 1 ? ` and ${proof.length - 1} more` : "") : "No proof yet"].filter(Boolean);
+      return `<div class="note brief ${skipped ? "skipped" : ""}" id="note-${i}"><div class="time">${fmt(n.start_ms)}</div>
+        <div><p class="fact">${esc(n.text)}</p><div class="src">${unchecked(n) ? `<span class="badge warn" title="${esc(UNCHECKED_WARNING)}">${UNCHECKED_LABEL}</span> ` : ""}${mineToCheck(n) && !n.reviewed ? `<span class="badge todo">Needs checking</span> ` : ""}${facts.join(" · ")}</div></div>
+        <button class="btn small" data-open="${esc(n.id)}" aria-expanded="false" aria-label="Open the fact at ${fmt(n.start_ms)}">Open</button></div>`;
+    }
     return `<div class="note ${n.reviewed || from === "community" || from === "shared" ? "" : "todo"}" id="note-${i}">
       <div class="time"><label class="lbl" for="tm-${i}">Shows at</label><input type="text" id="tm-${i}" value="${noteTime(n.start_ms)}" data-time="${i}" title="Type a time like 1:23:45.250 or 83m"></div>
       <div><div class="badges">${from === "community" ? (n.reviewed ? `<span class="badge ok">✓ Checked by the community</span>` : `<span class="badge">Waiting for the community to check it</span>`)
@@ -349,6 +374,7 @@ function render() {
           ${localOnly || unsaved ? "" : `<span data-playback>${selection} · </span>`}
           ${({ community: "from the community", edited: "a community fact you changed", shared: "yours, shared with the community" })[from] || (n.origin === "ai" ? "written by AI" : "written by a person")}</div></div>
       <div class="actions">
+        <button class="btn small ghost" data-open="${esc(n.id)}" aria-expanded="true" aria-label="Close the fact at ${fmt(n.start_ms)}">Close</button>
         ${from === "community" ? `<a class="btn small" href="${reportUrl(n)}" target="_blank" rel="noopener" title="Tell the community's reviewers what's wrong. They fix it for everyone.">Report a problem</a>`
           : from === "shared" ? "" : `<label class="check"><input type="checkbox" data-rev="${i}" ${n.reviewed ? "checked" : ""}> This is right</label>`}
         ${communityOnly || from === "community" ? "" : `<button class="btn small" data-up="${i}" title="Give this fact a better chance of being selected without changing its time" ${rank > 0 && D.from?.[T.official[rank - 1]] !== "community" ? "" : "disabled"}>Raise priority</button>`}
@@ -356,6 +382,12 @@ function render() {
           : from === "yours" ? shareAction(n) : ""}
         <button class="btn small danger" data-del="${i}" title="${from === "community" ? "Hide this community fact on your server only" : "Remove this fact (nothing is lost until you save)"}">${from === "community" ? "Hide" : "Delete"}</button></div></div>`;
   }).join("") || `<div class="empty">No facts yet. Press <b>Add a fact</b>, <b>Import facts</b>, or check the community from <b>More</b>.</div>`;
+  $all("[data-open]").forEach(el => el.onclick = () => {
+    const id = el.dataset.open;
+    if (!openNotes.delete(id)) openNotes.add(id);
+    render();
+    $all("[data-open]").find(b => b.dataset.open === id)?.focus({ preventScroll: true });
+  });
   $all("button[data-share-one]").forEach(el => el.onclick = () => prepareShare(el.dataset.shareOne));
   $all("[data-text]").forEach(el => el.oninput = () => { T.notes[+el.dataset.text].text = el.value; dirty(); });
   $all("[data-time]").forEach(el => el.onchange = () => { const ms = parseTime(el.value);
@@ -525,7 +557,7 @@ async function loadBackups() {
   if (request !== backupRequest || !list) return;
   $("#bak-open").hidden = !list.length; $("#bak-open").textContent = `Backups (${list.length})`;
   $("#bak-list").innerHTML = list.map(b => `<div class="row" style="padding:6px 0;border-top:1px solid var(--line)">
-    <div class="grow">${esc(new Date(b.time * 1000).toLocaleString())} · ${b.notes} facts</div>
+    <div class="grow">${esc(new Date(b.time * 1000).toLocaleString())} · ${noteCount(b.notes)}</div>
     <button class="btn small" data-restore="${esc(b.id)}">Restore</button></div>`).join("");
   $all("#bak-list [data-restore]").forEach(el => el.onclick = titleAction(async () => {
     if (!confirm("Put these facts back? What's there now is kept as another backup.")) return;

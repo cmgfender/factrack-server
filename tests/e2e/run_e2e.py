@@ -50,6 +50,53 @@ def wait_until(ok, what, seconds=10):
         time.sleep(0.1)
 
 
+def open_facts(page):
+    """Facts are a list to read; the editor for one opens on request (or by itself when it needs checking)."""
+    expect(page.locator("#expand")).to_be_visible()
+    if page.locator("#expand").inner_text() == "Open all":
+        page.locator("#expand").click()
+    expect(page.locator("#expand")).to_have_text("Close all")
+
+
+def check_fact_list(browser):
+    """A checked fact reads as one line and opens to its editor; one that waits for a check is open already."""
+    page = browser.new_page(viewport={"width": 390, "height": 844})
+    errors = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    notes = [{"id": f"f{i}", "text": f"Fact number {i}.", "start_ms": i * 60000, "duration_ms": 8000, "origin": "human",
+              "reviewed": i != 3, "sources": [{"name": "Wikipedia: Harbour", "url": "https://example.com", "quote": "q"}]}
+             for i in range(1, 4)]
+    data = {"label": "Harbour", "app": "Plex", "send_label": "Send to Plex", "state": {}, "track_key": "movies/tt9000001",
+            "track_rev": "r", "levels": {"medium": ["f1", "f3"]}, "choice": {"source": "both", "level": "medium"},
+            "from": {"f1": "community", "f2": "community", "f3": "yours"}, "track": {"notes": notes, "rejected": []}}
+    page.route("**/api/ui/items/101", lambda r: r.fulfill(json=data))
+    page.route("**/api/ui/items/101/subtitles", lambda r: r.fulfill(json=[]))
+    page.goto(BASE + "/title/101")
+    expect(page).to_have_title("Harbour · Factrack")
+    # The note names the button that is on the page.
+    expect(page.locator("#get")).to_be_visible()
+    expect(page.locator("#watch-note")).to_contain_text("until you press Get facts")
+    expect(page.locator(".note.brief")).to_have_count(2)
+    expect(page.locator("#note-1")).to_contain_text("Skipped at Medium")
+    expect(page.locator("#note-1")).to_contain_text("Proof: Wikipedia: Harbour")
+    expect(page.locator("[data-text]")).to_have_count(1)
+    expect(page.locator("[data-text='2']")).to_be_visible()
+    page.get_by_role("button", name="Open the fact at 1:00").click()
+    expect(page.locator("[data-text='0']")).to_have_value("Fact number 1.")
+    expect(page.get_by_role("button", name="Close the fact at 1:00")).to_be_focused()
+    page.locator("[data-text='0']").fill("Changed here.")
+    page.get_by_role("button", name="Close the fact at 1:00").click()
+    expect(page.locator("#note-0")).to_contain_text("Changed here.")  # closing keeps the edit
+    expect(page.locator("#savebar")).to_be_visible()
+    open_facts(page)
+    expect(page.locator("[data-text]")).to_have_count(3)
+    page.locator("#expand").click()
+    expect(page.locator(".note.brief")).to_have_count(3)
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+    assert not errors, errors
+    page.close()
+
+
 def check_setup_choices(page):
     # The folder fixture has one title. Hold the community list while the user
     # tabs into the list, then check focus and the exact request it will send.
@@ -623,6 +670,7 @@ def check_note_sharing(browser):
         expect(card).to_contain_text("public")
         share = page.locator("#share-all")
         panel = page.locator("#share-links")
+        open_facts(page)
         expect(page.locator("[data-share-one]").first).to_be_visible()
         page.route("**/api/ui/items/101/share?*", lambda route: route.fulfill(
             status=409, json={"detail": "These notes have changed. Reload before sharing."}), times=1)
@@ -699,6 +747,7 @@ def check_editor_recovery(browser):
     page.route(item + "/track?*", lambda r: puts.append(r))
     try:
         page.goto(BASE + "/title/101")
+        open_facts(page)
         field = page.locator("[data-text='0']")
         expect(field).to_have_value(samples[0]["text"])
         expect(page.locator("#levels-hint")).to_contain_text("1 fact selected from the community")
@@ -1473,6 +1522,8 @@ def main(root: Path) -> None:
         ok("Settings shows current changes, remembers dismissal and recovers interrupted reads")
         check_note_sharing(browser)
         ok("GitHub sharing uses saved notes, recovers failed requests and offers a copyable long draft")
+        check_fact_list(browser)
+        ok("facts read as a list, open to edit, and keep an edit when closed")
         check_editor_recovery(browser)
         ok("the editor preserves drafts and timing across conflicting actions and failed saves")
         check_rewind_history(browser)

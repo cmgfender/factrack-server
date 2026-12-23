@@ -1,4 +1,5 @@
 {% extends "base.html" %}{% set nav = "library" %}
+{% block title %}Library · Factrack{% endblock %}
 {% block body %}
 <div class="row lib-top">
   <div class="grow"><h1>Library</h1><p class="sub" style="margin:0" id="summary">Loading…</p>
@@ -75,6 +76,10 @@ function showRequest() {
 }
 $("#sort").value = pref("sort", "matches");
 if (!FILTERS.some(([f]) => f === filter)) filter = "";
+if (location.hash === "#ready") {  // from How to watch: only the titles that can be played now
+  filter = "ready"; tab = "";
+  history.replaceState(null, "", location.pathname + location.search);
+}
 const hits = it => catalog?.matches[it.track_key] || [];
 const covered = it => hits(it).length > 0;
 const bySource = (it, source) => hits(it).some(hit => hit.source === source);
@@ -118,13 +123,21 @@ function why(it) {
 }
 function row(it, name) {
   const w = why(it), available = fits(it, "available");
-  const message = available ? "" : it.state.message || "";
+  // "Showing 11 of 32 facts (Medium), from the community" repeats the two counts beside it. Anything more is worth a line.
+  const usual = status(it) === "ready" && /^Showing \d+ of \d+ facts? \(\w+\)(, from the community)?\.?$/.test(it.state.message || "");
+  const message = available || usual ? "" : it.state.message || "";
   return `<tr><td class="t"><a href="{{ base }}/title/${it.rating_key}">${esc(name)}</a>${unlisted(it) ? '<div class="m">No community match</div>' : communityLine(it, catalog)}${w ? `<div class="m">${esc(w)}</div>` : ""}</td>
-    <td>${available ? '<span class="pill available">Available to add</span>' : pill(status(it))}${it.state.notes ? `<span class="mobile-notes"> · ${it.state.notes} facts</span>` : ""}<div class="m clip" title="${esc(message)}">${esc(message)}</div></td>
+    <td>${available ? '<span class="pill available">Available to add</span>' : pill(!it.track_key && status(it) === "new" ? "unmatched" : status(it))}${it.state.notes ? `<span class="mobile-notes"> · ${it.state.notes} shown</span>` : ""}${message ? `<div class="m clip" title="${esc(message)}">${esc(message)}</div>` : ""}</td>
     <td>${noteCell(it)}</td><td style="text-align:right">${action(it)}</td></tr>`;
 }
-const HEAD = `<thead><tr><th>Title</th><th>Status</th><th>Facts</th><th></th></tr></thead>`;
+const HEAD = `<thead><tr><th>Title</th><th>Status</th><th title="How many facts pop up at your current amount">Facts shown</th><th><span class="sr">Action</span></th></tr></thead>`;
 const attention = its => its.filter(i => BUCKET[status(i)] === "attention").length;
+// What the titles needing attention need, when it is the same thing for all of them.
+function attentionText(its) {
+  const bad = its.filter(i => BUCKET[status(i)] === "attention"), one = bad.length === 1;
+  if (!bad.length) return "";
+  return bad.every(i => status(i) === "no-subs") ? `${bad.length} need${one ? "s" : ""} subtitles` : `${bad.length} need${one ? "s" : ""} attention`;
+}
 const noteSum = its => its.reduce((a, i) => a + (i.state.notes || 0), 0);
 function sortList(list, get) {
   const by = $("#sort").value, name = x => get(x).name.toLowerCase();
@@ -152,14 +165,14 @@ function showsHTML(list, all, autoOpen) {
   sortList(rows, r => ({ name: r.n, rank: Math.max(...r.eps.map(priority)), year: Math.max(...r.whole.map(e => e.year || 0)), notes: noteSum(r.whole), attention: attention(r.whole) }));
   return rows.map(({ n, eps, whole }) => {
     const withNotes = whole.filter(e => BUCKET[status(e)] === "has").length, un = whole.reduce((a, e) => a + (e.state.unchecked || 0), 0);
-    const bad = attention(whole), busy = whole.filter(e => BUCKET[status(e)] === "progress").length;
+    const bad = attentionText(whole), busy = whole.filter(e => BUCKET[status(e)] === "progress").length;
     const matches = whole.filter(covered).length;
     const isOpen = autoOpen || open.has(n);
     return `<details class="show" data-show="${esc(n)}" ${autoOpen ? "data-auto" : ""} ${isOpen ? "open" : ""}><summary>
       <span class="sname">${esc(n)}</span>
-      <span class="m">${whole.length} episode${whole.length === 1 ? "" : "s"} · ${withNotes} with facts` +
+      <span class="m">${eps.length < whole.length ? `<b>${eps.length} of ${whole.length} episodes match</b>` : `${whole.length} episode${whole.length === 1 ? "" : "s"}`} · ${withNotes} with facts` +
       (matches ? ` · <span class="match-count">${matches} community match${matches === 1 ? "" : "es"}</span>` : "") +
-      (un ? ` · <span class="badge warn">${un} AI, not checked</span>` : "") + (bad ? ` · ${bad} need${bad === 1 ? "s" : ""} attention` : "") +
+      (un ? ` · <span class="badge warn">${un} AI, not checked</span>` : "") + (bad ? ` · ${bad}` : "") +
       (busy ? ` · ${busy} in progress` : "") + `</span>
       ` + (withNotes + busy < whole.length ?  // (every episode has facts or is getting them: nothing to offer)
       `<button class="btn small" data-show-run="${esc(n)}" title="Get facts for every episode of this show that has none yet">Get facts for this show</button>` : "") + `

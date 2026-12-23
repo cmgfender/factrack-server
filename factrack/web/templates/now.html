@@ -30,7 +30,7 @@
   <div id="np-body"><div class="np-empty"><h2>Looking for what's playing…</h2></div></div>
   <div class="row" id="np-awake-row" style="justify-content:center;margin-top:18px"><button class="btn small" id="np-awake" hidden>Keep this screen on</button></div>
   <div id="np-awake-status" class="hint" role="status" style="text-align:center"></div>
-  <p class="hint" id="np-how" style="text-align:center">Start something in any app that plays from your library: the Plex app, Infuse, Plezy, a smart TV or Factrack for Apple TV. Facts appear here at the right moment.</p>
+  <p class="hint" id="np-how" style="text-align:center">Works with any app that plays from your library, such as the Plex app, Infuse, Plezy, a smart TV or Factrack for Apple TV.</p>
 </div>
 {% endblock %}
 {% block scripts %}
@@ -192,6 +192,7 @@ function draw(ask = [], error = null) {
     announce(body.textContent);
     return;
   }
+  document.getElementById("np-how").style.display = "none";  // following: the page itself shows how it works
   const t = performance.now(), pos = clock(t), lost = f.state === "playing" && t - f.at + f.age > STALE;
   if (!lost) move(pos, false);
   const on = !lost && f.notes.filter(n => n.start_ms <= pos && pos < n.start_ms + n.duration_ms).pop();

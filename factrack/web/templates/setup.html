@@ -211,6 +211,7 @@ function mediaStep() {
       cancel.onclick = () => { host.replaceChildren(); mediaStep(); };
       host.append(cancel);
     }
+    requestAnimationFrame(() => host.scrollIntoView({ block: "nearest" }));  // it opens below the choices
     mediaConnect(panel, kind, { onDone: async got => {
       if (!panel.isConnected) return;
       host.replaceChildren();
@@ -431,7 +432,7 @@ function drawChoices() {
     return `<div class="row choice" style="cursor:default">
       <div class="grow"><b>${esc(it.label)}</b><span>${esc(it.extra.library || "")}</span>${communityLine(it, suggestions)}</div>
       ${it.track_key ? `${pill(status)}
-        <button class="btn small primary" data-try="${esc(it.rating_key)}" ${ready || pending ? "data-preview" : match ? "data-community" : ""}>${action}${match && !ready && !pending ? " <small>Free</small>" : ""}</button>`
+        <button class="btn small" data-try="${esc(it.rating_key)}" ${ready || pending ? "data-preview" : match ? "data-community" : ""}>${action}${match && !ready && !pending ? " <small>Free</small>" : ""}</button>`
         : `<div class="hint">${hint}</div>`}</div>`;
   }).join("") || `<div class="hint">${empty}</div>`;
   $all("[data-try]", results).forEach(b => {
@@ -475,6 +476,9 @@ async function preview(key, id, community, previewOnly) {
       if (d.track) $("#try-notes").innerHTML = how + `<div class="card stack"><b>${d.track.notes.length} ${d.track.notes.length === 1 ? "fact" : "facts"}</b>` +
         d.track.notes.slice(0, 5).map(n => `<div><span class="pill">${fmt(n.start_ms)}</span> ${esc(n.text)}</div>`).join("") +
         `<a class="btn small" href="{{ base }}/title/${key}">Review all facts</a></div>`;
+      // The answer sits below the list, which can be a screen away from the button that asked for it.
+      $("#try-msg").scrollIntoView({ block: "nearest" });
+      if (d.track) $("#try-notes").scrollIntoView({ block: "nearest" });
       return;
     }
     await new Promise(r => setTimeout(r, 1500));
