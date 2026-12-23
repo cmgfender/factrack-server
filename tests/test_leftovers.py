@@ -855,3 +855,42 @@ def test_a_facts_file_edited_by_hand_is_said_to_be_edited_not_failed(home):
     assert "edited by hand" not in home.svc.publish(key)["message"]
     assert "My own line." not in own.read_text(encoding="utf-8")
     assert home.state(2)["status"] == "ready" and "edited" not in home.state(2)["message"]
+
+
+def test_one_odd_entry_in_the_ai_answer_costs_that_entry_alone():
+    """A model that answered "reason": null for a fact it turned down, or put a stray word among the facts, ended
+    the whole title in an error after the request was paid for."""
+    from factrack.generate import GENERATE_SYSTEM, generate_notes
+    from factrack.sources import Source
+    from factrack.srt import Cue
+    cues = [Cue(i, i * 60000, i * 60000 + 3000, f"Line number {i} of the film, spoken aloud.") for i in range(1, 30)]
+    proof = "The storm scene took three days to film because the rain machine kept failing"
+    source = [Source("S1", "Wikipedia: Film", "https://example.org", proof + " on the set. ")]
+    fact = {"quote": "of the film", "source": "S1", "evidence": proof, "category": "production"}
+    notes = ["sure, here you go", None, {**fact, "cue": 5, "text": "Shooting the storm took three days."},
+             {**fact, "cue": 9, "text": "A rain machine broke down again and again."},
+             {**fact, "cue": float("inf"), "text": "Rain held the crew up for most of a week."}]
+    verdicts = [{"id": "n01", "supported": True}, {"id": "n02", "supported": False, "reason": None}, 7, {"id": []}]
+
+    class AI:
+        def complete(self, system, user):
+            return json.dumps({"notes": notes} if system == GENERATE_SYSTEM else {"results": verdicts})
+    kept, dropped = generate_notes(AI(), "Film", cues, source, log=lambda *_: None)
+    assert [n.text for n in kept] == ["Shooting the storm took three days."]
+    assert sorted(n.rejected for n in dropped) == ["fact-check failed: no verdict",
+                                                   "quote not found in the subtitles near the cue it named"]
+
+    class Nothing:
+        def complete(self, system, user):
+            return '{"notes": null}'
+    assert generate_notes(Nothing(), "Film", cues, source, log=lambda *_: None) == ([], [])
+
+
+def test_an_ai_answer_that_cannot_be_read_is_said_in_words():
+    """The title's status read "JSONDecodeError: Expecting ',' delimiter: line 4 column 3 (char 120)"."""
+    from factrack import llm
+    for reply in ("Sorry, I can't help with that.", '{"notes": [{"text": "cut sh', ""):
+        with pytest.raises(llm.UnreadableReply) as e:
+            llm.extract_json(reply)
+        said = llm.explain(e.value)
+        assert said.startswith("The AI's answer couldn't be read") and "Error" not in said

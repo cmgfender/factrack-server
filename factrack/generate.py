@@ -137,7 +137,7 @@ def generate_notes(
         f"SUBTITLE CUES ([number] time text):\n{format_cues(cues)}"
     )
     log(f"Asking the model for up to {max_notes} notes...")
-    raw = extract_json(llm.complete(GENERATE_SYSTEM, user)).get("notes", [])
+    raw = _listed(extract_json(llm.complete(GENERATE_SYSTEM, user)), "notes")
     by_id = {s.id: s for s in sources}
 
     accepted: list[Note] = []
@@ -175,13 +175,16 @@ def generate_notes(
         payload = "\n\n".join(
             f"id: {n.id}\nnote: {n.text}\nevidence: {n.evidence}" for n in accepted
         )
-        results = extract_json(llm.complete(VERIFY_SYSTEM, payload)).get("results", [])
-        verdict = {r.get("id"): r for r in results}
+        results = _listed(extract_json(llm.complete(VERIFY_SYSTEM, payload)), "results")
+        verdict = {r["id"]: r for r in results if isinstance(r.get("id"), str)}
         still = []
         for n in accepted:
             r = verdict.get(n.id)
             if r is None or r.get("supported") is not True:
-                n.rejected = "fact-check failed: " + (r.get("reason", "no verdict") if r else "no verdict")
+                # (a model that answers "reason": null for a note it turns down ended the whole title in an error,
+                # after the request was paid for)
+                reason = r.get("reason") if r else None
+                n.rejected = "fact-check failed: " + (reason if isinstance(reason, str) and reason else "no verdict")
                 rejected.append(n)
             else:
                 still.append(n)
@@ -226,8 +229,15 @@ def copied_from(text: str, quote: str) -> bool:
     return longest >= 0.6 * len(a)
 
 
+def _listed(reply, name: str) -> list[dict]:
+    """The entries a model's reply lists under `name`. A model sometimes answers `"notes": null`, or puts a stray
+    word or number among the entries: that costs the stray entry, never the whole reply."""
+    found = reply.get(name) if isinstance(reply, dict) else None
+    return [entry for entry in found if isinstance(entry, dict)] if isinstance(found, list) else []
+
+
 def _int(v) -> int | None:
     try:
         return int(v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None

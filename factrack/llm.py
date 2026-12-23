@@ -206,6 +206,8 @@ NO_CREDIT = ("The key works, but the account has no API credit. API use is bille
 
 def explain(e: Exception) -> str:
     """What an AI failure means for the person, in a sentence, followed by the provider's own words."""
+    if isinstance(e, UnreadableReply):
+        return str(e)
     status = getattr(e, "status", None) or getattr(e, "status_code", None)
     text = str(getattr(e, "message", "") or e)
     code = str(getattr(e, "code", "") or "")
@@ -354,6 +356,14 @@ def from_env(provider: str | None = None, model: str | None = None, base_url: st
     raise SystemExit(f"Unknown provider {provider!r}. Use anthropic, gemini, openai or ollama.")
 
 
+class UnreadableReply(ValueError):
+    """The model answered, but not with what was asked for (words instead of the list, or a list cut short)."""
+
+    def __init__(self):
+        super().__init__("The AI's answer couldn't be read: it wasn't the list that was asked for, or it was cut "
+                         "short. Try again. If it keeps happening, pick another model in Settings.")
+
+
 def extract_json(text: str):
     """Pull the JSON object out of a model reply (tolerates code fences and chatter)."""
     fenced = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, re.S)
@@ -361,5 +371,8 @@ def extract_json(text: str):
         text = fenced.group(1)
     start, end = text.find("{"), text.rfind("}")
     if start == -1 or end == -1:
-        raise ValueError("no JSON object in model reply")
-    return json.loads(text[start : end + 1])
+        raise UnreadableReply()
+    try:
+        return json.loads(text[start : end + 1])
+    except (ValueError, RecursionError) as e:  # (shown as "JSONDecodeError: Expecting ',' delimiter: line 4 ...")
+        raise UnreadableReply() from e
