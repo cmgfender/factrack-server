@@ -88,6 +88,8 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
   #step-count { display: block; margin-bottom: 8px; }
   .wizard .grid2 { grid-template-columns: minmax(0, 1fr); }
   #try-results .choice .grow { flex-basis: 100%; }
+  #try-results .choice:has(> .poster) { position: relative; padding-left: 72px; min-height: 96px; }
+  #try-results .choice > .poster { position: absolute; left: 14px; top: 14px; }
 }
 .steps { list-style: none; padding: 0; margin: 0; position: sticky; top: 90px; }
 .steps li { display: flex; gap: 10px; align-items: center; padding: 8px 0; color: var(--muted); }
