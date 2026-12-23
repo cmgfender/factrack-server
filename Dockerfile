@@ -27,6 +27,6 @@ ENV FACTRACK_CONFIG=/config \
     PYTHONUNBUFFERED=1
 VOLUME ["/config"]
 EXPOSE 8642
-HEALTHCHECK --interval=60s --timeout=5s --start-period=30s CMD python -c "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/healthz' % os.environ.get('FACTRACK_PORT', '8642'), timeout=4)" || exit 1
+HEALTHCHECK --interval=60s --timeout=5s --start-period=30s CMD python -c "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/healthz' % (os.environ.get('FACTRACK_PORT', '').strip() or '8642'), timeout=4)" || exit 1
 ENTRYPOINT ["docker-entrypoint.sh"]
 CMD ["python", "-m", "factrack.web.app"]

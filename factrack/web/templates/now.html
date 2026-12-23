@@ -18,7 +18,7 @@
 .np-ai { display: inline-block; font-size: 12px; border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; margin-top: 8px; color: var(--muted); }
 .np-next { color: var(--muted); text-align: center; padding: 14px; border: 1px dashed var(--line); border-radius: 16px; margin-bottom: 10px; }
 .np-empty { text-align: center; padding: 48px 16px; color: var(--muted); }
-.np-empty h2 { color: var(--text); }
+.np-empty h1 { color: var(--text); }
 .np-pick { display: grid; gap: 8px; margin-top: 12px; }
 .np details summary { cursor: pointer; color: var(--muted); padding: 8px 0; }
 .np-bar { height: 4px; border-radius: 4px; background: var(--panel-2); margin: 8px 0 16px; overflow: hidden; }
@@ -27,10 +27,10 @@
 </style>
 <div class="np">
   <div id="np-status" role="status" aria-atomic="true" style="position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)"></div>
-  <div id="np-body"><div class="np-empty"><h2>Looking for what's playing…</h2></div></div>
-  <div class="row" style="justify-content:center;margin-top:18px"><button class="btn small" id="np-awake" hidden>Keep this screen on</button></div>
+  <div id="np-body"><div class="np-empty"><h1>Looking for what's playing…</h1></div></div>
+  <div class="row" id="np-awake-row" style="justify-content:center;margin-top:18px"><button class="btn small" id="np-awake" hidden>Keep this screen on</button></div>
   <div id="np-awake-status" class="hint" role="status" style="text-align:center"></div>
-  <p class="hint" style="text-align:center">Start something in any app that plays from your library: the Plex app, Infuse, Plezy, a smart TV or Factrack for Apple TV. Facts appear here at the right moment.</p>
+  <p class="hint" id="np-how" style="text-align:center">Works with any app that plays from your library, such as the Plex app, Infuse, Plezy, a smart TV or Factrack for Apple TV.</p>
 </div>
 {% endblock %}
 {% block scripts %}
@@ -145,10 +145,12 @@ async function tick() {
   if (r.reading && !r.error) {
     disconnect();
     announce("Reading your Plex library…");
-    body.innerHTML = '<div class="np-empty"><h2>Reading your Plex library…</h2><p>Finding the version you’re watching.</p></div>';
+    body.innerHTML = '<div class="np-empty"><h1>Reading your Plex library…</h1><p>Finding the version you’re watching.</p></div>';
     return;
   }
-  if (r.unavailable) { disconnect(); announce(r.unavailable); body.innerHTML = `<div class="np-empty"><h2>Nothing to follow</h2><p>${esc(r.unavailable)}</p></div>`; return; }
+  // With nothing to follow (plain folders), "Start something in any app... facts appear here" would promise what can't happen.
+  for (const id of ["np-how", "np-awake-row", "np-awake-status"]) document.getElementById(id).style.display = r.unavailable ? "none" : "";
+  if (r.unavailable) { disconnect(); announce(r.unavailable); body.innerHTML = `<div class="np-empty"><h1>Nothing to follow</h1><p>${esc(r.unavailable)}</p></div>`; return; }
   const got = pick(r.sessions || []);
   // Even with an identical notes URL, another screen can be in a different scene.
   if (!got.session) {
@@ -172,7 +174,7 @@ function draw(ask = [], error = null) {
   if (!session) {
     const focused = document.activeElement?.dataset?.screen;
     if (ask.length) {
-      body.innerHTML = `<div class="np-empty"><h2>Which screen are you watching?</h2><div class="np-pick">${ask.map(s => `<button class="btn" data-screen="${esc(screen(s))}">${esc(s.player.name || s.player.product || "A player")} · ${esc(s.title)}</button>`).join("")}</div></div>`;
+      body.innerHTML = `<div class="np-empty"><h1>Which screen are you watching?</h1><div class="np-pick">${ask.map(s => `<button class="btn" data-screen="${esc(screen(s))}">${esc(s.player.name || s.player.product || "A player")} · ${esc(s.title)}</button>`).join("")}</div></div>`;
       body.querySelectorAll(".np-pick button").forEach((b, i) => b.onclick = () => {
         // Some servers omit the device ID or reuse it across sessions. The
         // session is enough for this page. Only remember an unambiguous device.
@@ -185,11 +187,12 @@ function draw(ask = [], error = null) {
         } catch (e) {}
         tick();
       });
-    } else body.innerHTML = `<div class="np-empty"><h2>${error ? "Reconnecting…" : "Nothing is playing"}</h2><p>${esc(error || "Press play on your TV and leave this page open on your phone. Each fact shows up here at the right moment.")}</p>${error ? "" : `<p>Want facts on the TV instead? <a href="${BASE}/watch">Turn them on as subtitles</a></p>`}</div>`;
+    } else body.innerHTML = `<div class="np-empty"><h1>${error ? "Reconnecting…" : "Nothing is playing"}</h1><p>${esc(error || "Press play on your TV and leave this page open on your phone. Each fact shows up here at the right moment.")}</p>${error ? "" : `<p>Want facts on the TV instead? <a href="${BASE}/watch">Turn them on as subtitles</a></p>`}</div>`;
     if (focused) [...body.querySelectorAll("[data-screen]")].find(b => b.dataset.screen === focused)?.focus({ preventScroll: true });
     announce(body.textContent);
     return;
   }
+  document.getElementById("np-how").style.display = "none";  // following: the page itself shows how it works
   const t = performance.now(), pos = clock(t), lost = f.state === "playing" && t - f.at + f.age > STALE;
   if (!lost) move(pos, false);
   const on = !lost && f.notes.filter(n => n.start_ms <= pos && pos < n.start_ms + n.duration_ms).pop();
@@ -205,7 +208,7 @@ function draw(ask = [], error = null) {
   const seen = f.seen.filter(id => !on || id !== on.id).map(byId).filter(Boolean).reverse();
   const skipped = f.skipped.map(byId).filter(Boolean);
   // Keep the controls and fact text in place while only the clock changes.
-  const markup = `<div class="np-head"><div class="grow"><div class="np-where">Now playing on ${esc(session.player.name || "your player")}${session.player.product ? " · " + esc(session.player.product) : ""}</div>
+  const markup = `<div class="np-head">${session.poster ? poster(session) : ""}<div class="grow"><div class="np-where">Now playing on ${esc(session.player.name || "your player")}${session.player.product ? " · " + esc(session.player.product) : ""}</div>
       <h1>${ep}${esc(session.title)}</h1><span class="np-sync ${session.reconnecting ? "lost" : state}"></span></div></div>
     ${dur ? `<div class="np-bar" aria-hidden="true"><i></i></div>` : ""}
     ${uncertain ? '<div class="np-warn">Factrack couldn’t verify the timing for this copy. Facts may appear early or late.</div>' : ""}

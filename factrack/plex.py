@@ -183,6 +183,12 @@ def optimized_copy(file: str) -> bool:
     return "/plex versions/" in file.replace("\\", "/").lower()
 
 
+def _poster(*refs) -> dict:
+    """{"poster": where Plex keeps the first of these pictures}. Only Plex's own library pictures, never a web address."""
+    ref = next((r for r in refs if isinstance(r, str) and re.fullmatch(r"/library/[\w/.:-]+", r) and ".." not in r), None)
+    return {"poster": ref} if ref else {}
+
+
 def _files(meta: dict) -> list[str]:
     return [p["file"] for m in _rows(meta, "Media") for p in _rows(m, "Part")
             if isinstance(p.get("file"), str) and p["file"] and not optimized_copy(p["file"])]
@@ -313,14 +319,14 @@ class PlexServer:
             items.append(PlexItem(
                 rating_key=str(m["ratingKey"]), title=str(m.get("title") or ""), year=_int(m.get("year")), kind="movie",
                 files=_files(m), imdb=ids.get("imdb"), tmdb=_int(ids.get("tmdb")), thumb=m.get("thumb"),
-                extra={"lengths": _lengths(m), **_version_info(m),
+                extra={"lengths": _lengths(m), **_version_info(m), **_poster(m.get("thumb")),
                        **({"edition": m["editionTitle"]} if isinstance(m.get("editionTitle"), str) and m["editionTitle"] else {})},
             ))
         return items
 
     def episodes(self, section_key: str) -> list[PlexItem]:
         shows = {
-            str(s["ratingKey"]): (s.get("title"), parse_guids(s))
+            str(s["ratingKey"]): (s.get("title"), parse_guids(s), s.get("thumb"))
             for s in _rows(self._get(f"/library/sections/{section_key}/all", type=2, includeGuids=1), "Metadata")
             if s.get("ratingKey") is not None
         }
@@ -328,7 +334,7 @@ class PlexServer:
         for e in _rows(self._get(f"/library/sections/{section_key}/all", type=4, includeGuids=1), "Metadata"):
             if e.get("ratingKey") is None:
                 continue
-            show_title, show_ids = shows.get(str(e.get("grandparentRatingKey")), (e.get("grandparentTitle"), {}))
+            show_title, show_ids, show_thumb = shows.get(str(e.get("grandparentRatingKey")), (e.get("grandparentTitle"), {}, None))
             ids = parse_guids(e)
             items.append(PlexItem(
                 rating_key=str(e["ratingKey"]), title=str(e.get("title") or ""), year=_int(e.get("year")), kind="episode",
@@ -336,7 +342,7 @@ class PlexServer:
                 show_title=show_title, show_imdb=show_ids.get("imdb"), show_tmdb=_int(show_ids.get("tmdb")),
                 show_tvdb=_int(show_ids.get("tvdb")),
                 season=_int(e.get("parentIndex")), episode=_int(e.get("index")), thumb=e.get("thumb"),
-                extra={"lengths": _lengths(e), **_version_info(e)},
+                extra={"lengths": _lengths(e), **_version_info(e), **_poster(show_thumb, e.get("grandparentThumb"))},
             ))
         return items
 
@@ -355,8 +361,6 @@ class PlexServer:
     def refresh(self, rating_key: str) -> None:
         self.client.put(f"/library/metadata/{rating_key}/refresh").raise_for_status()
 
-    def thumb(self, path: str) -> httpx.Response:
-        return self.client.get("/photo/:/transcode", params={"url": path, "width": 200, "height": 300})
 
 
 def _int(v) -> int | None:

@@ -5,6 +5,13 @@ who skipped it. Use local links so the card works on an offline server.
 """
 
 HIGHLIGHTS = (
+    ("0.6.1", (
+        ("Posters.", "Your library, title pages and Now playing show posters from your own media server.", "/"),
+        ("Shorter title pages.", "Facts are a short list you open one at a time, and the Library keeps your place.", "/"),
+        ("Renames and upgrades.", "A renamed or replaced video keeps its facts, and old subtitle files are cleaned up.", None),
+        ("Daily shows and anime.", "Files named by date or by number alone are listed under their show.", None),
+        ("Steadier.", "Over 50 fixes: display changes survive a restart, and a full disk no longer stops the server.", None),
+    )),
     ("0.6.0", (
         ("How to watch.", "See where facts appear, which subtitle track to pick and how to follow along on your phone.", "/watch"),
         ("Easier setup.", "Setup suggests titles that are ready, asks about spoilers and can add free facts to every match.", None),

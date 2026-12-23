@@ -14,7 +14,6 @@ import httpx
 from .media import partial_track
 from .plex import MediaItem, PlexBadAnswer
 
-VERSION = "0.3"
 KINDS = ("jellyfin", "emby")
 PAGE = 500
 MAX_EPISODES_PER_FILE = 10  # a file said to hold more is taken as its first episode alone (a numbering mistake)
@@ -29,7 +28,10 @@ class MediaServerError(httpx.HTTPError):
 
 
 def _auth_value(device_id: str, token: str | None) -> str:
-    parts = [f'Client="Factrack"', 'Device="Factrack server"', f'DeviceId="{device_id}"', f'Version="{VERSION}"']
+    # (Jellyfin and Emby list this under Devices: the real version, where it said 0.3 for every release)
+    from .logs import version
+    shown = re.sub(r"[^0-9A-Za-z.+-]", "", version()) or "dev"
+    parts = ['Client="Factrack"', 'Device="Factrack server"', f'DeviceId="{device_id}"', f'Version="{shown}"']
     if token:
         parts.append(f'Token="{token}"')
     return "MediaBrowser " + ", ".join(parts)
@@ -72,6 +74,15 @@ def _ids(item: dict) -> dict:
         if n and n > 0:
             out[k] = n
     return out
+
+
+def _poster(item: dict) -> dict:
+    """{"poster": the address of a title's main picture}, with its tag, which changes when the picture does."""
+    tags = item.get("ImageTags") if isinstance(item.get("ImageTags"), dict) else {}
+    tag, iid = tags.get("Primary"), str(item.get("Id") or "")
+    if not isinstance(tag, str) or not re.fullmatch(r"[\w-]+", tag) or not re.fullmatch(r"[\w-]+", iid):
+        return {}
+    return {"poster": f"/Items/{iid}/Images/Primary?tag={tag}"}
 
 
 def item_key(kind: str, item_id: str) -> str:
@@ -169,7 +180,8 @@ class MediaServer:
         out, start = [], 0
         while True:
             body = self._get(f"/Users/{self.user_id}/Items", StartIndex=start, Limit=PAGE, Recursive="true",
-                             EnableImages="false", EnableUserData="false", **params)
+                             EnableImages="true", EnableImageTypes="Primary", ImageTypeLimit=1, EnableUserData="false",
+                             **params)
             rows = body.get("Items") if isinstance(body, dict) else None
             if not isinstance(rows, list):
                 raise MediaServerError(f"{self.name} sent something unexpected for a library's titles.")
@@ -181,7 +193,7 @@ class MediaServer:
 
     def items(self, library: dict) -> list[MediaItem]:
         lib = library["key"]
-        shows = {str(s["Id"]): (s.get("Name"), _ids(s))
+        shows = {str(s["Id"]): (s.get("Name"), _ids(s), _poster(s))
                  for s in self._all(ParentId=lib, IncludeItemTypes="Series", Fields="ProviderIds")}
         out = []
         for it in self._all(ParentId=lib, IncludeItemTypes="Movie,Episode", Fields="ProviderIds,Path,MediaSources"):
@@ -196,7 +208,8 @@ class MediaServer:
                           year=_int(it.get("ProductionYear")), files=files, imdb=ids.get("imdb"), tmdb=ids.get("tmdb"),
                           source=self.kind)
             if it.get("Type") == "Episode":
-                show_title, show_ids = shows.get(str(it.get("SeriesId")), (it.get("SeriesName"), {}))
+                show_title, show_ids, poster = shows.get(str(it.get("SeriesId")), (it.get("SeriesName"), {}, {}))
+                extra.update(poster)
                 first, last = _int(it.get("IndexNumber")), _int(it.get("IndexNumberEnd"))
                 # One file holding several episodes (S01E01-E02) is one item here, numbered first to last. Plex lists
                 # each episode of such a file on its own, and so does Factrack: each has its own notes, and the
@@ -210,7 +223,7 @@ class MediaServer:
                                          season=_int(it.get("ParentIndexNumber")), episode=n,
                                          **dict(common, rating_key=key, extra=dict(extra))))
             elif it.get("Type") == "Movie":
-                out.append(MediaItem(kind="movie", extra=extra, **common))
+                out.append(MediaItem(kind="movie", extra={**extra, **_poster(it)}, **common))
         return out
 
     def _parts(self, it: dict, files: list[str]) -> dict:

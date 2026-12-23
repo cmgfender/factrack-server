@@ -50,6 +50,123 @@ def wait_until(ok, what, seconds=10):
         time.sleep(0.1)
 
 
+def open_facts(page):
+    """Facts are a list to read; the editor for one opens on request (or by itself when it needs checking)."""
+    expect(page.locator("#expand")).to_be_visible()
+    if page.locator("#expand").inner_text() == "Open all":
+        page.locator("#expand").click()
+    expect(page.locator("#expand")).to_have_text("Close all")
+
+
+def check_posters(browser):
+    """A title shows its poster; one without artwork keeps the plain tile, and neither is asked for again on a redraw."""
+    page = browser.new_page(viewport={"width": 390, "height": 844})
+    asked = []
+    page.on("request", lambda r: asked.append(r.url) if "/poster" in r.url else None)
+    page.goto(BASE + "/")
+    art = page.locator("tr.art", has_text="The Lighthouse Keeper")
+    bare = page.locator("tr.art", has_text="Fogbound")
+    expect(art.locator(".poster img.in")).to_have_count(1)
+    bare.scroll_into_view_if_needed()
+    expect(bare.locator(".poster")).to_be_visible()
+    expect(bare.locator(".poster img")).to_have_count(0)
+    page.wait_for_load_state("networkidle")
+    before = len(asked)
+    page.evaluate("render()")
+    expect(art.locator(".poster img.in")).to_have_count(1)
+    expect(bare.locator(".poster img")).to_have_count(0)
+    page.wait_for_timeout(300)
+    assert before == len(set(asked)) == len(asked), asked
+    art.locator(".toposter").click()
+    expect(page.locator("#art .poster img.in")).to_have_count(1)
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+    page.close()
+
+
+def check_library_place(browser):
+    """A show opens from the keyboard; coming back from a title keeps the search, the open show and the place; and a
+    search that finds nothing in one tab offers the rest of the library."""
+    page = browser.new_page(viewport={"width": 390, "height": 700})
+    errors = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    episodes = [{"rating_key": f"e{i}", "track_key": f"tv/tt1/s01e{i:02}", "kind": "episode", "show_title": "Harbour Watch",
+                 "season": 1, "episode": i, "title": f"Night {i}", "label": f"Harbour Watch S01E{i:02} · Night {i}",
+                 "state": {"status": "no-subs", "message": f"No English text subtitles found for {i}.mkv. Add one."},
+                 "extra": {"library": "TV"}, "poster": None} for i in range(1, 31)]
+    film = {"rating_key": "101", "track_key": "movies/tt9000001", "kind": "movie", "title": "Fogbound", "label": "Fogbound (2001)",
+            "year": 2001, "state": {}, "extra": {"library": "Films"}, "poster": None}
+    page.route("**/api/ui/items?*", lambda r: r.fulfill(json={"items": episodes + [film], "queue": 0, "current": None, "media_errors": []}))
+    page.goto(BASE + "/")
+    toggle = page.locator(".showtoggle")
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    toggle.focus()
+    page.keyboard.press("Enter")
+    expect(toggle).to_have_attribute("aria-expanded", "true")
+    expect(page.locator(".eps tbody tr")).to_have_count(30)
+    expect(page.locator(".eps")).not_to_contain_text("No English text")  # the pill and the button say it
+    page.locator(".eps .t a", has_text="Night 20").scroll_into_view_if_needed()
+    y = page.evaluate("scrollY")
+    assert y > 500
+    page.locator(".eps .t a", has_text="Night 20").click()
+    page.wait_for_url("**/title/e20")
+    page.go_back()
+    expect(page.locator(".eps tbody tr")).to_have_count(30)
+    page.wait_for_function("y => Math.abs(scrollY - y) < 40", arg=y)
+    page.get_by_role("tab", name="TV").click()
+    page.locator("#q").fill("fogbound")
+    page.get_by_role("button", name="Show 1 in the whole library").click()
+    expect(page.locator("#groups")).to_contain_text("Fogbound (2001)")
+    page.locator("#q").fill("nowhere")
+    page.get_by_role("button", name="Clear search").click()
+    expect(page.locator("#q")).to_have_value("")
+    page.goto(BASE + "/api/docs")
+    expect(page.locator(".api-call").first).to_be_visible()
+    page.locator(".api-call", has_text="/healthz").locator("summary").click()
+    page.locator(".api-call", has_text="/healthz").get_by_role("button", name="Try it").click()
+    expect(page.locator(".api-out").filter(has_text="200")).to_be_visible()
+    assert not errors, errors
+    page.close()
+
+
+def check_fact_list(browser):
+    """A checked fact reads as one line and opens to its editor; one that waits for a check is open already."""
+    page = browser.new_page(viewport={"width": 390, "height": 844})
+    errors = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    notes = [{"id": f"f{i}", "text": f"Fact number {i}.", "start_ms": i * 60000, "duration_ms": 8000, "origin": "human",
+              "reviewed": i != 3, "sources": [{"name": "Wikipedia: Harbour", "url": "https://example.com", "quote": "q"}]}
+             for i in range(1, 4)]
+    data = {"label": "Harbour", "app": "Plex", "send_label": "Send to Plex", "state": {}, "track_key": "movies/tt9000001",
+            "track_rev": "r", "levels": {"medium": ["f1", "f3"]}, "choice": {"source": "both", "level": "medium"},
+            "from": {"f1": "community", "f2": "community", "f3": "yours"}, "track": {"notes": notes, "rejected": []}}
+    page.route("**/api/ui/items/101", lambda r: r.fulfill(json=data))
+    page.route("**/api/ui/items/101/subtitles", lambda r: r.fulfill(json=[]))
+    page.goto(BASE + "/title/101")
+    expect(page).to_have_title("Harbour · Factrack")
+    # The note names the button that is on the page.
+    expect(page.locator("#get")).to_be_visible()
+    expect(page.locator("#watch-note")).to_contain_text("until you press Get facts")
+    expect(page.locator(".note.brief")).to_have_count(2)
+    expect(page.locator("#note-1")).to_contain_text("Skipped at Medium")
+    expect(page.locator("#note-1")).to_contain_text("Proof: Wikipedia: Harbour")
+    expect(page.locator("[data-text]")).to_have_count(1)
+    expect(page.locator("[data-text='2']")).to_be_visible()
+    page.get_by_role("button", name="Open the fact at 1:00").click()
+    expect(page.locator("[data-text='0']")).to_have_value("Fact number 1.")
+    expect(page.get_by_role("button", name="Close the fact at 1:00")).to_be_focused()
+    page.locator("[data-text='0']").fill("Changed here.")
+    page.get_by_role("button", name="Close the fact at 1:00").click()
+    expect(page.locator("#note-0")).to_contain_text("Changed here.")  # closing keeps the edit
+    expect(page.locator("#savebar")).to_be_visible()
+    open_facts(page)
+    expect(page.locator("[data-text]")).to_have_count(3)
+    page.locator("#expand").click()
+    expect(page.locator(".note.brief")).to_have_count(3)
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+    assert not errors, errors
+    page.close()
+
+
 def check_setup_choices(page):
     # The folder fixture has one title. Hold the community list while the user
     # tabs into the list, then check focus and the exact request it will send.
@@ -623,6 +740,7 @@ def check_note_sharing(browser):
         expect(card).to_contain_text("public")
         share = page.locator("#share-all")
         panel = page.locator("#share-links")
+        open_facts(page)
         expect(page.locator("[data-share-one]").first).to_be_visible()
         page.route("**/api/ui/items/101/share?*", lambda route: route.fulfill(
             status=409, json={"detail": "These notes have changed. Reload before sharing."}), times=1)
@@ -699,6 +817,7 @@ def check_editor_recovery(browser):
     page.route(item + "/track?*", lambda r: puts.append(r))
     try:
         page.goto(BASE + "/title/101")
+        open_facts(page)
         field = page.locator("[data-text='0']")
         expect(field).to_have_value(samples[0]["text"])
         expect(page.locator("#levels-hint")).to_contain_text("1 fact selected from the community")
@@ -882,7 +1001,7 @@ def check_rewind_history(browser):
         expect(history).to_have_count(1)
         answer.update(sessions=[], error="Offline")
         refresh()
-        expect(page.locator(".np-empty h2")).to_contain_text("Reconnecting")
+        expect(page.locator(".np-empty h1")).to_contain_text("Reconnecting")
         expect(page.locator(".np-card")).to_have_count(0)
         answer.clear()
         answer["sessions"] = [current]
@@ -976,7 +1095,7 @@ def check_notification_clock(browser):
     answer["error"] = "Offline"
     expect(page.locator(".np-sync")).to_contain_text("Reconnecting", timeout=6000)
     answer["sessions"] = []
-    expect(page.locator(".np-empty h2")).to_contain_text("Reconnecting", timeout=6000)
+    expect(page.locator(".np-empty h1")).to_contain_text("Reconnecting", timeout=6000)
     answer.clear()
     answer["sessions"] = [current]
     expect(page.locator(".np-sync")).to_contain_text("In sync", timeout=6000)
@@ -1381,7 +1500,7 @@ def main(root: Path) -> None:
         world.sessions[0]["Player"]["state"] = "paused"
         expect(mp.locator(".np-sync")).to_contain_text("Paused", timeout=6000)
         world.sessions[:] = []
-        expect(mp.locator(".np-empty h2")).to_have_text("Nothing is playing", timeout=6000)
+        expect(mp.locator(".np-empty h1")).to_have_text("Nothing is playing", timeout=6000)
         ok("Now playing on a phone follows any player through Plex: the fact on screen, pause, and stop")
         # Same title and player. A late response from a previous cut must never replace the new facts.
         cut = browser.new_page()
@@ -1400,7 +1519,7 @@ def main(root: Path) -> None:
         cut.route("**/api/ui/now-playing", lambda route: route.fulfill(json={"reading": True, "sessions": []}), times=1)
         with cut.expect_request("**/test-notes?version=0", timeout=10000):
             cut.goto(BASE + "/now", wait_until="domcontentloaded")
-            expect(cut.locator(".np-empty h2")).to_have_text("Reading your Plex library…")
+            expect(cut.locator(".np-empty h1")).to_have_text("Reading your Plex library…")
             ok("Now playing explains a pending first scan while the Plex copy is unknown")
         current["notes_url"] = "/test-notes?version=1"
         expect(cut.locator(".np-now p")).to_have_text("Second cut")
@@ -1473,6 +1592,12 @@ def main(root: Path) -> None:
         ok("Settings shows current changes, remembers dismissal and recovers interrupted reads")
         check_note_sharing(browser)
         ok("GitHub sharing uses saved notes, recovers failed requests and offers a copyable long draft")
+        check_posters(browser)
+        ok("titles show their posters, and a plain tile when there is no artwork")
+        check_library_place(browser)
+        ok("the Library keeps its place, shows open from the keyboard, and the API page works by itself")
+        check_fact_list(browser)
+        ok("facts read as a list, open to edit, and keep an edit when closed")
         check_editor_recovery(browser)
         ok("the editor preserves drafts and timing across conflicting actions and failed saves")
         check_rewind_history(browser)

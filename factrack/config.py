@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import errno
 import os
 import re
 import threading
@@ -78,6 +79,8 @@ class Settings:
     sub_lang: str = "zxx"  # trivia-only track
     sub_combined: bool = True  # also write a dialogue + trivia track
     sub_combined_lang: str = "mis"
+    # Codes the two tracks had before (kept by update_settings): files of ours still under one are leftovers
+    sub_codes_past: list = field(default_factory=list)
     sub_prefix: str = "ⓘ "
     auto_new_media: bool = True
     nightly_scan: bool = True  # the scheduled check for new titles
@@ -150,11 +153,23 @@ class Settings:
         return out[:1]
 
 
+# Settings whose every entry is text, whose every value is text, or whose every value is a table of its own
+_TEXT_LISTS = ("libraries", "media_roots", "jellyfin_libraries", "emby_libraries", "media_folders", "notes_categories",
+               "sub_codes_past")
+_TEXT_TABLES = ("path_mappings", "ai_api_keys")
+_TABLES_OF_TABLES = ("media_profiles", "file_matches", "ai_profiles")
+
+
 class ConfigNotWritable(OSError):
     """The settings folder can't be created or written: the server can't run without it."""
 
     def __init__(self, root: Path, cause: OSError):
         who = f"user {os.getuid()}, group {os.getgid()}" if hasattr(os, "getuid") else "this user"
+        if cause.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", None)):
+            # (a full disk was reported as a permission problem, with a chown that fixes nothing)
+            return super().__init__(
+                f"Factrack can't start: the disk holding its settings folder {root} is full. Free some space (on "
+                "Unraid: the disk or pool holding appdata), then start the container again. Nothing was lost.")
         super().__init__(
             f"Factrack can't write to its settings folder {root} ({cause.strerror or cause}). It runs as {who}. "
             "Check that the folder exists and that this user may write to it: on Unraid, the Config path in the "
@@ -163,6 +178,9 @@ class ConfigNotWritable(OSError):
 
 
 class Store:
+    disk_full = False  # started on a full disk (see __init__)
+    _unreadable: set = set()  # damaged files no copy could be made of, so each is reported once
+
     def __init__(self, root: str | Path | None = None):
         self.root = Path(root or os.environ.get("FACTRACK_CONFIG", "./data"))
         try:
@@ -172,13 +190,26 @@ class Store:
             probe.write_text("ok", encoding="utf-8")
             probe.unlink()
         except OSError as e:  # the commonest first-run trouble on a NAS: say what to change, not a traceback
-            raise ConfigNotWritable(self.root, e) from e
+            # A full disk on a server that was set up before: start anyway. Apps and players keep getting their
+            # facts, every page still opens, and each save says the disk is full until there is room again.
+            if not (e.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", None)) and (self.root / "settings.json").is_file()):
+                raise ConfigNotWritable(self.root, e) from e
+            self.disk_full = True
+            log.error("The disk holding Factrack's settings folder %s is full. Factrack is running, but nothing can "
+                      "be saved until there is room: free some space (on Unraid: the disk or pool holding appdata).",
+                      self.root)
         self._lock = threading.RLock()
         # Bound memory even in large libraries. Only the final disk operations need these locks.
         self._track_locks = [threading.RLock() for _ in range(128)]
         self.settings = self._load_settings()
         state = self._read_json(self.root / "state.json", {})
         self.state: dict[str, dict] = {k: v for k, v in state.items() if isinstance(v, dict)}
+        for entry in self.state.values():  # a damaged list of paths stopped every scan
+            files = entry.get("files")
+            if "files" in entry and not (isinstance(files, list) and all(isinstance(p, str) for p in files)):
+                del entry["files"]
+            if not isinstance(entry.get("sidecar"), (str, type(None))):
+                entry["sidecar"] = None
         self._state_dirty, self._state_wake, self._state_io = False, threading.Event(), threading.Lock()
 
     # settings
@@ -200,6 +231,13 @@ class Store:
                 v = type(want)(v) if ok else v
             else:
                 ok = isinstance(v, type(want))
+            # What is inside a list or a table, too: "media_roots": [7] passed as a list and stopped every scan.
+            if ok and k in _TEXT_LISTS:
+                ok = all(isinstance(x, str) for x in v)
+            elif ok and k in _TEXT_TABLES:
+                ok = all(isinstance(x, str) for x in v.values())
+            elif ok and k in _TABLES_OF_TABLES:
+                ok = all(isinstance(x, dict) for x in v.values())
             if ok:
                 known[k] = v
             else:
@@ -244,6 +282,11 @@ class Store:
         """Changed and saved together: if saving fails (a full disk), nothing changes, in memory either."""
         with self._lock:
             before = {k: getattr(self.settings, k) for k in changes if k in Settings.__dataclass_fields__}
+            retired = [before[k] for k in ("sub_lang", "sub_combined_lang") if k in before and before[k] != changes[k]]
+            if retired and "sub_codes_past" not in changes:
+                before["sub_codes_past"] = self.settings.sub_codes_past
+                past = [c for c in self.settings.sub_codes_past if isinstance(c, str)]
+                changes = dict(changes, sub_codes_past=list(dict.fromkeys(past + retired))[-12:])
             for k in before:
                 setattr(self.settings, k, changes[k])
             try:
@@ -303,6 +346,19 @@ class Store:
             for key, fields in updates.items():
                 self.state.setdefault(self.state_key(key), {}).update(fields)
             self._state_changed()
+
+    def move_state(self, old_key: str, new_key: str) -> None:
+        """What is known of a title goes to its new id (the media app gave it one), and the old entry goes."""
+        with self._lock:
+            st = self.state.pop(self.state_key(old_key), None)
+            if st is not None:
+                self.state[self.state_key(new_key)] = st
+                self._state_changed()
+
+    def drop_state(self, key: str) -> None:
+        with self._lock:
+            if self.state.pop(self.state_key(key), None) is not None:
+                self._state_changed()
 
     def set_state(self, rating_key: str, **fields) -> dict:
         with self._lock:
@@ -556,25 +612,33 @@ class Store:
         except FileNotFoundError:
             return default
         except (ValueError, OSError, RecursionError) as e:  # damaged (a crash mid-write on an old version, a bad hand edit)
-            log.error("%s can't be read (%s); a copy is kept next to it as .broken", path.name, e)
-            Store._keep_broken(path)
+            if Store._keep_broken(path):
+                log.error("%s can't be read (%s); a copy is kept next to it as .broken", path.name, e)
             return default
         if default is not None and not isinstance(data, type(default)):
-            log.error("%s holds %s, not %s; a copy is kept next to it as .broken", path.name, type(data).__name__,
-                      type(default).__name__)
-            Store._keep_broken(path)
+            if Store._keep_broken(path):
+                log.error("%s holds %s, not %s; a copy is kept next to it as .broken", path.name, type(data).__name__,
+                          type(default).__name__)
             return default
         return data
 
     @staticmethod
-    def _keep_broken(path: Path) -> None:
-        """Keep a damaged file before anything overwrites it, so nothing is lost for good."""
+    def _keep_broken(path: Path) -> bool:
+        """Keep a damaged file before anything overwrites it, so nothing is lost for good. One copy per damaged
+        version of the file, named by when it was last changed: a damaged file is read again and again (a title's
+        notes on every refresh of its page), and a new copy and a new error line each time filled the disk and the
+        log. False when this version already has its copy."""
         import shutil
-        import time as _t
         try:
-            shutil.copy2(path, path.with_name(f"{path.name}.broken-{int(_t.time())}"))
-        except OSError:
-            pass
+            copy = path.with_name(f"{path.name}.broken-{int(path.stat().st_mtime)}")
+            if copy.exists():
+                return False
+            shutil.copy2(path, copy)
+        except OSError:  # can't even be looked at (permissions): say so once, not on every read
+            if str(path) in Store._unreadable:
+                return False
+            Store._unreadable.add(str(path))
+        return True
 
     @staticmethod
     def _write_json(path: Path, data, private: bool = False) -> None:

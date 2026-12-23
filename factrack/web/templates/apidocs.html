@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% block title %}API · Factrack{% endblock %}
+{% block body %}
+<h1>API for app developers</h1>
+<p class="sub">Show this server's facts in your own app. Answers are JSON unless it says otherwise. The full rules are in the
+  <a href="https://github.com/cmgfender/factrack/blob/main/SPEC.md" target="_blank" rel="noopener">Factrack spec</a>, and the raw description is at <a href="{{ base }}/openapi.json">openapi.json</a>.</p>
+<div id="api"><p class="empty" role="status">Loading…</p></div>
+{% endblock %}
+{% block scripts %}
+<script>
+const GROUPS = [["Facts for a title", p => /^\/api\/v1\/(tracks|highlights|match)/.test(p)], ["Facts for a title in your library", p => /^\/api\/v1\/(plex\/\{|media)/.test(p) && !p.endsWith("/webhook")],
+  ["Now playing and pairing", p => /^\/api\/v1\/(pair|now-playing)/.test(p)], ["This server", () => true]];
+// Only what apps use: the server's own pages and their private calls aren't an API.
+const forApps = p => p.startsWith("/api/v1/") || p.startsWith("/.well-known/") || p === "/healthz";
+const typeOf = s => s?.type || (s?.anyOf || []).map(x => x.type).filter(t => t && t !== "null").join(" or ") || "text";
+const ENDLESS = /\/(events|stream)$/;  // a live feed or a whole video: nothing to print here
+const EXAMPLES = {};
+// Ids that only another call gives: say which, in place of an empty box.
+const FROM = { request_id: "the request from POST /api/v1/pair", hook_id: "the id from POST /api/v1/now-playing/hooks", n: "a number from the subtitles list",
+  rating_key: "a ratingKey from your Plex library", name: "a file name, like Heat (1995).mkv" };
+const fill = (name, value) => { if (value != null && value !== "") $all(`input[name="${name}"]`).forEach(i => { if (!i.value) i.value = value; }); };
+// A title of this server's own in every box that needs one, so Try it works as the page opens. The library's titles
+// are listed only to someone signed in (or, for media folders, on the home network): without them the box stays empty.
+async function examples() {
+  const get = async path => { try { const r = await fetch(BASE + path); return r.ok ? await r.json() : null; } catch (e) { return null; } };
+  get("/api/v1/tracks").then(r => fill("track_id", (r?.tracks || [])[0]?.id));
+  const library = ((await get("/api/v1/media"))?.libraries || [])[0]?.id;
+  if (!library) return;
+  fill("library", library);
+  if (library === "files") return fill("item", ((await get("/api/v1/media/files?limit=1"))?.files || [])[0]?.id);
+  const first = ((await get("/api/ui/items?compact=true&limit=1"))?.items || [])[0]?.rating_key;
+  if (!first) return;
+  if (library === "plex") fill("rating_key", first);
+  fill("item", library === "plex" ? first : first.split("-").slice(1).join("-"));
+}
+let CALLS = [];
+function call(c, i) {
+  const params = c.op.parameters || [], canTry = c.method === "get" && !ENDLESS.test(c.path);
+  const about = (c.op.description || "").trim();
+  return `<details class="api-call"><summary><span class="verb ${c.method}">${c.method.toUpperCase()}</span> <code>${esc(c.path)}</code> <span class="m">${esc(c.op.summary || "")}</span></summary>
+    <div class="api-body">${about ? `<p>${esc(about)}</p>` : ""}
+    ${canTry ? `<form data-call="${i}">` : ""}${params.length ? `<div class="api-params">${params.map(p => `<label>${esc(p.name)} <span class="hint">${esc(typeOf(p.schema))}${p.required ? ", needed" : ""}</span>
+      ${canTry ? `<input type="text" name="${esc(p.name)}" data-in="${esc(p.in)}" ${p.required ? "required" : ""} value="${esc(p.in === "path" ? EXAMPLES[p.name] || "" : "")}" ${p.schema?.default != null ? `placeholder="${esc(p.schema.default)}"` : FROM[p.name] ? `placeholder="${esc(FROM[p.name])}"` : ""}>` : ""}</label>`).join("")}</div>` : ""}
+    ${canTry ? `<button class="btn small">Try it</button><div class="api-out" role="status"></div></form>` : ""}</div></details>`;
+}
+async function run(form) {
+  const c = CALLS[form.dataset.call], out = $(".api-out", form), query = new URLSearchParams();
+  let path = c.path;
+  for (const input of $all("input", form)) {
+    const value = input.value.trim();
+    if (input.dataset.in === "path") path = path.replace(`{${input.name}}`, value.split("/").map(encodeURIComponent).join("/"));
+    else if (value) query.set(input.name, value);
+  }
+  const url = BASE + path + (query.size ? "?" + query : "");
+  out.innerHTML = '<p class="hint">Asking…</p>';
+  try {
+    const r = await fetch(url);
+    let text = await r.text();
+    try { text = JSON.stringify(JSON.parse(text), null, 2); } catch (e) {}
+    const long = text.length > 20000;
+    out.innerHTML = `<p class="hint">${r.status} ${esc(r.statusText)} · <a href="${esc(url)}" target="_blank" rel="noopener">${esc(url)}</a></p><pre tabindex="0">${esc(text.slice(0, 20000))}${long ? "\n…" : ""}</pre>`;
+  } catch (e) { out.innerHTML = '<p class="hint">The server didn’t answer. Try again.</p>'; }
+}
+(async () => {
+  const box = $("#api");
+  try {
+    const spec = await (await fetch("{{ base }}/openapi.json")).json();
+    for (const [path, ops] of Object.entries(spec.paths)) if (forApps(path)) for (const [method, op] of Object.entries(ops)) CALLS.push({ path, method, op });
+    const left = new Set(CALLS.keys());
+    box.innerHTML = GROUPS.map(([name, mine]) => {
+      const here = [...left].filter(i => mine(CALLS[i].path)); here.forEach(i => left.delete(i));
+      return here.length ? `<section class="card"><h2>${name}</h2>${here.map(i => call(CALLS[i], i)).join("")}</section>` : "";
+    }).join("");
+    $all("form[data-call]", box).forEach(f => f.onsubmit = e => { e.preventDefault(); run(f); });
+    examples();
+  } catch (e) { box.innerHTML = '<p class="empty">Couldn’t load the API description. Reload the page to try again.</p>'; }
+})();
+</script>
+{% endblock %}

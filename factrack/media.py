@@ -108,6 +108,8 @@ def sidecar_candidates(video: Path, ext: str = "srt", skip=None) -> list[Path]:
     for p in video.parent.glob(f"{glob_escape(video.stem)}*.{_any_case(ext)}"):
         if not matches(p) or p.name[len(video.stem)] != ".":  # "Aliens.en.srt" is not a subtitle for "Alien.mkv"
             continue
+        if not p.is_file():  # a folder, a dead link, or a pipe: reading a pipe never ends, and every title waited
+            continue
         tags = [t.lower() for t in p.name[len(video.stem):].split(".") if t and t.lower() != ext]
         if SKIP_TAGS & set(tags) or _forced(p.name[len(video.stem):]) or (tags and not _subtitle_tag(tags[0])) \
                 or _written_by_factrack(p) or not new(p):
@@ -124,7 +126,7 @@ def sidecar_candidates(video: Path, ext: str = "srt", skip=None) -> list[Path]:
                 continue
             seen.add(_identity(folder))
             for p in folder.glob(f"*.{_any_case(ext)}"):
-                if p.name.startswith("."):  # "._2_English.srt": a Mac's note about the file, not a subtitle
+                if p.name.startswith(".") or not p.is_file():  # "._2_English.srt": a Mac's note, not a subtitle
                     continue
                 tags = {t.lower() for t in p.stem.split(".")}
                 # what the name says after the film's own name: "Signs.2002.en.srt" is the film Signs' dialogue

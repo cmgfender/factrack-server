@@ -35,7 +35,7 @@ from .. import media as media_mod
 from ..llm import AI_DEFAULTS, ai_mismatch, explain as explain_ai_error, replacement_model
 from ..config import TRACK_KEY, Store
 from ..logs import version as _version
-from ..service import NOT_KEPT, LibrarySelectionError, Service, count_unchecked, friendly, title_row
+from ..service import NOT_KEPT, LibrarySelectionError, Service, count_unchecked, disk_trouble, friendly, title_row
 from .. import client
 from .. import highlights as highlights_mod
 from ..client import identify as client_identify
@@ -44,6 +44,7 @@ from ..client import (CATEGORIES, CATEGORY_GROUPS, COMMUNITY_REPO, SOURCES, TS_Z
 from ..compile import LEVELS, SETS
 from ..fill import AMOUNTS, MAXIMALIST, pick
 from ..importer import SHARE_QUOTE_MAX, SHARE_URL_MAX, share_batches, share_note_url, share_proof
+from ..posters import Busy, Posters, kind_of, version as poster_version
 from ..render import to_srt, to_vtt
 from ..sync import sync_track
 from ..track import public_bundle, record_edits
@@ -215,15 +216,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     from .. import logs
     logs.setup(store)
     BASE = base_path()
-    # Under a sub-path the docs page must fetch BASE/openapi.json, so it's served below instead of by FastAPI.
-    app = FastAPI(title="Factrack", version=_version(), docs_url=None if BASE else "/api/docs", redoc_url=None)
-    if BASE:
-        from fastapi.openapi.docs import get_swagger_ui_html
-
-        @app.get("/api/docs", include_in_schema=False)
-        def api_docs():
-            return get_swagger_ui_html(openapi_url=BASE + app.openapi_url, title="Factrack - API")
-
+    app = FastAPI(title="Factrack", version=_version(), docs_url=None, redoc_url=None)  # (/api/docs is a page of our own)
     app.state.store, app.state.service = store, service
 
     @app.exception_handler(OSError)
@@ -327,7 +320,12 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     async def plain_bad_request(request: Request, exc: RequestValidationError):
         """SPEC 10: a bad value is a 400 with one sentence, e.g. "spoilers must be true or false"."""
         if not request.url.path.startswith("/api/v1"):
-            return await request_validation_exception_handler(request, exc)
+            try:
+                return await request_validation_exception_handler(request, exc)
+            except UnicodeDecodeError:
+                # The usual answer quotes the body back, and a body that isn't UTF-8 text can't be quoted: it was
+                # a server error with a traceback in the log, on the sign-in address too.
+                return JSONResponse({"detail": "The request body must be JSON in UTF-8 text"}, 422)
         e = (exc.errors() or [{}])[0]
         name = str((e.get("loc") or ["", "value"])[-1])
         kind = {"bool_parsing": "true or false", "int_parsing": "a whole number", "float_parsing": "a number"}.get(
@@ -433,6 +431,15 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     @app.get("/watch", response_class=HTMLResponse)
     def watch_page(request: Request):
         return page(request, "watch.html")
+
+    @app.get("/api/docs", response_class=HTMLResponse, include_in_schema=False)
+    def api_docs(request: Request):
+        """The API's description, from this server alone: FastAPI's own page loads its viewer from the internet and
+        stays blank without it. Open like the API itself, so someone not signed in sees no menu and no server name."""
+        s = store.settings
+        signed_in = not s.ui_password_hash or auth.session_ok(request.cookies.get(auth.COOKIE, ""), s.ui_password_hash,
+                                                              s.session_secret)
+        return page(request, "apidocs.html", nav="docs" if signed_in else "login")
 
     @app.get("/title/{key}", response_class=HTMLResponse)
     def title_page(request: Request, key: str):
@@ -565,7 +572,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if new := replacement_model(provider, changes.get("ai_model", store.settings.ai_model),
                                     changes.get("ai_base_url", store.settings.ai_base_url)):
             changes["ai_model"] = new  # a retired model would only fail: save its replacement instead
-        before = {k: getattr(store.settings, k) for k in RENDER_KEYS}
+        # (which communities are read decides what a title shows as much as the display settings do: a title went
+        # on saying "Showing 12 facts, from the community", and showing them, after the community was switched off)
+        before = {k: getattr(store.settings, k) for k in RENDER_KEYS + ("community_enabled", "community_url",
+                                                                        "community_extra")}
         store.update_settings(**changes)
         if any(k.startswith("community_") for k in changes):
             service.forget_community(None)
@@ -573,7 +583,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             f"{k}=(hidden)" if k in ("plex_token", "ai_api_key", "github_token", "ai_api_keys") else f"{k}={changes[k]!r}"
             for k in changes))
         if any(getattr(store.settings, k) != v for k, v in before.items()):
-            threading.Thread(target=service.rerender_all, args=(before,), daemon=True).start()
+            threading.Thread(target=service.settings_changed, args=(before,), daemon=True).start()
         return store.settings.public()
 
     # ---------------- UI API: Plex ----------------
@@ -1256,7 +1266,13 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         # Read the revision first. A write during fitting must never give old text a newer revision.
         d["track_rev"] = _track_rev(it.track_key) if it.track_key else ""
         bundle, cues = service.bundle_for_item(it, view)
+        if bundle and not cues and isinstance(bundle.get("notes"), list):
+            # A title with no subtitles to fit to listed its facts in the order they were written (42:30, 1:53:37,
+            # 1:09:26), under a line that reads "from start to end"; every other title lists them by time.
+            when = lambda n: n.get("start_ms") if isinstance(n, dict) and isinstance(n.get("start_ms"), int) else 0  # noqa: E731
+            bundle = {**bundle, "notes": sorted(bundle["notes"], key=when)}
         d["track"] = bundle
+        d["edited"] = [p.name for p in service.edited_files(it)] if "edited by hand" in (st.get("message") or "") else []
         if bundle:  # where each note comes from, so the page can label it and offer Share only for ours
             theirs = set(service.community_ids(it.track_key))
             from ..service import checked_wins
@@ -1295,6 +1311,24 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         d["video"] = str(video) if video else None
         return d
 
+    posters = Posters(service)
+
+    @app.get("/api/ui/items/{key}/poster")
+    def item_poster(key: str):
+        """The title's poster (an episode's show's), small, from the media server or beside the video. Behind the
+        password like the pages. The address the pages use changes with the picture, so browsers may keep it."""
+        it = service.items.get(key)
+        try:
+            data = posters.fetch(it) if it else None
+        except Busy:
+            return Response(status_code=404, headers={"Cache-Control": "no-store"})  # none now; asked again next time
+        if data is None:
+            return Response(status_code=404, headers={"Cache-Control": "private, max-age=600"})
+        # (a picture beside a video can be replaced under the same name: look again after a day)
+        days = 1 if it.source == "files" else 30
+        return Response(data, media_type=kind_of(data), headers={
+            "Cache-Control": f"private, max-age={days * 86400}", "X-Content-Type-Options": "nosniff"})
+
     @app.get("/api/ui/items/{key}/backups")
     def item_backups(key: str):
         it = service.items.get(key)
@@ -1321,9 +1355,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         """The edit is on disk even if the player's subtitle file cannot be updated."""
         try:
             state = service.send(key, **kwargs)
-        except OSError:
+        except OSError as e:
             log.exception("Updating subtitles after saving %s failed", key)
-            state = store.set_state(key, status="error", message="Check subtitle files and storage permissions.")
+            state = store.set_state(key, status="error", message=disk_trouble(e) or "Check subtitle files and storage permissions.")
         if state.get("status") not in ("ready", "empty"):
             return {"warning": state.get("message") or "The subtitle file could not be updated."}
         return {}
@@ -1409,6 +1443,14 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if service.items[key].track_key:
             service.forget_community(service.items[key].track_key)
         return service.send(key)
+
+    @app.post("/api/ui/items/{key}/unedit")
+    def unedit_item(key: str):
+        """Use Factrack's facts again: files edited by hand are set aside (kept in the settings folder) and written
+        anew."""
+        if key not in service.items:
+            raise HTTPException(404)
+        return service.unedit(key)
 
     def _import_context(key: str):
         it = service.items.get(key)
@@ -2256,10 +2298,21 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                             "same_copy": False}
         raise HTTPException(404, "Couldn't tell which title that is")
 
+    wrong_key_said = [0.0]
+
+    def _wrong_webhook_key(app_name: str) -> None:
+        """Said once in ten minutes: a media server still holding an old address sends one for every play, and each
+        wrote its own warning."""
+        if time.monotonic() - wrong_key_said[0] > 600 or not wrong_key_said[0]:
+            wrong_key_said[0] = time.monotonic()
+            log.warning("%s webhook without the right key: ignored. Copy the webhook address from Factrack's Settings "
+                        "into %s again.", app_name, app_name)
+
     @app.post("/api/v1/media/webhook")
     async def media_webhook(request: Request, kind: str = "jellyfin"):
         """Jellyfin's Webhook plugin or Emby's webhooks (Settings shows the address): new titles get notes right away."""
         if not auth.same(request.query_params.get("key", ""), store.settings.webhook_key):
+            _wrong_webhook_key(plexmod.media_app(kind) if kind in jfmod.KINDS else "The media server")
             raise HTTPException(403, "This webhook address needs its key. Copy it from Factrack's Settings page.")
         if kind not in jfmod.KINDS:
             raise HTTPException(400, "kind must be jellyfin or emby")
@@ -2294,8 +2347,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     async def plex_webhook(request: Request):
         """Point Plex (Settings > Webhooks, needs Plex Pass) here to pick up new media right away."""
         if not auth.same(request.query_params.get("key", ""), store.settings.webhook_key):
-            log.warning("Plex webhook without the right key: ignored. Copy the webhook address from Settings into "
-                        "Plex (Settings > Webhooks).")
+            _wrong_webhook_key("Plex")
             raise HTTPException(403, "This webhook address needs its key. Copy it from Factrack's Settings page.")
         try:
             form = await request.form()
@@ -2723,7 +2775,11 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if w is None:
             return {"sessions": [], "unavailable": "Your media is in plain folders, which have no players to "
                                                   "follow. Connect Plex, Jellyfin or Emby in Settings."}
-        return _now(w)
+        out = _now(w)
+        for s in out["sessions"]:
+            key = _media_key(w.library, s["item"])
+            s["rating_key"], s["poster"] = key, poster_version(service.items[key]) if key in service.items else None
+        return out
 
     @app.get("/now", response_class=HTMLResponse)
     def now_page(request: Request):
@@ -2735,6 +2791,18 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         threading.Thread(target=startup_library, daemon=True, name="startup-library").start()
         threading.Thread(target=_community_watcher, args=(store, service), daemon=True, name="community-watch").start()
         threading.Thread(target=_library_watcher, args=(store, service), daemon=True, name="library-watch").start()
+    described = app.openapi
+
+    def for_apps() -> dict:
+        """The API's description holds what apps call and nothing else. It is open to anyone who can reach the
+        server, so it named every private call behind the pages (settings, sign-in, the library) to a visitor who
+        wasn't signed in."""
+        if app.openapi_schema is None:
+            spec = described()
+            spec["paths"] = {path: ops for path, ops in spec.get("paths", {}).items()
+                             if path.startswith(("/api/v1/", "/.well-known/")) or path == "/healthz"}
+        return app.openapi_schema
+    app.openapi = for_apps
     return app
 
 
@@ -2752,7 +2820,7 @@ def _check_settings(changes: dict, current) -> None:
     from ..config import Settings
     defaults = Settings()
     for k in list(changes):
-        if k not in Settings.__dataclass_fields__:
+        if k not in Settings.__dataclass_fields__ or k == "sub_codes_past":  # (kept by the server itself)
             changes.pop(k)  # not a setting: ignored
             continue
         d, v = getattr(defaults, k), changes[k]
@@ -2818,6 +2886,9 @@ def _scheduler(store: Store, service: Service):
         if (s.schedule_every_h, s.schedule_hour) != when or target is None:
             when = (s.schedule_every_h, s.schedule_hour)
             target = next_run(datetime.now(), *when)
+        # (a clock set back while waiting, as when a NAS gets the right time after starting: without this the check
+        # waited out the difference as well)
+        target = min(target, next_run(datetime.now(), *when))
         wait = (target - datetime.now()).total_seconds()
         if wait > 0:
             time.sleep(min(300, max(1, wait)))  # wake often enough to notice a changed schedule
@@ -2981,7 +3052,8 @@ def run_scheduled(store: Store, service: Service) -> list[str]:
         elif (s.nightly_scan or s.community_updates) and status in ("no-subs", "error") and item.track_key:
             # subtitles often arrive after the film (Bazarr, or Plex's subtitle search, as the title's page says), and
             # an error is often fixed meanwhile (a folder mapping, a full disk, the AI provider back up)
-            trigger = "nightly" if s.nightly_scan else "community"
+            if not (status == "no-subs" and service.scheduled_no_subs_same(key, item)):
+                trigger = "nightly" if s.nightly_scan else "community"
         elif status in ("ready", "empty") and item.track_key and service.copy_changed(key, item):
             # a better copy saved over the old one, or new or re-synced subtitles: fit again, never asking the AI
             trigger = "community"
@@ -3006,6 +3078,14 @@ def main():
     import uvicorn
 
     from ..config import ConfigNotWritable
+    # An empty FACTRACK_PORT (a blank field in a container template) means the usual port; anything that isn't a
+    # port number gets one clear line, like an unwritable settings folder, not a traceback.
+    raw = os.environ.get("FACTRACK_PORT", "").strip() or "8642"
+    if not raw.isascii() or not raw.isdigit() or not 1 <= int(raw) <= 65535:
+        print(f"ERROR: FACTRACK_PORT must be a port number from 1 to 65535 (got {raw!r}). Leave it empty for 8642.",
+              file=sys.stderr, flush=True)
+        raise SystemExit(78)
+    port = int(raw)
     try:
         app = create_app()
     except ConfigNotWritable as e:  # one clear line in the container log, not a traceback
@@ -3013,8 +3093,17 @@ def main():
         raise SystemExit(78)  # EX_CONFIG
     # docker stop waits 10 s before it kills: an open now-playing stream must not hold the server past that, or the
     # last second of status changes is lost with it.
-    uvicorn.run(app, host=os.environ.get("FACTRACK_HOST", "0.0.0.0"),
-                port=int(os.environ.get("FACTRACK_PORT", "8642")), timeout_graceful_shutdown=5)
+    config = uvicorn.Config(app, host=os.environ.get("FACTRACK_HOST", "").strip() or "0.0.0.0", port=port,
+                            timeout_graceful_shutdown=5)
+    from .. import logs
+    logs.keep_uvicorn()  # after uvicorn's own logging setup, which the line above does
+    server = uvicorn.Server(config)
+    try:  # (what uvicorn.run does)
+        server.run()
+    except KeyboardInterrupt:
+        pass
+    if not server.started:
+        raise SystemExit(3)  # couldn't start (the port is taken): the reason is in the log
 
 
 if __name__ == "__main__":

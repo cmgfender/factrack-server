@@ -406,7 +406,7 @@
       "kind": "episode",
       "key": null,
       "ids": {},
-      "title": "Daily Show",
+      "title": "The Daily Show",
       "year": null,
       "season": null,
       "episode": null,
@@ -423,6 +423,265 @@
       "year": null,
       "season": 1,
       "episode": 1,
+      "by": "name"
+    }
+  },
+  {
+    "path": "TV/The Daily Show/The Daily Show - 2024-03-05 - A Guest.mkv",
+    "expected": {
+      "kind": "episode",
+      "key": null,
+      "ids": {},
+      "title": "The Daily Show",
+      "year": null,
+      "season": null,
+      "episode": null,
+      "by": "name"
+    }
+  },
+  {
+    "path": "The.Daily.Show.2024.03.05.A.Guest.1080p.WEB.h264-GROUP.mkv",
+    "expected": {
+      "kind": "episode",
+      "key": null,
+      "ids": {},
+      "title": "The Daily Show",
+      "year": null,
+      "season": null,
+      "episode": null,
+      "by": "name"
+    }
+  },
+  {
+    "path": "TV/Jeopardy! {tvdb-77075}/Season 2024/2024-03-05.mkv",
+    "expected": {
+      "kind": "episode",
+      "key": null,
+      "ids": {
+        "tvdb": 77075
+      },
+      "title": "Jeopardy!",
+      "year": null,
+      "season": null,
+      "episode": null,
+      "by": "tag"
+    }
+  },
+  {
+    "path": "TV/Example Show/Example Show 2024_03_05.mkv",
+    "show_nfo": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\" ?>\n<tvshow>\n  <title>Example Show</title>\n  <uniqueid type=\"tvdb\" default=\"true\">81189</uniqueid>\n  <uniqueid type=\"imdb\">tt0903747</uniqueid>\n</tvshow>\n",
+    "expected": {
+      "kind": "episode",
+      "key": null,
+      "ids": {
+        "tvdb": 81189,
+        "imdb": "tt0903747"
+      },
+      "title": "Example Show",
+      "year": null,
+      "season": null,
+      "episode": null,
+      "by": "nfo"
+    }
+  },
+  {
+    "path": "2024-03-05.mkv",
+    "expected": {
+      "kind": "movie",
+      "key": null,
+      "ids": {},
+      "title": "2024-03-05",
+      "year": null,
+      "season": null,
+      "episode": null,
+      "by": "name"
+    }
+  },
+  {
+    "path": "Home Videos/Trip 2024-13-05.mov",
+    "expected": {
+      "kind": "movie",
+      "key": null,
+      "ids": {},
+      "title": "Trip",
+      "year": 2024,
+      "season": null,
+      "episode": null,
+      "by": "name"
+    }
+  },
+  {
+    "path": "Movies/Film.2012.10.10bit.mkv",
+    "expected": {
+      "kind": "movie",
+      "key": null,
+      "ids": {},
+      "title": "Film",
+      "year": 2012,
+      "season": null,
+      "episode": null,
+      "by": "name"
+    }
+  },
+  {
+    "path": "Anime/One Piece/[SubsPlease] One Piece - 1071 (1080p) [ABCD1234].mkv",
+    "expected": {
+      "kind": "episode",
+      "key": null,
+      "ids": {},
+      "title": "One Piece",
+      "year": null,
+      "season": null,
+      "episode": 1071,
+      "by": "name"
+    }
+  },
+  {
+    "path": "Anime/Naruto/Naruto - 012 - Enter Naruto.mkv",
+    "expected": {
+      "kind": "episode",
+      "key": null,
+      "ids": {},
+      "title": "Naruto",
+      "year": null,
+      "season": null,
+      "episode": 12,
+      "by": "name"
+    }
+  },
+  {
+    "path": "Anime/Bleach/[Group] Bleach - 12v2.mkv",
+    "expected": {
+      "kind": "episode",
+      "key": null,
+      "ids": {},
+      "title": "Bleach",
+      "year": null,
+      "season": null,
+      "episode": 12,
+      "by": "name"
+    }
+  },
+  {
+    "path": "Anime/Bleach/Bleach - 12.mkv",
+    "expected": {
+      "kind": "movie",
+      "key": null,
+      "ids": {},
+      "title": "Bleach - 12",
+      "year": null,
+      "season": null,
+      "episode": null,
+      "by": "name"
+    }
+  },
+  {
+    "path": "Anime/Example Show/Example Show - 12.mkv",
+    "show_nfo": "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\" ?>\n<tvshow>\n  <title>Example Show</title>\n  <uniqueid type=\"tvdb\" default=\"true\">81189</uniqueid>\n  <uniqueid type=\"imdb\">tt0903747</uniqueid>\n</tvshow>\n",
+    "expected": {
+      "kind": "episode",
+      "key": null,
+      "ids": {
+        "tvdb": 81189,
+        "imdb": "tt0903747"
+      },
+      "title": "Example Show",
+      "year": null,
+      "season": null,
+      "episode": 12,
+      "by": "nfo"
+    }
+  },
+  {
+    "path": "TV/Example Show {imdb-tt0903747}/Season 1/Example Show - 03.mkv",
+    "expected": {
+      "kind": "episode",
+      "key": null,
+      "ids": {
+        "imdb": "tt0903747"
+      },
+      "title": "Example Show",
+      "year": null,
+      "season": null,
+      "episode": 3,
+      "by": "tag"
+    }
+  },
+  {
+    "path": "Movies/Zack Snyder - 300 (2006).mkv",
+    "expected": {
+      "kind": "movie",
+      "key": null,
+      "ids": {},
+      "title": "Zack Snyder - 300",
+      "year": 2006,
+      "season": null,
+      "episode": null,
+      "by": "name"
+    }
+  },
+  {
+    "path": "Movies/Francois Truffaut - 400 Blows.mkv",
+    "expected": {
+      "kind": "movie",
+      "key": null,
+      "ids": {},
+      "title": "Francois Truffaut - 400 Blows",
+      "year": null,
+      "season": null,
+      "episode": null,
+      "by": "name"
+    }
+  },
+  {
+    "path": "Movies/Star Wars - 04 - A New Hope.mkv",
+    "expected": {
+      "kind": "movie",
+      "key": null,
+      "ids": {},
+      "title": "Star Wars - 04 - A New Hope",
+      "year": null,
+      "season": null,
+      "episode": null,
+      "by": "name"
+    }
+  },
+  {
+    "path": "Movies/Blade Runner - 2049.mkv",
+    "expected": {
+      "kind": "movie",
+      "key": null,
+      "ids": {},
+      "title": "Blade Runner",
+      "year": 2049,
+      "season": null,
+      "episode": null,
+      "by": "name"
+    }
+  },
+  {
+    "path": "Anime/Show/[Group] - 05.mkv",
+    "expected": {
+      "kind": "movie",
+      "key": null,
+      "ids": {},
+      "title": "[Group] - 05",
+      "year": null,
+      "season": null,
+      "episode": null,
+      "by": "name"
+    }
+  },
+  {
+    "path": "TV/Example Show/Example Show - S01E02 - 2024-03-05.mkv",
+    "expected": {
+      "kind": "episode",
+      "key": null,
+      "ids": {},
+      "title": "Example Show",
+      "year": null,
+      "season": 1,
+      "episode": 2,
       "by": "name"
     }
   },

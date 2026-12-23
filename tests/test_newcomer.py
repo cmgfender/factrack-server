@@ -127,3 +127,16 @@ def test_a_title_nobody_covered_says_what_to_do(tmp_path):
     for trigger in ("manual", "community", "nightly"):
         st = service.process("4", trigger=trigger)
         assert st["status"] == "missing" and st["message"] == NOTHING_YET
+
+
+def test_the_api_page_needs_nothing_from_the_internet_and_names_nothing_to_strangers(tmp_path):
+    store, _, c = library(tmp_path, setup_complete=True)
+    text = c.get("/api/docs").text
+    assert "/openapi.json" in text and "jsdelivr" not in text and "Media folders" in text
+    import re
+    assert all(src.startswith("/static/") for src in re.findall(r'<script src="([^"]+)"', text))
+    assert c.post("/api/ui/password", json={"new": "correct horse"}).status_code == 200
+    assert "Media folders" in c.get("/api/docs").text
+    c.cookies.clear()
+    r = c.get("/api/docs")
+    assert r.status_code == 200 and "Media folders" not in r.text and 'aria-label="Pages"' not in r.text

@@ -1539,6 +1539,10 @@ _TAG = re.compile(r"[\[{](imdb|tmdb|tvdb)(?:id)?[-=](tt\d{7,9}|\d{1,12})[\]}]", 
 _BARE_IMDB = re.compile(r"(?<![a-z0-9])(tt\d{7,9})(?![a-z0-9])", re.I)
 _SXXEXX = re.compile(r"(?<![a-z0-9])s(\d{1,3})[ ._-]?e(\d{1,4})", re.I)
 _NXNN = re.compile(r"(?<![a-z0-9])(\d{1,2})x(\d{2,3})(?![a-z0-9])", re.I)
+_DATED = re.compile(r"(?<![a-z0-9])(?:18[89][0-9]|19[0-9][0-9]|20[0-9][0-9])([ ._-])(?:0[1-9]|1[0-2])\1"
+                    r"(?:0[1-9]|[12][0-9]|3[01])(?![a-z0-9])", re.I)
+_NUMBERED = re.compile(r" - ([0-9]{2,4})(?:v[0-9])?(?=$| *[\[(]| +- )", re.I)
+_GROUP = re.compile(r"^(?:\s*\[[^\]]*\])+")
 _SEASON_DIR = re.compile(r"(season|series|staffel|saison|temporada)[ ._-]*\d{1,4}|specials|s\d{1,3}", re.I)
 _YEAR = re.compile(r"(?<![0-9])(18[89][0-9]|19[0-9][0-9]|20[0-9][0-9])(?![0-9]|x[0-9])", re.I)
 _RELEASE = re.compile(r"(?<![a-z0-9])(2160p|1080p|1080i|720p|576p|480p|4k|uhd|bluray|blu-ray|bdrip|brrip|bdremux|"
@@ -1642,6 +1646,16 @@ def identify(path: str, nfo: str | None = None, show_nfo: str | None = None) -> 
         s, e = _NFO_NUM["season"].search(nfo), _NFO_NUM["episode"].search(nfo)
         season, episode = (int(s.group(1)) if s else None), (int(e.group(1)) if e else None)
     in_season = bool(folders) and bool(_SEASON_DIR.fullmatch(_tidy(folders[0])))
+    if not m:  # a show named by date, or by a number with no season: an episode, though which one isn't known
+        m = next((d for d in _DATED.finditer(stem) if in_season or _tidy(_clean_name(stem[:d.start()]))), None)
+        if not m:
+            n = _NUMBERED.search(stem)
+            if (n and not _YEAR.fullmatch(n.group(1)) and not _YEAR.search(stem[n.end():])
+                    and _tidy(_clean_name(_GROUP.sub("", stem[:n.start()])))
+                    and (len(n.group(1)) > 2 or in_season or show_nfo or _GROUP.match(stem))):
+                m = n
+                if season is None and episode is None:
+                    episode = int(n.group(1))
     kind = "episode" if m or in_season or (nfo and re.search(r"<episodedetails\b", nfo, re.I)) else "movie"
     ids: dict = {}
     by = "name"
@@ -1672,7 +1686,7 @@ def identify(path: str, nfo: str | None = None, show_nfo: str | None = None) -> 
         else:
             ids = _nfo_ids(show_nfo)
             by = "nfo" if ids else "name"
-        before = _tidy(_clean_name(stem[:m.start()])) if m else ""
+        before = _tidy(_clean_name(_GROUP.sub("", stem[:m.start()]) if m.re is _NUMBERED else stem[:m.start()])) if m else ""
         title, year = _title_year(before) if before else ("", None)
         if not title and show_dir:
             title, year = _title_year(show_dir)

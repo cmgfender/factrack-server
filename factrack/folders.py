@@ -45,10 +45,12 @@ def item_key(fid: str) -> str:
     return f"file-{fid}"
 
 
-def videos(roots: list[str], extras: list[Path] | None = None) -> list[Path]:
+def videos(roots: list[str], extras: list[Path] | None = None, strays: list[Path] | None = None,
+           codes: tuple[str, ...] = ()) -> list[Path]:
     """Every video file under the folders, in a stable order. Hidden files and folders, extras and samples are not
     titles (SPEC Appendix D); the extras beside a title (Heat (1995)-trailer.mkv) go in `extras`, if given. Doesn't
-    follow links to folders, so a loop can't trap it."""
+    follow links to folders, so a loop can't trap it. Subtitle files in one of `codes` (Film.zxx.srt) with no video
+    of that name beside them go in `strays`, if given: whose they are is for the caller to say."""
     out: list[Path] = []
     bad: list[str] = []
     discs: list[str] = []
@@ -61,6 +63,13 @@ def videos(roots: list[str], extras: list[Path] | None = None) -> list[Path]:
             discs += [_shown(dirpath) for d in dirnames if d.lower() in DISC_DIRS]
             dirnames[:] = sorted(d for d in dirnames
                                  if not d.startswith(".") and d.lower() not in SKIP_DIRS | DISC_DIRS)
+            if strays is not None and codes:
+                stems = {os.path.splitext(f)[0] for f in filenames if os.path.splitext(f)[1].lower() in VIDEO}
+                for f in filenames:
+                    parts = f.rsplit(".", 2)
+                    if (len(parts) == 3 and parts[2] == "srt" and parts[1] in codes and parts[0] not in stems
+                            and not f.startswith(".")):
+                        strays.append(Path(dirpath) / f)
             for f in sorted(filenames):
                 p = Path(dirpath) / f
                 if f.startswith(".") or p.suffix.lower() not in VIDEO or SAMPLE.search(p.stem):
@@ -119,7 +128,19 @@ def _episode_title(stem: str) -> str:
     """'Breaking Bad - S01E02 - Cat's in the Bag' -> "Cat's in the Bag"."""
     m = fk._SXXEXX.search(stem) or fk._NXNN.search(stem)
     if not m:
-        return ""
+        # A show named by date or by a number alone (SPEC Appendix D): "2024-03-05 · A Guest", "Enter Naruto".
+        # Only for a file identify() took as an episode, so the same marker is found here.
+        dated = fk._DATED.search(stem)
+        m = dated or fk._NUMBERED.search(stem)
+        if not m:
+            return ""
+        rest = fk._clean_name(stem[m.end():])
+        r = fk._RELEASE.search(rest)
+        rest = fk._tidy(rest[:r.start()] if r else rest)
+        if not dated:
+            return rest
+        day = re.sub(r"[ ._]", "-", dated.group(0))
+        return f"{day} · {rest}" if rest else day
     rest = re.sub(r"^(?:[ ._-]?e\d{1,4})+", "", stem[m.end():], flags=re.I)  # S01E01E02
     rest = fk._clean_name(rest)
     r = fk._RELEASE.search(rest)
@@ -145,6 +166,22 @@ def last_episode(stem: str, first: int | None) -> int | None:
     return last
 
 
+_FOLDER_TAGS = re.compile(r"\{[^}]*\}|\[[^\]]*\]|\((?:19|20)\d\d\)")
+
+
+def _as_its_folder_spells(video: Path, title: str) -> str:
+    """A show's name the way its folder spells it, when the folder and the file say the same name: files named
+    `marvels.agents.of.s.h.i.e.l.d.s01e01.mkv` in `Marvel's Agents of S.H.I.E.L.D/Season 1` listed the show as
+    "marvels agents of s h i e l d", and one differently spelled file made a second show in the library."""
+    def plain(text: str) -> str:
+        return "".join(c for c in text.casefold() if c.isalnum())
+    for folder in (video.parent, video.parent.parent):
+        name = " ".join(_FOLDER_TAGS.sub(" ", folder.name).split())
+        if name and name != title and plain(name) == plain(title) and not fk._SEASON_DIR.fullmatch(name):
+            return name
+    return title
+
+
 def to_item(video: Path, found: dict, root: str = "", episode: int | None = None) -> MediaItem:
     """A file as a library title, from what identify() (or a lookup, or the owner) said it is. `episode`: another
     episode the same file holds (S01E01-E02), as a title of its own, as Plex lists it."""
@@ -153,8 +190,12 @@ def to_item(video: Path, found: dict, root: str = "", episode: int | None = None
     common = dict(rating_key=key, files=[str(video)], source="files",
                   extra={"path": str(video), "by": found.get("by"), "root": root})
     if found.get("kind") == "episode":
-        return MediaItem(kind="episode", title=_episode_title(video.stem) or video.stem, year=None,
-                         show_title=found.get("title") or video.parent.name, show_imdb=ids.get("imdb"),
+        number = episode if episode is not None else found.get("episode")
+        # (a file with no episode name in it: "Episode 9", as Plex calls it. The file's name said the show and
+        # the numbers twice: "Breaking Bad S01E01 · Breaking Bad - S01E01")
+        return MediaItem(kind="episode", title=_episode_title(video.stem) or (
+                             f"Episode {number}" if number is not None else video.stem), year=None,
+                         show_title=found.get("shown") or found.get("title") or video.parent.name, show_imdb=ids.get("imdb"),
                          show_tmdb=ids.get("tmdb"), show_tvdb=ids.get("tvdb"), season=found.get("season"),
                          episode=episode if episode is not None else found.get("episode"), **common)
     return MediaItem(kind="movie", title=found.get("title") or video.stem, year=found.get("year"),
@@ -174,6 +215,19 @@ def from_key(key: str | None) -> dict:
 
 
 def identify(video: Path, root: str = "", matches: dict | None = None, looked_up: dict | None = None) -> dict:
+    """What a file is (see _identify), with a part's number taken off a film's name: "Some Film cd1.avi" and
+    "Some Film cd2.avi" with no year in their names were two films called "Some Film cd1" and "Some Film cd2",
+    looked up by those names, and never joined as the two halves of one film."""
+    found = _identify(video, root, matches, looked_up)
+    title = found.get("title")
+    m = _PART.search(title) if found.get("kind") == "movie" and isinstance(title, str) and _PART.search(video.stem) else None
+    # ("Part 1" is left alone: with no year to go by, "Deathly Hallows Part 1" and "Part 2" are two films.)
+    if m and fk._tidy(title[:m.start()]) and not re.search(r"part", m.group(0), re.I):
+        found = {**found, "title": fk._tidy(title[:m.start()])}
+    return found
+
+
+def _identify(video: Path, root: str = "", matches: dict | None = None, looked_up: dict | None = None) -> dict:
     """What a file is: the owner's own pick first, then names and .nfo files, then an earlier lookup."""
     rel = str(video.relative_to(root)) if root and str(video).startswith(str(Path(root)) + os.sep) else video.name
     nfo, show_nfo = nfo_for(video)
@@ -198,6 +252,8 @@ def identify(video: Path, root: str = "", matches: dict | None = None, looked_up
             if key:
                 return {**found, "ids": ids, "key": key, "title": hit.get("title") or found["title"],
                         "year": hit.get("year") or found["year"], "by": hit.get("by") or "name"}
+    if found["kind"] == "episode" and found.get("title"):  # read from the names alone: no pick, no lookup
+        return {**found, "shown": _as_its_folder_spells(video, found["title"])}
     return found
 
 
@@ -226,12 +282,13 @@ def follow_moves(found_videos: list[Path], matches: dict) -> dict:
 
 
 def scan(roots: list[str], matches: dict | None = None, looked_up: dict | None = None,
-         extras: list[Path] | None = None, moved: dict | None = None) -> tuple[list[MediaItem], list[dict]]:
+         extras: list[Path] | None = None, moved: dict | None = None, strays: list[Path] | None = None,
+         codes: tuple[str, ...] = ()) -> tuple[list[MediaItem], list[dict]]:
     """Every title in the folders, and what still needs a lookup: [{"path", "title", "year", "kind"}]. The extras
     beside titles go in `extras`, and the owner's picks that followed their file to a new place in `moved` ({old
     path: new path}), if given."""
     items, todo, seen = [], [], {}
-    found_videos = list(videos(roots, extras))
+    found_videos = list(videos(roots, extras, strays, codes))
     matches = dict(matches or {})
     for old, new in follow_moves(found_videos, matches).items():
         matches[new] = matches.pop(old)

@@ -1,4 +1,5 @@
 {% extends "base.html" %}{% set nav = "library" %}
+{% block title %}Library · Factrack{% endblock %}
 {% block body %}
 <div class="row lib-top">
   <div class="grow"><h1>Library</h1><p class="sub" style="margin:0" id="summary">Loading…</p>
@@ -41,7 +42,7 @@
     <button type="button" class="btn small ghost" id="clear-filters" hidden>Clear filters</button>
   </div>
   <div class="last-request" id="last-request" role="status" hidden></div>
-  <div id="groups"><p class="empty" role="status">Reading your library…</p></div>
+  <div id="groups"><p class="hint loading" role="status">Reading your library…</p><div aria-hidden="true">{% for n in range(6) %}<div class="skelrow"><span class="poster"></span><span class="skel"></span></div>{% endfor %}</div></div>
 </div>
 {% endblock %}
 {% block scripts %}
@@ -57,6 +58,28 @@ const pref = (k, d) => { try { return localStorage.getItem("lib-" + k) ?? d; } c
 const keep = (k, v) => { try { localStorage.setItem("lib-" + k, v); } catch (e) {} };
 let ITEMS = [], tab = pref("tab", ""), filter = pref("filter", ""), timer, shown = PAGE;
 const open = new Set();  // shows opened by hand stay open across refreshes
+const closed = new Set();  // and ones closed by hand, among results that arrive open, stay closed
+// Coming back from a title: the same search, open shows and place in the list. Any other visit starts at the top.
+let place = null;
+try {
+  const back = performance.getEntriesByType("navigation")[0]?.type === "back_forward"
+    || document.referrer.startsWith(location.origin + BASE + "/title/");
+  if (back && location.hash !== "#ready") place = JSON.parse(sessionStorage.getItem("lib-place") || "null");
+  sessionStorage.removeItem("lib-place");
+} catch (e) {}
+if (place) {
+  $("#q").value = place.q || ""; shown = place.shown || PAGE; (place.open || []).forEach(n => open.add(n));
+  history.scrollRestoration = "manual";
+  for (const type of ["wheel", "touchstart", "keydown", "pointerdown"]) addEventListener(type, () => { place = null; }, { once: true, passive: true });
+}
+function returnToPlace() {  // the community's answer can still reorder the list, so again after that
+  if (!place || !itemsLoaded) return;
+  scrollTo({ top: place.y || 0, behavior: "instant" });
+  if (catalog || catalogError) place = null;
+}
+addEventListener("pagehide", () => {
+  try { sessionStorage.setItem("lib-place", JSON.stringify({ q: $("#q").value, shown, open: [...open], y: scrollY })); } catch (e) {}
+});
 let itemsLoaded = false, catalog = null, catalogError = false, loadingCatalog = false, lastCatalog = 0, loadId = 0, catalogId = 0;
 let selectedSource = "", lastRequest = null;
 function showRequest() {
@@ -75,6 +98,10 @@ function showRequest() {
 }
 $("#sort").value = pref("sort", "matches");
 if (!FILTERS.some(([f]) => f === filter)) filter = "";
+if (location.hash === "#ready") {  // from How to watch: only the titles that can be played now
+  filter = "ready"; tab = "";
+  history.replaceState(null, "", location.pathname + location.search);
+}
 const hits = it => catalog?.matches[it.track_key] || [];
 const covered = it => hits(it).length > 0;
 const bySource = (it, source) => hits(it).some(hit => hit.source === source);
@@ -111,20 +138,30 @@ const unlisted = it => it.track_key && !covered(it) && catalog?.sources.length &
 function why(it) {
   if (it.track_key) return "";
   if (it.source === "files") return it.kind === "episode" && (it.season == null || it.episode == null)
-    ? "No episode number in the file name" : it.lookup === "searching" ? "Looking it up by name…" : "Couldn't tell which title this is";
+    ? (it.episode == null ? "No episode number in the file name" : "No season number in the file name") : it.lookup === "searching" ? "Looking it up by name…" : "Couldn't tell which title this is";
   const where = it.app;
   return it.kind === "episode" && (it.season == null || it.episode == null) ? `No episode number in ${where}`
     : it.kind === "episode" ? `No show ID in ${where}` : `No IMDb or TMDB ID in ${where}`;
 }
-function row(it, name) {
+function row(it, name, art = false) {
   const w = why(it), available = fits(it, "available");
-  const message = available ? "" : it.state.message || "";
-  return `<tr><td class="t"><a href="{{ base }}/title/${it.rating_key}">${esc(name)}</a>${unlisted(it) ? '<div class="m">No community match</div>' : communityLine(it, catalog)}${w ? `<div class="m">${esc(w)}</div>` : ""}</td>
-    <td>${available ? '<span class="pill available">Available to add</span>' : pill(status(it))}${it.state.notes ? `<span class="mobile-notes"> · ${it.state.notes} facts</span>` : ""}<div class="m clip" title="${esc(message)}">${esc(message)}</div></td>
+  // "Showing 11 of 32 facts (Medium), from the community" repeats the two counts beside it. Anything more is worth a line.
+  const usual = status(it) === "ready" && /^Showing \d+ of \d+ facts? \(\w+\)(, from the community)?\.?$/.test(it.state.message || "");
+  // "No subtitles" and its Subtitle help button say it all: the file's name and the how-to are on the title's page.
+  const plain = status(it) === "no-subs" && /^No English text subtitles found for /.test(it.state.message || "");
+  const message = available || usual || plain ? "" : it.state.message || "";
+  return `<tr${art ? ' class="art"' : ""}><td class="t"><div class="named"><div class="grow"><a href="{{ base }}/title/${it.rating_key}">${esc(name)}</a>${unlisted(it) ? '<div class="m">No community match</div>' : communityLine(it, catalog)}${w ? `<div class="m">${esc(w)}</div>` : ""}</div>${art ? `<a class="toposter" href="{{ base }}/title/${it.rating_key}" tabindex="-1" aria-hidden="true">${poster(it)}</a>` : ""}</div></td>
+    <td>${available ? '<span class="pill available">Available to add</span>' : pill(!it.track_key && status(it) === "new" ? "unmatched" : status(it))}${it.state.notes ? `<span class="mobile-notes"> · ${it.state.notes} shown</span>` : ""}${message ? `<div class="m clip" title="${esc(message)}">${esc(message)}</div>` : ""}</td>
     <td>${noteCell(it)}</td><td style="text-align:right">${action(it)}</td></tr>`;
 }
-const HEAD = `<thead><tr><th>Title</th><th>Status</th><th>Facts</th><th></th></tr></thead>`;
+const HEAD = `<thead><tr><th>Title</th><th>Status</th><th title="How many facts pop up at your current amount">Facts shown</th><th><span class="sr">Action</span></th></tr></thead>`;
 const attention = its => its.filter(i => BUCKET[status(i)] === "attention").length;
+// What the titles needing attention need, when it is the same thing for all of them.
+function attentionText(its) {
+  const bad = its.filter(i => BUCKET[status(i)] === "attention"), one = bad.length === 1;
+  if (!bad.length) return "";
+  return bad.every(i => status(i) === "no-subs") ? `${bad.length} need${one ? "s" : ""} subtitles` : `${bad.length} need${one ? "s" : ""} attention`;
+}
 const noteSum = its => its.reduce((a, i) => a + (i.state.notes || 0), 0);
 function sortList(list, get) {
   const by = $("#sort").value, name = x => get(x).name.toLowerCase();
@@ -139,7 +176,7 @@ const priority = it => (covered(it) ? 2 : 0) + (status(it) === "ready" ? 1 : 0);
 function moviesHTML(list) {
   sortList(list, it => ({ name: it.title, rank: priority(it), year: it.year, notes: it.state.notes || 0, attention: BUCKET[status(it)] === "attention" ? 1 : 0 }));
   const page = list.slice(0, shown), left = list.length - page.length;
-  return `<table class="items">${HEAD}<tbody>${page.map(it => row(it, it.label)).join("")}</tbody></table>` +
+  return `<table class="items">${HEAD}<tbody>${page.map(it => row(it, it.label, true)).join("")}</tbody></table>` +
     (left > 0 ? `<div class="more-rows"><button class="btn" data-more>Show ${Math.min(left, PAGE)} more (${left} not shown)</button></div>` : "");
 }
 function showsHTML(list, all, autoOpen) {
@@ -152,17 +189,18 @@ function showsHTML(list, all, autoOpen) {
   sortList(rows, r => ({ name: r.n, rank: Math.max(...r.eps.map(priority)), year: Math.max(...r.whole.map(e => e.year || 0)), notes: noteSum(r.whole), attention: attention(r.whole) }));
   return rows.map(({ n, eps, whole }) => {
     const withNotes = whole.filter(e => BUCKET[status(e)] === "has").length, un = whole.reduce((a, e) => a + (e.state.unchecked || 0), 0);
-    const bad = attention(whole), busy = whole.filter(e => BUCKET[status(e)] === "progress").length;
+    const bad = attentionText(whole), busy = whole.filter(e => BUCKET[status(e)] === "progress").length;
     const matches = whole.filter(covered).length;
-    const isOpen = autoOpen || open.has(n);
-    return `<details class="show" data-show="${esc(n)}" ${autoOpen ? "data-auto" : ""} ${isOpen ? "open" : ""}><summary>
-      <span class="sname">${esc(n)}</span>
-      <span class="m">${whole.length} episode${whole.length === 1 ? "" : "s"} · ${withNotes} with facts` +
+    const isOpen = open.has(n) || (autoOpen && !closed.has(n));
+    return `<div class="show${isOpen ? " open" : ""}" data-show="${esc(n)}"><div class="showhead">
+      <button type="button" class="showtoggle" aria-expanded="${isOpen}">${poster(whole.find(e => e.poster) || whole[0])}<span class="showtext"><span class="sname">${esc(n)}</span>
+      <span class="m">${eps.length < whole.length ? `<b>${eps.length} of ${whole.length} episodes match</b>` : `${whole.length} episode${whole.length === 1 ? "" : "s"}`} · ${withNotes} with facts` +
       (matches ? ` · <span class="match-count">${matches} community match${matches === 1 ? "" : "es"}</span>` : "") +
-      (un ? ` · <span class="badge warn">${un} AI, not checked</span>` : "") + (bad ? ` · ${bad} need${bad === 1 ? "s" : ""} attention` : "") +
-      (busy ? ` · ${busy} in progress` : "") + `</span>
-      <button class="btn small" data-show-run="${esc(n)}" title="Get facts for every episode of this show that has none yet">Get facts for this show</button>
-      </summary><div class="eps">${isOpen ? episodesHTML(eps) : ""}</div></details>`;
+      (un ? ` · <span class="badge warn">${un} AI, not checked</span>` : "") + (bad ? ` · ${bad}` : "") +
+      (busy ? ` · ${busy} in progress` : "") + `</span></span></button>
+      ` + (withNotes + busy < whole.length ?  // (every episode has facts or is getting them: nothing to offer)
+      `<button class="btn small" data-show-run="${esc(n)}" title="Get facts for every episode of this show that has none yet">Get facts for this show</button>` : "") + `
+      </div><div class="eps" ${isOpen ? "" : "hidden"}>${isOpen ? episodesHTML(eps) : ""}</div></div>`;
   }).join("");
 }
 function episodesHTML(eps) {
@@ -177,7 +215,7 @@ function episodesHTML(eps) {
 
 
 function choose(f) {
-  filter = f; keep("filter", f); shown = PAGE; render();
+  filter = f; keep("filter", f); shown = PAGE; closed.clear(); render();
 }
 $("#filter-toggle").onclick = e => {
   const button = e.currentTarget;
@@ -289,8 +327,15 @@ function render() {
     : filter === "community" ? "No community listings found here. Choose All titles to browse the library."
     : filter === "available" ? "No new community facts to add here. Choose Community matches to see existing listings."
     : "No titles match this filter.";
-  $("#groups").innerHTML = html || `<p class="empty">${ITEMS.length ? empty
+  // A search looks only in the open tab and filter. Say so when the title is there, just not here.
+  const elsewhere = q && !html ? ITEMS.filter(it => matches(it, q)).length : 0;
+  const wayOut = !ITEMS.length || html ? "" : elsewhere
+    ? `<br><button type="button" class="btn small" id="search-all">Show ${number(elsewhere)} in the whole library</button>`
+    : q ? '<br><button type="button" class="btn small" id="search-clear">Clear search</button>' : "";
+  $("#groups").innerHTML = html || `<p class="empty">${ITEMS.length ? (elsewhere ? "Nothing here matches that search." : empty) + wayOut
     : `No titles yet. <button type="button" class="btn small" id="empty-scan">Find new titles</button> If none show up, <a href="{{ base }}/settings#media">check where your media is</a>.`}</p>`;
+  if ($("#search-all")) $("#search-all").onclick = () => { tab = ""; keep("tab", ""); selectedSource = ""; choose(""); $("#q").focus(); };
+  if ($("#search-clear")) $("#search-clear").onclick = () => { $("#q").value = ""; render(); $("#q").focus(); };
   bind(list);
 }
 function bind(list) {
@@ -312,22 +357,18 @@ function bind(list) {
     }
   });
   $all("[data-more]").forEach(b => b.onclick = () => { shown += PAGE; render(); });
-  $all("details.show").forEach(d => d.ontoggle = () => {
-    const n = d.dataset.show;
-    if (!d.isConnected) return;
-    if (!d.open) { open.delete(n); return; }
-    const box = d.querySelector(".eps");
-    // Filtered results arrive expanded. Only remember a show opened by the viewer.
-    if (box.innerHTML && d.hasAttribute("data-auto")) return;
-    open.add(n);
-    if (!box.innerHTML) {
-      box.innerHTML = episodesHTML(list.filter(e => e.kind === "episode" && (e.show_title || e.title) === n));
+  $all(".showtoggle").forEach(b => b.onclick = () => {
+    const box = b.closest(".show"), n = box.dataset.show, eps = $(".eps", box), opening = eps.hidden;
+    if (opening) {
+      open.add(n); closed.delete(n);
+      eps.innerHTML = episodesHTML(list.filter(e => e.kind === "episode" && (e.show_title || e.title) === n));
       bind(list);
-    }
+    } else { open.delete(n); closed.add(n); }
+    eps.hidden = !opening; box.classList.toggle("open", opening); b.setAttribute("aria-expanded", String(opening));
   });
   $all("[data-show-run]").forEach(b => {
     b.disabled = busy;
-    b.onclick = ev => { ev.preventDefault(); ev.stopPropagation(); startBulk(b); };
+    b.onclick = () => startBulk(b);
   });
   const empty = $("#empty-scan");
   if (empty) { empty.disabled = busy; empty.onclick = findTitles; }
@@ -350,7 +391,7 @@ async function loadCatalog(force) {
     if (id === catalogId) { loadingCatalog = false; lastCatalog = Date.now(); }
   }
   if (catalogFilters.has(filter) && !catalog?.sources.some(s => s.state !== "unavailable")) filter = "";
-  if (itemsLoaded) render();
+  if (itemsLoaded) { render(); returnToPlace(); }
 }
 async function load(force = false) {
   const id = ++loadId;
@@ -373,7 +414,7 @@ async function load(force = false) {
   const episodes = ITEMS.filter(it => it.kind === "episode").length, movies = ITEMS.length - episodes;
   $("#summary").textContent = [movies && `${number(movies)} movie${movies === 1 ? "" : "s"}`,
     episodes && `${number(episodes)} episode${episodes === 1 ? "" : "s"}`].filter(Boolean).join(" · ") + (r.queue || r.current ? ` · ${r.queue + (r.current ? 1 : 0)} in progress` : "");
-  render();
+  render(); returnToPlace();
   // Check often only while something is being made; otherwise once a minute, and not while the tab is hidden.
   clearTimeout(timer); timer = setTimeout(tick, (r.queue || r.current) ? 2000 : 60000);
 }
@@ -383,7 +424,7 @@ $("#clear-filters").onclick = () => {
   selectedSource = ""; tab = ""; keep("tab", ""); $("#q").value = ""; choose(""); $("#q").focus();
 };
 let typing;
-$("#q").oninput = () => { clearTimeout(typing); shown = PAGE; typing = setTimeout(render, 150); };
+$("#q").oninput = () => { clearTimeout(typing); shown = PAGE; typing = setTimeout(() => { closed.clear(); render(); }, 150); };
 $("#sort").onchange = () => { keep("sort", $("#sort").value); render(); };
 document.addEventListener("click", e => {
   if (!$("#lib-actions").contains(e.target)) $("#lib-actions").open = false;

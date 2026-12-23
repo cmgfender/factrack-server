@@ -1,4 +1,5 @@
-{% extends "base.html" %}
+{% extends "base.html" %}{% set nav = "login" %}
+{% block title %}Sign in · Factrack{% endblock %}
 {% block body %}
 <div class="card stack" style="max-width:380px;margin:60px auto">
   <h1 style="margin:0">Sign in</h1>
@@ -8,7 +9,7 @@
     <button class="btn primary" type="submit">Sign in</button>
   </form>
   <div class="msg" id="msg" hidden></div>
-  <p class="hint">Forgot it? Stop the server, remove <code>ui_password_hash</code> from <code>settings.json</code> in the
+  <p class="hint" style="margin-top:16px">Forgot it? Stop the server, remove <code>ui_password_hash</code> from <code>settings.json</code> in the
     settings folder, and start it again.</p>
 </div>
 {% endblock %}

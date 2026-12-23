@@ -138,8 +138,10 @@ def test_source_both_adds_community_notes_fitted_to_this_copy(tmp_path):
     both = svc.bundle_for("movies/tt1", "both", cues)
     assert both["official"] == ["c1", "c2", "mine"]  # reviewed community notes lead, this server's fill the gaps
     assert {n["id"]: n["start_ms"] for n in both["notes"]} == {"mine": 252_000, "c1": 112_000, "c2": 412_000}
-    # Without this copy's dialogue the community times can't be trusted, so nothing is added.
-    assert [n["id"] for n in svc.bundle_for("movies/tt1", "both", [])["notes"]] == ["mine"]
+    # A copy with no dialogue can't be fitted: it gets the community's notes at the community's own times, as the
+    # copy of a title with nothing saved here does (it got this server's notes alone until 0.6.1).
+    bare = svc.bundle_for("movies/tt1", "both", [])
+    assert {n["id"]: n["start_ms"] for n in bare["notes"]} == {"mine": 252_000, "c1": 100_000, "c2": 400_000}
 
 
 def test_several_note_repositories_are_merged_and_fitted(tmp_path):
@@ -469,7 +471,7 @@ def test_check_setup_names_each_problem_and_its_fix(tmp_path):
     assert c["Dialogue subtitles"]["status"] == "warn" and "Other (2001)" in c["Dialogue subtitles"]["detail"]
     assert "Subtitles > Search" in c["Dialogue subtitles"]["fix"]
     assert c["Facts from Factrack community"]["detail"] == "1 title, 1 of them in your libraries"
-    assert c["AI"]["status"] == "warn"
+    assert c["AI"]["status"] == "ok"  # community facts only is a choice, not a problem
     assert not list(media.glob(".factrack-write-test*"))  # the write test cleans up after itself
 
     store.update_settings(ai_provider="anthropic", ai_model="claude-x")

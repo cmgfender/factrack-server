@@ -190,8 +190,8 @@ def run(service, sample: int = 12) -> list[dict]:
 
     # AI
     if s.ai_provider == "none":
-        out.append(_check("AI", WARN, "Off: titles without community facts will stay empty",
-                          "Add a provider in Settings if you want facts written for them"))
+        # Community facts only is the choice setup recommends, so it isn't something to look at.
+        out.append(_check("AI", OK, "Not used. Facts come from the community; titles it doesn't cover stay empty"))
     else:
         from .llm import ai_mismatch
         has_key = bool(s.ai_api_key) or s.ai_provider == "ollama"
