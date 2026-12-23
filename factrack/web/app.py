@@ -2826,6 +2826,9 @@ def _scheduler(store: Store, service: Service):
         if (s.schedule_every_h, s.schedule_hour) != when or target is None:
             when = (s.schedule_every_h, s.schedule_hour)
             target = next_run(datetime.now(), *when)
+        # (a clock set back while waiting, as when a NAS gets the right time after starting: without this the check
+        # waited out the difference as well)
+        target = min(target, next_run(datetime.now(), *when))
         wait = (target - datetime.now()).total_seconds()
         if wait > 0:
             time.sleep(min(300, max(1, wait)))  # wake often enough to notice a changed schedule

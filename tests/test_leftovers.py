@@ -920,3 +920,16 @@ def test_an_ai_gateway_that_answers_with_bare_text_still_gets_the_right_message(
         except RuntimeError:  # ProviderError is one too: said in words either way
             pass
         assert gemini.find_pages("Film") == []
+
+
+def test_three_display_changes_in_a_row_are_all_followed(home):
+    """The third change saved while the first was still being written failed and waited for the next scan."""
+    first = dict(vars(home.store.settings))
+    home.svc._display_pending(first)  # a change is under way (a big library, or a community that didn't answer)
+    home.store.update_settings(sub_lang="qaa")
+    second = home.svc._display_pending(dict(first))
+    home.store.update_settings(sub_lang="qab")
+    third = home.svc._display_pending(dict(first, sub_lang="qaa"))
+    assert {"zxx", "qaa"} <= set(third["old_codes"]) and second["sub_lang"] == third["sub_lang"] == "zxx"
+    home.set(notes_level="heavy")
+    assert home.srt() == ["Film 1.mis.srt", "Film 1.qab.srt", "Film 2.mis.srt", "Film 2.qab.srt"]

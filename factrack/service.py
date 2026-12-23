@@ -2851,7 +2851,9 @@ class Service:
             kept = None
         if kept:
             codes = set(kept.get("old_codes") or []) | {previous.get("sub_lang"), previous.get("sub_combined_lang")}
-            previous = dict(previous, **kept, old_codes=sorted(c for c in codes if isinstance(c, str)))
+            # (as dict(previous, **kept, old_codes=...) this failed on the third change in a row: `kept` holds
+            # old_codes from the second, and the change waited for the next scan)
+            previous = {**previous, **kept, "old_codes": sorted(c for c in codes if isinstance(c, str))}
         try:
             write_replacing(path, json.dumps(previous))
         except (OSError, TypeError, ValueError) as e:
