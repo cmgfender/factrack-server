@@ -153,11 +153,13 @@
                 }, function () { listed = null; });
             }
             function people(users) {
-                // Jellyfin's Default mode turns on any subtitle file beside a video
-                var names = users.filter(function (u) { return u.Configuration && u.Configuration.SubtitleMode === 'Default'; }).map(function (u) { return u.Name; });
+                // Jellyfin's Default mode turns on any subtitle file beside a video. Smart and Always do too for someone who
+                // hasn't said which language they want
+                var names = users.filter(function (u) { return u.Configuration && (u.Configuration.SubtitleMode === 'Default'
+                    || (!u.Configuration.SubtitleLanguagePreference && ['Smart', 'Always'].indexOf(u.Configuration.SubtitleMode) >= 0)); }).map(function (u) { return u.Name; });
                 el('ftAlone').hidden = !names.length;
                 el('ftAlone').textContent = 'Facts can come on by themselves for ' + (names.length > 4 ? names.length + ' people' : names.join(', '))
-                    + ', because Jellyfin\'s Default subtitle mode turns on any subtitle file. Each person can pick another mode in their own settings, under Subtitles.';
+                    + ', because of their subtitle settings in Jellyfin. To prevent it, each of them can open their own settings, then Subtitles, choose a preferred language, and pick any mode but Default.';
             }
             function status() {
                 clearTimeout(timer);

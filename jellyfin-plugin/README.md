@@ -26,7 +26,8 @@ The first check starts by itself about half a minute later. To see how it's goin
 
 ## Good to know
 
-- **When it runs.** Every 6 hours, about a minute after a title is added or changed, and when you save the settings.
+- **When it runs.** Every 6 hours, about a minute after a title is added or changed, and when you save the settings. If GitHub
+  can't be reached, it tries again after 15 minutes.
 - **A title needs English subtitles**, inside the video or as an `.srt` beside it, because the facts are timed by what is
   said. The picture subtitles of a Blu-ray or DVD work too when the times they appear clearly match. The first time,
   that means reading the whole video, so those titles come last, and none is started while someone is watching. When
@@ -35,9 +36,10 @@ The first check starts by itself about half a minute later. To see how it's goin
   Its facts go away until you add them again.
 - **Your files are safe.** The plugin keeps a receipt of what it wrote. It never replaces or removes a file that it
   didn't write, or that someone edited since.
-- **Facts come on by themselves?** With the subtitle mode set to *Default*, Jellyfin turns on any subtitle file that
-  sits beside a video. The settings page says who has that mode. To choose for yourself, open your user settings, then
-  **Subtitles**, and pick another one.
+- **Facts come on by themselves?** Jellyfin does that for people with the subtitle mode *Default*, and for people with
+  *Smart* or *Always* who haven't chosen a language. The settings page says who they are. To choose for yourself, open
+  your user settings, then **Subtitles**, pick a preferred language, and any mode but *Default*. Titles with
+  an English `.srt` of their own beside the video keep starting with that one.
 - **Read-only library?** The files are kept in Jellyfin's own data folder and show up the same way.
 - **You already run a Factrack server?** Titles it writes for are left alone. One of the two is enough.
 - **Private.** Your library's titles aren't sent anywhere as a list. GitHub sees requests for the facts of the titles

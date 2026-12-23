@@ -243,7 +243,9 @@ public sealed partial class Community
     {
         try
         {
-            return (File.ReadAllBytes(path), File.ReadAllText(path + ".etag"));
+            // The body is checked: one that a crash or a bad disk damaged would otherwise be trusted for as long as its tag holds
+            var (body, tag) = (File.ReadAllBytes(path), File.ReadAllText(path + ".etag").Split('\n'));
+            return tag.Length == 2 && tag[1] == Convert.ToHexString(SHA256.HashData(body)) ? (body, tag[0]) : (null, null);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -260,7 +262,7 @@ public sealed partial class Community
             if (tag != null)
             {
                 File.WriteAllBytes(path, body);
-                File.WriteAllText(path + ".etag", tag);
+                File.WriteAllText(path + ".etag", $"{tag}\n{Convert.ToHexString(SHA256.HashData(body))}");
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)

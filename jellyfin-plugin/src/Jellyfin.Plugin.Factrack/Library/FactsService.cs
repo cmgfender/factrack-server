@@ -146,6 +146,18 @@ public sealed class FactsService : IDisposable
         }
     }
 
+    /// <summary>Gets a value indicating whether the last check couldn't be finished.</summary>
+    public bool Stopped
+    {
+        get
+        {
+            lock (_state)
+            {
+                return _state.Value.Problem != null;
+            }
+        }
+    }
+
     /// <summary>The films and shows left alone, by name.</summary>
     /// <returns>Their ids and names.</returns>
     public IReadOnlyList<(Guid Id, string Name)> LeftAlone()
@@ -254,6 +266,11 @@ public sealed class FactsService : IDisposable
             }
 
             var catalog = await Catalog(settings, false, cancel).ConfigureAwait(false);
+            foreach (var gone in ids.Where(id => _state.Value.Titles.ContainsKey(id) && _library.GetItemById(id) == null))
+            {
+                Withdraw(gone); // its video was removed: what was written for it goes too
+            }
+
             foreach (var item in Items(ids).Where(i => Wanted(i, settings)))
             {
                 var paths = TitlePaths(item, catalog);

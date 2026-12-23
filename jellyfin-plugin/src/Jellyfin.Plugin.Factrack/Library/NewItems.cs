@@ -19,6 +19,7 @@ namespace Jellyfin.Plugin.Factrack.Library;
 public sealed class NewItems(ILibraryManager library, ITaskManager tasks, FactsService facts, ILogger<NewItems> log) : BackgroundService
 {
     private static readonly TimeSpan _quiet = TimeSpan.FromSeconds(30); // a new title changes several times while Jellyfin looks it up
+    private static readonly TimeSpan _retry = TimeSpan.FromMinutes(15); // when the community can't be reached
 
     private readonly Dictionary<Guid, DateTime> _waiting = []; // when each last changed: a big scan never holds up the ones it is done with
 
@@ -29,6 +30,7 @@ public sealed class NewItems(ILibraryManager library, ITaskManager tasks, FactsS
     {
         library.ItemAdded += Noticed;
         library.ItemUpdated += Noticed;
+        library.ItemRemoved += Noticed;
         if (Plugin.Instance is { } plugin)
         {
             plugin.ConfigurationChanged += SettingsChanged;
@@ -44,9 +46,22 @@ public sealed class NewItems(ILibraryManager library, ITaskManager tasks, FactsS
             }
 
             var looked = DateTime.UtcNow;
+            var (wait, again) = (_retry, (DateTime?)null);
             while (true)
             {
                 await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken).ConfigureAwait(false);
+
+                // A check that couldn't be finished doesn't wait for the next one, but asks less and less often
+                if (!facts.Stopped)
+                {
+                    (wait, again) = (_retry, null);
+                }
+                else if (DateTime.UtcNow >= (again ??= DateTime.UtcNow + wait))
+                {
+                    tasks.QueueIfNotRunning<FactsTask>();
+                    (wait, again) = (wait * 2, null);
+                }
+
                 List<Guid> ready;
                 lock (_waiting)
                 {
@@ -82,6 +97,14 @@ public sealed class NewItems(ILibraryManager library, ITaskManager tasks, FactsS
                 {
                     await facts.RunSome(ready, stoppingToken).ConfigureAwait(false);
                 }
+                catch (CommunityDownException e)
+                {
+                    log.LogWarning("{Message}. New titles are tried again in {Minutes} minutes", e.Message, _retry.TotalMinutes);
+                    lock (_waiting)
+                    {
+                        ready.ForEach(id => _waiting.TryAdd(id, DateTime.UtcNow + _retry));
+                    }
+                }
                 catch (Exception e) when (e is not OperationCanceledException)
                 {
                     log.LogWarning("New titles have to wait for the next check: {Message}", e.Message);
@@ -96,6 +119,7 @@ public sealed class NewItems(ILibraryManager library, ITaskManager tasks, FactsS
         {
             library.ItemAdded -= Noticed;
             library.ItemUpdated -= Noticed;
+            library.ItemRemoved -= Noticed;
             if (Plugin.Instance is { } running)
             {
                 running.ConfigurationChanged -= SettingsChanged;
