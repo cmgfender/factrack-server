@@ -30,6 +30,7 @@ from .config import Store
 from .generate import generate_notes
 from .media import (NoSubtitles, edition_name, embedded_text_streams, find_dialogue, glob_escape, sidecar_candidates,
                     stacked, unplaced_parts, video_duration_ms, VIDEO_EXTS)
+from .pictures import WHERE as PICTURES_WHERE, fit as fit_pictures, line_times
 from .plex import PlexItem, PlexServer, _files, _rows, map_path, media_app, optimized_copy, plex_subtitle_streams
 from .jellyfin import KINDS as SERVER_KINDS, MediaServer
 from . import folders as folders_mod
@@ -2266,7 +2267,16 @@ class Service:
             track, _ = self.bundle_for_item(item, cues=[], video=video)
             if track is not None and self.placed_by_edition(item, video, track):
                 return self.publish(rating_key, cues=[], cue_video=video)
-            return st(rating_key, status="no-subs", message=str(missing) + " " + no_subs_help(item)
+            pictures = False
+            for v in videos if track is not None else ():
+                if self.read_pictures(v, rating_key, lambda m: st(rating_key, message=m)):
+                    pictures = True
+                    if self.picture_fit(track, track, v, rating_key):
+                        return self.publish(rating_key, cues=[], where=PICTURES_WHERE, cue_video=v)
+            found = (f"The only English subtitles inside {video.name} are pictures, and the times they appear don't match "
+                     "these facts closely enough to place them. A text subtitle file fixes that." if pictures
+                     else str(missing))
+            return st(rating_key, status="no-subs", message=found + " " + no_subs_help(item)
                       + self._still_showing(item))
 
         original = self.store.load_track(item.track_key)
@@ -2281,6 +2291,7 @@ class Service:
             st(rating_key, message="Checking the community")
             asked = time.time()
             if self.community_bundle(item.track_key, cues) is not None:
+                self._read_other_pictures(videos, video, rating_key, st)
                 return self.publish(rating_key, cues=cues, origin="community", where=where, cue_video=video)
             if self.community_down >= asked:
                 return st(rating_key, status="missing", message="Couldn't reach the community facts just now, so "
@@ -2392,6 +2403,7 @@ class Service:
                       unchecked=count_unchecked(track), community_print=self.community_print(item.track_key),
                       community_ids=self.community_ids(item.track_key), subtitles=where, finished=time.time(),
                       message=f"{total} new facts are ready to review. Press {send_label(item)} to show them.")
+        self._read_other_pictures(videos, video, rating_key, st)
         # Notes already saved here keep the origin the title showed ("written by AI", "edited here"...) when a
         # scheduled check or a setting rewrites the subtitles.
         return self.publish(rating_key, cues=cues, origin=None if origin == "saved" else origin, where=where, cue_video=video)
@@ -2447,6 +2459,8 @@ class Service:
                 track, cues = self.bundle_for_item(item, video=video)
                 if track is None or self.placed_by_edition(item, video, track):
                     break
+                if not cues and self.picture_fit(track, track, video, rating_key):
+                    return self.publish(rating_key, cues=[], cue_video=video, where=PICTURES_WHERE, **kwargs)
                 if cues:
                     return self.publish(rating_key, cues=cues, cue_video=video, **kwargs)
             else:
@@ -2668,7 +2682,7 @@ class Service:
                 else:
                     done = self.write_sidecar(video, current, dialogue, rating_key=rating_key, previous=previous)
                 first = first or done
-                if video == cue_video and cues:
+                if video == cue_video and (cues or done[1].get("pictures")):
                     timed = done
         return timed or first
 
@@ -2725,16 +2739,59 @@ class Service:
         merged = dict(base, notes=sorted(notes, key=lambda n: (n["start_ms"], n["id"])))
         return self.write_sidecar(video, bundle, cues, rating_key=rating_key, previous=previous, fitted=(merged, mine))
 
+    def read_pictures(self, video: Path, rating_key: str | None, progress=None) -> bool:
+        """Learn when the picture subtitles inside a video appear, once: it reads the whole file, so only the queue
+        does it. False when the video has none, or is one of several parts (each has a clock of its own)."""
+        if len(self.parts_of(video, rating_key)) > 1 or video in unplaced_parts(
+                self.local_videos(self.items[rating_key]) if rating_key in self.items else [], self._known_parts(rating_key)):
+            return False
+        return bool(line_times(video, self.store.root / "picture-times", read=True, progress=progress))
+
+    def _read_other_pictures(self, videos: list[Path], timed: Path, rating_key: str, st) -> None:
+        """The title's other copies (a 4K rip beside the 1080p one) may have only picture subtitles."""
+        for v in videos:
+            if v == timed or v in self.parts_of(timed, rating_key):
+                continue
+            try:
+                self.dialogue(v, rating_key)
+            except NoSubtitles:
+                self.read_pictures(v, rating_key, lambda m: st(rating_key, message=m))
+
+    def picture_fit(self, track: dict, bundle: dict, video: Path | None, rating_key: str | None,
+                    parts: list[Path] | None = None) -> tuple[dict, dict] | None:
+        """The track timed by the video's picture subtitles, when their times were read and clearly match. `bundle`:
+        the title's whole track, whose facts are all evidence, also those not shown."""
+        item = self.items.get(rating_key) if rating_key else None
+        if video is None and item is not None:
+            video = self.local_video(item)
+        if video is None or len(parts or self.parts_of(video, rating_key)) > 1:
+            return None
+        times = line_times(video, self.store.root / "picture-times")
+        if not times:
+            return None
+        reference = bundle.get("reference")
+        runtime = reference.get("runtime_ms") if isinstance(reference, dict) else None
+        return fit_pictures(track, bundle.get("notes") or [], times, self._file_length(video),
+                            runtime if type(runtime) is int and runtime > 0 else None)
+
     def fit_for_video(self, track: dict, cues, video: Path | None, rating_key: str | None,
-                      *, parts: list[Path] | None = None) -> tuple[dict, dict]:
+                      *, parts: list[Path] | None = None, bundle: dict | None = None) -> tuple[dict, dict]:
         """Time both playback and subtitle files to this copy. Dialogue takes priority over a cut map, unless it
-        says nothing about the timing (another language, another film's subtitles): then the cut map still helps."""
+        says nothing about the timing (another language, another film's subtitles): then the cut map still helps.
+        With no dialogue, the times of the copy's picture subtitles come first (`bundle`: see picture_fit)."""
         if cues:
             fitted, stats = sync_track(track, cues)
             if stats["anchored"] or stats.get("timing_matches") or len(cuts(track)) == 1:
                 return fitted, stats
             moved, report = self._cut_for_video(track, video, rating_key, parts)
             return (moved, report) if moved["notes"] != track["notes"] else (fitted, stats)
+        if by_pictures := self.picture_fit(track, bundle or track, video, rating_key, parts):
+            return by_pictures
+        was = self.store.get_state(rating_key).get("sync") if rating_key else None
+        if isinstance(was, dict) and was.get("pictures") and len(cuts(track)) == 1:
+            # Placed by its pictures before, and no longer: never fall back to times nothing vouches for
+            hidden = [n["id"] for n in track["notes"]]
+            return dict(track, notes=[]), {"notes": 0, "anchored": 0, "hidden": hidden, "speed": 1, "pictures": True}
         if len(cuts(track)) == 1:  # no alternate timeline, so never open a video to measure it
             return track, {"notes": len(track["notes"]), "anchored": 0, "hidden": [], "speed": 1}
         return self._cut_for_video(track, video, rating_key, parts)
@@ -2814,7 +2871,7 @@ class Service:
                 cues = self.dialogue(video, rating_key)[0]
             except NoSubtitles:
                 cues = []
-        fitted, stats = fitted or self.fit_for_video(self.playable(bundle), cues, video, rating_key)
+        fitted, stats = fitted or self.fit_for_video(self.playable(bundle), cues, video, rating_key, bundle=bundle)
         # Of the facts shown, how many the AI wrote and nobody checked: the Library's badge counts these. It counted
         # every fact the title has, so a title showing 13 facts said "17 AI, not checked".
         stats = {**stats, "unchecked": sum(1 for n in fitted.get("notes") or [] if isinstance(n, dict) and unchecked(n))}

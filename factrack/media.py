@@ -420,7 +420,7 @@ def _embedded_for_copy(video: Path, tag: str) -> tuple[tuple[int, str], ...]:
     if not streams:
         raise NoSubtitles(
             f"No English text subtitles found for {video.name}. "
-            "Add an .srt next to it (image-based PGS subtitles can't be read yet)."
+            "Add an .srt next to it."
         )
     return tuple((s["index"], (s.get("tags") or {}).get("language", "und")) for s in streams)
 

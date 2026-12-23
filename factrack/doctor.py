@@ -162,7 +162,7 @@ def run(service, sample: int = 12) -> list[dict]:
                           "next to the video." if "plex" in s.sources() else
                           "Put an English .srt next to the video with the same name (Movie.en.srt), or have Jellyfin "
                           "or Emby download one with its OpenSubtitles plugin.")
-                      + " Picture-based (PGS) subtitles can't be read."))
+                      + " Picture subtitles (Blu-ray, DVD) can time community facts, but not every title's."))
 
     # Note repositories
     sources = service.community_sources()

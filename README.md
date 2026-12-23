@@ -365,7 +365,9 @@ show it by its code: "No linguistic content" (ZXX) is trivia only, "Uncoded lang
 
 **Which subtitles does it need?**
 Text English subtitles for each title: a `.srt` next to the video, a text track inside it, or ones Plex downloaded.
-Picture-based (PGS) subtitles from Blu-ray rips can't be read.
+If a rip only has picture subtitles (Blu-ray PGS, DVD VobSub), Factrack can't read the words, but it can use the times
+they appear to place community facts. When those times don't clearly match, it asks for a text file instead of guessing.
+The AI and the dialogue + facts track always need text.
 
 **Is there an Apple TV app?**
 Yes, in beta. [Factrack for Apple TV](https://github.com/cmgfender/factrack-server#the-apple-tv-app) shows notes as pop-ups over your Plex library.

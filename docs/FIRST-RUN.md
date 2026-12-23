@@ -10,9 +10,9 @@ match, the step says where to look.
   - **Jellyfin** or **Emby** (experimental)
   - **Just folders of video files**, no media server at all (experimental). Factrack works out each title from its
     name, its `.nfo` file or an online lookup, and you can fix any it gets wrong.
-- At least one movie that has English subtitles. Text ones only: a `.srt` next to the file, a text
-  track inside it, or subtitles your media server downloaded (in Plex: play the movie, Subtitles > Search). Picture-based (PGS)
-  subtitles from Blu-ray rips can't be read.
+- At least one movie that has English subtitles. Text ones work best: a `.srt` next to the file, a text
+  track inside it, or subtitles your media server downloaded (in Plex: play the movie, Subtitles > Search). Picture
+  subtitles from a Blu-ray or DVD rip can often time community facts too.
 - **The Shawshank Redemption** in your library makes the best first test: the community has checked facts for it.
 
 ## 1. Start it
