@@ -216,15 +216,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     from .. import logs
     logs.setup(store)
     BASE = base_path()
-    # Under a sub-path the docs page must fetch BASE/openapi.json, so it's served below instead of by FastAPI.
-    app = FastAPI(title="Factrack", version=_version(), docs_url=None if BASE else "/api/docs", redoc_url=None)
-    if BASE:
-        from fastapi.openapi.docs import get_swagger_ui_html
-
-        @app.get("/api/docs", include_in_schema=False)
-        def api_docs():
-            return get_swagger_ui_html(openapi_url=BASE + app.openapi_url, title="Factrack - API")
-
+    app = FastAPI(title="Factrack", version=_version(), docs_url=None, redoc_url=None)  # (/api/docs is a page of our own)
     app.state.store, app.state.service = store, service
 
     @app.exception_handler(OSError)
@@ -439,6 +431,15 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     @app.get("/watch", response_class=HTMLResponse)
     def watch_page(request: Request):
         return page(request, "watch.html")
+
+    @app.get("/api/docs", response_class=HTMLResponse, include_in_schema=False)
+    def api_docs(request: Request):
+        """The API's description, from this server alone: FastAPI's own page loads its viewer from the internet and
+        stays blank without it. Open like the API itself, so someone not signed in sees no menu and no server name."""
+        s = store.settings
+        signed_in = not s.ui_password_hash or auth.session_ok(request.cookies.get(auth.COOKIE, ""), s.ui_password_hash,
+                                                              s.session_secret)
+        return page(request, "apidocs.html", nav="docs" if signed_in else "login")
 
     @app.get("/title/{key}", response_class=HTMLResponse)
     def title_page(request: Request, key: str):

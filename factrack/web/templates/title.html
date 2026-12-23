@@ -2,7 +2,7 @@
 {% block title %}Title · Factrack{% endblock %}
 {% block body %}
 <p class="back"><a href="{{ base }}/">← Library</a></p>
-<div class="title-head"><div id="art"></div><div class="title-text"><h1 id="t">…</h1><p class="sub" style="margin:0" id="meta"></p><div id="quality"></div></div>
+<div class="title-head"><div id="art"><span class="poster big"></span></div><div class="title-text"><h1 id="t"><span class="skel" aria-hidden="true"></span><span class="sr">Loading…</span></h1><p class="sub" style="margin:0" id="meta"></p><div id="quality"></div></div>
 <div class="row" id="title-actions">
   <button class="btn primary" id="get" hidden title="Looks for community facts first, which is free, then has the AI write some if none exist">Get facts</button>
   <button class="btn primary" id="publish" title="Write this title's subtitle files now and ask your media server to refresh it">Send to Plex</button>
@@ -195,7 +195,7 @@ async function load() {
   $("#editor").hidden = $("#rej-card").hidden = $("#share-card").hidden = $("#guide").hidden = true;
   $("#t").textContent = D.label;
   document.title = D.label + " · Factrack";
-  if (!$("#art .poster")) $("#art").innerHTML = poster(D, "big");
+  if (!$("#art [data-drawn]")) $("#art").innerHTML = `<div data-drawn>${poster(D, "big")}</div>`;
   $("#meta").innerHTML = `${pill(!D.track_key && !D.state.status ? "unmatched" : D.state.status)} ${esc(D.state.message || "")}` + (D.state.subtitles ? `. Timed to ${esc(D.state.subtitles)}.` : "");
   if (D.track_key) {
     const source = D.choice?.source === "community" ? "?source=both" : "";

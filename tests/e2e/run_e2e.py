@@ -83,6 +83,51 @@ def check_posters(browser):
     page.close()
 
 
+def check_library_place(browser):
+    """A show opens from the keyboard; coming back from a title keeps the search, the open show and the place; and a
+    search that finds nothing in one tab offers the rest of the library."""
+    page = browser.new_page(viewport={"width": 390, "height": 700})
+    errors = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    episodes = [{"rating_key": f"e{i}", "track_key": f"tv/tt1/s01e{i:02}", "kind": "episode", "show_title": "Harbour Watch",
+                 "season": 1, "episode": i, "title": f"Night {i}", "label": f"Harbour Watch S01E{i:02} · Night {i}",
+                 "state": {"status": "no-subs", "message": f"No English text subtitles found for {i}.mkv. Add one."},
+                 "extra": {"library": "TV"}, "poster": None} for i in range(1, 31)]
+    film = {"rating_key": "101", "track_key": "movies/tt9000001", "kind": "movie", "title": "Fogbound", "label": "Fogbound (2001)",
+            "year": 2001, "state": {}, "extra": {"library": "Films"}, "poster": None}
+    page.route("**/api/ui/items?*", lambda r: r.fulfill(json={"items": episodes + [film], "queue": 0, "current": None, "media_errors": []}))
+    page.goto(BASE + "/")
+    toggle = page.locator(".showtoggle")
+    expect(toggle).to_have_attribute("aria-expanded", "false")
+    toggle.focus()
+    page.keyboard.press("Enter")
+    expect(toggle).to_have_attribute("aria-expanded", "true")
+    expect(page.locator(".eps tbody tr")).to_have_count(30)
+    expect(page.locator(".eps")).not_to_contain_text("No English text")  # the pill and the button say it
+    page.locator(".eps .t a", has_text="Night 20").scroll_into_view_if_needed()
+    y = page.evaluate("scrollY")
+    assert y > 500
+    page.locator(".eps .t a", has_text="Night 20").click()
+    page.wait_for_url("**/title/e20")
+    page.go_back()
+    expect(page.locator(".eps tbody tr")).to_have_count(30)
+    page.wait_for_function("y => Math.abs(scrollY - y) < 40", arg=y)
+    page.get_by_role("tab", name="TV").click()
+    page.locator("#q").fill("fogbound")
+    page.get_by_role("button", name="Show 1 in the whole library").click()
+    expect(page.locator("#groups")).to_contain_text("Fogbound (2001)")
+    page.locator("#q").fill("nowhere")
+    page.get_by_role("button", name="Clear search").click()
+    expect(page.locator("#q")).to_have_value("")
+    page.goto(BASE + "/api/docs")
+    expect(page.locator(".api-call").first).to_be_visible()
+    page.locator(".api-call", has_text="/healthz").locator("summary").click()
+    page.locator(".api-call", has_text="/healthz").get_by_role("button", name="Try it").click()
+    expect(page.locator(".api-out").filter(has_text="200")).to_be_visible()
+    assert not errors, errors
+    page.close()
+
+
 def check_fact_list(browser):
     """A checked fact reads as one line and opens to its editor; one that waits for a check is open already."""
     page = browser.new_page(viewport={"width": 390, "height": 844})
@@ -956,7 +1001,7 @@ def check_rewind_history(browser):
         expect(history).to_have_count(1)
         answer.update(sessions=[], error="Offline")
         refresh()
-        expect(page.locator(".np-empty h2")).to_contain_text("Reconnecting")
+        expect(page.locator(".np-empty h1")).to_contain_text("Reconnecting")
         expect(page.locator(".np-card")).to_have_count(0)
         answer.clear()
         answer["sessions"] = [current]
@@ -1050,7 +1095,7 @@ def check_notification_clock(browser):
     answer["error"] = "Offline"
     expect(page.locator(".np-sync")).to_contain_text("Reconnecting", timeout=6000)
     answer["sessions"] = []
-    expect(page.locator(".np-empty h2")).to_contain_text("Reconnecting", timeout=6000)
+    expect(page.locator(".np-empty h1")).to_contain_text("Reconnecting", timeout=6000)
     answer.clear()
     answer["sessions"] = [current]
     expect(page.locator(".np-sync")).to_contain_text("In sync", timeout=6000)
@@ -1455,7 +1500,7 @@ def main(root: Path) -> None:
         world.sessions[0]["Player"]["state"] = "paused"
         expect(mp.locator(".np-sync")).to_contain_text("Paused", timeout=6000)
         world.sessions[:] = []
-        expect(mp.locator(".np-empty h2")).to_have_text("Nothing is playing", timeout=6000)
+        expect(mp.locator(".np-empty h1")).to_have_text("Nothing is playing", timeout=6000)
         ok("Now playing on a phone follows any player through Plex: the fact on screen, pause, and stop")
         # Same title and player. A late response from a previous cut must never replace the new facts.
         cut = browser.new_page()
@@ -1474,7 +1519,7 @@ def main(root: Path) -> None:
         cut.route("**/api/ui/now-playing", lambda route: route.fulfill(json={"reading": True, "sessions": []}), times=1)
         with cut.expect_request("**/test-notes?version=0", timeout=10000):
             cut.goto(BASE + "/now", wait_until="domcontentloaded")
-            expect(cut.locator(".np-empty h2")).to_have_text("Reading your Plex library…")
+            expect(cut.locator(".np-empty h1")).to_have_text("Reading your Plex library…")
             ok("Now playing explains a pending first scan while the Plex copy is unknown")
         current["notes_url"] = "/test-notes?version=1"
         expect(cut.locator(".np-now p")).to_have_text("Second cut")
@@ -1549,6 +1594,8 @@ def main(root: Path) -> None:
         ok("GitHub sharing uses saved notes, recovers failed requests and offers a copyable long draft")
         check_posters(browser)
         ok("titles show their posters, and a plain tile when there is no artwork")
+        check_library_place(browser)
+        ok("the Library keeps its place, shows open from the keyboard, and the API page works by itself")
         check_fact_list(browser)
         ok("facts read as a list, open to edit, and keep an edit when closed")
         check_editor_recovery(browser)
