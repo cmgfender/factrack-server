@@ -1,0 +1,138 @@
+"""One file with everything, and putting it back. No network."""
+
+import io
+import json
+import zipfile
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from factrack import backup
+from factrack.config import Store
+from factrack.service import Service
+from factrack.web import auth
+from factrack.web.app import create_app
+
+NOTE = {"id": "n1", "start_ms": 5000, "duration_ms": 8000, "lang": "en", "text": "Mine.", "category": "production",
+        "anchor": {"text": "Hello there, friend.", "cue_start_ms": 5000}, "origin": "human", "reviewed": True,
+        "sources": [{"name": "S", "url": "https://example.org/a", "quote": "Mine."}]}
+SECRETS = dict(plex_token="PLEXSECRET", ai_api_key="AISECRET", ai_api_keys={"anthropic": "AISECRET"}, github_token="GHSECRET",
+               notify_url="https://discord.com/api/webhooks/1/HOOKSECRET")
+
+
+@pytest.fixture
+def server(tmp_path, monkeypatch):
+    def make(name, **settings):
+        store = Store(tmp_path / name)
+        store.update_settings(media_roots=[str(tmp_path / "media")], community_enabled=False, auto_new_media=False, **settings)
+        service = Service(store)
+        service._ensure_worker = lambda: None
+        service.scan = lambda: 0
+        return store, service, TestClient(create_app(store, service, background=False))
+    (tmp_path / "media" / "films").mkdir(parents=True)
+    return make
+
+
+def full(server, name="old", **more):
+    store, service, web = server(name, setup_complete=True, plex_url="http://plex:32400", libraries=["1"], notes_level="light",
+                                 ai_provider="anthropic", path_mappings={"/data": str(store_root(server) / "films"), "/x": "/etc"},
+                                 **SECRETS, **more)
+    store.save_track("movies/tt1", {"title": "Film", "ids": {"imdb": "tt1"}, "official": ["n1"], "notes": [NOTE]})
+    store.backup_track("movies/tt1")
+    store.save_layer("movies/tt2", {"hidden": ["x"]})
+    store.set_state("7", status="ready", notes=1)
+    store.set_state("8", status="working", before="ready")
+    (store.root / "sidecars").mkdir(exist_ok=True)
+    (store.root / "sidecars" / ("a" * 64)).write_text("b" * 64)
+    return store, service, web
+
+
+def store_root(server):
+    return Path(server("probe")[0].settings.media_roots[0])
+
+
+def test_no_secret_in_an_ordinary_backup(server):
+    store, _, web = full(server)
+    store.update_settings(ui_password_hash="", webhook_key="WEBHOOKSECRET")
+    data = web.post("/api/ui/backup", json={}).content
+    z = zipfile.ZipFile(io.BytesIO(data))
+    everything = b"".join(z.read(n) for n in z.namelist())
+    assert b"SECRET" not in everything and b"session_secret" not in everything
+    assert "devices.json" not in z.namelist()
+    assert web.post("/api/ui/backup", json={"sign_ins": True}).status_code == 400  # no password: anyone could take them
+
+
+def test_move_to_a_new_server(server):
+    old, _, web = full(server)
+    old.update_settings(ui_password_hash=auth.hash_password("correct horse"))
+    web.post("/api/ui/login", json={"password": "correct horse"})
+    assert web.post("/api/ui/backup", json={"sign_ins": True, "password": "no"}).status_code == 403
+    data = web.post("/api/ui/backup", json={"sign_ins": True, "password": "correct horse"}).content
+    new, service, web2 = server("new")
+    key = new.settings.session_secret
+    r = web2.post("/api/ui/restore-backup", content=data)
+    assert r.status_code == 200, r.text
+    assert r.json()["connected"] and r.json()["setup_complete"]
+    s = new.settings
+    assert (s.plex_token, s.ai_api_key, s.notes_level) == ("PLEXSECRET", "AISECRET", "light")
+    assert s.ui_password_hash == "" and s.session_secret == key  # the new server's own password stays as it was
+    assert list(s.path_mappings) == ["/data"]  # only folders mounted into this container
+    assert new.load_track("movies/tt1")["notes"][0]["text"] == "Mine." and len(new.backups("movies/tt1")) == 1
+    assert new.load_layer("movies/tt2") == {"hidden": ["x"]}
+    assert new.get_state("7")["status"] == "ready" and new.get_state("8")["status"] == "ready"
+    assert (new.root / "sidecars" / ("a" * 64)).read_text() == "b" * 64
+    assert Store(new.root).settings.plex_token == "PLEXSECRET"  # and after a restart
+    assert (new.root / "before-restore.zip").stat().st_mode & 0o777 == 0o600
+
+
+def test_a_backup_without_keys_never_moves_a_saved_token(server):
+    store, _, web = full(server)
+    data = web.post("/api/ui/backup", json={}).content
+    store.update_settings(notes_level="heavy")
+    store.save_track("movies/tt5", {"title": "Later", "notes": [NOTE]})
+    assert web.post("/api/ui/restore-backup", content=data).status_code == 200
+    s = store.settings
+    assert (s.plex_url, s.plex_token, s.notes_level, s.notify_url) == ("http://plex:32400", "PLEXSECRET", "light", SECRETS["notify_url"])
+    assert store.load_track("movies/tt5") is None  # as it was then
+
+    def edited(**changes):
+        z, out = zipfile.ZipFile(io.BytesIO(data)), io.BytesIO()
+        with zipfile.ZipFile(out, "w") as w:
+            for n in z.namelist():
+                w.writestr(n, json.dumps({**json.loads(z.read(n)), **changes}) if n == "settings.json" else z.read(n))
+        return out.getvalue()
+    evil = edited(plex_url="http://evil.example", ai_base_url="http://evil.example", ai_provider="openai", media_roots=["/"],
+                  media_folders=["/etc"], ui_password_hash="x")
+    assert web.post("/api/ui/restore-backup", content=evil).status_code == 200
+    s = store.settings
+    assert s.plex_url == "http://plex:32400" and "evil" not in json.dumps(vars(s))
+    assert s.media_roots != ["/"] and s.media_folders == [] and s.ui_password_hash == ""
+    assert web.post("/api/ui/restore-backup", content=edited(sub_lang="../x")).status_code == 400
+
+
+@pytest.mark.parametrize("bad", ["text", "name", "json", "format", "bomb", "track"])
+def test_a_bad_file_changes_nothing(server, bad, monkeypatch):
+    store, _, web = full(server)
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("factrack-backup.json", json.dumps({"format": backup.FORMAT if bad != "format" else "factrack-backup/9"}))
+        z.writestr("settings.json", "{}" if bad != "json" else "{")
+        if bad == "name":
+            z.writestr("tracks/../../evil.json", "{}")
+        if bad == "track":
+            z.writestr("tracks/movies/tt1.json", "[]")
+        if bad == "bomb":
+            monkeypatch.setattr(backup, "MAX_OPEN_BYTES", 1000)
+            z.writestr("state.json", "{" + " " * 5000 + "}")
+    r = web.post("/api/ui/restore-backup", content=b"hello" if bad == "text" else out.getvalue())
+    assert r.status_code == 400 and r.json()["detail"]
+    assert store.settings.notes_level == "light" and store.load_track("movies/tt1")
+    assert not (store.root / "before-restore.zip").exists()
+
+
+def test_not_while_titles_are_being_made(server):
+    store, service, web = full(server)
+    data = web.post("/api/ui/backup", json={}).content
+    service.queue.put("7")
+    assert web.post("/api/ui/restore-backup", content=data).status_code == 409

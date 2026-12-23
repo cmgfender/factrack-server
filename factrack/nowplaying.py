@@ -306,6 +306,12 @@ class Devices:
             self._keep_broken()
             self.devices = []
 
+    def reload(self) -> None:
+        """Read the file again after a backup was put back."""
+        with self._lock:
+            fresh = Devices(self.path.parent, self.clock)
+            self.devices, self.pending, self.invites = fresh.devices, {}, {}
+
     @staticmethod
     def _whole(d: dict) -> bool:
         """A paired device as this server wrote it (the file may have been edited by hand, or cut short)."""

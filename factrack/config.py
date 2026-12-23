@@ -209,7 +209,10 @@ class Store:
         # Bound memory even in large libraries. Only the final disk operations need these locks.
         self._track_locks = [threading.RLock() for _ in range(128)]
         self.settings = self._load_settings()
-        state = self._read_json(self.root / "state.json", {})
+        self.load_state(self._read_json(self.root / "state.json", {}))
+        self._state_dirty, self._state_wake, self._state_io = False, threading.Event(), threading.Lock()
+
+    def load_state(self, state: dict) -> None:
         self.state: dict[str, dict] = {k: v for k, v in state.items() if isinstance(v, dict)}
         for entry in self.state.values():  # a damaged list of paths stopped every scan
             files = entry.get("files")
@@ -217,7 +220,6 @@ class Store:
                 del entry["files"]
             if not isinstance(entry.get("sidecar"), (str, type(None))):
                 entry["sidecar"] = None
-        self._state_dirty, self._state_wake, self._state_io = False, threading.Event(), threading.Lock()
 
     # settings
     def _load_settings(self) -> Settings:

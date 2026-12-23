@@ -313,6 +313,8 @@ community note is left out. On a title's page:
 - **More > Replace unchecked drafts** requests new drafts. Factrack keeps notes you wrote, imported or checked and
   corrections saved since the server began recording edits. Older unchecked corrections may look like untouched drafts.
   Use **Find more** to keep every note, or **Backups** to restore a previous version.
+- **Settings > Advanced > Backup** downloads everything (settings, your facts, each title's status) as one file, and puts
+  it back on this server or another. It leaves out sign-ins and keys unless you tick them, which needs a password set.
 - **More > Backups** lists earlier versions of your notes (saved before the AI rewrites them or an import replaces them). **Restore** puts one
   back and keeps the current notes as another backup.
 

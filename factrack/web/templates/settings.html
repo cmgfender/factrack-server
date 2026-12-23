@@ -228,6 +228,14 @@
     <label class="choice"><input type="checkbox" data-k="community_updates"><div><b>Bring in new community facts</b><span>On each scheduled check, titles that already have facts get community facts added since, and Plex is refreshed. Never uses the AI.</span></div></label>
     <label class="choice"><input type="checkbox" data-k="auto_new_media"><div><b>Pick up new titles as they arrive</b><span>Asks Plex, Jellyfin or Emby every 10 minutes whether anything was added (no Plex Pass needed), and reacts at once to its webhook if you set one up. Media folders are looked at on each scheduled check, or at once when Radarr or Sonarr says so.</span></div></label>
   </section>
+  <section class="card stack" id="backup"><h2>Backup</h2>
+    <p class="hint" style="margin:0">One file with your settings, your facts and each title’s status. Use it to move to another server or to go back.</p>
+    <label class="choice"><input type="checkbox" id="bk-keys"><div><b>Include sign-ins and keys</b><span>Your Plex, Jellyfin or Emby sign-in, AI keys and paired phones. Keep that file private. Without this, you sign in again after restoring on a new server.</span></div></label>
+    <div id="bk-pw-wrap" hidden><label for="bk-pw">This server’s password</label><input type="password" id="bk-pw" autocomplete="current-password"></div>
+    <div class="row"><button class="btn" id="bk-get">Download backup</button><button class="btn" id="bk-put">Restore a backup</button>
+      <input type="file" id="bk-file" accept=".zip,application/zip" hidden aria-label="Backup file"></div>
+    <div class="msg" id="bk-msg" role="status" hidden></div>
+  </section>
   <section class="card stack" id="notify"><h2>Notifications</h2>
     <p class="hint" style="margin:0">A message when new facts are ready or something needs you. One for each batch of titles, not one per title.</p>
     <div class="grid2">
@@ -446,6 +454,23 @@
     $("#notify-off").onclick = () => ask({ url: "" });
     draw();
   }
+  $("#bk-keys").onchange = e => { $("#bk-pw-wrap").hidden = !e.target.checked; };
+  $("#bk-get").onclick = async e => {
+    const keys = $("#bk-keys").checked;
+    e.target.disabled = true; show($("#bk-msg"), "Making the backup…");
+    try {
+      const r = await fetch(BASE + "/api/ui/backup", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sign_ins: keys, password: $("#bk-pw").value }) });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `The server answered ${r.status}.`);
+      const a = document.createElement("a"), url = URL.createObjectURL(await r.blob());
+      a.href = url; a.download = /filename="([^"]+)"/.exec(r.headers.get("Content-Disposition") || "")?.[1] || "factrack-backup.zip";
+      a.click(); setTimeout(() => URL.revokeObjectURL(url), 60000);
+      $("#bk-pw").value = "";
+      show($("#bk-msg"), keys ? "Downloaded. It holds your sign-ins and keys, so keep it private." : "Downloaded.", "ok");
+    } catch (err) { show($("#bk-msg"), err.message, "bad"); }
+    e.target.disabled = false;
+  };
+  restoreButton($("#bk-put"), $("#bk-file"), $("#bk-msg"));
   // Save in click order. A failed change stays visible next to its own field.
   const field = k => $(`[data-k="${k}"]`);
   const providers = ["ai_provider", "ai_base_url", "ai_model", "ai_api_key"];

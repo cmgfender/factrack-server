@@ -24,6 +24,9 @@
       <div id="media-done" class="stack" hidden></div>
       <div id="media-choices" class="stack"></div>
       <div id="media-connect"></div>
+      <div class="hint">Moving from another Factrack server? <button type="button" class="btn small ghost" id="bk-put">Restore a backup</button>
+        <input type="file" id="bk-file" accept=".zip,application/zip" hidden aria-label="Backup file"></div>
+      <div class="msg" id="bk-msg" role="status" hidden></div>
       <div class="step-actions"><span></span><button class="btn primary" id="next-0" disabled>Continue</button></div>
     </section>
 
@@ -125,6 +128,7 @@
 {% endblock %}
 {% block scripts %}
 <script>
+restoreButton($("#bk-put"), $("#bk-file"), $("#bk-msg"));
 let step = 0, S = {};
 const AI_DEFAULTS = {{ ai_defaults | tojson }};  // the server's own defaults, so setup and Settings always agree
 const MODELS = { anthropic: [AI_DEFAULTS.anthropic, "Default. Any Claude model ID works."],

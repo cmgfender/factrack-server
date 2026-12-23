@@ -27,6 +27,7 @@ from fastapi.templating import Jinja2Templates
 from . import auth
 from .updates import HIGHLIGHTS
 
+from .. import backup as backup_mod
 from .. import plex as plexmod
 from .. import folders as folders_mod
 from .. import jellyfin as jfmod
@@ -162,7 +163,9 @@ class _BodyLimit:
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or scope.get("method") in ("GET", "HEAD", "OPTIONS"):
             return await self.app(scope, receive, send)
-        limit = MAX_DIALOGUE_BYTES if scope.get("path", "").endswith("/fit") else self.limit
+        path = scope.get("path", "")
+        limit = MAX_DIALOGUE_BYTES if path.endswith("/fit") else backup_mod.MAX_BYTES if path.endswith("/api/ui/restore-backup") \
+            else self.limit
         too_big = JSONResponse({"detail": f"That request is too big: send at most {limit // 1_000_000} MB."}, 413)
         length = dict(scope.get("headers") or []).get(b"content-length", b"").strip()
         if length.isdigit() and int(length) > limit:
@@ -1114,6 +1117,73 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         log.info("Diagnostics downloaded (%d KB)", len(data) // 1024)
         return Response(data, media_type="application/zip",
                         headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+    @app.post("/api/ui/backup")
+    def download_backup(body: dict = Body(default={})):
+        """Settings, facts and each title's status in one file. Sign-ins and keys only with the server's password: on
+        a server without one, anyone on the network could take them."""
+        sign_ins = body.get("sign_ins") is True
+        if sign_ins:
+            if not store.settings.ui_password_hash:
+                raise HTTPException(400, "Set a password first (Settings › Password). Without one, anyone on your network "
+                                    "could download your sign-ins and keys.")
+            if not auth.check_password(str(body.get("password") or ""), store.settings.ui_password_hash):
+                raise HTTPException(403, "The password isn't right.")
+        data = backup_mod.make(store, with_secrets=sign_ins)
+        name = "factrack-backup-" + time.strftime("%Y%m%d-%H%M") + ".zip"
+        log.info("Backup downloaded (%d KB, %s sign-ins and keys)", len(data) // 1024, "with" if sign_ins else "without")
+        return Response(data, media_type="application/zip",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
+
+    @app.post("/api/ui/restore-backup")
+    async def restore_backup_file(request: Request):
+        """Put a backup back (the .zip itself is the body). What was here is kept as before-restore.zip."""
+        from starlette.concurrency import run_in_threadpool
+        return await run_in_threadpool(_restore_backup, await request.body())
+
+    def _restore_backup(data: bytes) -> dict:
+        try:
+            files = backup_mod.read(data)
+        except backup_mod.BadBackup as e:
+            raise HTTPException(400, str(e))
+        if not service.queue.empty() or service.current is not None:
+            raise HTTPException(409, "Factrack is working on titles just now. Restore when it's done.")
+
+        def inside(folder: str) -> bool:
+            try:
+                return bool(_inside_roots(folder))
+            except HTTPException:
+                return False
+        sign_ins = json.loads(files["factrack-backup.json"]).get("sign_ins") is True
+        settings = backup_mod.merged_settings(store.settings, json.loads(files["settings.json"]), sign_ins, inside)
+        try:
+            _check_settings({k: settings[k] for k in (*_RANGES, "sub_lang", "sub_combined_lang", "sub_prefix", "notes_lang")},
+                            store.settings)
+        except HTTPException as e:
+            raise HTTPException(400, f"A setting in this backup isn't right: {e.detail}.")
+        before = {k: getattr(store.settings, k) for k in RENDER_KEYS}
+        try:
+            backup_mod.restore(store, files, settings)
+        except OSError as e:
+            log.exception("Restoring a backup failed")
+            raise HTTPException(500, f"Couldn't write the backup: {e.strerror or e}. What was here before is in "
+                                "before-restore.zip in the settings folder.")
+        devices.reload()
+        service.restored()
+
+        def catch_up():
+            try:
+                service.scan()
+                if any(getattr(store.settings, k) != v for k, v in before.items()):
+                    service.settings_changed(before)
+            except Exception as e:  # noqa: BLE001 - the Library says why the media server didn't answer
+                log.warning("After the restore: couldn't read the libraries yet: %s", e)
+        if store.settings.sources():
+            threading.Thread(target=catch_up, daemon=True).start()
+        connected = bool(store.settings.sources())
+        return {"ok": True, "setup_complete": store.settings.setup_complete, "connected": connected,
+                "message": "Restored." if connected else "Restored. Connect your media server again: this backup has no "
+                           "sign-ins in it."}
 
     @app.post("/api/ui/ai/test")
     def ai_test():

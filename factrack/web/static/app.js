@@ -2,7 +2,7 @@
 const BASE = window.BASE || "";
 async function api(path, opts = {}) {
   const o = { headers: {}, ...opts };
-  if (o.body && typeof o.body !== "string") { o.body = JSON.stringify(o.body); o.headers["Content-Type"] = "application/json"; }
+  if (o.body && typeof o.body !== "string" && !o.raw) { o.body = JSON.stringify(o.body); o.headers["Content-Type"] = "application/json"; }
   const r = await fetch(path.startsWith("/") ? (window.BASE || "") + path : path, o);
   let data = null;
   try { data = await r.json(); } catch (e) {
@@ -125,6 +125,22 @@ function medal(tier, what = "Community facts") {
   const label = `${what}: ${TIER_NAME[tier]}`;
   return `<span class="medal ${tier}" role="img" aria-label="${esc(label)}" title="${esc(label)}"></span>`;
 }
+// Settings and setup: pick a backup file and put it back.
+function restoreButton(button, input, msg) {
+  button.onclick = () => input.click();
+  input.onchange = async () => {
+    const file = input.files[0];
+    input.value = "";
+    if (!file || !confirm(`Restore “${file.name}”? It replaces this server's settings, facts and history. What is here now is kept as before-restore.zip in Factrack's settings folder.`)) return;
+    button.disabled = true; show(msg, "Restoring…");
+    try {
+      const r = await api("/api/ui/restore-backup", { method: "POST", body: file, headers: { "Content-Type": "application/zip" }, raw: true });
+      show(msg, r.message + " Reloading…", "ok");
+      setTimeout(() => { location.href = BASE + (r.setup_complete && r.connected ? "/" : r.setup_complete ? "/settings#media" : "/setup"); }, 1500);
+    } catch (e) { show(msg, e.message, "bad"); button.disabled = false; }
+  };
+}
+
 // Only manual requests can fall back to the configured provider.
 function allowProvider(provider, title) {
   if (!provider || provider === "none") return true;

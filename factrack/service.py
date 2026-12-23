@@ -353,6 +353,18 @@ class Service:
                 self._resume.clear()
             return [source for source in active if source != kind] if not disconnect else []
 
+    def restored(self) -> None:
+        """The settings folder was replaced by a backup: nothing read from the old one counts any more."""
+        with self._media_lock:
+            self.connection_revision = secrets.token_hex(12)
+            self.index_loaded = False
+            self.items, self.libraries, self.scan_errors = {}, [], {}
+            self._title_groups = None
+            self._resume.clear()
+        with self._receipt_lock:
+            self._receipts_by_digest = None
+        self.forget_community(None)
+
     def select_libraries(self, source: str, keys: list[str], mappings: dict[str, str],
                          revision: str | None = None) -> int:
         """Read the proposed selection once. An ordinary rescan may fall back to cached titles,
