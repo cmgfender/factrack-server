@@ -30,6 +30,7 @@ from .config import Store
 from .generate import generate_notes
 from .media import (NoSubtitles, edition_name, embedded_text_streams, find_dialogue, glob_escape, sidecar_candidates,
                     stacked, unplaced_parts, video_duration_ms, VIDEO_EXTS)
+from .notify import Notifier
 from .pictures import WHERE as PICTURES_WHERE, fit as fit_pictures, line_times
 from .plex import PlexItem, PlexServer, _files, _rows, map_path, media_app, optimized_copy, own_subtitle_streams, plex_subtitle_streams
 from .jellyfin import KINDS as SERVER_KINDS, MediaServer
@@ -191,6 +192,7 @@ class Service:
         self.index_loaded = False  # A successful scan can legitimately return no titles.
         self.libraries: list[dict] = []
         self.queue: _Queue = _Queue()
+        self.notifier = Notifier(store, lambda: self.queue.empty() and self.current is None, http_transport)
         self.current: str | None = None
         self._worker: threading.Thread | None = None
         self._community: dict[tuple[str, str], tuple[float, bytes | None, str]] = {}
@@ -3270,9 +3272,11 @@ class Service:
         while True:
             key = self.queue.get()
             self.current = key
+            trigger = before = None
             changes = self._display_change[0]
             try:
                 trigger = self._triggers.pop(key, None)
+                before = self.store.get_state(key).get("before")
                 if trigger is None:  # a stale entry: never treat it as a press of the button (no AI limits)
                     continue
                 if key not in self.items:
@@ -3319,6 +3323,9 @@ class Service:
                                      f"Something went wrong ({type(e).__name__}: {str(e)[:200]}). Press Get facts to try "
                                      "again. If it keeps happening, Settings › Download diagnostics and send the file.")
             finally:
+                if trigger not in (None, "manual", "regenerate", "fill-manual", "more-manual") and key in self.items:
+                    st = self.store.get_state(key)  # (a button someone just pressed answers on the page)
+                    self.notifier.title(self.items[key].label, before, st.get("status"), str(st.get("message") or ""))
                 self.current = None
                 self.queue.task_done()
 

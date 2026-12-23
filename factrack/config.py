@@ -83,6 +83,11 @@ class Settings:
     sub_codes_past: list = field(default_factory=list)
     sub_names_used: bool = False  # files named for Jellyfin (Film.Factrack.zxx.srt) were written: look for those too
     sub_prefix: str = "ⓘ "
+    # Notifications (notify.py): one address, set with its own button in Settings. It works like a password.
+    notify_url: str = ""
+    notify_kind: str = ""  # discord, ntfy or json; empty: told from the address
+    notify_facts: bool = True
+    notify_problems: bool = True
     auto_new_media: bool = True
     nightly_scan: bool = True  # the scheduled check for new titles
     schedule_every_h: int = 24  # how often the scheduled checks run: 1, 6, 12, 24 or 168 (weekly)
@@ -102,7 +107,8 @@ class Settings:
 
     def public(self) -> dict:
         d = asdict(self)
-        for secret in ("plex_token", "ai_api_key", "github_token", "jellyfin_token", "emby_token", "opensubtitles_api_key"):
+        for secret in ("plex_token", "ai_api_key", "github_token", "jellyfin_token", "emby_token", "opensubtitles_api_key",
+                       "notify_url"):
             d[secret + "_set"] = bool(d.pop(secret))
         d["ai_api_keys_set"] = sorted(k for k, v in d.pop("ai_api_keys").items() if v)
         d["ui_password_set"] = bool(d.pop("ui_password_hash"))
@@ -113,7 +119,7 @@ class Settings:
 
     def secrets(self) -> list[str]:
         return [self.plex_token, self.ai_api_key, self.github_token, self.session_secret, self.webhook_key,
-                self.jellyfin_token, self.emby_token, self.opensubtitles_api_key, *self.ai_api_keys.values()]
+                self.jellyfin_token, self.emby_token, self.opensubtitles_api_key, self.notify_url, *self.ai_api_keys.values()]
 
     @staticmethod
     def media_profile(kind: str, url: str, server_id: str = "", user: str = "", previous: dict | None = None) -> dict:

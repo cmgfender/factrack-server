@@ -457,7 +457,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     @app.post("/api/ui/settings")
     def post_settings(changes: dict = Body(...)):
-        for private in ("ui_password_hash", "session_secret", "webhook_key", "client_id", "plex_name"):  # never set here
+        for private in ("ui_password_hash", "session_secret", "webhook_key", "client_id", "plex_name", "notify_url", "notify_kind"):  # never set here
             changes.pop(private, None)
         for kind in jfmod.KINDS:  # the same rule for Jellyfin and Emby: only their own Connect sets them
             if any(changes.get(f"{kind}_{k}") for k in ("url", "token", "user_id")):
@@ -585,6 +585,34 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if any(getattr(store.settings, k) != v for k, v in before.items()):
             threading.Thread(target=service.settings_changed, args=(before,), daemon=True).start()
         return store.settings.public()
+
+    @app.post("/api/ui/notify")
+    def set_notify(body: dict = Body(...)):
+        """Save where notifications go once a test message has arrived there. An empty address turns them off; none at
+        all tests the saved one."""
+        from .. import notify
+        s = store.settings
+        if body.get("url") == "":
+            store.update_settings(notify_url="", notify_kind="")
+            return {**store.settings.public(), "message": "Notifications are off."}
+        kind = str(body.get("kind") or "")
+        if kind and kind not in notify.KINDS:
+            raise HTTPException(400, "kind must be discord, ntfy or json")
+        try:
+            url = notify.check_url(body["url"]) if "url" in body else s.notify_url
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        if not url:
+            raise HTTPException(400, "Paste an address first.")
+        kind = kind or ("" if "url" in body else s.notify_kind) or notify.kind_of(url)
+        try:
+            notify.send(url, kind, "test", "Factrack notifications work", "You'll hear here about new facts, and about "
+                        "problems only you can fix.", transport=service.notifier.transport)
+        except (httpx.HTTPError, ValueError, UnicodeError) as e:
+            raise HTTPException(502, f"The test message didn't arrive: {notify.trouble(e)}. Nothing was saved."
+                                if "url" in body else f"The test message didn't arrive: {notify.trouble(e)}.")
+        store.update_settings(notify_url=url, notify_kind=kind)
+        return {**store.settings.public(), "message": f"{notify.NAMES[kind]} took the test message."}
 
     # ---------------- UI API: Plex ----------------
     @app.post("/api/ui/plex/pin")
@@ -3060,6 +3088,7 @@ def _library_watcher(store: Store, service: Service, sleep=time.sleep):
             library_watch(store, service, last)
         except Exception as e:  # the media server is off or busy: try again at the next look
             log.info("Couldn't check the libraries for new titles just now: %s", e)
+        service.notifier.sources(service.scan_errors)
         sleep(LIBRARY_WATCH_S)
 
 

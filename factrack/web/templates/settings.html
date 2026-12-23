@@ -228,6 +228,19 @@
     <label class="choice"><input type="checkbox" data-k="community_updates"><div><b>Bring in new community facts</b><span>On each scheduled check, titles that already have facts get community facts added since, and Plex is refreshed. Never uses the AI.</span></div></label>
     <label class="choice"><input type="checkbox" data-k="auto_new_media"><div><b>Pick up new titles as they arrive</b><span>Asks Plex, Jellyfin or Emby every 10 minutes whether anything was added (no Plex Pass needed), and reacts at once to its webhook if you set one up. Media folders are looked at on each scheduled check, or at once when Radarr or Sonarr says so.</span></div></label>
   </section>
+  <section class="card stack" id="notify"><h2>Notifications</h2>
+    <p class="hint" style="margin:0">A message when new facts are ready or something needs you. One for each batch of titles, not one per title.</p>
+    <div class="grid2">
+      <div><label for="notify-url">Webhook address</label><input type="password" id="notify-url" autocomplete="off">
+        <div class="hint">Discord: channel settings › Integrations › Webhooks › Copy URL. ntfy: <code>https://ntfy.sh/your-topic</code>. Keep it private: anyone who has it can post there.</div></div>
+      <div><label for="notify-kind">It is for</label><select id="notify-kind"><option value="">Tell from the address</option>
+        <option value="discord">Discord</option><option value="ntfy">ntfy</option><option value="json">Another program (JSON)</option></select></div>
+    </div>
+    <div class="row"><button class="btn" id="notify-save">Save and send a test</button><button class="btn ghost" id="notify-off" hidden>Turn off</button></div>
+    <div class="msg" id="notify-msg" role="status" hidden></div>
+    <label class="choice"><input type="checkbox" data-k="notify_facts"><div><b>New facts</b><span>Titles that now show facts, and AI facts waiting for your review.</span></div></label>
+    <label class="choice"><input type="checkbox" data-k="notify_problems"><div><b>Problems</b><span>Your media server stopped answering or signed Factrack out, or a title failed.</span></div></label>
+  </section>
   </div></details>
   <div class="msg" id="msg" role="status" hidden></div>
   </div>
@@ -416,6 +429,23 @@
     return true;
   }
   showSources();
+  {
+    const url = $("#notify-url"), kind = $("#notify-kind"), msg = $("#notify-msg"), buttons = [$("#notify-save"), $("#notify-off")];
+    const draw = () => {
+      url.value = ""; url.placeholder = S.notify_url_set ? "Saved. Type to replace." : "Not set"; kind.value = S.notify_kind || "";
+      $("#notify-off").hidden = !S.notify_url_set; $("#notify-save").textContent = S.notify_url_set ? "Send a test" : "Save and send a test";
+    };
+    const ask = async body => {
+      buttons.forEach(b => b.disabled = true); show(msg, body.url === "" ? "Turning off…" : "Sending a test…");
+      try { const r = await api("/api/ui/notify", { method: "POST", body }); Object.assign(S, r); draw(); show(msg, r.message, "ok"); }
+      catch (e) { show(msg, e.message, "bad"); }
+      buttons.forEach(b => b.disabled = false);
+    };
+    url.oninput = () => { $("#notify-save").textContent = url.value.trim() || !S.notify_url_set ? "Save and send a test" : "Send a test"; };
+    $("#notify-save").onclick = () => ask({ ...(url.value.trim() || !S.notify_url_set ? { url: url.value.trim() || " " } : {}), kind: kind.value });
+    $("#notify-off").onclick = () => ask({ url: "" });
+    draw();
+  }
   // Save in click order. A failed change stays visible next to its own field.
   const field = k => $(`[data-k="${k}"]`);
   const providers = ["ai_provider", "ai_base_url", "ai_model", "ai_api_key"];

@@ -1,0 +1,155 @@
+"""Tell the owner what happened while they were away: new facts, and trouble only they can fix.
+
+One message per batch, never one per title: the first look at a library adds hundreds at once. A message goes to the one
+address in Settings (Discord, ntfy, or any program that takes JSON), and nothing is sent until one is set.
+"""
+from __future__ import annotations
+
+import logging
+import re
+import threading
+import time
+from urllib.parse import urlsplit
+
+import httpx
+
+log = logging.getLogger("factrack")
+
+KINDS = ("discord", "ntfy", "json")
+NAMES = {"discord": "Discord", "ntfy": "ntfy", "json": "The address"}
+QUIET_S = 30          # after the last title, once nothing else is waiting
+WAIT_S = 6 * 3600     # a first run over a big library can take days: say how it's going this often
+SHOWN = 5             # titles named in one message
+DISCORD_MAX = 2000
+
+
+def kind_of(url: str) -> str:
+    """What an address is for, from the address itself."""
+    host = (urlsplit(url).hostname or "").lower()
+    if (host == "discord.com" or host.endswith(".discord.com") or host == "discordapp.com") and "/api/webhooks/" in url:
+        return "discord"
+    return "ntfy" if host.startswith("ntfy.") else "json"
+
+
+def check_url(url: str) -> str:
+    url = str(url or "").strip()
+    try:
+        parts = urlsplit(url)
+        parts.port  # noqa: B018 - raises on a bad port
+    except ValueError:
+        parts = None
+    if parts is None or parts.scheme not in ("http", "https") or not parts.hostname or re.search(r"\s|[\x00-\x1f]", url):
+        raise ValueError("The address should start with https:// (or http:// for one at home).")
+    if len(url) > 2000:
+        raise ValueError("That address is too long.")
+    return url
+
+
+def send(url: str, kind: str, event: str, title: str, text: str, titles: list[str] = (), count: int = 0,
+         transport: httpx.BaseTransport | None = None) -> None:
+    """One message. Raises httpx.HTTPError when it wasn't taken."""
+    with httpx.Client(transport=transport, timeout=15, follow_redirects=False, headers={"User-Agent": "Factrack"}) as c:
+        if kind == "discord":  # (a title with @everyone in it must not ring everyone)
+            r = c.post(url, json={"username": "Factrack", "content": f"**{title}**\n{text}"[:DISCORD_MAX],
+                                  "allowed_mentions": {"parse": []}})
+        elif kind == "ntfy":
+            r = c.post(url, content=text.encode(), headers={"Title": title.encode("ascii", "replace").decode(),
+                                                            "Tags": "warning" if event == "problem" else "clapper"})
+        else:
+            r = c.post(url, json={"event": event, "title": title, "message": text, "count": count or len(titles),
+                                  "titles": list(titles)[:50]})
+        if r.is_redirect:
+            raise httpx.HTTPStatusError(f"The address answered {r.status_code}, a redirect", request=r.request, response=r)
+        r.raise_for_status()
+
+
+def _named(titles: list[str]) -> str:
+    more = len(titles) - SHOWN
+    return ", ".join(titles[:SHOWN]) + (f" and {more} more" if more > 0 else "")
+
+
+class Notifier:
+    def __init__(self, store, idle, transport: httpx.BaseTransport | None = None, clock=time.monotonic):
+        self.store, self.idle, self.transport, self.clock = store, idle, transport, clock
+        self._lock = threading.Lock()
+        self._waiting: dict[str, list[tuple[str, str]]] = {"facts": [], "review": [], "problem": []}
+        self._first = self._last = 0.0
+        self._thread: threading.Thread | None = None
+        self._sources: dict[str, int] = {}  # source -> looks in a row it failed
+
+    def wanted(self, event: str) -> bool:
+        s = self.store.settings
+        return bool(s.notify_url) and (s.notify_problems if event == "problem" else s.notify_facts)
+
+    def title(self, label: str, before: str | None, after: str | None, message: str = "") -> None:
+        """A title the queue finished: worth a word when it newly shows facts, waits for a review, or newly failed."""
+        event = {"ready": "facts", "review": "review", "error": "problem"}.get(after or "")
+        if not event or before == after or (event == "facts" and before == "empty") or not self.wanted(event):
+            return
+        with self._lock:
+            now = self.clock()
+            if not any(self._waiting.values()):
+                self._first = now
+            self._last = now
+            if label not in (x for x, _ in self._waiting[event]):
+                self._waiting[event].append((label, message))
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=self._run, daemon=True, name="notify")
+                self._thread.start()
+
+    def _run(self) -> None:
+        while True:
+            time.sleep(5)
+            with self._lock:
+                if not any(self._waiting.values()):
+                    self._thread = None
+                    return
+            self.tick()
+
+    def tick(self) -> None:
+        """Send what's waiting once the queue has gone quiet, or it has waited long enough."""
+        with self._lock:
+            now = self.clock()
+            if not any(self._waiting.values()) or not (
+                    (self.idle() and now - self._last >= QUIET_S) or now - self._first >= WAIT_S):
+                return
+            waiting, self._waiting = self._waiting, {k: [] for k in self._waiting}
+        for event, rows in waiting.items():
+            if not rows or not self.wanted(event):
+                continue
+            titles, n = [label for label, _ in rows], len(rows)
+            if event == "facts":
+                head, text = ("Facts are ready" if n == 1 else f"Facts are ready for {n} titles"), _named(titles)
+            elif event == "review":
+                head = "New facts are waiting for your review"
+                text = f"{_named(titles)}. Open the title in Factrack to check them."
+            else:
+                head = "A title needs a look" if n == 1 else f"{n} titles need a look"
+                text = f"{_named(titles)}. {rows[0][1]}"
+            self._send(event, head, text, titles)
+
+    def sources(self, errors: dict[str, str]) -> None:
+        """Each look at the media server: said once when it has failed twice in a row (a restart fails one look),
+        and again only after it has worked in between."""
+        for source in list(self._sources):
+            if source not in errors:
+                del self._sources[source]
+        for source, why in errors.items():
+            self._sources[source] = self._sources.get(source, 0) + 1
+            if self._sources[source] == 2 and self.wanted("problem"):
+                self._send("problem", "Factrack can't read your media", why)
+
+    def _send(self, event: str, head: str, text: str, titles: list[str] = ()) -> None:
+        s = self.store.settings
+        try:
+            send(s.notify_url, s.notify_kind or kind_of(s.notify_url), event, head, text, titles, transport=self.transport)
+        except (httpx.HTTPError, ValueError, UnicodeError) as e:
+            log.warning("Couldn't send a notification: %s", trouble(e))  # never the address: whoever has it can post
+
+
+def trouble(e: Exception) -> str:
+    if isinstance(e, httpx.HTTPStatusError):
+        code = e.response.status_code
+        return ("the address no longer works, copy it again" if code in (401, 403, 404, 410) else
+                "too many messages just now" if code == 429 else f"it answered with an error ({code})")
+    return f"it didn't answer ({type(e).__name__})"
