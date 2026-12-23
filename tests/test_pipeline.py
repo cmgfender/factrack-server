@@ -2244,6 +2244,7 @@ def test_a_community_check_or_fix_reaches_plex_and_the_library(tmp_path):
             "reference": {"runtime_ms": 2_403_000}, "official": []}
     community = dict(base, notes=[note("c1", 1, "The storm used two wind machines.", False),
                                   note("c2", 2, "The lamp is a real Fresnel lens.", False)])
+    svc.index_paths = lambda url: frozenset({"movies/tt0000007"})
     svc.fetch_community = lambda key, url=None: community
     svc.scan = lambda: 1
     assert svc.process("7")["status"] == "ready"
@@ -2467,6 +2468,7 @@ def test_an_unreachable_community_is_not_read_as_its_notes_being_removed(tmp_pat
                  "license": "CC-BY-SA-4.0", "reference": {"runtime_ms": 2_403_000},
                  "notes": [{k: v for k, v in _note("c1", 601_000, "Where were you on the night of the storm?",
                                                    600_000).items() if k != "format"}]}
+    svc.index_paths = lambda url: frozenset({"movies/tt0000007"})
     svc.fetch_community = lambda key, url=None: community
     svc.scan = lambda: 1
     assert svc.process("7")["status"] == "ready"

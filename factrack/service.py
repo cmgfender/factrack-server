@@ -176,6 +176,8 @@ class Service:
         self._lookup_lock = threading.Lock()
         self._lookup_thread: threading.Thread | None = None
         self.http_transport = http_transport
+        self._repo_http: tuple | None = None  # (transport, client): the connection kept for reading repositories
+        self._repo_http_lock = threading.Lock()
         self.web_transport: httpx.BaseTransport | None = None  # tests swap in a fake web
         self.web_address_ok = web_sources.public_address  # only pages on the public internet
         self.llm_factory = llm_factory or self._llm_from_settings
@@ -1124,6 +1126,17 @@ class Service:
             return {"Authorization": f"token {token}"}
         return {}
 
+    @contextmanager
+    def _repo_client(self):
+        """The client repositories are read with, kept between titles. A new one for each file meant a new secure
+        connection each time: about 0.3 s a title, against 0.03 s, and most of the time Get facts for every title took."""
+        with self._repo_http_lock:
+            if self._repo_http is None or self._repo_http[0] is not self.http_transport:
+                self._repo_http = (self.http_transport, httpx.Client(
+                    transport=self.http_transport, timeout=20, follow_redirects=True))
+            client = self._repo_http[1]
+        yield client
+
     def fetch_community(self, track_key: str, url: str | None = None) -> dict | None:
         """One repository's bundle for a title (the default repository unless `url` names another)."""
         if url is None:
@@ -1137,7 +1150,7 @@ class Service:
         if self._repo_resting(url):
             raise CommunityDown(f"{url} didn't answer a moment ago; asking again shortly")
         try:
-            with httpx.Client(transport=self.http_transport, timeout=20, follow_redirects=True) as c:
+            with self._repo_client() as c:
                 full = f"{url.rstrip('/')}/{track_key}/bundle.json"
                 with c.stream("GET", self.read_url(full), headers=self.repo_headers(full)) as r:
                     if r.status_code == 404:
@@ -1194,8 +1207,8 @@ class Service:
             headers["If-None-Match"] = hit[1]
         sha, etag = (hit[2], hit[1]) if hit else (None, None)
         try:
-            with httpx.Client(transport=self.http_transport, timeout=10, follow_redirects=True) as c:
-                r = c.get(api, headers=headers)
+            with self._repo_client() as c:
+                r = c.get(api, headers=headers, timeout=10)
             if r.status_code == 200 and re.fullmatch(r"[0-9a-f]{40}", r.text.strip()):
                 sha, etag = r.text.strip(), r.headers.get("etag")
             elif r.status_code != 304:
@@ -1246,7 +1259,7 @@ class Service:
             return hit[1] if hit else None  # not asked while it rests; not kept either, so asked again after
         paths = None
         try:
-            with httpx.Client(transport=self.http_transport, timeout=20, follow_redirects=True) as c:
+            with self._repo_client() as c:
                 full = f"{url.rstrip('/')}/index.json"
                 with c.stream("GET", self.read_url(full), headers=self.repo_headers(full)) as r:
                     if r.status_code >= 500:
@@ -1310,7 +1323,7 @@ class Service:
             return hit[1]
         got = None
         try:
-            with httpx.Client(transport=self.http_transport, timeout=20, follow_redirects=True) as c:
+            with self._repo_client() as c:
                 with c.stream("GET", self.read_url(full), headers=self.repo_headers(full)) as r:
                     if r.status_code >= 500:
                         self._repo_failed(repo)
@@ -1895,25 +1908,33 @@ class Service:
         return [video.with_name(f"{video.stem}.{lang}.srt") for video in self.local_videos(item)
                 for lang in dict.fromkeys((s.sub_lang, s.sub_combined_lang))]
 
+    def _nothing_known(self, track_key: str | None) -> bool:
+        """Every switched-on repository's current index was read and none lists this title, and nothing is saved for
+        it here. False whenever that isn't certain (an outage, a repository without an index, or none switched on)."""
+        sources = self.community_sources()
+        if not track_key or not sources:
+            return False
+        for _, url in sources:
+            paths = self.index_paths(url)
+            cached = self._community.get((url, track_key))
+            if (paths is None or track_key in paths or self._repo_resting(url) or url in self._stale_indexes
+                    or (cached and cached[1] is not None)):
+                return False
+        try:
+            path = self.store.track_path(track_key)
+            return not (path.exists() or path.with_suffix(".layer").exists())
+        except (KeyError, OSError):
+            return False
+
     def scheduled_index_miss(self, item: PlexItem) -> bool:
         """Finish an unlisted title without opening videos when writing requires a button press or playback.
         A missing index, a saved track or a previous failure still needs the normal worker."""
         s = self.store.settings
         track = item.track_key
         sources = self.community_sources()
-        if not track or not sources or s.ai_when not in ("ask", "play"):
-            return False
-        for _, url in sources:
-            paths = self.index_paths(url)
-            cached = self._community.get((url, track))
-            if (paths is None or track in paths or self._repo_resting(url) or url in self._stale_indexes
-                    or (cached and cached[1] is not None)):
-                return False
-        try:
-            path = self.store.track_path(track)
-            if path.exists() or path.with_suffix(".layer").exists():
-                return False
-        except (KeyError, OSError):
+        # (no AI is the free setup, whatever "When the AI writes facts" still says: its default is every new title)
+        waits = s.ai_provider == "none" or s.ai_when in ("ask", "play")
+        if not waits or not self._nothing_known(track):
             return False
         # Index reads can block. Never hold the media lock for them, or undo a request or switch made meanwhile.
         key = item.rating_key
@@ -1922,7 +1943,8 @@ class Service:
             if (self.items.get(key) is not item or key in self._triggers or self.current == key
                     or state.get("status", "new") not in ("new", "missing")):
                 return True
-            if track != item.track_key or s.ai_when not in ("ask", "play") or sources != self.community_sources():
+            if (track != item.track_key or not (s.ai_provider == "none" or s.ai_when in ("ask", "play"))
+                    or sources != self.community_sources()):
                 return False
             message = (NOTHING_YET
                        if s.ai_provider == "none" else self.ai_permission("nightly"))
@@ -2224,6 +2246,12 @@ class Service:
         video = videos[0] if videos else None
         if video is None:
             return st(rating_key, status="error", message=self.no_video_message(item))
+        # No facts anywhere for this title and no AI to write some: say so before looking for subtitles. Reading
+        # them from inside a video reads the whole file, many gigabytes, and a title without any was told to add
+        # subtitles when there was nothing to show with them.
+        why_not = NOTHING_YET if s.ai_provider == "none" else self.ai_permission(trigger)
+        if why_not and self._nothing_known(item.track_key):
+            return st(rating_key, trigger=trigger, **self._no_facts(rating_key, item, why_not))
         st(rating_key, status="working", message="Finding subtitles", started=time.time(), progress=0.05, live=None,
            trigger=trigger)
         cues = None

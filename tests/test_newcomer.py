@@ -33,6 +33,7 @@ def library(tmp_path, silent=("1",), track=None, **settings):
             (tmp_path / f"{n}.en.srt").write_text(f"1\n00:00:20,000 --> 00:00:22,000\n{LINE}\n")
         service.items[n] = PlexItem(n, f"Movie {n}", 2000, "movie", [str(video)], imdb=f"tt{n}", source="files")
     keys = {f"movies/tt{n}": [{"source": 0}] for n in "123"}
+    service.index_paths = lambda url: frozenset(keys)
     service.library_communities = lambda wanted: {"matches": keys, "sources": [{"name": "cmgfender/factrack", "state": "current"}]}
     service.community_bundles = lambda key: [track or bundle()] if key in keys else []
     service.community_bundle = lambda key, cues=None: (track or bundle()) if key in keys else None

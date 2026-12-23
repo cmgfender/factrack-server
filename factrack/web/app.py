@@ -1224,6 +1224,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             if confirmation != revision:
                 raise HTTPException(409, "Titles or usage settings changed. Review the request again.")
         trigger = "bulk" if most else "bulk-community"
+        # What the community has comes first: those are ready in seconds, and were waiting behind every title it lacks.
+        listed = {it.rating_key for it in items if it.track_key and service.may_have_community_notes(it.track_key)}
+        items.sort(key=lambda it: it.rating_key not in listed)
         queued = sum(service.enqueue_if_current(it, trigger) for it in items)
         return {"queued": queued, "ai_left": ai_left}
 
