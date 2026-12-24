@@ -272,7 +272,9 @@ def test_both_ways_a_title_goes_unanswered_are_noted(make, monkeypatch, tmp_path
     def down(track_key, url):
         raise CommunityDown("no internet")
     monkeypatch.setattr(service, "fetch_community", down)
-    assert service.process("1", trigger="bulk")["unanswered"] is True
+    monkeypatch.setattr(service, "index_paths", lambda url: None)
+    st = service.process("1", trigger="bulk")
+    assert st.get("unanswered") is True, st
     store.set_state("1", unanswered=None)
     assert service.check_community("1")["unanswered"] is True
 
