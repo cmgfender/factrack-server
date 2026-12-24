@@ -1185,16 +1185,29 @@ def merge_all(bundles: list, cues: list[dict] | None = None) -> dict | None:
 # Whitespace exactly as JavaScript's \s, so every library trims and collapses the same characters.
 WS = "\t\n\x0b\x0c\r \xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
 _WS_RUN = re.compile(f"[{WS}]+")
-_WS_ENDS = re.compile(f"^[{WS}]+|[{WS}]+$")
+_WS_ALL = "".join(chr(i) for i in range(0x10000) if _WS_RUN.fullmatch(chr(i)))
 _BLOCKS = re.compile(f"\\r?\\n[{WS}]*\\r?\\n")
 
 
 def _trim(s: str) -> str:
-    return _WS_ENDS.sub("", s)
+    return s.strip(_WS_ALL)
 
 
-_TIME = re.compile(r"(?:(\d+):)?(\d{2}):(\d{2})[,.](\d{1,3})")  # WebVTT may leave out the hours
-_TAGS = re.compile(r"<[^>]+>|\{\\[^}]*\}")
+_TIME = re.compile(r"(?:(\d{1,7}):)?(\d{2}):(\d{2})[,.](\d{1,3})")  # WebVTT may leave out the hours
+# A tag that is never closed is read to the end of its line once, not again from every "<" after it: a long line of them
+# took the square of its length.
+_TAGS = re.compile(r"<[^>]+(>|\Z)|\{\\[^}]*(\}|\Z)")
+_ANGLE, _CURLY = re.compile(r"<[^>]+(>|\Z)"), re.compile(r"\{\\[^}]*(\}|\Z)")
+
+
+def _untag(line: str) -> str:
+    """The line without its closed <...> and {\\...} tags."""
+    def one(m):
+        if m[1] or m[2]:
+            return ""
+        other = _CURLY if m[0][0] == "<" else _ANGLE  # nothing after it closes this kind, but the other kind may close
+        return other.sub(lambda k: "" if k[1] else k[0], m[0])
+    return _TAGS.sub(one, line)
 
 
 _ENTITY = re.compile(r"&(amp|lt|gt|quot|apos|nbsp|lrm|rlm);|&#([0-9]+);|&#[xX]([0-9a-fA-F]+);")
@@ -1204,7 +1217,8 @@ _NAMED = {"amp": "&", "lt": "<", "gt": ">", "quot": '"', "apos": "'", "nbsp": "\
 def _entity(m) -> str:
     if m[1]:
         return _NAMED[m[1]]
-    cp = int(m[2]) if m[2] else int(m[3], 16)
+    digits = (m[2] or m[3]).lstrip("0")
+    cp = int(digits or "0", 10 if m[2] else 16) if len(digits) < 8 else 0  # (Python refuses to read very long numbers)
     return chr(cp) if 0 < cp <= 0x10FFFF and not 0xD800 <= cp <= 0xDFFF else m[0]
 
 
@@ -1224,7 +1238,7 @@ def _ts_shift(header: str, ts_zero: int) -> int:
             k, v = _trim(k), _trim(v)
             if k == "LOCAL" and (t := _TIME.fullmatch(v)):
                 local = ((int(t[1] or 0) * 60 + int(t[2])) * 60 + int(t[3])) * 1000 + int(t[4].ljust(3, "0"))
-            elif k == "MPEGTS" and re.fullmatch(r"\d+", v):
+            elif k == "MPEGTS" and re.fullmatch(r"\d{1,18}", v):
                 mpegts = int(v)
         if local is not None and mpegts is not None:
             return (mpegts - ts_zero) // 90 - local
@@ -1281,7 +1295,7 @@ def parse_srt(text: str, ts_zero: int = TS_ZERO) -> list[dict]:
             continue  # not a time, or an hours figure no video has (and longer than a number may be read)
         start, end = (((int(m[1] or 0) * 60 + int(m[2])) * 60 + int(m[3])) * 1000 + int(m[4].ljust(3, "0"))
                       for m in times)
-        body = [_TAGS.sub("", ln) for ln in lines[t + 1:]]
+        body = [_untag(ln) for ln in lines[t + 1:]]
         body = [x for x in (_trim(_ENTITY.sub(_entity, b) if vtt else b) for b in body) if x]
         if body:
             cues.append({"start_ms": max(0, start + shift), "end_ms": max(0, end + shift), "text": " ".join(body),
