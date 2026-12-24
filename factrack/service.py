@@ -2953,6 +2953,11 @@ class Service:
         if not data.strip() or path.read_bytes() != data:
             return
         receipt.parent.mkdir(exist_ok=True)
+        if self._has_moved_receipt((digest := hashlib.sha256(data).hexdigest()).encode()):
+            # Known to be ours: it moved here with its folder. A copy of each was kept for good, hundreds of MB for a
+            # large library whose folder got another name.
+            self._write_receipt(path, digest)
+            return
         backup = receipt.with_suffix(".legacy")
         if not backup.exists():
             with backup.open("xb") as stream:

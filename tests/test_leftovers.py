@@ -196,6 +196,19 @@ def test_a_renamed_folder_keeps_its_facts_too(home):
     assert home.srt() == ["Film 1.mis.srt", "Film 1.zxx.srt", "Film 2.mis.srt", "Film 2.zxx.srt"]
 
 
+def test_files_that_moved_with_their_folder_are_not_copied_into_the_settings_folder(home, monkeypatch):
+    """A changed setting that reached a renamed title first kept a copy of both its files for good: hundreds of MB for
+    a large library whose folder got another name."""
+    folder = home.film(1).parent
+    folder.rename(folder.with_name("Film 1 [Remastered] {imdb-tt0000001}"))
+    monkeypatch.setattr(home.svc, "enqueue", lambda *a, **k: False)
+    home.svc.scan()
+    home.set(sub_prefix="* ")
+    assert "* " in next(home.media.rglob("Film 1.zxx.srt")).read_text(encoding="utf-8-sig")
+    assert home.srt() == ["Film 1.mis.srt", "Film 1.zxx.srt", "Film 2.mis.srt", "Film 2.zxx.srt"]
+    assert not list((home.root / "config" / "sidecars").glob("*.legacy"))
+
+
 def test_a_new_copy_elsewhere_is_not_taken_for_a_deleted_one(home):
     """Only the same folder or the same file name says it is the same title's file."""
     home.set(nightly_scan=False, community_updates=False)
