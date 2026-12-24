@@ -869,6 +869,26 @@ def test_a_title_without_subtitles_is_looked_at_again_only_when_something_beside
     assert home.state(1)["status"] == "ready"
 
 
+def test_a_title_without_subtitles_or_facts_says_so_once_the_community_answers(home, monkeypatch):
+    """First looked at during an outage, it was told to add subtitles, for good, with no facts to show with them."""
+    _no_subtitles_inside(monkeypatch)
+    folder = home.media / "Film 3 (2001) {imdb-tt0000003}"
+    folder.mkdir()
+    (folder / "Film 3.mkv").write_bytes(b"video")
+    home.repo.down = True
+    home.svc.forget_community(None)
+    home.svc.scan()
+    key = next(k for k, i in home.svc.items.items() if i.title.startswith("Film 3"))
+    home.svc.enqueue(key, "new")
+    home.idle()
+    assert home.state(3)["status"] == "no-subs"
+    home.repo.down = False
+    home.svc._repo_down_until.clear()
+    home.svc.forget_community(None)
+    home.day()
+    assert home.state(3)["status"] == "missing"
+
+
 def test_a_show_is_named_the_way_its_folder_spells_it(tmp_path):
     """Scene-named files listed the show as "marvels agents of s h i e l d", and one file in another spelling made a
     second show in the library."""

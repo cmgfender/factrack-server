@@ -1,6 +1,6 @@
 # Factrack server 0.7.0 release checks
 
-With the v0.7.0 tag checks enabled, 1,238 tests and 10 subtests passed, with one skipped. All 59 browser checks passed on the same code. The package, Settings card, Unraid change list, README image pin and [release notes](../../releases/v0.7.0.md) agree.
+With the v0.7.0 tag checks enabled, 1,240 tests and 10 subtests passed, with one skipped. All 59 browser checks passed on the same code. The package, Settings card, Unraid change list, README image pin and [release notes](../../releases/v0.7.0.md) agree.
 
 ## What changed since 0.6.1
 
@@ -16,7 +16,7 @@ With the v0.7.0 tag checks enabled, 1,238 tests and 10 subtests passed, with one
 - Picture subtitles: 30 made-up Blu-ray and DVD style files, with other languages and commentary beside the English ones. Every fact was within 0.02 seconds of its moment. Subtitles of another film with the same length were refused 8,456 times out of 8,456.
 - An install from the Unraid listing on a share made of two disks, with plain folders and with Jellyfin.
 - 408 titles from 0.6.1 to 0.7.0, back, and forward again. Facts, edits, hand-edited files, password and paired devices were the same each time. 25 titles had lost their subtitles just before the update; their facts kept their times.
-- Hours of random events on several servers: titles added, renamed, upgraded and deleted, subtitles arriving late or synced again, community corrections, outages, power cuts, shares going away. Every few minutes the files were compared with what a brand new server writes for the same library. This found six faults, all fixed, and the runs were repeated on the fixed code.
+- Hours of random events on several servers: titles added, renamed, upgraded and deleted, subtitles arriving late or synced again, community corrections, outages, power cuts, shares going away. Every few minutes the files were compared with what a brand new server writes for the same library. This found eight faults, all fixed, and the runs were repeated on the fixed code.
 - The Apple TV app’s own library, both the current version and the next one, against a running server on Plex, Jellyfin and plain folders.
 - Every address of the server without the password, once one is set.
 

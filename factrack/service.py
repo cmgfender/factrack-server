@@ -1236,6 +1236,8 @@ class Service:
         """In media folders, subtitles can only come as a file beside the video or inside a new video file. With
         neither changed since no subtitles were found, looking again finds none: every scheduled check read every
         such video again, one after another, which on a large library held everything else up for a long time."""
+        if self.store.settings.ai_provider == "none" and self._nothing_known(item.track_key):
+            return False  # the community couldn't be asked then, and has nothing: it says that, not "add subtitles"
         stamp = self.store.get_state(key).get("nosubs_stamp")
         if not stamp or self._no_subs_stamp(item) != stamp:
             return False

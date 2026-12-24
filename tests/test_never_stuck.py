@@ -105,6 +105,7 @@ def test_subtitles_that_arrive_later_are_noticed_the_same_evening(make, tmp_path
     video.write_bytes(b"x" * 100)
     item = PlexItem("file-1", "Film", 2020, "movie", [str(video)], imdb="tt0000001", source="files")
     service.items = {"file-1": item}
+    monkeypatch.setattr(service, "index_paths", lambda url: {item.track_key})  # the community has facts for it
     clock = [1_000_000.0]
     store.set_state("file-1", status="no-subs", queued_by="new", started=clock[0], nosubs_stamp=service._no_subs_stamp(item))
     seen, looks = {}, []
