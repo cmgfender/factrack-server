@@ -11,6 +11,7 @@ from urllib.parse import urlencode
 import logging
 import marshal
 import os
+import random
 import re
 import threading
 import time
@@ -39,7 +40,8 @@ from ..llm import AI_DEFAULTS, ai_mismatch, explain as explain_ai_error, replace
 from ..config import TRACK_KEY, Store
 from ..logs import version as _version
 from ..addresses import own_machine, tidy, usable
-from ..service import CANT_SEE, NOT_KEPT, RESUMED, LibrarySelectionError, Service, count_unchecked, disk_trouble, friendly, title_row
+from ..service import CANT_SEE, NOT_KEPT, RESUMED, LibrarySelectionError, Service, count_unchecked, friendly, title_row
+from ..writing import cannot_write, disk_trouble
 from .. import client
 from .. import highlights as highlights_mod
 from ..client import identify as client_identify
@@ -49,6 +51,7 @@ from ..compile import LEVELS, SETS
 from ..fill import AMOUNTS, MAXIMALIST, pick
 from ..importer import SHARE_QUOTE_MAX, SHARE_URL_MAX, share_batches, share_note_url, share_proof
 from ..posters import Busy, Posters, kind_of, version as poster_version
+from ..placing import checked
 from ..render import to_srt, to_vtt
 from ..sync import sync_track
 from ..track import public_bundle, record_edits
@@ -1824,13 +1827,14 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             if source != "files" and not (s.libraries if source == "plex" else getattr(s, f"{source}_libraries")):
                 raise HTTPException(400, "Go back to step 2 and pick at least one library.")
             store.update_settings(setup_complete=True, first_version=HIGHLIGHTS[0][0])
-        queued = 0
-        if add_facts:
-            matches = service.library_communities({it.track_key for it in service.items.values() if it.track_key})["matches"]
-            queued = sum(service.enqueue_if_current(it, "community") for it in list(service.items.values())
-                         if it.track_key in matches
-                         and (store.get_state(it.rating_key).get("status") or "new") in ("new", "missing"))
+        queued = len(owed_facts(store, service, set(), asked=True)) if add_facts else 0
         return {"ok": True, "queued": queued}
+
+    @app.get("/api/ui/setup/trouble")
+    def setup_trouble():
+        """What would keep facts from reaching the chosen library, said while it's being set up."""
+        ensure_scanned()
+        return {"trouble": service.write_trouble()}
 
     # ---------------- Public API v1 ----------------
     def _find_track(track_id: str, source: str | None = "server", cues=None) -> tuple[str, dict]:
@@ -2006,6 +2010,12 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         """Restore library metadata and interrupted work. A viewer may never request the full list of notes."""
         time.sleep(5)
         ensure_scanned(patience=None)
+        try:  # started again with the right user or mount: titles that failed for that go on now, not in ten minutes
+            look_again(store, service, {})
+            owed_facts(store, service, set())
+            service.finish_lost()
+        except Exception:
+            log.exception("Couldn't look again at titles that were waiting")
 
     shown_highlights: dict = {}  # key -> (the bundle they were worked out from, its highlights)
 
@@ -2111,7 +2121,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             if not dialogue:
                 raise HTTPException(400, "No subtitle lines found: send the copy's dialogue as SubRip or WebVTT text")
             _, t = _find_track(track_id, source, cues=dialogue)
-            return sync(service.playable(t, *_pick(set, level, lang, categories, spoilers)), dialogue)
+            wanted = service.playable(t, *_pick(set, level, lang, categories, spoilers))
+            return checked(wanted, *sync(wanted, dialogue))  # the same facts the subtitle files show
         track, stats = await run_in_threadpool(fit)
         return {"track": track, "stats": stats}
 
@@ -2817,7 +2828,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                         cues = service.dialogue(video, it.rating_key)[0]
                         bundle = service.bundle_for(it.track_key, cues=cues) if cues and it.track_key else None
                         if bundle:
-                            _, stats = sync_track(service.playable(bundle), cues)
+                            wanted = service.playable(bundle)
+                            _, stats = checked(wanted, *sync_track(wanted, cues))
                             ok = _has_fit(stats)
                     except (NoSubtitles, OSError, ValueError):
                         ok = False
@@ -3198,10 +3210,16 @@ def _community_watcher(store: Store, service: Service):
     repositories published elsewhere."""
     seen: dict[str, dict] = {}
     heads: dict[str, str | None] = {}
+    owed: set[str] = set()
+    outage: dict = {}
     last = float("-inf")  # the first look is at once: it is what later looks are compared with
     while True:
         try:
             moved = False
+            owed_facts(store, service, owed)
+            service.after_viewing()
+            service.tell_apps()
+            answered_again(store, service, outage)
             for _, url in service.community_sources():
                 sha = service.dist_commit(url.rstrip("/"))
                 moved = moved or (sha is not None and heads.get(url) not in (None, sha))
@@ -3212,6 +3230,68 @@ def _community_watcher(store: Store, service: Service):
         except Exception:
             log.exception("The community check failed")
         time.sleep(COMMUNITY_PEEK_S)
+
+
+def answered_again(store: Store, service: Service, outage: dict, now=time.monotonic) -> list[str]:
+    """Titles the community's repository gave no answer for go on once it answers. One minute without internet in the
+    middle of "Get facts for every title" ended the job: thousands of titles were each marked as tried, to wait for
+    the scheduled check. One title is asked about first, then less and less often while there's still no answer."""
+    waiting = [it for key, it in list(service.items.items()) if it.track_key
+               and (state := store.get_state(key)).get("unanswered") and state.get("status") not in ("queued", "working")]
+    if not waiting:
+        outage.clear()
+        return []
+    gap, due = outage.get("next", (COMMUNITY_PEEK_S, float("-inf")))
+    if now() < due:
+        return []
+    one = random.choice(waiting)
+    service.forget_community(one.track_key)
+    if not service.community_answered(one.track_key):
+        outage["next"] = (min(gap * 2, COMMUNITY_WATCH_S), now() + gap)
+        return []
+    outage.clear()
+    queued = []
+    for item in waiting:
+        by = store.get_state(item.rating_key).get("queued_by")
+        store.set_state(item.rating_key, unanswered=None)
+        if service.enqueue_if_current(item, by if by in RESUMED else "new"):
+            queued.append(item.rating_key)
+    log.info("The community answers again: %d title%s queued", len(queued), "" if len(queued) == 1 else "s")
+    return queued
+
+
+OWED = "facts-owed"  # in the settings folder while facts asked for in setup couldn't all be looked up
+OWED_FOR_S = 2 * 86400
+
+
+def owed_facts(store: Store, service: Service, done: set[str], asked: bool = False) -> list[str]:
+    """"Add facts when I finish" in setup, kept until it can be: with the community's list out of reach (no internet
+    yet, GitHub down) or files still being looked up by name, nothing was queued then, and nothing asked again before
+    the nightly check. `done` keeps a title from being sent twice."""
+    note = store.root / OWED
+    if asked:
+        note.write_text(str(int(time.time())))
+    elif not note.is_file():
+        return []
+    items = list(service.items.values())
+    if not items:
+        return []
+    got = service.library_communities({it.track_key for it in items if it.track_key})
+    queued = []
+    for item in items:
+        key = item.rating_key
+        if (item.track_key in got["matches"] and key not in done
+                and (store.get_state(key).get("status") or "new") in ("new", "missing")):
+            done.add(key)
+            if service.enqueue_if_current(item, "community"):
+                queued.append(key)
+    late = (any(s["state"] == "unavailable" for s in got["sources"])
+            or any(service.lookup_state(it) == "searching" for it in items if not it.track_key))
+    if not late or time.time() - note.stat().st_mtime > OWED_FOR_S:
+        note.unlink(missing_ok=True)
+    if queued and not asked:
+        log.info("Facts asked for in setup: %d title%s queued", len(queued), "" if len(queued) == 1 else "s")
+    return queued
 
 
 _RETRY = "\0retry"  # in community_watch's `seen`: changed titles to act on at the next look
@@ -3298,11 +3378,21 @@ def look_again(store: Store, service: Service, seen: dict, now=time.time) -> lis
     (Bazarr, or Plex's own search), and a media share can be mounted after the server started: those titles waited
     for the next scheduled check, often a whole day. A title without subtitles is looked at again after 10 minutes,
     then after twice as long each time, for half a day; only its files' names and times are read. One long job's
-    titles aren't: that could be the whole library. `seen` is kept between calls."""
+    titles aren't: that could be the whole library. `seen` is kept between calls.
+
+    Also titles whose files couldn't be written (a folder that isn't Factrack's, a read-only or full disk): once a file
+    can be written there again they go on by themselves. Someone who had put the permissions right still had a library
+    of errors, each to be pressed by hand or waited for until the next scheduled check."""
     s = store.settings
-    if not (s.setup_complete and s.auto_new_media):
+    if not s.setup_complete:
         return []
-    queued, waiting = [], set()
+    tried = seen.pop(_BLOCKED, {})
+    again = _writable_again(store, service, tried, now)
+    if tried:
+        seen[_BLOCKED] = tried
+    if not s.auto_new_media:
+        return again
+    queued, waiting = [], {_BLOCKED}
     for key, item in list(service.items.items()):
         state = store.get_state(key)
         status, by = state.get("status"), state.get("queued_by")
@@ -3327,6 +3417,35 @@ def look_again(store: Store, service: Service, seen: dict, now=time.time) -> lis
             del seen[key]
     if queued:
         log.info("Their files are here now: %d title%s queued", len(queued), "" if len(queued) == 1 else "s")
+    return again + queued
+
+
+_BLOCKED = "\0blocked"  # in look_again's `seen`: folders found writable again, and when to try them next
+
+
+def _writable_again(store: Store, service: Service, tried: dict, now) -> list[str]:
+    folders: dict[str, list] = {}
+    for key, item in list(service.items.items()):
+        state = store.get_state(key)
+        if state.get("status") == "error" and isinstance(state.get("blocked"), str) and item.track_key:
+            folders.setdefault(state["blocked"], []).append((item, state.get("queued_by")))
+    queued, full = [], set()
+    for folder, titles in folders.items():
+        gap, due = tried.get(folder, (LIBRARY_WATCH_S, 0))
+        try:
+            disk = os.stat(folder).st_dev
+        except OSError:
+            continue
+        if now() + 5 < due or disk in full or not os.access(folder, os.W_OK | os.X_OK):
+            continue
+        if cannot_write(Path(folder), sure=True):
+            full.add(disk)  # looks open and isn't: a full disk, so no other folder on it is tried this time
+            continue
+        tried[folder] = (gap * 2, now() + gap)  # a file can be made there and yet its titles fail again: ask less often
+        queued += [it.rating_key for it, by in titles
+                   if service.enqueue_if_current(it, by if by in RESUMED else "new")]
+    if queued:
+        log.info("Their folders can be written to again: %d title%s queued", len(queued), "" if len(queued) == 1 else "s")
     return queued
 
 

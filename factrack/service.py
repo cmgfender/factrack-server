@@ -44,6 +44,8 @@ from .sources import fetch_wikipedia, number_sources
 from .srt import Cue, read_srt
 from .sync import sync_track
 from .render import legacy_to_combined_srt, legacy_to_srt, to_combined_srt, to_srt
+from .placing import checked
+from .writing import cannot_write, disk_trouble, mount_help, not_mounted, trouble_folder
 from .track import build_track, edited_ids, playable, write_replacing
 from .client import COMMUNITY_REPO, SOURCES, TIERS, languages, merge_bundles, quality, cuts, pick_cut, to_cut, unchecked
 from .client import _number as fk_number, usable as fk_usable
@@ -131,28 +133,17 @@ class _Queue(queue.Queue):
 
 
 
-_DISK_TROUBLE = {
-    errno.ENOSPC: "The disk is full: couldn't write to {where}. Free some space, then press Get facts.",
-    errno.EDQUOT: "The disk quota is used up: couldn't write to {where}. Free some space, then press Get facts.",
-    errno.EROFS: "{where} is read-only. Factrack writes a subtitle file next to each video: make the Media path "
-                 "read/write (on Unraid, the template's Media path without :ro), then press Get facts.",
-    errno.EACCES: "Factrack isn't allowed to write to {where}. Give its user (PUID/PGID, 99:100 on Unraid) write "
-                  "access to your media folders, then press Get facts.",
-    errno.ENAMETOOLONG: "A video's file name in {where} is too long to put a subtitle file beside it (a file name "
-                        "can be at most 255 bytes). Shorten the video's name, then press Get facts.",
-}
+class BeingWatched(Exception):
+    """New subtitle files wait until nobody has the title open in Jellyfin (see _would_move_tracks)."""
+
+
+DIDNT_LOOK = ". {app} didn't answer when asked to look for the new subtitles. Factrack asks again by itself."
+WAITS_FOR_VIEWER = "Someone is watching this now. Its facts go on in your player once they've finished."
+SESSIONS_S = 10  # how long one look at who is watching serves: a long job asks for every title
 
 
 class HandEdited(FileExistsError):
     """A facts file Factrack wrote has been changed by its owner since. It is never written over."""
-
-
-def disk_trouble(e: BaseException) -> str | None:
-    """The plain sentence for a full, read-only or forbidden folder, or None for any other error."""
-    if isinstance(e, OSError) and e.errno in _DISK_TROUBLE:
-        return _DISK_TROUBLE[e.errno].format(where=Path(e.filename).parent if e.filename
-                                             else "the media or settings folder")
-    return None
 
 
 def media_trouble(source: str, e: Exception) -> str:
@@ -187,6 +178,7 @@ class Service:
         self._sidecar_lock = threading.Lock()
         self._receipt_lock = threading.Lock()
         self._receipts_by_digest: dict[bytes, set[Path]] | None = None
+        self._playing: dict[str, tuple[float, list]] = {}  # media server -> (when asked, sessions playing something)
         self._lengths: dict = {}  # (path, size, mtime) -> running time in ms, measured once per file
         self.plex_transport = plex_transport
         self.media_transport = media_transport  # Jellyfin and Emby (tests swap in fakes)
@@ -878,7 +870,7 @@ class Service:
         (it lost its dialogue subtitles) kept them under the old code for good, beside nothing that says so."""
         removed = 0
         codes = self._retired_codes(item)
-        if not codes:
+        if not codes or self.store.get_state(item.rating_key).get("after_viewing"):
             return 0
         try:
             videos = self.local_videos(item)
@@ -1258,7 +1250,26 @@ class Service:
                     return f"{LINKED_AWAY}{to}, which Factrack can't see. {LINK_HELP}"
             except OSError:
                 continue
+        for root in self.store.settings.media_roots:
+            if not_mounted(root):
+                return f"{NO_VIDEO} {mount_help(root)}"
         return NO_VIDEO
+
+    def write_trouble(self, sample: int = 24) -> str | None:
+        """What stops facts from reaching this library, said before the first title is tried: nothing mounted where the
+        media should be, or folders Factrack may not write in. A few titles spread over the library are looked at."""
+        s = self.store.settings
+        items = list(self.items.values())
+        if not items:
+            return next((mount_help(r) for r in s.media_roots if not_mounted(r)), None)
+        step, looked = max(1, len(items) // sample), set()
+        for item in items[::step][:sample]:
+            for video in self.local_videos(item)[:1]:
+                if video.parent not in looked:
+                    looked.add(video.parent)
+                    if (e := cannot_write(video.parent, sure=True)):
+                        return disk_trouble(e) or f"Can't write in {video.parent}: {e.strerror}"
+        return None if looked else next((mount_help(r) for r in s.media_roots if not_mounted(r)), None)
 
     def refresh_in_app(self, item: PlexItem) -> bool:
         """Ask the media app to pick up the new subtitle files. Players reading plain folders find them anyway.
@@ -1700,7 +1711,9 @@ class Service:
                 bundle = self.fetch_community(track_key, url)
             except CommunityDown as e:
                 # An outage is not evidence of missing notes. Prefer a concurrent refresh to the old copy.
-                log.warning("Couldn't read community notes: %s", e)
+                # (said once per outage: in a long job every title after the first said it again, thousands of lines)
+                log.log(logging.DEBUG if "a moment ago" in str(e) else logging.WARNING,
+                        "Couldn't read community notes: %s", e)
                 self.community_down = time.time()
                 current = self._community.get((url, track_key))
                 return _unpack(current[1]) if current else None
@@ -2399,8 +2412,9 @@ class Service:
             previous = st.get("before") if st.get("status") in ("queued", "working") else st.get("status")
             if previous in ("ready", "empty", "missing", "no-subs", "error"):
                 was = previous
-            return self.store.set_state(rating_key, status=was, progress=1, message="Couldn't reach the community "
-                                        "facts just now, so nothing was changed. The next check tries again.")
+            return self.store.set_state(rating_key, status=was, progress=1, unanswered=True, message="Couldn't reach "
+                                        "the community facts just now, so nothing was changed. Factrack tries again by "
+                                        "itself.")
         if self.store.load_track(item.track_key) is None:
             return self.process(rating_key, trigger="community")
         before = set(self.store.get_state(rating_key).get("community_ids") or [])
@@ -2492,6 +2506,11 @@ class Service:
         why_not = NOTHING_YET if s.ai_provider == "none" else self.ai_permission(trigger)
         if why_not and self._nothing_known(item.track_key):
             return st(rating_key, trigger=trigger, **self._no_facts(rating_key, item, why_not))
+        if trigger in ("community", "bulk-community") and (closed := cannot_write(video.parent)):
+            # A whole library that can't be written to: every video's subtitles were read, hours of it, for nothing.
+            # (Facts the AI writes are kept on this server and reach apps that ask it, so those aren't held up.)
+            return st(rating_key, status="error", message=disk_trouble(closed) or str(closed)[:300],
+                      blocked=str(video.parent), trigger=trigger)
         st(rating_key, status="working", message="Finding subtitles", started=time.time(), progress=0.05, live=None,
            trigger=trigger)
         cues = None
@@ -2533,8 +2552,8 @@ class Service:
                 self._read_other_pictures(videos, video, rating_key, st)
                 return self.publish(rating_key, cues=cues, origin="community", where=where, cue_video=video)
             if self.community_down >= asked:
-                return st(rating_key, status="missing", message="Couldn't reach the community facts just now, so "
-                          "the AI wasn't asked. The next scheduled check tries again.")
+                return st(rating_key, status="missing", unanswered=True, message="Couldn't reach the community facts "
+                          "just now. Factrack tries again by itself.")
         if track is None:
             why_not = self.ai_permission(trigger)
             if why_not:
@@ -2723,6 +2742,12 @@ class Service:
             return self.store.set_state(rating_key, status="error", message=self.no_video_message(item))
         try:
             srt, sync = self.write_sidecars(videos, track, rating_key, vars(s), cues=cues, cue_video=cue_video)
+        except BeingWatched:
+            state = self.store.get_state(rating_key)
+            was = state.get("before") if state.get("status") in ("queued", "working") else state.get("status")
+            log.info("%s: someone is watching it; its files are written afterwards", item.label)
+            return self.store.set_state(rating_key, status=was if was in ("ready", "empty") else "new", progress=1,
+                                        after_viewing=True, message=WAITS_FOR_VIEWER)
         except HandEdited as e:  # the title is as its owner left it: said plainly, not as an error
             log.info("%s: %s", item.label, e)
             return self.store.set_state(rating_key, status="ready", progress=1, message=str(e))
@@ -2730,10 +2755,8 @@ class Service:
             log.warning("%s: %s", item.label, e)
             return self.store.set_state(rating_key, status="error", message=str(e))
         now = self.items.get(rating_key)
-        if now is not None and sorted(now.files) != sorted(item.files):
-            # Its video was replaced while this was being written (reading a large file takes minutes): the look that
-            # noticed has already cleared up beside the old one, and these came after.
-            self._clear_beside_gone(rating_key, now, item.files)
+        if now is not None and now is not item and now.files != item.files:
+            self._clear_beside_gone(rating_key, now, item.files)  # its video moved while these were being written
         refreshed = self.refresh_in_app(item)
         origin = origin or self.store.get_state(rating_key).get("origin") or "saved"
         # Once every note shown is the community's own (ours gave way to their checked copies, or were removed), the
@@ -2749,7 +2772,7 @@ class Service:
         hidden = len(sync["hidden"])
         msg = showing(shown, total, s.notes_level, origin, hidden)
         if not refreshed:
-            msg += f". {item.app} didn't answer when asked to look for the new subtitles, so they show after its next scan."
+            msg += DIDNT_LOOK.format(app=item.app)
         log.info("%s: %s", item.label, msg)
         fields = dict(status="ready" if shown else "empty", origin=origin, notes=shown, available=total,
                       track_key=item.track_key,  # which title the files hold: a match fixed later is noticed
@@ -2758,7 +2781,7 @@ class Service:
                       unchecked=sync.get("unchecked", count_unchecked(track)),
                       community_print=self.community_print(item.track_key),
                       community_ids=self.community_ids(item.track_key), sidecar=str(srt), sync=sync, message=msg,
-                      finished=time.time(), progress=1)  # not the last step's 0.57 on a finished title
+                      tell_app=None if refreshed else True, finished=time.time(), progress=1)  # not the last step's 0.57 on a finished title
         if where:
             fields["subtitles"] = where
         return self.store.set_state(rating_key, **fields)
@@ -2900,6 +2923,8 @@ class Service:
         known = self._known_parts(rating_key)
         first, unplaced, timed = None, unplaced_parts(videos, known), None
         item = self.items.get(rating_key) if rating_key else None
+        if item and self._would_move_tracks(item, videos) and self.being_watched(item):
+            raise BeingWatched
         for group in stacked(videos, known):
             current = bundle
             dialogue = cues if group[0] == cue_video else None
@@ -2929,6 +2954,82 @@ class Service:
                 if video == cue_video and (cues or done[1].get("pictures")):
                     timed = done
         return timed or first
+
+    def _would_move_tracks(self, item: PlexItem, videos: list[Path]) -> bool:
+        """Jellyfin numbers a title's tracks with the files beside it first: one more file there and the video goes
+        from 1 to 2, the sound from 2 to 3. A player that has the title open goes on asking by the old numbers, at
+        its next skip or change of quality, and gets another track. (Seen on Jellyfin 12.4. Emby puts files last and
+        Plex gives tracks numbers of their own; a file written again under its name moves nothing.)"""
+        if item.source != "jellyfin":
+            return False
+        s = self.store.settings
+        facts, both = self._track_codes(item)
+        wanted = {facts, both} if s.sub_combined else {facts}
+        return any(v.with_name(f"{v.stem}.{code}.srt").is_file() != (code in wanted)
+                   for v in videos for code in {*self._all_codes(), facts, both})
+
+    def being_watched(self, item: PlexItem) -> bool:
+        """Whether anyone has this title open in the media server, also paused. False when it doesn't say."""
+        read, rows = self._playing.get(item.source, (float("-inf"), []))
+        if time.monotonic() - read >= SESSIONS_S:
+            try:
+                got = self.media_server(item.source)._get("/Sessions")
+                rows = [r for r in got if isinstance(r, dict) and isinstance(r.get("NowPlayingItem"), dict)]
+            except Exception as e:  # noqa: BLE001 - facts never wait for an answer that doesn't come
+                log.info("Couldn't ask %s who is watching: %s", item.app, type(e).__name__)
+                rows = []
+            self._playing[item.source] = (time.monotonic(), rows)
+        ours = str(item.extra.get("id") or item.rating_key.split("-", 1)[-1]).replace("-", "").lower()
+        for r in rows:
+            now = r["NowPlayingItem"]
+            if str(now.get("Id") or "").replace("-", "").lower() == ours or (
+                    now.get("Path") and now["Path"] in item.files):  # another version of it goes by its own id
+                return True
+        return False
+
+    def tell_apps(self) -> int:
+        """Ask the media app again about files it wasn't there to hear of (it was restarting or updating while they were
+        written). They showed only after its own next scan, which can be a day away."""
+        told = 0
+        for key, item in list(self.items.items()):
+            state = self.store.get_state(key)
+            if not state.get("tell_app") or state.get("status") in ("queued", "working"):
+                continue
+            if not self.refresh_in_app(item):
+                break  # still not there: no use asking for each title
+            message = str(state.get("message") or "").replace(DIDNT_LOOK.format(app=item.app), "")
+            self.store.set_state(key, tell_app=None, message=message)
+            told += 1
+        return told
+
+    def finish_lost(self) -> list[str]:
+        """Titles with files of ours beside them and nothing known about them: the power went, or the container was
+        killed, within the moments after they were written. They said "Not started" while their facts showed, and
+        weren't kept up to date. Looks only at what this server noted down itself, never at a sleeping disk."""
+        try:
+            noted = {p.name for p in (self.store.root / "sidecars").iterdir()}
+        except OSError:
+            return []
+        queued = []
+        for key, item in list(self.items.items()):
+            if not noted or not item.track_key or (self.store.get_state(key).get("status") or "new") != "new":
+                continue
+            paths = [v.with_name(f"{v.stem}.{code}.srt") for v in self._mapped(item) for code in self._track_codes(item)]
+            if any(self._receipt(p).name in noted for p in paths) and self.enqueue_if_current(item, "community"):
+                queued.append(key)
+        if queued:
+            log.info("Stopped just after writing %d title%s; finishing now", len(queued), "" if len(queued) == 1 else "s")
+        return queued
+
+    def after_viewing(self) -> list[str]:
+        """Titles whose files waited for someone to finish watching: written now, for those nobody has open."""
+        queued = []
+        for key, item in list(self.items.items()):
+            if self.store.get_state(key).get("after_viewing") and not self.being_watched(item):
+                self.store.set_state(key, after_viewing=None)
+                if self.enqueue_if_current(item, "community"):
+                    queued.append(key)
+        return queued
 
     def _episodes_in(self, video: Path, rating_key: str | None) -> list[tuple[str, PlexItem]]:
         """The episodes whose notes go in this file, in order, when the file holds more than one (Plex lists a double
@@ -2970,7 +3071,7 @@ class Service:
                 base = base or track
                 moved = dict(track, notes=[_later(n, at) for n in track["notes"]])
                 moved.pop("editions", None)
-                fitted, stats = sync_track(moved, cues) if cues else (
+                fitted, stats = checked(moved, *sync_track(moved, cues)) if cues else (
                     moved, {"notes": len(moved["notes"]), "anchored": 0, "hidden": [], "speed": 1})
                 tag = f"s{episode.season or 0:02}e{episode.episode or 0:02}/"
                 notes += [dict(n, id=tag + n["id"]) for n in fitted["notes"]]
@@ -3024,7 +3125,7 @@ class Service:
         says nothing about the timing (another language, another film's subtitles): then the cut map still helps.
         With no dialogue, the times of the copy's picture subtitles come first (`bundle`: see picture_fit)."""
         if cues:
-            fitted, stats = sync_track(track, cues)
+            fitted, stats = checked(track, *sync_track(track, cues))
             if stats["anchored"] or stats.get("timing_matches") or len(cuts(track)) == 1:
                 return fitted, stats
             moved, report = self._cut_for_video(track, video, rating_key, parts)
@@ -3197,7 +3298,23 @@ class Service:
             for path in renamed:
                 if self._owned(path):
                     self._remove_own(path)
+            self._clear_renamed(video)
         return dest, stats
+
+    def _clear_renamed(self, video: Path) -> None:
+        """Radarr and Sonarr rename the subtitle files beside a video along with it, and leave out a language code
+        they don't know: Film.zxx.srt becomes Film.1.srt, Film.Factrack.zxx.srt becomes Film.Factrack.srt. Factrack
+        then wrote its files under the new name, and players listed the others too, as unknown subtitles, for good."""
+        named = "|".join(re.escape(n) for n in (FACTS_NAME, BOTH_NAME))
+        for p in video.parent.glob(f"{glob_escape(video.stem)}*.srt"):
+            if not re.fullmatch(rf"(\.({named}))?(\.\d+)?\.srt", p.name[len(video.stem):]):
+                continue  # any other name is one its owner chose (a copy of ours as Film.en.srt, for a player)
+            try:
+                if self._owned(p):
+                    self._remove_own(p)
+                    log.info("Removed %s: a file of Factrack's that was renamed with its video", p.name)
+            except OSError as e:
+                log.warning("Couldn't remove %s: %s", p, e)
 
     def settings_changed(self, previous: dict) -> int:
         """After a setting that decides what titles show was saved: every title's files are written again, and when
@@ -3361,8 +3478,11 @@ class Service:
             srt, stats = self.write_sidecars(videos, bundle, key, previous, cues=cues, cue_video=videos[0])
             # A file added or taken away (a new code, the dialogue + trivia track switched on, a part's first file)
             # shows in the media app only once it looks at the folder again. A file rewritten in place needs nothing.
-            if {p for p in files if p.is_file()} != had:
-                self.refresh_in_app(item)
+            if {p for p in files if p.is_file()} != had and not self.refresh_in_app(item):
+                self.store.set_state(key, tell_app=True)
+        except BeingWatched:
+            self.store.set_state(key, after_viewing=True)
+            return 0
         except HandEdited as exc:  # ("Subtitle update failed" read like a fault for a file left alone on purpose)
             self.store.set_state(key, message=str(exc))
             log.info("%s: %s", key, exc)
@@ -3372,7 +3492,9 @@ class Service:
                 return 0
             message = str(exc) if isinstance(exc, FileExistsError) else "Check subtitle files and storage permissions."
             message = disk_trouble(exc) or message  # the same sentence Get facts gives
-            self.store.set_state(key, status="error", message="Subtitle update failed. Existing subtitles may be outdated. " + message)
+            blocked = trouble_folder(exc)
+            self.store.set_state(key, status="error", blocked=str(blocked) if blocked else None,
+                                 message="Subtitle update failed. Existing subtitles may be outdated. " + message)
             if disk_trouble(exc):  # a full or read-only disk fails for every title: one line each, not a traceback
                 log.error("re-rendering %s failed: %s", key, disk_trouble(exc))
             else:
@@ -3519,11 +3641,11 @@ class Service:
                     continue
                 if self._folder_went(key, e):
                     continue
-                log.error("processing %s failed: %s", key, traceback.format_exc())
+                trouble, blocked = disk_trouble(e), trouble_folder(e)
+                log.error("processing %s failed: %s", key, trouble or traceback.format_exc())
                 plain = isinstance(e, (RuntimeError, httpx.HTTPError, OSError)) and str(e)
-                if disk_trouble(e):
-                    plain, e = True, RuntimeError(disk_trouble(e))
-                self.store.set_state(key, status="error", message=str(e)[:300] if plain else
+                self.store.set_state(key, status="error", blocked=str(blocked) if blocked else None,
+                                     message=trouble or str(e)[:300] if trouble or plain else
                                      f"Something went wrong ({type(e).__name__}: {str(e)[:200]}). Press Get facts to try "
                                      "again. If it keeps happening, Settings › Download diagnostics and send the file.")
             finally:
