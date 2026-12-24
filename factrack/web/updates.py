@@ -5,6 +5,13 @@ who skipped it. Use local links so the card works on an offline server.
 """
 
 HIGHLIGHTS = (
+    ("0.7.0", (
+        ("Turn on facts in Plex.", "A button on each title’s page turns facts on for it, or for a whole show.", "/"),
+        ("More titles.", "Blu-ray and DVD rips with picture subtitles can show facts, and new titles no longer get stuck waiting.", None),
+        ("Easier setup.", "Paste your server’s address from the browser. Folder permission problems say what to change.", None),
+        ("Notifications and backups.", "Hear when facts are ready or something needs you, and back up everything to one file.", "/settings#notify"),
+        ("Runs on small machines.", "Big jobs use about a third of the processor time and carry on after a restart or an outage.", None),
+    )),
     ("0.6.1", (
         ("Posters.", "Your library, title pages and Now playing show posters from your own media server.", "/"),
         ("Shorter title pages.", "Facts are a short list you open one at a time, and the Library keeps your place.", "/"),

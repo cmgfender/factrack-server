@@ -1,0 +1,16 @@
+# Factrack server 0.7.0 release checks
+
+With the v0.7.0 tag checks enabled, 1208 tests and 10 subtests passed, with one skipped. All 59 browser checks passed on the same code. The package, Settings card, Unraid change list, README image pin and [release notes](../../releases/v0.7.0.md) agree.
+
+## What changed since 0.6.1
+
+- The server ran against real Jellyfin 12.4, 10.11 and 10.10, Emby 4.10, Plex 1.43, Radarr, Sonarr, Bazarr and ntfy servers, with made-up films and real community facts. A first setup on a real Jellyfin ended with a fact on screen at the right second in Jellyfin’s own player.
+- Updates from 0.4.0, 0.4.12, 0.4.31, 0.5.3 and 0.6.1 kept settings, password, facts and hand-edited files.
+- Internet, power, disk space and the media server were each cut in the middle of a big job. Every title got its facts afterwards without help.
+- Subtitles were damaged in six ways (another film, another episode, half a file, scenes cut, adverts added) on 72 titles at a time, in three rounds. Facts at the wrong moment went from 562 in 0.6.1 to 87. Undamaged subtitles gave none.
+- The whole community job on an 8,180-title library took 17 seconds of processor time, against 52 in 0.6.1, and wrote 26 MB, against 150.
+- The Docker image was built for PC and Raspberry Pi. The Raspberry Pi one was started in an emulator.
+
+## Not covered
+
+A real Blu-ray or DVD rip, the Plex app on a real TV, a real Raspberry Pi or NAS, the image running on Unraid, and Discord. The most damage left is in files that hold only the second half of a film, copies with scenes cut out and copies with adverts left in.
