@@ -44,6 +44,7 @@ from .sources import fetch_wikipedia, number_sources
 from .srt import Cue, read_srt
 from .sync import sync_track
 from .render import legacy_to_combined_srt, legacy_to_srt, to_combined_srt, to_srt
+from .placing import another_films, misplaced, without
 from .writing import cannot_write, disk_trouble, mount_help, not_mounted, trouble_folder
 from .track import build_track, edited_ids, playable, write_replacing
 from .client import COMMUNITY_REPO, SOURCES, TIERS, languages, merge_bundles, quality, cuts, pick_cut, to_cut, unchecked
@@ -3028,6 +3029,10 @@ class Service:
         With no dialogue, the times of the copy's picture subtitles come first (`bundle`: see picture_fit)."""
         if cues:
             fitted, stats = sync_track(track, cues)
+            if another_films(track, fitted, stats):
+                fitted, stats = track, {"notes": len(track["notes"]), "anchored": 0, "hidden": [], "speed": 1}
+            elif wrong := misplaced(track, fitted, stats):
+                fitted, stats = without(fitted, stats, wrong)
             if stats["anchored"] or stats.get("timing_matches") or len(cuts(track)) == 1:
                 return fitted, stats
             moved, report = self._cut_for_video(track, video, rating_key, parts)
