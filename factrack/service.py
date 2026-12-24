@@ -28,7 +28,7 @@ from pathlib import Path
 import httpx
 
 from . import client as client_mod, llm as llm_mod
-from .config import Store
+from .config import Store, read_json
 from .generate import generate_notes
 from .media import (NoSubtitles, UnreadSubtitles, edition_name, embedded_text_streams, find_dialogue, glob_escape,
                     sidecar_candidates, stacked, unplaced_parts, video_duration_ms, VIDEO_EXTS)
@@ -69,6 +69,16 @@ RESUMED = ("bulk", "bulk-community", "new", "nightly", "community")  # jobs that
 # The tracks' names in Jellyfin and Emby. In this order by the alphabet: with its default settings, Jellyfin turns on
 # the first subtitle file beside a film by itself, and nobody asked for the whole film's captions.
 FACTS_NAME, BOTH_NAME = "Factrack", "Subtitles + Factrack"
+SHORT_NAMES = 143  # bytes in a file name every drive takes; most take 255, encrypted folders (a Synology's) only this
+
+
+def _name_fits(video: Path, code: str) -> bool:
+    size = len(os.fsencode(f"{video.stem}.{code}.srt"))
+    try:
+        return size <= SHORT_NAMES or size <= os.pathconf(video.parent, "PC_NAME_MAX")
+    except (OSError, ValueError, AttributeError):  # (not there just now, or Windows)
+        return size <= 255
+
 
 # An app asked for notes for a title someone is about to watch: the AI writes the stretch from where they start
 # first (this long), saves those notes so the player can show them, then writes the rest of the title.
@@ -785,7 +795,7 @@ class Service:
 
     def own_sidecars(self, item: PlexItem) -> list[Path]:
         """Our subtitle files beside a title's videos, in either track's code."""
-        return [p for video in self.local_videos(item) for lang in self._all_codes()
+        return [p for video in self.local_videos(item) for lang in self._all_codes(video)
                 if self._owned(p := video.with_name(f"{video.stem}.{lang}.srt"))]
 
     def _remove_own(self, path: Path) -> None:
@@ -796,7 +806,7 @@ class Service:
         """Facts files beside this title that Factrack wrote and their owner has changed since."""
         out = []
         for video in self.local_videos(item):
-            for code in self._all_codes():
+            for code in self._all_codes(video):
                 path = video.with_name(f"{video.stem}.{code}.srt")
                 try:
                     if (path.is_file() and not path.is_symlink() and self._receipt(path).is_file()
@@ -848,7 +858,6 @@ class Service:
         or deleted in a media folder, removed from the media app): our subtitle files beside it are left over, with
         no video to play them with. Ours go; anyone else's stay. A folder that isn't there (a share not mounted, a
         folder moved with everything in it) is never touched."""
-        codes = self._all_codes()
         removed, done = 0, []
         kind = lambda key: "files" if key.startswith("file-") else key.split("-", 1)[0] if key.startswith(  # noqa: E731
             ("jellyfin-", "emby-")) else "plex"
@@ -875,7 +884,7 @@ class Service:
                 continue
             with self._sidecar_lock:
                 for video in videos:
-                    for code in codes:
+                    for code in self._all_codes(video):
                         p = video.with_name(f"{video.stem}.{code}.srt")
                         try:
                             if self._owned(p):
@@ -890,40 +899,42 @@ class Service:
         if removed:
             log.info("Removed %d subtitle file%s left beside videos that are gone", removed, "" if removed == 1 else "s")
 
-    def _all_codes(self) -> list[str]:
+    def _all_codes(self, video: Path | None = None) -> list[str]:
         """Every code a file of ours can be under: the two tracks' codes now, and the ones they had before. With
-        Jellyfin or Emby, also each code with a track name before it (_track_codes)."""
+        Jellyfin or Emby, also each code with a track name before it (_track_codes). Beside a `video`: those its name
+        leaves room for (asking for a file with a longer name is an error, not a no)."""
         s = self.store.settings
         codes = [c for c in dict.fromkeys([s.sub_lang, s.sub_combined_lang, *s.sub_codes_past])
                  if isinstance(c, str) and re.fullmatch(r"[a-z]{2,3}", c)]
-        return codes + ([f"{name}.{c}" for c in codes for name in (FACTS_NAME, BOTH_NAME)] if s.sub_names_used else [])
+        codes += [f"{name}.{c}" for c in codes for name in (FACTS_NAME, BOTH_NAME)] if s.sub_names_used else []
+        return [c for c in codes if video is None or _name_fits(video, c)]
 
-    def _track_codes(self, item: PlexItem | None) -> tuple[str, str]:
+    def _track_codes(self, item: PlexItem | None, video: Path | None = None) -> tuple[str, str]:
         """What goes between the video's name and .srt for the facts track and the dialogue + facts one. Jellyfin
         shows a word placed before the language as the track's name, and Emby shows it under the track; Plex has no
-        way to name one."""
+        way to name one. Beside a `video` whose own name leaves no room for that word, the track goes without it."""
         s = self.store.settings
         if item is None or item.source not in ("jellyfin", "emby"):
             return s.sub_lang, s.sub_combined_lang
-        return f"{FACTS_NAME}.{s.sub_lang}", f"{BOTH_NAME}.{s.sub_combined_lang}"
+        return tuple(named if video is None or _name_fits(video, named) else code for named, code in (
+            (f"{FACTS_NAME}.{s.sub_lang}", s.sub_lang), (f"{BOTH_NAME}.{s.sub_combined_lang}", s.sub_combined_lang)))
 
-    def _retired_codes(self, item: PlexItem | None = None) -> list[str]:
+    def _retired_codes(self, item: PlexItem | None = None, video: Path | None = None) -> list[str]:
         """Codes no file of ours belongs under now: earlier codes, and the dialogue + facts track's while it's off."""
-        facts, both = self._track_codes(item)
+        facts, both = self._track_codes(item, video)
         now = {facts} | ({both} if self.store.settings.sub_combined else set())
-        return [c for c in self._all_codes() if c not in now]
+        return [c for c in self._all_codes(video) if c not in now]
 
     def _retire_old_files(self, item: PlexItem, previous: dict | None = None) -> int:
         """Remove a title's files of ours under codes no longer used. A title whose files can't be written again
         (it lost its dialogue subtitles) kept them under the old code for good, beside nothing that says so: those
         move to the code now used (`previous`: the settings before the change), since they are still timed right."""
         removed = 0
-        codes = self._retired_codes(item)
         state = self.store.get_state(item.rating_key)
-        if not codes or state.get("after_viewing"):
+        if not self._retired_codes(item) or state.get("after_viewing"):
             return 0
-        moves = self._new_code_for(item, previous) if state.get("status") == "no-subs" else {}
-        if any("." in code for code in moves.values()) and not self.store.settings.sub_names_used:
+        unwritten = state.get("status") == "no-subs"
+        if unwritten and "." in self._track_codes(item)[0] and not self.store.settings.sub_names_used:
             self.store.update_settings(sub_names_used=True)  # as write_sidecar: so they are found again as ours
         try:
             videos = self.local_videos(item)
@@ -931,7 +942,8 @@ class Service:
             return 0
         with self._sidecar_lock:
             for video in videos:
-                for code in codes:
+                moves = self._new_code_for(item, previous, video) if unwritten else {}
+                for code in self._retired_codes(item, video):
                     try:
                         if self._owned(p := video.with_name(f"{video.stem}.{code}.srt")):
                             if code not in moves or not self._move_own(p, video, moves[code]):
@@ -951,10 +963,10 @@ class Service:
         self._change_receipt(self._receipt(path), None)
         return True
 
-    def _new_code_for(self, item: PlexItem, previous: dict | None) -> dict[str, str]:
+    def _new_code_for(self, item: PlexItem, previous: dict | None, video: Path) -> dict[str, str]:
         """What a file of ours under an earlier code is called now: facts stay facts, dialogue + facts the same."""
         s = self.store.settings
-        facts, both = self._track_codes(item)
+        facts, both = self._track_codes(item, video)
         was = previous or {}
         out = {}
         for now, name, codes in ((facts, FACTS_NAME, (s.sub_lang, was.get("sub_lang"))),
@@ -963,7 +975,7 @@ class Service:
                 continue
             for code in codes:
                 if code:
-                    out.update({code: now, f"{name}.{code}": now})
+                    out.update({c: now for c in (code, f"{name}.{code}") if _name_fits(video, c)})
         return out
 
     def _clear_strays(self, strays: list[Path]) -> None:
@@ -1086,7 +1098,7 @@ class Service:
                       if not any((folder / (video.stem + ext)).exists() for ext in VIDEO_EXTS)]
         with self._sidecar_lock:
             for video in gone + came_along:
-                for code in self._all_codes():
+                for code in self._all_codes(video):
                     try:
                         if self._owned(p := video.with_name(f"{video.stem}.{code}.srt")):
                             self._remove_own(p)
@@ -1096,7 +1108,7 @@ class Service:
             # knowing it, the title showed an error and advised other subtitle codes.
             for video in gone:
                 for new in [folder / video.name for folder in here if not video.parent.is_dir()]:
-                    for code in self._all_codes():
+                    for code in self._all_codes(video):
                         was, now = (self._receipt(v.with_name(f"{v.stem}.{code}.srt")) for v in (video, new))
                         path = new.with_name(f"{new.stem}.{code}.srt")
                         # (not one just as Factrack wrote it, by a later record from another folder it was in)
@@ -1332,7 +1344,7 @@ class Service:
         if self.store.get_state(key).get("put_back"):
             return False
         for video in self.local_videos(item):
-            for code in self._track_codes(item):
+            for code in self._track_codes(item, video):
                 path = video.with_name(f"{video.stem}.{code}.srt")
                 if self._receipt(path).is_file() and not path.exists():
                     log.info("%s: its subtitle file was deleted; writing it again", item.label)
@@ -1507,7 +1519,7 @@ class Service:
                         if len(body) > self.MAX_BUNDLE_BYTES:
                             log.warning("%s: bundle bigger than %d MB, ignored", full, self.MAX_BUNDLE_BYTES >> 20)
                             return None
-            track = json.loads(bytes(body), parse_float=fk_number)  # 1000.0 is the whole number 1000 (SPEC 11.1)
+            track = read_json(body, parse_float=fk_number)  # 1000.0 is the whole number 1000 (SPEC 11.1)
         except httpx.HTTPError as e:
             self._repo_failed(url)
             raise CommunityDown(f"{url}: {e}") from e
@@ -1614,7 +1626,7 @@ class Service:
                             body += chunk
                             if len(body) > self.MAX_INDEX_BYTES:
                                 raise ValueError("index too big")
-                        data = json.loads(bytes(body))
+                        data = read_json(body)
                         titles = data.get("titles") if isinstance(data, dict) else None
                         if isinstance(titles, list) and str(data.get("format", "")).startswith("factrack-index/0."):
                             paths = frozenset(t["path"] for t in titles
@@ -1677,7 +1689,7 @@ class Service:
                             body += chunk
                             if len(body) > self.MAX_SMALL_BYTES:
                                 raise ValueError("too big")
-                        got = json.loads(bytes(body))
+                        got = read_json(body)
         except (httpx.HTTPError, ValueError, RecursionError):
             return hit[1] if hit else None  # couldn't read it now: keep what we had
         self._small[full] = (time.time(), got)
@@ -2256,7 +2268,7 @@ class Service:
 
     def _their_files(self, item: PlexItem) -> list[Path]:
         return [video.with_name(f"{video.stem}.{code}.srt") for video in self.local_videos(item)
-                for code in dict.fromkeys(self._track_codes(item))]
+                for code in dict.fromkeys(self._track_codes(item, video))]
 
     def _nothing_known(self, track_key: str | None) -> bool:
         """Every switched-on repository's current index was read and none lists this title, and nothing is saved for
@@ -2514,6 +2526,8 @@ class Service:
     def check_community(self, rating_key: str) -> dict:
         """Look at the community's notes for one title afresh and send them to Plex. Never asks the AI."""
         item = self.items[rating_key]
+        if not item.track_key:  # (it lost its match while it waited)
+            return self.process(rating_key, trigger="community")
         self.forget_community(item.track_key)
         if not self.community_answered(item.track_key):
             # Not "its notes were removed": leave the subtitles as they are (rewriting them now would drop every
@@ -2842,8 +2856,8 @@ class Service:
         times, as such a copy gets when it never had any: writing that again moves nothing."""
         if len(cuts(track)) > 1 or self.picture_fit(track, track, video, item.rating_key):
             return None
-        codes = self._new_code_for(item, previous)
-        facts, _ = self._track_codes(item)
+        codes = self._new_code_for(item, previous, video)
+        facts, _ = self._track_codes(item, video)
         given = {n.get("start_ms") for n in track.get("notes") or []}
         for code in [facts, *(c for c, now in codes.items() if now == facts and c != facts)]:
             path = video.with_name(f"{video.stem}.{code}.srt")
@@ -3141,11 +3155,13 @@ class Service:
         Plex gives tracks numbers of their own; a file written again under its name moves nothing.)"""
         if item.source != "jellyfin":
             return False
-        s = self.store.settings
-        facts, both = self._track_codes(item)
-        wanted = {facts, both} if s.sub_combined else {facts}
-        return any(v.with_name(f"{v.stem}.{code}.srt").is_file() != (code in wanted)
-                   for v in videos for code in {*self._all_codes(), facts, both})
+        for v in videos:
+            facts, both = self._track_codes(item, v)
+            wanted = {facts, both} if self.store.settings.sub_combined else {facts}
+            if any(v.with_name(f"{v.stem}.{code}.srt").is_file() != (code in wanted)
+                   for code in {*self._all_codes(v), facts, both}):
+                return True
+        return False
 
     def being_watched(self, item: PlexItem) -> bool:
         """Whether anyone has this title open in the media server, also paused. False when it doesn't say."""
@@ -3193,7 +3209,7 @@ class Service:
         for key, item in list(self.items.items()):
             if not noted or not item.track_key or (self.store.get_state(key).get("status") or "new") != "new":
                 continue
-            paths = [v.with_name(f"{v.stem}.{code}.srt") for v in self._mapped(item) for code in self._track_codes(item)]
+            paths = [v.with_name(f"{v.stem}.{code}.srt") for v in self._mapped(item) for code in self._track_codes(item, v)]
             if any(self._receipt(p).name in noted for p in paths) and self.enqueue_if_current(item, "community"):
                 queued.append(key)
         if queued:
@@ -3399,8 +3415,8 @@ class Service:
         # Of the facts shown, how many the AI wrote and nobody checked: the Library's badge counts these. It counted
         # every fact the title has, so a title showing 13 facts said "17 AI, not checked".
         stats = {**stats, "unchecked": sum(1 for n in fitted.get("notes") or [] if isinstance(n, dict) and unchecked(n))}
-        facts_code, both_code = self._track_codes(self.items.get(rating_key) if rating_key else None)
-        if facts_code != s.sub_lang and not s.sub_names_used:
+        facts_code, both_code = self._track_codes(self.items.get(rating_key) if rating_key else None, video)
+        if (facts_code, both_code) != (s.sub_lang, s.sub_combined_lang) and not s.sub_names_used:
             self.store.update_settings(sub_names_used=True)  # so these files are found again after a switch to Plex
         dest = video.with_name(f"{video.stem}.{facts_code}.srt")
         outputs = {dest: to_srt(fitted, s.sub_prefix)}
@@ -3431,7 +3447,7 @@ class Service:
                                    legacy_to_combined_srt(legacy, old_dialogue, previous["sub_prefix"])):
                         self._adopt_legacy(combined, render)
             # The same track under its other name: Jellyfin's and Emby's before 0.7, or a named one after moving to Plex
-            renamed = [video.with_name(f"{video.stem}.{c}.srt") for c in self._all_codes()
+            renamed = [video.with_name(f"{video.stem}.{c}.srt") for c in self._all_codes(video)
                        if c.rsplit(".", 1)[-1] in (s.sub_lang, s.sub_combined_lang)] if s.sub_names_used else []
             renamed = [p for p in renamed if p not in outputs and p != combined and p.is_file()]
             for path in renamed:
@@ -3656,7 +3672,7 @@ class Service:
                 return 0
             s = self.store.settings
             codes = self._old_codes(previous) | {*self._track_codes(item), s.sub_lang, s.sub_combined_lang} - {None}
-            files = [v.with_name(f"{v.stem}.{code}.srt") for v in videos for code in codes]
+            files = [v.with_name(f"{v.stem}.{code}.srt") for v in videos for code in codes if _name_fits(v, code)]
             had = {p for p in files if p.is_file()}
             srt, stats = self.write_sidecars(videos, bundle, key, previous, cues=cues, cue_video=timed)
             # A file added or taken away (a new code, the dialogue + trivia track switched on, a part's first file)
@@ -4218,6 +4234,10 @@ def _cue_dicts(cues) -> list[dict]:
             for c in cues or []]
 
 
+CLOCK_END_MS = 100 * 3_600_000  # a subtitle file's clock stops at 99:59:59
+TEXT_END = 5_000  # the spec allows 200 characters: past this it isn't a fact, and one line of 30,000 can stop a player
+
+
 def usable_bundle(bundle) -> dict | None:
     """Read a community bundle the way a reader should: tolerantly. Fields this server doesn't know (from a newer
     0.x format) are kept and ignored, and a note that can't be shown is dropped rather than losing the whole
@@ -4227,7 +4247,8 @@ def usable_bundle(bundle) -> dict | None:
     # The same rule as every reference library (client.usable, SPEC 11.1), so this server and an app reading the
     # community's files directly always show the same notes. (It used to also want an anchor, so a note without
     # one played in apps and not here; and `notes` or `official` of the wrong type raised.)
-    notes = [n for n in (bundle.get("notes") if isinstance(bundle.get("notes"), list) else []) if fk_usable(n)]
+    notes = [n for n in (bundle.get("notes") if isinstance(bundle.get("notes"), list) else []) if fk_usable(n)
+             and n["start_ms"] + n["duration_ms"] < CLOCK_END_MS and len(n["text"]) <= TEXT_END]
     if not notes:
         return None
     ids = {n["id"] for n in notes}

@@ -1945,7 +1945,10 @@ def _same_words(wa: set, wb: set, near: bool = False) -> bool:
 
 
 def _host(url: str) -> str:
-    return urllib.parse.urlsplit(str(url)).hostname or ""
+    try:
+        return urllib.parse.urlsplit(str(url)).hostname or ""
+    except ValueError:  # not an address at all ("http://[")
+        return ""
 
 
 def proof_issues(note: dict) -> list[str]:

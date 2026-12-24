@@ -138,7 +138,10 @@ def as_bundle(track: dict) -> dict:
         return track
     lang = track.get("language", DEFAULT_LANG)
     notes = []
-    for n in track.get("notes", []):
+    old = track.get("notes")
+    for n in old if isinstance(old, list) else []:
+        if not isinstance(n, dict):
+            continue
         n = {k: v for k, v in n.items() if k not in ("sync", "translated_from")}
         n.setdefault("lang", lang)
         notes.append(n)
@@ -150,7 +153,7 @@ def as_bundle(track: dict) -> dict:
         "reference": track.get("reference") or {"runtime_ms": track.get("reference_runtime_ms") or 0,
                                                  "edition": track.get("edition")},
         "license": track.get("license", "CC-BY-SA-4.0"),
-        "official": [n["id"] for n in notes],
+        "official": [n["id"] for n in notes if isinstance(n.get("id"), str)],
         "notes": notes,
     }
     for k in ("generated", "rejected"):

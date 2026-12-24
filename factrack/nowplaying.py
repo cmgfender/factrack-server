@@ -291,7 +291,10 @@ class Devices:
         self.invites: dict[str, float] = {}  # sha256 of a QR invite -> when it runs out
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
-            listed = [d for d in data.get("devices", []) if isinstance(d, dict) and d.get("token_sha256")]
+            listed = data.get("devices", [])
+            if not isinstance(listed, list):
+                raise ValueError("no list of devices in it")
+            listed = [d for d in listed if isinstance(d, dict) and d.get("token_sha256")]
             self.devices = [d for d in listed if self._whole(d)]
             if len(self.devices) != len(listed):
                 # (one entry that isn't whole failed the Settings page's list of devices, and every device's requests)

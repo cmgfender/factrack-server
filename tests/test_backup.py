@@ -161,3 +161,43 @@ def test_damaged_facts_in_a_backup_are_left_out(server):
         z.writestr("tracks/movies/tt3.json", json.dumps({"title": "Odd", "notes": [{"id": "n1", "start_ms": "x"}, 4]}))
     assert web.post("/api/ui/restore-backup", content=out.getvalue()).status_code == 200
     assert store.load_track("movies/tt1") and not store.load_track("movies/tt2") and not store.load_track("movies/tt3")
+
+
+# ---- a backup (or a settings folder) with something of the wrong kind in it ----
+
+@pytest.mark.parametrize("wrong", [{"official": 5}, {"notes": 7}, {"notes": [3, {"text": "no id"}]}, {"reference": [1]},
+                                   {"ids": "x"}, {"title": "half \ud83d"}])
+def test_facts_edited_by_hand_into_the_wrong_kind(tmp_path, wrong):
+    """One wrong list in one title's file, and every app that asked for the titles got a server error."""
+    import json
+    from factrack.config import Store
+    from factrack.service import Service
+    from factrack.web.app import create_app
+    store = Store(tmp_path / "config")
+    good = {"format": "factrack-bundle/0.2", "title": "Heat", "ids": {"imdb": "tt0113277"}, "license": "CC-BY-SA-4.0",
+            "reference": {"runtime_ms": 600_000}, "official": ["a"],
+            "notes": [{"id": "a", "start_ms": 1000, "duration_ms": 5000, "text": "A fact."}]}
+    path = store.track_path("movies/tt0113277")
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(dict(good, **wrong)))
+    store.update_settings(setup_complete=True, community_enabled=False)
+    c = TestClient(create_app(store, Service(store), background=False), base_url="http://127.0.0.1:8642",
+                   raise_server_exceptions=False)
+    assert c.get("/api/v1/tracks").status_code == 200
+    assert c.get("/api/v1/tracks/movies/tt0113277").status_code < 500
+
+
+def test_a_setting_that_isnt_one_of_its_choices_goes_back_to_the_default(tmp_path):
+    import json
+    from factrack.config import Settings, Store
+    (tmp_path / "settings.json").write_text(json.dumps(
+        {"notes_source": "nowhere", "ai_provider": "x", "notes_level": "", "notes_set": "all", "ai_when": "ask"}))
+    s = Store(tmp_path).settings
+    assert (s.notes_source, s.ai_provider, s.notes_level) == (Settings.notes_source, Settings.ai_provider, Settings.notes_level)
+    assert (s.notes_set, s.ai_when) == ("all", "ask")
+
+
+def test_a_paired_devices_file_that_holds_no_list(tmp_path):
+    from factrack.nowplaying import Devices
+    (tmp_path / "devices.json").write_text('{"devices": 5}')
+    assert Devices(tmp_path).devices == []

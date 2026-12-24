@@ -119,6 +119,9 @@ def read(data: bytes) -> dict[str, bytes]:
 
 
 def _shows(track: dict) -> bool:
+    notes = track.get("notes", [])  # (the file of what the owner hid and changed holds none)
+    if not isinstance(notes, list) or not all(isinstance(n, dict) for n in notes):
+        return False
     try:
         playable(track, "all", "heavy", "en")
         return True

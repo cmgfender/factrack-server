@@ -17,7 +17,7 @@ _DISK_TROUBLE = {
                  "read/write (on Unraid, the template's Media path without :ro). " + _BY_ITSELF,
     errno.EACCES: "Factrack isn't allowed to write to {where}{owner} " + _BY_ITSELF,
     errno.ENAMETOOLONG: "A video's file name in {where} is too long to put a subtitle file beside it (a file name "
-                        "can be at most 255 bytes). Shorten the video's name, then press Get facts.",
+                        "can be at most 255 bytes, or 143 in an encrypted folder). Shorten the video's name, then press Get facts.",
 }
 _DISK_TROUBLE[errno.EPERM] = _DISK_TROUBLE[errno.EACCES]
 ROOM = 1024 * 1024  # less than this free may be a full disk: a title's files take up to a few hundred kB

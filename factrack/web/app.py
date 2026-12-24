@@ -332,7 +332,11 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 fwd = (request.headers.get("x-forwarded-host") or "").split(",")[0].strip().lower()
                 if fwd and auth.host_is_local(next(iter(ours))) and fwd.split(":")[0] in auth.allowed_hosts():
                     ours.add(fwd)  # behind your own proxy (its name is in FACTRACK_ALLOWED_HOSTS): count its name too
-                if urlsplit(origin).netloc.lower() not in ours:
+                try:
+                    theirs = urlsplit(origin).netloc.lower()
+                except ValueError:  # "http://[": no browser sends that, and it was a server error
+                    theirs = None
+                if theirs not in ours:
                     log.warning("Refused %s %s from another site (%s)", request.method, request.url.path, origin)
                     return JSONResponse({"detail": "Refused: this request came from another web site."}, 403)
                 # A browser page at a domain pointed at this server (DNS rebinding) counts as "this site", and apps'
@@ -370,9 +374,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if not request.url.path.startswith("/api/v1"):
             try:
                 return await request_validation_exception_handler(request, exc)
-            except UnicodeDecodeError:
-                # The usual answer quotes the body back, and a body that isn't UTF-8 text can't be quoted: it was
-                # a server error with a traceback in the log, on the sign-in address too.
+            except ValueError:
+                # The usual answer quotes the body back, and a body that isn't UTF-8 text, or NaN, can't be quoted: it
+                # was a server error with a traceback in the log, on the sign-in address too.
                 return JSONResponse({"detail": "The request body must be JSON in UTF-8 text"}, 422)
         e = (exc.errors() or [{}])[0]
         name = str((e.get("loc") or ["", "value"])[-1])
@@ -1123,9 +1127,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             if show.startswith("tvdb-"):
                 raise HTTPException(400, "That's a show. Pick a movie")
             track_key = f"movies/{show}"
-        try:
-            new = service.match_file(key, track_key, body.get("title"), body.get("year") if isinstance(body.get("year"), int) else None,
-                                     show=body.get("show") is True)
+        title, year = body.get("title"), body.get("year")
+        try:  # (a title that wasn't text was kept, and the Library couldn't be opened any more)
+            new = service.match_file(key, track_key, title[:300] if isinstance(title, str) else None,
+                                     year if isinstance(year, int) else None, show=body.get("show") is True)
         except ValueError as e:
             raise HTTPException(400, str(e))
         if new.track_key:  # what the community has comes at once; the AI only as Settings allow for a new title
@@ -1641,7 +1646,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         track = as_bundle(track)
         track["notes"] = sorted(track.get("notes", []), key=lambda n: n["start_ms"])
         ids = {n["id"] for n in track["notes"]}
-        official = [i for i in track.get("official", []) if i in ids]
+        ranked = track.get("official")
+        official = [i for i in ranked if isinstance(i, str) and i in ids] if isinstance(ranked, list) else []
         track["official"] = official + sorted(ids - set(official))  # new notes join the end of the ranking
         shown, _ = service.bundle_for_item(it, _editor_source())
         track = _with_credits(it, track, (shown or {}).get("notes") or [])

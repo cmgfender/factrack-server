@@ -167,6 +167,22 @@ _TEXT_LISTS = ("libraries", "media_roots", "jellyfin_libraries", "emby_libraries
                "sub_codes_past")
 _TEXT_TABLES = ("path_mappings", "ai_api_keys")
 _TABLES_OF_TABLES = ("media_profiles", "file_matches", "ai_profiles")
+# Settings that are one of a few words. Any other failed every request for facts, or every change of a setting.
+_ONE_OF = {"notes_source": ("community", "server", "both"), "notes_set": ("official", "all"),
+           "notes_level": ("light", "medium", "heavy", "maximalist"),
+           "ai_provider": ("none", "anthropic", "gemini", "openai", "ollama"), "ai_when": ("new", "play", "ask")}
+
+
+def read_json(body: bytes | bytearray, **how):
+    """A repository's file (or one of ours), as JSON. Half a character ("\\ud83d" without its other half, from an emoji cut in two) is
+    valid JSON, but nothing can send or save it: one in one fact and the list of every title answered 500."""
+    data = json.loads(bytes(body), **how)
+    if b"\\ud" in body or b"\\uD" in body:
+        text = json.dumps(data, ensure_ascii=False)
+        whole = text.encode("utf-8", "replace").decode("utf-8")  # half a character becomes "?"
+        if whole != text:
+            return json.loads(whole, **how)
+    return data
 
 
 class ConfigNotWritable(OSError):
@@ -253,6 +269,8 @@ class Store:
                 ok = all(isinstance(x, str) for x in v.values())
             elif ok and k in _TABLES_OF_TABLES:
                 ok = all(isinstance(x, dict) for x in v.values())
+            elif ok and k in _ONE_OF:
+                ok = v in _ONE_OF[k]
             if ok:
                 known[k] = v
             else:
@@ -442,7 +460,18 @@ class Store:
         from .track import as_bundle
         p = self.track_path(track_key)
         t = self._read_json(p, None) if p.exists() else None
-        return as_bundle(t) if isinstance(t, dict) and t else None
+        t = as_bundle(t) if isinstance(t, dict) and t else None
+        if t is not None:  # edited by hand, or from a damaged backup: one wrong list failed every list of titles
+            notes = t.get("notes") if isinstance(t.get("notes"), list) else []
+            whole = [n for n in notes if isinstance(n, dict) and isinstance(n.get("id"), str)]
+            if len(whole) != len(notes) or not isinstance(t.get("notes"), list):
+                t = dict(t, notes=whole)
+            if not isinstance(t.get("official", []), list):
+                t = dict(t, official=[])
+            for k, kind in (("ids", dict), ("reference", dict), ("rejected", list), ("generated", dict)):
+                if t.get(k) is not None and not isinstance(t[k], kind):
+                    t = {a: b for a, b in t.items() if a != k}
+        return t
 
     def save_track(self, track_key: str, track: dict) -> Path:
         with self.track_lock(track_key):
@@ -512,7 +541,10 @@ class Store:
     def load_layer(self, track_key: str) -> dict:
         """What this server changed about a title's community notes: {"hidden": [note ids]}."""
         with self.track_lock(track_key):
-            return self._read_json(self.track_path(track_key).with_suffix(".layer"), None) or {}
+            layer = self._read_json(self.track_path(track_key).with_suffix(".layer"), {})
+        if "hidden" in layer and not (isinstance(layer["hidden"], list) and all(isinstance(i, str) for i in layer["hidden"])):
+            layer = dict(layer, hidden=[i for i in layer["hidden"] if isinstance(i, str)] if isinstance(layer["hidden"], list) else [])
+        return layer
 
     def save_layer(self, track_key: str, layer: dict) -> None:
         with self.track_lock(track_key):
@@ -629,7 +661,7 @@ class Store:
         """The file's contents, or `default` when it's missing or damaged. With a default of {} or [], a file holding
         another kind of value (a bad hand edit) counts as damaged too: every caller expects that kind."""
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = read_json(path.read_bytes())
         except FileNotFoundError:
             return default
         except (ValueError, OSError, RecursionError) as e:  # damaged (a crash mid-write on an old version, a bad hand edit)

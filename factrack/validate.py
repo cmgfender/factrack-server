@@ -29,9 +29,12 @@ def load_schema(kind: str = "factrack-bundle-0.2") -> dict:
 
 def note_problems(n: dict, runtime: int | None = None) -> list[str]:
     out, nid = [], n.get("id")
-    dur = n.get("duration_ms") or 0
+    dur = n.get("duration_ms")
+    dur = dur if isinstance(dur, (int, float)) else 0
     texts = [(n.get("lang", "en"), str(n.get("text", "")))]
-    texts += [(lang, str(t.get("text", ""))) for lang, t in (n.get("translations") or {}).items() if isinstance(t, dict)]
+    translations = n.get("translations")
+    texts += [(lang, str(t.get("text", ""))) for lang, t in (translations if isinstance(translations, dict) else {}).items()
+              if isinstance(t, dict)]
     for lang, text in texts:
         if re.search(r"https?://", text):
             out.append(f"note {nid} ({lang}): put links in sources, not in the note text")
@@ -39,7 +42,7 @@ def note_problems(n: dict, runtime: int | None = None) -> list[str]:
         if dur and width * 1000 / dur > MAX_CPS:
             out.append(f"note {nid} ({lang}): too fast to read ({width} characters in {dur / 1000:g} s; "
                        f"allow at least {-(-width * 1000 // MAX_CPS) / 1000:g} s)")
-    for src in n.get("sources") or []:
+    for src in n["sources"] if isinstance(n.get("sources"), list) else []:
         if isinstance(src, dict) and copied_from(texts[0][1], str(src.get("quote", ""))):
             out.append(f"note {nid}: reword it; it copies the source sentence")
     if runtime and isinstance(n.get("start_ms"), int) and n["start_ms"] > runtime:
@@ -83,8 +86,10 @@ def validate_track(track: dict, path: Path | None = None) -> list[str]:
         return ["not a Factrack track: the file must hold one JSON object"]
     if track.get("format") == "factrack/0.1":
         from .track import as_bundle
+        if not isinstance(track.get("notes"), list) or not all(isinstance(n, dict) for n in track["notes"]):
+            return ["notes: must be a list of notes"]
         track = as_bundle(track)
-    kind = KINDS.get(track.get("format"))
+    kind = KINDS.get(track["format"]) if isinstance(track.get("format"), str) else None
     if kind is None:
         return [f"format must be one of: {', '.join(KINDS)}"]
     problems = []
@@ -94,20 +99,25 @@ def validate_track(track: dict, path: Path | None = None) -> list[str]:
         problems.append(f"{where}: {_plain(err)}")
     if kind == "factrack-note-0.2":
         return problems + note_problems(track)
-    notes = [n for n in track.get("notes") or [] if isinstance(n, dict)]
+    notes = track.get("notes")
+    notes = [n for n in notes if isinstance(n, dict)] if isinstance(notes, list) else []
     ids = [n.get("id") for n in notes]
     dupes = sorted({str(i) for i in ids if ids.count(i) > 1})
     if dupes:
         problems.append(f"duplicate note ids: {', '.join(dupes)}")
-    runtime = (track.get("reference") or {}).get("runtime_ms")
+    reference = track.get("reference")  # (any of these can be the wrong kind of thing: said above, so not a crash here)
+    runtime = reference.get("runtime_ms") if isinstance(reference, dict) else None
+    runtime = runtime if isinstance(runtime, (int, float)) else None
     for n in notes:
         problems += note_problems(n, runtime)
     if kind == "factrack-bundle-0.2":
-        missing = [i for i in track.get("official", []) if i not in ids]
+        official = track.get("official")
+        missing = [str(i) for i in official if i not in ids] if isinstance(official, list) else []
         if missing:
             problems.append(f"official list names notes that don't exist: {', '.join(missing)}")
     if kind == "factrack-0.2":
-        ordered = sorted(notes, key=lambda n: n.get("start_ms", 0))
+        timed = [n for n in notes if isinstance(n.get("start_ms"), int) and isinstance(n.get("duration_ms", 0), int)]
+        ordered = sorted(timed, key=lambda n: n["start_ms"])
         for a, b in zip(ordered, ordered[1:]):
             if a["start_ms"] + a.get("duration_ms", 0) > b["start_ms"]:
                 problems.append(f"notes {a.get('id')} and {b.get('id')} overlap on screen")

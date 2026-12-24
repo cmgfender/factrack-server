@@ -53,7 +53,7 @@ def test_facts_come_before_the_whole_dialogue():
 def test_files_from_before_are_renamed_by_the_update(home, monkeypatch):
     service, use, files, _ = home
     with monkeypatch.context() as m:
-        m.setattr(Service, "_track_codes", lambda self, item: ("zxx", "mis"))
+        m.setattr(Service, "_track_codes", lambda self, *_: ("zxx", "mis"))
         use("jellyfin")
     assert files() == {"Film.zxx.srt", "Film.mis.srt"}
     service.rerender_all()
@@ -66,7 +66,7 @@ def test_the_update_renames_the_files_of_a_title_that_lost_its_subtitles(home, m
     for noticed in (False, True):
         video.with_name("Film.en.srt").write_text("1\n00:00:15,000 --> 00:00:17,000\nHello there, friend.\n")
         with monkeypatch.context() as m:
-            m.setattr(Service, "_track_codes", lambda self, item: ("zxx", "mis"))
+            m.setattr(Service, "_track_codes", lambda self, *_: ("zxx", "mis"))
             assert use("jellyfin")["status"] == "ready"
             before = video.with_name("Film.zxx.srt").read_text(encoding="utf-8")
             assert "00:00:15" in before
@@ -90,7 +90,7 @@ def test_the_update_renames_the_files_of_a_copy_that_lost_its_subtitles(home, mo
     for v, second in ((video, 15), (other, 25)):
         v.with_name(f"{v.stem}.en.srt").write_text(f"1\n00:00:{second},000 --> 00:00:{second + 2},000\nHello there, friend.\n")
     with monkeypatch.context() as m:
-        m.setattr(Service, "_track_codes", lambda self, item: ("zxx", "mis"))
+        m.setattr(Service, "_track_codes", lambda self, *_: ("zxx", "mis"))
         assert service.process("jellyfin-1")["status"] == "ready"
     before = video.with_name("Film.zxx.srt").read_text(encoding="utf-8")
     assert "00:00:15" in before
@@ -105,7 +105,7 @@ def test_the_update_renames_the_files_of_a_copy_that_lost_its_subtitles(home, mo
 def test_an_edited_old_file_stays_the_only_one(home, monkeypatch):
     service, use, files, video = home
     with monkeypatch.context() as m:
-        m.setattr(Service, "_track_codes", lambda self, item: ("zxx", "mis"))
+        m.setattr(Service, "_track_codes", lambda self, *_: ("zxx", "mis"))
         use("jellyfin")
     mine = video.with_name("Film.zxx.srt")
     mine.write_text(mine.read_text().replace("A fact.", "My own words."))
@@ -123,3 +123,33 @@ def test_removed_with_the_title_and_when_switched_off(home):
     assert files() == {FACTS}
     service.drop_sidecars(service.items["jellyfin-1"])
     assert files() == set()
+
+
+@pytest.mark.parametrize("room, wanted", [(255 - 29, "both named"), (255 - 17, "facts named"), (255 - 8, "plain")])
+def test_a_long_name_leaves_out_the_track_name_that_does_not_fit(home, room, wanted):
+    """0.6.1's shorter names still fitted beside such a video. With the new ones the title showed an error."""
+    service, _, _, video = home
+    film = video.with_name("影" * (room // 3) + "x" * (room % 3) + ".mkv")
+    video.rename(film)
+    video.with_name("Film.en.srt").rename(film.with_suffix(".en.srt"))
+    service.items = {"jellyfin-1": PlexItem("jellyfin-1", "Film", 2020, "movie", [str(film)], imdb="tt1", source="jellyfin")}
+    codes = {"both named": (".Factrack.zxx.srt", ".Subtitles + Factrack.mis.srt"),
+             "facts named": (".Factrack.zxx.srt", ".mis.srt"), "plain": (".zxx.srt", ".mis.srt")}[wanted]
+    names = {film.stem + c for c in codes}
+    here = lambda: {p.name for p in film.parent.glob("*.srt")} - {film.stem + ".en.srt"}  # noqa: E731
+    for _ in range(2):
+        assert service.process("jellyfin-1")["status"] == "ready" and here() == names
+        service._retire_old_files(service.items["jellyfin-1"])
+        service.rerender_all()
+        assert here() == names
+
+
+def test_a_folder_that_takes_only_short_names(home, monkeypatch):
+    service, use, files, video = home
+    film = video.with_name("F" * 120 + ".mkv")
+    video.rename(film)
+    video.with_name("Film.en.srt").rename(film.with_suffix(".en.srt"))
+    service.items = {"emby-1": PlexItem("emby-1", "Film", 2020, "movie", [str(film)], imdb="tt1", source="emby")}
+    monkeypatch.setattr("factrack.service.os.pathconf", lambda folder, what: 143)
+    assert service.process("emby-1")["status"] == "ready"
+    assert files() - {film.stem + ".en.srt"} == {film.stem + ".Factrack.zxx.srt", film.stem + ".mis.srt"}

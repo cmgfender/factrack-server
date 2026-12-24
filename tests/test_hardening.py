@@ -151,3 +151,92 @@ def test_a_hook_name_that_leads_into_the_home_network_is_refused(tmp_path):
     with pytest.raises(ValueError, match="on the internet"):
         d.add_hook(device, "https://router.example.com/hook")
     assert d.add_hook(device, "https://push.example.com/hook")["id"]
+
+
+# ---- values of the wrong kind ----
+
+@pytest.mark.parametrize("body", [b"NaN", b'{"title": Infinity}', b"\xff"])
+def test_a_body_that_cant_be_quoted_back_is_still_answered(made, body):
+    app, _ = made
+    r = client(app).post("/api/ui/plex/connect", content=body, headers={"content-type": "application/json"})
+    assert 400 <= r.status_code < 500
+
+
+def test_an_origin_that_is_no_address_is_refused(made):
+    app, _ = made
+    r = client(app).post("/api/ui/scan", headers={"Origin": "http://["})
+    assert r.status_code == 403
+
+
+def test_a_title_that_isnt_text_never_reaches_the_library(made):
+    app, store = made
+    c = client(app)
+    app.state.service.scan()
+    key = next(iter(app.state.service.items))
+    for title in (0.5, ["x"], {"a": 1}, True):
+        assert c.post(f"/api/ui/items/{key}/match", json={"imdb": "tt0113277", "title": title}).status_code == 200
+        app.state.service.scan()
+        assert c.get("/api/ui/items").status_code == 200
+        assert c.get("/api/v1/media/files").status_code == 200
+        assert c.get(f"/api/ui/items/{key}/import-template").status_code < 500
+
+
+# ---- lists of facts with something in them of the wrong kind ----
+
+GOOD = {"format": "factrack-bundle/0.2", "title": "Heat", "ids": {"imdb": "tt0113277"}, "license": "CC-BY-SA-4.0",
+        "reference": {"runtime_ms": 600_000}, "official": ["a"],
+        "notes": [{"id": "a", "start_ms": 1000, "duration_ms": 5000, "text": "A fact.", "category": "production",
+                   "lang": "en", "origin": "human", "reviewed": True, "spoiler": False, "sources": []}]}
+
+
+@pytest.mark.parametrize("wrong", [
+    {"format": ["factrack-bundle/0.2"]}, {"notes": 1}, {"notes": [None, 3]}, {"reference": [{}]}, {"official": [["a"]]},
+    {"official": 5}, {"reference": {"runtime_ms": "long"}}, {"format": "factrack/0.1", "notes": 7},
+    {"format": "factrack/0.1", "notes": [{"text": "no id"}, "x"]},
+    {"notes": [dict(GOOD["notes"][0], translations=["de"], sources=4, duration_ms="5")]}])
+def test_a_list_of_facts_of_the_wrong_kind_is_said_to_be_wrong(wrong):
+    from factrack.validate import validate_track
+    assert validate_track(dict(GOOD, **wrong))
+
+
+@pytest.mark.parametrize("wrong", [{"official": [["a"], "a"]}, {"official": 5}, {"reference": [{}]}])
+def test_saving_a_list_of_facts_of_the_wrong_kind(made, wrong):
+    app, store = made
+    app.state.service.scan()
+    key = next(iter(app.state.service.items))
+    r = client(app).put(f"/api/ui/items/{key}/track", json=dict(GOOD, **wrong))
+    assert r.status_code < 500
+
+
+# ---- a community that publishes something damaged ----
+
+def test_half_a_character_in_a_communitys_file(made):
+    """An emoji cut in two is valid JSON, and one of them took down the list of every title for apps."""
+    import json
+    import httpx
+    app, store = made
+    fact = dict(GOOD["notes"][0], text="A fact \ud83d.", sources=[{"name": "x", "url": "http://[", "quote": "q"}])
+    whole = dict(fact, id="b", text="Another 😀.")
+    files = {"/index.json": {"format": "factrack-index/0.2", "titles": [{"path": "movies/tt0113277", "notes": 2}]},
+             "/movies/tt0113277/bundle.json": dict(GOOD, title="Heat \udc00", notes=[fact, whole], official=["a", "b"])}
+
+    def answer(request):
+        body = files.get(request.url.path)
+        return httpx.Response(200, content=json.dumps(body).encode()) if body else httpx.Response(404)
+
+    store.update_settings(community_enabled=True, community_url="https://facts.example")
+    app.state.service.http_transport = httpx.MockTransport(answer)
+    app.state.service.scan()
+    key, c = next(iter(app.state.service.items)), client(app)
+    for path in ("/api/v1/tracks", "/api/v1/tracks/movies/tt0113277", f"/api/ui/items/{key}",
+                 "/api/v1/tracks/movies/tt0113277/quality"):
+        assert c.get(path).status_code == 200, path
+    texts = [n["text"] for n in app.state.service.community_bundle("movies/tt0113277")["notes"]]
+    assert texts == ["A fact ?.", "Another 😀."]
+
+
+def test_a_fact_no_subtitle_file_could_hold_is_left_out():
+    from factrack.service import usable_bundle
+    fact = GOOD["notes"][0]
+    late, long = dict(fact, id="late", start_ms=2**70), dict(fact, id="long", text="x" * 30_000)
+    assert [n["id"] for n in usable_bundle(dict(GOOD, notes=[late, fact, long]))["notes"]] == ["a"]
