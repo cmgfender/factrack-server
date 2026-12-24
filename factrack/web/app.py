@@ -3215,6 +3215,7 @@ def _community_watcher(store: Store, service: Service):
             moved = False
             owed_facts(store, service, owed)
             service.after_viewing()
+            service.tell_apps()
             answered_again(store, service, outage)
             for _, url in service.community_sources():
                 sha = service.dist_commit(url.rstrip("/"))

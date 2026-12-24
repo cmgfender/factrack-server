@@ -6,7 +6,7 @@ import pytest
 
 from factrack import service as service_module
 from factrack.service import WAITS_FOR_VIEWER
-from tests.test_track_names import BOTH, FACTS, home  # noqa: F401 - a fixture
+from test_track_names import BOTH, FACTS, home  # noqa: F401 - a fixture
 
 
 @pytest.fixture

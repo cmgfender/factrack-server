@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 
 from factrack.config import Store
 from factrack.plex import PlexItem
-from factrack.service import CommunityDown, Service
+from factrack.service import DIDNT_LOOK, CommunityDown, Service
 from factrack.web import app as web_module
 from factrack.web.app import community_watch, create_app, library_watch, look_again, run_scheduled
 
@@ -290,3 +290,16 @@ def test_stopped_dead_just_after_a_title_was_written(make, tmp_path):
     assert service.finish_lost() == ["1"] and queued == [("1", "community")]
     store.set_state("1", status="ready")
     assert service.finish_lost() == []
+
+
+def test_a_media_app_that_was_away_is_told_once_it_is_back(make):
+    store, service, _ = make()
+    service.items = {k: movie(k) for k in "123"}
+    for k in "12":
+        store.set_state(k, status="ready", tell_app=True, message="Showing 3 of 9 facts" + DIDNT_LOOK.format(app="Plex"))
+    asked, up = [], [False]
+    service.refresh_in_app = lambda item: asked.append(item.rating_key) or up[0]
+    assert service.tell_apps() == 0 and asked == ["1"]
+    up[0] = True
+    assert service.tell_apps() == 2 and store.get_state("2")["message"] == "Showing 3 of 9 facts"
+    assert service.tell_apps() == 0 and asked == ["1", "1", "2"]

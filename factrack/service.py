@@ -137,6 +137,7 @@ class BeingWatched(Exception):
     """New subtitle files wait until nobody has the title open in Jellyfin (see _would_move_tracks)."""
 
 
+DIDNT_LOOK = ". {app} didn't answer when asked to look for the new subtitles. Factrack asks again by itself."
 WAITS_FOR_VIEWER = "Someone is watching this now. Its facts go on in your player once they've finished."
 SESSIONS_S = 10  # how long one look at who is watching serves: a long job asks for every title
 
@@ -2771,7 +2772,7 @@ class Service:
         hidden = len(sync["hidden"])
         msg = showing(shown, total, s.notes_level, origin, hidden)
         if not refreshed:
-            msg += f". {item.app} didn't answer when asked to look for the new subtitles, so they show after its next scan."
+            msg += DIDNT_LOOK.format(app=item.app)
         log.info("%s: %s", item.label, msg)
         fields = dict(status="ready" if shown else "empty", origin=origin, notes=shown, available=total,
                       track_key=item.track_key,  # which title the files hold: a match fixed later is noticed
@@ -2780,7 +2781,7 @@ class Service:
                       unchecked=sync.get("unchecked", count_unchecked(track)),
                       community_print=self.community_print(item.track_key),
                       community_ids=self.community_ids(item.track_key), sidecar=str(srt), sync=sync, message=msg,
-                      finished=time.time(), progress=1)  # not the last step's 0.57 on a finished title
+                      tell_app=None if refreshed else True, finished=time.time(), progress=1)  # not the last step's 0.57 on a finished title
         if where:
             fields["subtitles"] = where
         return self.store.set_state(rating_key, **fields)
@@ -2985,6 +2986,21 @@ class Service:
                     now.get("Path") and now["Path"] in item.files):  # another version of it goes by its own id
                 return True
         return False
+
+    def tell_apps(self) -> int:
+        """Ask the media app again about files it wasn't there to hear of (it was restarting or updating while they were
+        written). They showed only after its own next scan, which can be a day away."""
+        told = 0
+        for key, item in list(self.items.items()):
+            state = self.store.get_state(key)
+            if not state.get("tell_app") or state.get("status") in ("queued", "working"):
+                continue
+            if not self.refresh_in_app(item):
+                break  # still not there: no use asking for each title
+            message = str(state.get("message") or "").replace(DIDNT_LOOK.format(app=item.app), "")
+            self.store.set_state(key, tell_app=None, message=message)
+            told += 1
+        return told
 
     def finish_lost(self) -> list[str]:
         """Titles with files of ours beside them and nothing known about them: the power went, or the container was
@@ -3466,8 +3482,8 @@ class Service:
             srt, stats = self.write_sidecars(videos, bundle, key, previous, cues=cues, cue_video=videos[0])
             # A file added or taken away (a new code, the dialogue + trivia track switched on, a part's first file)
             # shows in the media app only once it looks at the folder again. A file rewritten in place needs nothing.
-            if {p for p in files if p.is_file()} != had:
-                self.refresh_in_app(item)
+            if {p for p in files if p.is_file()} != had and not self.refresh_in_app(item):
+                self.store.set_state(key, tell_app=True)
         except BeingWatched:
             self.store.set_state(key, after_viewing=True)
             return 0
