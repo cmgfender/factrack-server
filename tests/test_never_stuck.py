@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 
 from factrack.config import Store
 from factrack.plex import PlexItem
-from factrack.service import Service
+from factrack.service import CommunityDown, Service
 from factrack.web import app as web_module
 from factrack.web.app import community_watch, create_app, library_watch, look_again, run_scheduled
 
@@ -237,3 +237,54 @@ def test_the_checks_run_with_the_watcher(make, monkeypatch):
     with pytest.raises(Stop):
         web_module._library_watcher(store, service, sleep=sleep)
     assert ran == ["library", "again"]
+
+
+# ---- the internet, or the power, goes in the middle of a job ----
+
+def test_titles_the_community_gave_no_answer_for_go_on_once_it_answers(make, monkeypatch):
+    store, service, queued = make()
+    service.items = {k: movie(k) for k in "123"}
+    store.set_state("1", status="missing", unanswered=True, queued_by="bulk")
+    store.set_state("2", status="ready", unanswered=True, queued_by="community")
+    store.set_state("3", status="missing", queued_by="bulk")
+    asked, up = [], [False]
+    monkeypatch.setattr(service, "community_answered", lambda k: asked.append(k) or up[0])
+    clock, outage = [0.0], {}
+    for _ in range(60):  # an hour without internet: one title asked about, ever less often
+        clock[0] += 60
+        assert web_module.answered_again(store, service, outage, now=lambda: clock[0]) == []
+    assert 5 <= len(asked) <= 9 and not queued
+    up[0] = True
+    clock[0] += 3600
+    assert sorted(web_module.answered_again(store, service, outage, now=lambda: clock[0])) == ["1", "2"]
+    assert sorted(queued) == [("1", "bulk"), ("2", "community")]
+    assert web_module.answered_again(store, service, outage, now=lambda: clock[0]) == []
+
+
+def test_both_ways_a_title_goes_unanswered_are_noted(make, monkeypatch, tmp_path):
+    store, service, _ = make(community_enabled=True)
+    video = tmp_path / "Film.mkv"
+    video.touch()
+    video.with_name("Film.en.srt").write_text("1\n00:00:05,000 --> 00:00:07,000\nHello there.\n")
+    service.items = {"1": movie("1", video)}
+
+
+    def down(track_key, url):
+        raise CommunityDown("no internet")
+    monkeypatch.setattr(service, "fetch_community", down)
+    assert service.process("1", trigger="bulk")["unanswered"] is True
+    store.set_state("1", unanswered=None)
+    assert service.check_community("1")["unanswered"] is True
+
+
+def test_stopped_dead_just_after_a_title_was_written(make, tmp_path):
+    store, service, queued = make()
+    video, other = tmp_path / "Film.mkv", tmp_path / "Other.mkv"
+    service.items = {"1": movie("1", video), "2": movie("2", other)}
+    assert service.finish_lost() == []
+    note = service._receipt(video.with_name("Film.zxx.srt"))
+    note.parent.mkdir(parents=True)
+    note.write_text("0" * 64)
+    assert service.finish_lost() == ["1"] and queued == [("1", "community")]
+    store.set_state("1", status="ready")
+    assert service.finish_lost() == []

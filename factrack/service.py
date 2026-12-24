@@ -1710,7 +1710,9 @@ class Service:
                 bundle = self.fetch_community(track_key, url)
             except CommunityDown as e:
                 # An outage is not evidence of missing notes. Prefer a concurrent refresh to the old copy.
-                log.warning("Couldn't read community notes: %s", e)
+                # (said once per outage: in a long job every title after the first said it again, thousands of lines)
+                log.log(logging.DEBUG if "a moment ago" in str(e) else logging.WARNING,
+                        "Couldn't read community notes: %s", e)
                 self.community_down = time.time()
                 current = self._community.get((url, track_key))
                 return _unpack(current[1]) if current else None
@@ -2409,8 +2411,9 @@ class Service:
             previous = st.get("before") if st.get("status") in ("queued", "working") else st.get("status")
             if previous in ("ready", "empty", "missing", "no-subs", "error"):
                 was = previous
-            return self.store.set_state(rating_key, status=was, progress=1, message="Couldn't reach the community "
-                                        "facts just now, so nothing was changed. The next check tries again.")
+            return self.store.set_state(rating_key, status=was, progress=1, unanswered=True, message="Couldn't reach "
+                                        "the community facts just now, so nothing was changed. Factrack tries again by "
+                                        "itself.")
         if self.store.load_track(item.track_key) is None:
             return self.process(rating_key, trigger="community")
         before = set(self.store.get_state(rating_key).get("community_ids") or [])
@@ -2548,8 +2551,8 @@ class Service:
                 self._read_other_pictures(videos, video, rating_key, st)
                 return self.publish(rating_key, cues=cues, origin="community", where=where, cue_video=video)
             if self.community_down >= asked:
-                return st(rating_key, status="missing", message="Couldn't reach the community facts just now, so "
-                          "the AI wasn't asked. The next scheduled check tries again.")
+                return st(rating_key, status="missing", unanswered=True, message="Couldn't reach the community facts "
+                          "just now. Factrack tries again by itself.")
         if track is None:
             why_not = self.ai_permission(trigger)
             if why_not:
@@ -2982,6 +2985,25 @@ class Service:
                     now.get("Path") and now["Path"] in item.files):  # another version of it goes by its own id
                 return True
         return False
+
+    def finish_lost(self) -> list[str]:
+        """Titles with files of ours beside them and nothing known about them: the power went, or the container was
+        killed, within the moments after they were written. They said "Not started" while their facts showed, and
+        weren't kept up to date. Looks only at what this server noted down itself, never at a sleeping disk."""
+        try:
+            noted = {p.name for p in (self.store.root / "sidecars").iterdir()}
+        except OSError:
+            return []
+        queued = []
+        for key, item in list(self.items.items()):
+            if not noted or not item.track_key or (self.store.get_state(key).get("status") or "new") != "new":
+                continue
+            paths = [v.with_name(f"{v.stem}.{code}.srt") for v in self._mapped(item) for code in self._track_codes(item)]
+            if any(self._receipt(p).name in noted for p in paths) and self.enqueue_if_current(item, "community"):
+                queued.append(key)
+        if queued:
+            log.info("Stopped just after writing %d title%s; finishing now", len(queued), "" if len(queued) == 1 else "s")
+        return queued
 
     def after_viewing(self) -> list[str]:
         """Titles whose files waited for someone to finish watching: written now, for those nobody has open."""

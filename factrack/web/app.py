@@ -11,6 +11,7 @@ from urllib.parse import urlencode
 import logging
 import marshal
 import os
+import random
 import re
 import threading
 import time
@@ -2011,6 +2012,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         try:  # started again with the right user or mount: titles that failed for that go on now, not in ten minutes
             look_again(store, service, {})
             owed_facts(store, service, set())
+            service.finish_lost()
         except Exception:
             log.exception("Couldn't look again at titles that were waiting")
 
@@ -3206,12 +3208,14 @@ def _community_watcher(store: Store, service: Service):
     seen: dict[str, dict] = {}
     heads: dict[str, str | None] = {}
     owed: set[str] = set()
+    outage: dict = {}
     last = float("-inf")  # the first look is at once: it is what later looks are compared with
     while True:
         try:
             moved = False
             owed_facts(store, service, owed)
             service.after_viewing()
+            answered_again(store, service, outage)
             for _, url in service.community_sources():
                 sha = service.dist_commit(url.rstrip("/"))
                 moved = moved or (sha is not None and heads.get(url) not in (None, sha))
@@ -3222,6 +3226,34 @@ def _community_watcher(store: Store, service: Service):
         except Exception:
             log.exception("The community check failed")
         time.sleep(COMMUNITY_PEEK_S)
+
+
+def answered_again(store: Store, service: Service, outage: dict, now=time.monotonic) -> list[str]:
+    """Titles the community's repository gave no answer for go on once it answers. One minute without internet in the
+    middle of "Get facts for every title" ended the job: thousands of titles were each marked as tried, to wait for
+    the scheduled check. One title is asked about first, then less and less often while there's still no answer."""
+    waiting = [it for key, it in list(service.items.items()) if it.track_key
+               and (state := store.get_state(key)).get("unanswered") and state.get("status") not in ("queued", "working")]
+    if not waiting:
+        outage.clear()
+        return []
+    gap, due = outage.get("next", (COMMUNITY_PEEK_S, float("-inf")))
+    if now() < due:
+        return []
+    one = random.choice(waiting)
+    service.forget_community(one.track_key)
+    if not service.community_answered(one.track_key):
+        outage["next"] = (min(gap * 2, COMMUNITY_WATCH_S), now() + gap)
+        return []
+    outage.clear()
+    queued = []
+    for item in waiting:
+        by = store.get_state(item.rating_key).get("queued_by")
+        store.set_state(item.rating_key, unanswered=None)
+        if service.enqueue_if_current(item, by if by in RESUMED else "new"):
+            queued.append(item.rating_key)
+    log.info("The community answers again: %d title%s queued", len(queued), "" if len(queued) == 1 else "s")
+    return queued
 
 
 OWED = "facts-owed"  # in the settings folder while facts asked for in setup couldn't all be looked up
