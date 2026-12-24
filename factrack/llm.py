@@ -26,6 +26,7 @@ DEFAULT_ANTHROPIC_MODEL = "claude-opus-5-5"
 # go to another model at its price) and OpenAI shuts gpt-5 down on 2026-12-11. The Apple TV app uses the same IDs.
 DEFAULT_GEMINI_MODEL = "gemini-4-carbon"
 DEFAULT_OPENAI_MODEL = "gpt-6.2-sol"
+CONNECT_S = 15  # writing can take minutes, but a computer that's switched off should be noticed soon
 GEMINI_API = "https://generativelanguage.googleapis.com/v1beta"
 
 
@@ -220,8 +221,16 @@ NO_CREDIT = ("The key works, but the account has no API credit. API use is bille
 
 def explain(e: Exception) -> str:
     """What an AI failure means for the person, in a sentence, followed by the provider's own words."""
-    if isinstance(e, UnreadableReply):
+    if isinstance(e, UnreadableReply) or type(e) is RuntimeError:  # already a sentence of our own
         return str(e)
+    # (by name too: Anthropic's SDK has its own APITimeoutError and APIConnectionError)
+    kind = type(e).__name__
+    if "Timeout" in kind and not isinstance(e, httpx.ConnectTimeout):
+        return ("The AI took too long to answer. Try again. If it runs on your own computer, a smaller model or fewer "
+                "facts per title helps.")
+    if isinstance(e, httpx.TransportError) or "ConnectionError" in kind:
+        return ("Couldn't reach the AI, or it stopped halfway. Check that it's running and that its address in Settings "
+                f"is right, then try again. ({str(e)[:200] or kind})")
     status = getattr(e, "status", None) or getattr(e, "status_code", None)
     text = str(getattr(e, "message", "") or e)
     code = str(getattr(e, "code", "") or "")
@@ -260,7 +269,7 @@ class OpenAICompatibleLLM:
         r = httpx.post(
             self.base_url.rstrip("/") + "/chat/completions",
             headers=headers,
-            timeout=self.timeout,
+            timeout=httpx.Timeout(self.timeout, connect=CONNECT_S),
             json={
                 "model": self.model,
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
@@ -295,7 +304,7 @@ class GeminiLLM:
         model = self.model.removeprefix("models/")
         if not re.fullmatch(r"[A-Za-z0-9._-]+", model or ""):
             raise RuntimeError(f"{self.model!r} isn't a Gemini model name. Pick another model in Settings.")
-        with httpx.Client(transport=self.transport, timeout=self.timeout) as c:
+        with httpx.Client(transport=self.transport, timeout=httpx.Timeout(self.timeout, connect=CONNECT_S)) as c:
             r = c.post(f"{GEMINI_API}/models/{model}:generateContent",
                        headers={"x-goog-api-key": self.api_key or os.environ.get("GEMINI_API_KEY", "")}, json=body)
         if r.status_code == 404:
@@ -389,15 +398,32 @@ class UnreadableReply(ValueError):
                          "short. Try again. If it keeps happening, pick another model in Settings.")
 
 
-def extract_json(text: str):
-    """Pull the JSON object out of a model reply (tolerates code fences and chatter)."""
+def extract_json(text: str, name: str = ""):
+    """Pull the JSON object out of a model reply. Tolerates code fences, chatter around it, the reasoning a local
+    model prints first in <think> tags, a comma too many, and the list itself without its {"<name>": ...} wrapper."""
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.S | re.I)
+    text = re.split(r"</think>", text, flags=re.I)[-1]  # (some templates leave out the opening tag)
     fenced = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, re.S)
-    if fenced:
-        text = fenced.group(1)
-    start, end = text.find("{"), text.rfind("}")
-    if start == -1 or end == -1:
-        raise UnreadableReply()
+    whole = fenced.group(1) if fenced else text
+    whole = whole[whole.find("{"):whole.rfind("}") + 1]
+    reader = json.JSONDecoder(strict=False)  # a line break inside a sentence is no reason to lose the answer
+    said = why = None
     try:
-        return json.loads(text[start : end + 1])
+        said = reader.decode(whole)
+        if not name or name in said:
+            return said
     except (ValueError, RecursionError) as e:  # (shown as "JSONDecodeError: Expecting ',' delimiter: line 4 ...")
-        raise UnreadableReply() from e
+        why = e
+    for reply in (text, re.sub(r",(\s*[}\]])", r"\1", text)):
+        for start in list(re.finditer(r"[{\[]", reply))[:50]:
+            try:
+                found, _ = reader.raw_decode(reply, start.start())
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(found, dict) and name in found:
+                return found
+            if name and isinstance(found, list) and found and all(isinstance(x, dict) for x in found):
+                return {name: found}
+    if said is None:
+        raise UnreadableReply() from why
+    return said

@@ -1448,7 +1448,8 @@ def main(root: Path) -> None:
         shot("09b-when-notes-are-made")
         ok("Settings: choose when the AI writes notes (added / first play / only when asked), set limits, see usage")
         store.update_settings(ai_when="new", ai_daily_limit=10)
-        page.locator("#advanced > summary").click()  # the schedule lives under Advanced settings
+        page.locator('#jump a[href="#advanced"]').click()  # the link opens them: the schedule and backups live there
+        expect(page.locator("#bk-get")).to_be_visible()
         page.locator('[data-k="schedule_every_h"]').select_option("6")
         page.locator('[data-k="schedule_hour"]').select_option("22")
         # Each change saves on its own; wait for the saved values themselves, not a "Saved" message that an

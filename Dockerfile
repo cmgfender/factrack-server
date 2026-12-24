@@ -26,7 +26,8 @@ COPY --from=ffmpeg /out/ /usr/local/
 
 # Installed, not run from a copy of the source: installing also compiles it. A copy in /app was compiled again at every
 # start, since the user it runs as can't save the result there.
-RUN --mount=type=bind,target=/src,rw pip install --no-cache-dir -c /src/constraints.txt /src
+# pip goes afterwards: nothing here uses it, and security scanners list its problems as this image's.
+RUN --mount=type=bind,target=/src,rw pip install --no-cache-dir -c /src/constraints.txt /src && pip uninstall -y pip
 WORKDIR /app
 
 # The exact build (a v* tag, or main-<commit>), shown as the version: set by CI.

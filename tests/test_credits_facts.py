@@ -59,3 +59,29 @@ def test_a_source_without_a_name_says_so(tmp_path):
     mine = {"text": "The rock is a set.", "start_ms": 70_500, "sources": [dict(PROOF[0], name="")]}
     r = c.post(f"/api/ui/items/{key}/import", json={"text": json.dumps({"notes": [mine]})}).json()
     assert r["problems"][0]["why"].startswith("The source needs a name")
+
+
+def test_another_repositorys_broken_fact_does_not_stop_an_edit(tmp_path):
+    """One fact of the community's without a language (or with a link in it) and nothing could be saved for the title:
+    "notes/1: 'lang' is a required property", about a fact nobody had touched."""
+    svc, c, key, _ = _title(tmp_path)
+    svc.community_bundles("")[0]["notes"][1].pop("origin", None)
+    svc.community_bundles("")[0]["notes"][1]["text"] = "See https://example.org for more."
+    track = c.get(f"/api/ui/items/{key}").json()["track"]
+    assert len(track["notes"]) == 2
+    track["notes"][0]["text"] = "The lighthouse is real, and still working."
+    r = c.put(f"/api/ui/items/{key}/track", json=track)
+    assert r.status_code == 200, r.text
+
+
+def test_what_is_wrong_names_the_fact_by_its_words(tmp_path):
+    svc, c, key, _ = _title(tmp_path)
+    url = f"/api/ui/items/{key}/track"
+    track = c.get(f"/api/ui/items/{key}").json()["track"]
+    wrong = dict(track, notes=[dict(track["notes"][0], text="Too many words. " * 20), track["notes"][1]])
+    said = c.put(url, json=wrong).json()["detail"]
+    assert said.startswith("“Too many words. Too many words. Too many…”: too long: 200 characters at most"), said
+    wrong = dict(track, notes=[dict(track["notes"][0], text="A link: https://example.org"), track["notes"][1]])
+    assert c.put(url, json=wrong).json()["detail"].startswith("“A link: https://example.org” (en): put links in sources")
+    twice = dict(track, notes=[track["notes"][0], dict(track["notes"][0], text="The same id, other words.")])
+    assert "duplicate note ids" in c.put(url, json=twice).json()["detail"]

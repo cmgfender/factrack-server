@@ -244,3 +244,19 @@ def test_a_fact_no_subtitle_file_could_hold_is_left_out():
     fact = GOOD["notes"][0]
     late, long = dict(fact, id="late", start_ms=2**70), dict(fact, id="long", text="x" * 30_000)
     assert [n["id"] for n in usable_bundle(dict(GOOD, notes=[late, fact, long]))["notes"]] == ["a"]
+
+
+def test_a_proxy_that_passes_on_another_host_still_lets_you_change_things(made):
+    """nginx with "proxy_set_header Host $host" leaves the port out, and without that line sends the container's own
+    name: every page opened and every change was refused. Over https the browser says it's the same site."""
+    c = client(made[0])
+    ours = {"Host": "192.168.1.20", "Origin": "https://192.168.1.20:8443"}
+    r = c.post("/api/ui/settings", json={"notes_level": "light"}, headers=ours)
+    assert r.status_code == 403 and "proxy_set_header Host $http_host" in r.json()["detail"]
+    assert c.post("/api/ui/settings", json={"notes_level": "light"},
+                  headers=dict(ours, **{"Sec-Fetch-Site": "same-origin"})).status_code == 200
+    for site in ("same-site", "cross-site", "none"):  # a page on another port or domain
+        assert c.post("/api/ui/settings", json={"notes_level": "light"},
+                      headers=dict(ours, **{"Sec-Fetch-Site": site})).status_code == 403
+    assert c.post("/api/ui/settings", json={"notes_level": "light"}, headers={
+        "Host": "rebound.example", "Origin": "http://rebound.example", "Sec-Fetch-Site": "same-origin"}).status_code == 403

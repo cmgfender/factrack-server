@@ -144,7 +144,10 @@ function restoreButton(button, input, msg) {
       const r = await api("/api/ui/restore-backup", { method: "POST", body: file, headers: { "Content-Type": "application/zip" }, raw: true });
       show(msg, r.message + " Reloading…", "ok");
       setTimeout(() => { location.href = BASE + (r.setup_complete && r.connected ? "/" : r.setup_complete ? "/settings#media" : "/setup"); }, 1500);
-    } catch (e) { show(msg, e.message, "bad"); button.disabled = false; }
+    } catch (e) {
+      show(msg, e.status === 413 && !/Factrack/.test(e.message) ? "Your reverse proxy refused the file because of its size. Raise its limit (in nginx: client_max_body_size 100m;), or open Factrack at its home-network address and restore it there." : e.message, "bad");
+      button.disabled = false;
+    }
   };
 }
 

@@ -176,7 +176,7 @@
     <div class="row"><button class="btn" id="pw-save">Set password</button><button class="btn danger" id="pw-remove">Remove password</button>
       <button class="btn" id="pw-out">Sign out</button><div class="msg grow" id="pw-msg" role="status" hidden></div></div>
   </section>
-  <details class="card advanced" id="advanced"><summary><b>Advanced settings</b> <span class="hint">Other fact collections, subtitle track names, AI details and the schedule. Most people never need these.</span></summary>
+  <details class="card advanced" id="advanced"><summary><b>Advanced settings</b> <span class="hint">Backup, notifications, the schedule, other fact collections, subtitle track names and AI details.</span></summary>
   <div class="stack" style="margin-top:14px">
   <section class="card stack"><h2>Community facts</h2>
     <p class="hint" style="margin:0">Other Factrack users share their facts here. Checking them is free. The defaults work for almost everyone.</p>
@@ -267,6 +267,16 @@
   };
   addEventListener("scroll", mark, { passive: true });
   mark();
+  // Links to the advanced settings, or to a card inside them such as #notify, open them. Not every browser does.
+  const advanced = $("#advanced"), reveal = () => {
+    const el = document.getElementById(location.hash.slice(1));
+    if (!el || !advanced.contains(el) || advanced.open) return;
+    advanced.open = true;
+    el.scrollIntoView();
+  };
+  addEventListener("hashchange", reveal);
+  links.find(a => a.hash === "#advanced").addEventListener("click", () => { advanced.open = true; });
+  reveal();
 }
 // The update notice is local to this browser and server. It works even
 // when the settings request is slow or the browser blocks storage.

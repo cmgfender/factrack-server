@@ -138,7 +138,7 @@ function foldersConnect(el, onDone) {
     <button class="btn primary" data-x="save">Use these folders</button>
     <div class="msg" data-x="msg" hidden></div></div>`;
   const x = n => $(`[data-x=${n}]`, el), msg = (t, k) => show(x("msg"), t, k);
-  let picked = [], here = null, request = 0;
+  let picked = [], here = null, only = null, request = 0;
   const panel = el.firstElementChild;
   async function load() {
     x("save").disabled = true;
@@ -167,6 +167,7 @@ function foldersConnect(el, onDone) {
       const r = await api("/api/ui/folders/browse?path=" + encodeURIComponent(path || ""));
       if (!el.contains(panel) || id !== request) return;
       msg("");
+      only = !r.path && r.folders.length === 1 ? r.folders[0].path : null;
       here = r.path; x("here").textContent = r.path || "Folders"; x("up").hidden = !r.path; x("add").hidden = !r.path;
       x("up").onclick = () => open(r.parent || "");
       x("list").innerHTML = r.folders.map(f => `<a href="#" class="folder" data-open="${esc(f.path)}">📁 ${esc(f.name)}</a>`).join("")
@@ -183,7 +184,9 @@ function foldersConnect(el, onDone) {
   }
   x("add").onclick = () => { if (here && !picked.includes(here)) picked.push(here); chips(); };
   x("save").onclick = async () => {
-    if (!picked.length) return msg("Add at least one folder.", "bad");
+    // Nothing added, but only one folder can be meant: the one that's open, or the only one there is.
+    if (!picked.length && (here || only)) { picked.push(here || only); chips(); }
+    if (!picked.length) return msg("Open a folder above and press Add this folder.", "bad");
     x("save").disabled = true; msg("Reading the folders…");
     try {
       const r = await api("/api/ui/folders", { method: "POST", body: { folders: picked } });

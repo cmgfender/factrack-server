@@ -4,6 +4,7 @@ short (a restart, a community that didn't answer) is finished later."""
 
 import errno
 import json
+import shutil
 import time
 from pathlib import Path
 
@@ -267,6 +268,19 @@ def test_switching_the_community_off_takes_its_facts_away_at_once_and_on_brings_
 def test_this_server_only_takes_community_facts_away(home):
     home.set(notes_source="server")
     assert home.srt() == [] and home.state(2)["status"] == "missing"
+
+
+def test_facts_written_here_come_back_when_they_count_again(home):
+    """Community facts only, and back: a title with facts of its own that the community doesn't have stayed at "No
+    facts to show yet", without its files, until someone pressed Get facts."""
+    note = dict(home.repo.bundles["movies/tt0000001"]["notes"][0], id="mine", origin="human")
+    home.store.save_track("movies/tt0000001", dict(home.repo.bundles["movies/tt0000001"], notes=[note], official=["mine"]))
+    home.set(community_enabled=False)
+    assert home.state(1)["status"] == "ready" and home.state(2)["status"] == "missing"
+    home.set(notes_source="community")
+    assert home.srt() == [] and home.state(1)["status"] == "missing"
+    home.set(notes_source="both")
+    assert home.srt() == ["Film 1.mis.srt", "Film 1.zxx.srt"] and home.state(1)["status"] == "ready"
 
 
 def test_a_withdrawn_title_loses_its_files_but_an_outage_changes_nothing(home):
@@ -1149,3 +1163,73 @@ def test_shows_named_by_date_or_by_number_alone_are_listed_as_shows(tmp_path):
                      ("movie", "", "Blade Runner", None, None),
                      ("movie", "", "Star Wars - 04 - A New Hope", None, None)]
     assert all(i.track_key is None for i in items if i.kind == "episode")  # never a guessed season
+
+
+# ---- a new settings folder, and the files an earlier install wrote ----
+def _install_again(home, *facts):
+    """Factrack removed and installed again without its settings folder. The community's facts changed since."""
+    b = home.repo.bundles["movies/tt0000001"]
+    b["notes"] = [_note(f"f{i}", t) for i, t in enumerate(facts)]
+    b["official"] = [n["id"] for n in b["notes"]]
+    shutil.rmtree(home.store.root)
+    home.boot()
+    home.store.update_settings(media_roots=[str(home.media)])
+    assert home.c.post("/api/ui/folders", json={"folders": [str(home.media)]}).status_code == 200
+    assert home.c.post("/api/ui/setup/finish?add_facts=true").status_code == 200
+    home.idle()
+
+
+LONG = "The lighthouse in this scene is real, and still works."
+
+
+def _with_long_fact(home):
+    home.repo.bundles["movies/tt0000001"]["notes"][0]["text"] = LONG
+    home.svc.forget_community(None)
+    home.day()
+    track = home.film(1).with_name("Film 1.zxx.srt")
+    assert "lighthouse" in track.read_text(encoding="utf-8")
+    return track
+
+
+def test_installing_again_goes_on_with_the_files_of_the_install_before(home):
+    """Every title ended in "already exists and isn't a Factrack file we can verify", for good."""
+    track = _with_long_fact(home)
+    same = home.film(2).with_name("Film 2.zxx.srt").stat().st_mtime_ns
+    _install_again(home, "The storm took three days to film with two boats.", LONG)
+    assert home.state(1)["status"] == home.state(2)["status"] == "ready"
+    assert "storm took" in track.read_text(encoding="utf-8")
+    assert home.film(2).with_name("Film 2.zxx.srt").stat().st_mtime_ns == same  # the same content: not written again
+    assert not (home.store.root / "edited-files").exists()  # nothing in them that isn't known
+    assert home.srt() == ["Film 1.mis.srt", "Film 1.zxx.srt", "Film 2.mis.srt", "Film 2.zxx.srt"]
+
+
+def test_words_this_install_does_not_know_are_never_written_over(home):
+    """The owner's own edit, or a fact only the install before had: it can't tell, so the file stays until asked."""
+    track = _with_long_fact(home)
+    before = track.read_text(encoding="utf-8") + "\n9\n00:01:10,000 --> 00:01:15,000\nWritten here by the owner alone.\n"
+    track.write_text(before, encoding="utf-8")
+    _install_again(home, LONG)
+    state = home.state(1)
+    assert state["status"] == "ready" and "earlier install" in state["message"] and "edited by hand" in state["message"]
+    assert track.read_text(encoding="utf-8") == before
+    home.day()
+    assert track.read_text(encoding="utf-8") == before and "earlier install" in home.state(1)["message"]
+    key = next(k for k, i in home.svc.items.items() if i.title.startswith("Film 1"))
+    assert home.c.get(f"/api/ui/items/{key}").json()["edited"] == [track.name]  # its page shows the button
+    assert home.state(1)["status"] == "ready"  # looking at it queues nothing
+    assert home.c.post(f"/api/ui/items/{key}/unedit").status_code == 200
+    home.idle()
+    assert "owner alone" not in track.read_text(encoding="utf-8")
+    assert [p.read_text(encoding="utf-8") for p in (home.store.root / "edited-files").iterdir()] == [before]
+
+
+@pytest.mark.parametrize("words", ["ⓘ Signs and songs only, by someone else.", "Hello there, and goodbye to all of you."])
+def test_another_subtitle_file_under_our_name_is_still_left_alone(home, words):
+    """Its own dialogue proves nothing either, also when a fact opens with a line of the film."""
+    track = _with_long_fact(home)
+    theirs = f"1\n00:00:01,000 --> 00:00:03,000\n{words}\n"
+    track.write_text(theirs, encoding="utf-8")
+    home.film(1).with_name("Film 1.en.srt").write_text(
+        "1\n00:00:01,000 --> 00:00:03,000\nHello there, and goodbye to all of you.\n", encoding="utf-8")
+    _install_again(home, LONG, "“Hello there, and goodbye to all of you” was made up on the day.")
+    assert home.state(1)["status"] == "error" and track.read_text(encoding="utf-8") == theirs

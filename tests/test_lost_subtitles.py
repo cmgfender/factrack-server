@@ -1,6 +1,7 @@
 """Facts are only ever written at times something vouches for. A title whose subtitles are gone, or can't be read just
 now, keeps the files it has, and is looked at again."""
 
+import os
 import re
 
 import pytest
@@ -134,3 +135,52 @@ def test_one_of_two_copies_that_lost_its_subtitles_keeps_its_times(home):
     home.day()  # and the scheduled check, which sees the subtitles went
     assert (starts("1080p"), starts("2160p")) == ([13_000], [21_000])
     assert home.state(1)["status"] == "ready"
+
+
+# ---- files that change while they are read: finding the subtitles inside a big video takes minutes ----
+
+def _while_reading(monkeypatch, home, n, change):
+    """`change()` happens once, while Factrack looks for this film's dialogue."""
+    real, left = home.svc.dialogue, [change]
+
+    def dialogue(video, *args, **kwargs):
+        try:
+            return real(video, *args, **kwargs)
+        finally:
+            if left and video.name == f"Film {n}.mkv":
+                left.pop()()
+    monkeypatch.setattr(home.svc, "dialogue", dialogue)
+
+
+def test_subtitles_that_arrive_while_the_video_is_read_are_noticed(home, monkeypatch):
+    """Bazarr saved them in those minutes. The title was noted as looked at with them there, so no later check ever
+    looked at them."""
+    _lose(home, 1)
+    monkeypatch.setattr(media, "_probe", lambda video: {"streams": [], "format": {}})  # (a sound video without any)
+    monkeypatch.setattr(media, "_unprobed", set())
+    _while_reading(monkeypatch, home, 1, lambda: _subtitles(home, 1, 20))
+    home.day()
+    assert home.state(1)["status"] == "no-subs"
+    home.day()
+    assert home.state(1)["status"] == "ready" and _starts(home, 1) == [21_000]
+
+
+def test_a_video_still_being_copied_is_read_again_once_it_is_whole(home, monkeypatch):
+    film = home.film(1)
+
+    def more():
+        with open(film, "ab") as f:
+            f.write(b"the rest")
+        _subtitles(home, 1, 20)
+    _subtitles(home, 1, 15)  # (what makes the check look at it)
+    _while_reading(monkeypatch, home, 1, more)
+    home.day()
+    key = next(k for k, i in home.svc.items.items() if i.title == "Film 1")
+    assert _starts(home, 1) == [16_000] and home.state(1)["changing"]
+    assert appmod.look_again(home.store, home.svc, {}) == [key]  # within minutes, not at 3 AM
+    home.idle()
+    assert _starts(home, 1) == [21_000]
+    for f in film.parent.iterdir():
+        os.utime(f, (1e9, 1e9))
+    home.day()
+    assert not home.state(1).get("changing") and appmod.look_again(home.store, home.svc, {}) == []

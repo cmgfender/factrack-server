@@ -117,6 +117,9 @@ own domain, set a password, or add `-e FACTRACK_ALLOWED_HOSTS=factrack.example.c
 To serve it under a path of a domain (example.com/factrack) instead of its own address or subdomain, add
 `-e FACTRACK_BASE_PATH=/factrack`. It works whether your proxy passes the path on or strips it.
 
+If the pages open through your proxy but changes are refused, have the proxy pass on the address you typed. In nginx
+that is `proxy_set_header Host $http_host;`. Caddy, Traefik and Nginx Proxy Manager already do.
+
 Trying it for the first time? [docs/FIRST-RUN.md](https://github.com/cmgfender/factrack-server/blob/main/docs/FIRST-RUN.md) walks through it, with what you should see at
 each step.
 

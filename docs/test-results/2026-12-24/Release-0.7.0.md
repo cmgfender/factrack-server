@@ -1,6 +1,6 @@
 # Factrack server 0.7.0 release checks
 
-With the v0.7.0 tag checks enabled, 1,287 tests and 10 subtests passed, with one skipped. All 59 browser checks passed on the same code. The package, Settings card, Unraid change list, README image pin and [release notes](../../releases/v0.7.0.md) agree.
+With the v0.7.0 tag checks enabled, 1,313 tests and 10 subtests passed, with one skipped. All 59 browser checks passed on the same code. The package, Settings card, Unraid change list, README image pin and [release notes](../../releases/v0.7.0.md) agree.
 
 ## What changed since 0.6.1
 
@@ -31,6 +31,19 @@ With the v0.7.0 tag checks enabled, 1,287 tests and 10 subtests passed, with one
 - A second reading of all the code that changed since 0.6.1.
 
 This found nine faults, all fixed: names too long for the new Jellyfin and Emby track names, a title that lost its match while it waited, a match without a proper title, server errors for junk requests, damaged community facts, damaged backups and settings files, a server clock set back, a media server clock that is behind, and unclear errors from the `factrack` command.
+
+## A third round
+
+- The image on a processor type from 2006, and every program in the Raspberry Pi image checked for the Pi 5’s larger memory pages.
+- 118 video and subtitle files of different formats, read the same as with 0.6.1’s full FFmpeg. 41,000 damaged MKV files, and videos still being copied.
+- Firefox and WebKitGTK, the engine Safari uses: setup, editing, settings, backup, password and sign-in, at desktop and phone width.
+- A stand-in AI that misbehaves in 22 ways: slow, unreachable, cut off, damaged characters, wrong shapes, facts its sources don’t say.
+- About 500 random combinations of settings and edits, each compared with a brand new server on the same library.
+- nginx and Caddy in front of the server, and a container with a read-only system, no extra rights and 160 MB of memory.
+- Factrack installed again without its old settings folder, and two servers on one library.
+- Known security holes in the image (Trivy and pip-audit): none that a newer version fixes, after pip was taken out of it. The release workflow was checked with actionlint.
+
+This found ten more faults, all fixed: subtitles that arrived while a title was being read, a new install refusing every file of the one before, changes refused behind a common nginx setup, answers from “thinking” local AI models thrown away, a slow check of long AI sources, one bad community fact blocking every edit of a title, your own facts not coming back after a change of source, titles with an edited file queued again at every look, the folder picker, and **Backup** and **Notifications** hidden in a closed section.
 
 ## Not covered
 

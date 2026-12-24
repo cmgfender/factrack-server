@@ -336,9 +336,15 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                     theirs = urlsplit(origin).netloc.lower()
                 except ValueError:  # "http://[": no browser sends that, and it was a server error
                     theirs = None
-                if theirs not in ours:
-                    log.warning("Refused %s %s from another site (%s)", request.method, request.url.path, origin)
-                    return JSONResponse({"detail": "Refused: this request came from another web site."}, 403)
+                # Many reverse proxies pass on another Host than the one in the address bar (its port left out, or the
+                # container's own name): pages opened and every change was refused. Over https the browser itself
+                # says whether the page and this address are one site, which no page can fake.
+                if theirs not in ours and request.headers.get("sec-fetch-site") != "same-origin":
+                    log.warning("Refused %s %s from another site (%s, and this is %s)", request.method,
+                                request.url.path, origin, " or ".join(sorted(ours)))
+                    return JSONResponse({"detail": "Refused: this request came from another web site. If you open "
+                                         "Factrack through a reverse proxy, have it pass on the address you typed "
+                                         "(in nginx: proxy_set_header Host $http_host;)."}, 403)
                 # A browser page at a domain pointed at this server (DNS rebinding) counts as "this site", and apps'
                 # API needs no sign-in, so a browser may only ask it to do work (like spending AI credits) at a
                 # home-network address or one listed in FACTRACK_ALLOWED_HOSTS. Apps send no Origin: unaffected.
@@ -1651,7 +1657,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         track["official"] = official + sorted(ids - set(official))  # new notes join the end of the ranking
         shown, _ = service.bundle_for_item(it, _editor_source())
         track = _with_credits(it, track, (shown or {}).get("notes") or [])
-        problems = validate_track(public_bundle(track))
+        problems = _problems(track, (shown or {}).get("notes") or [])
         if problems:
             raise HTTPException(400, "; ".join(problems[:5]))
         layer = None
@@ -3148,6 +3154,33 @@ _LANG = re.compile(r"[a-z]{2,3}(-[A-Z]{2})?")
 _RANGES = {"max_notes": (1, 200, "Most facts the AI writes per title"), "min_gap_s": (0, 3600, "Minimum seconds between facts")}
 
 
+def _problems(track: dict, shown: list[dict]) -> list[str]:
+    """What's wrong with a title's facts as someone saves them, each fact called by its words. A fact another
+    repository shares may break a rule itself: only what was written or changed here has to be right, or nothing
+    could be saved for that title at all."""
+    every = validate_track(public_bundle(track))
+    if not every:
+        return []
+    theirs = {n["id"]: n for n in shown if isinstance(n.get("id"), str)}
+    ours = [n for n in track["notes"] if n != theirs.get(n["id"])]
+    ids = {n["id"] for n in ours}
+    problems = validate_track(public_bundle(dict(track, notes=ours, official=[i for i in track["official"] if i in ids])))
+    problems += [p for p in every if p.startswith("duplicate note ids") and p not in problems]
+
+    def called(note: dict) -> str:
+        words = str(note.get("text") or "")
+        return f"“{words[:40].rstrip()}{'…' if len(words) > 40 else ''}”" if words else "a fact without words"
+    by_id = {n["id"]: called(n) for n in ours}
+    out = []
+    for p in problems:
+        if (m := re.match(r"notes/(\d+)(?:/text)?(?=[:/])", p)) and int(m[1]) < len(ours):
+            p = called(ours[int(m[1])]) + p[m.end():]
+        elif (m := re.match(r"note (\S+)(?= )|note (\S+)(?=:)", p)) and (m[1] or m[2]) in by_id:
+            p = by_id[m[1] or m[2]] + p[m.end():]
+        out.append(p)
+    return out
+
+
 def _check_settings(changes: dict, current) -> None:
     """Every setting has the right kind of value, in range, before it's saved: a typo must never break the server
     or quietly change something else."""
@@ -3407,7 +3440,8 @@ def look_again(store: Store, service: Service, seen: dict, now=time.time) -> lis
     (Bazarr, or Plex's own search), and a media share can be mounted after the server started: those titles waited
     for the next scheduled check, often a whole day. A title without subtitles is looked at again after 10 minutes,
     then after twice as long each time, for half a day; only its files' names and times are read. One long job's
-    titles aren't: that could be the whole library. `seen` is kept between calls.
+    titles aren't: that could be the whole library. `seen` is kept between calls. A title whose files were still
+    changing when they were read is looked at again as well.
 
     Also titles whose files couldn't be written (a folder that isn't Factrack's, a read-only or full disk): once a file
     can be written there again they go on by themselves. Someone who had put the permissions right still had a library
@@ -3440,6 +3474,12 @@ def look_again(store: Store, service: Service, seen: dict, now=time.time) -> lis
                 continue
             seen[key] = (gap * 2, now() + gap * 2)
             if not service.scheduled_no_subs_same(key, item) and service.enqueue_if_current(item, "new"):
+                queued.append(key)
+        elif status in ("ready", "empty") and state.get("changing"):
+            # its files were still changing when they were read: a video being copied, or subtitles that just came
+            if not service.copy_changed(key, item):
+                store.set_state(key, changing=None)
+            elif service.enqueue_if_current(item, "community"):
                 queued.append(key)
     for key in set(seen) - waiting:
         if store.get_state(key).get("status") not in ("queued", "working"):
