@@ -64,7 +64,7 @@ public sealed class LibraryState
 /// <summary>Finds the community's facts for the library, fits them to each copy and writes them as subtitle tracks.</summary>
 public sealed class FactsService : IDisposable
 {
-    private const string FormatVersion = "3"; // change it when the files should be written again
+    private const string FormatVersion = "4"; // change it when the files should be written again
     private static readonly TimeSpan _catalogAge = TimeSpan.FromMinutes(10);
 
     private readonly ILibraryManager _library;

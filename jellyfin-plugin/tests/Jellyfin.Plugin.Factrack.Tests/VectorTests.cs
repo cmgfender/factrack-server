@@ -221,7 +221,7 @@ public class VectorTests
                 continue;
             }
 
-            var (fitted, report) = Fitter.Sync(track, heard, edition, duration);
+            var (fitted, report) = Fitter.Sync(track, heard, edition, duration, true);
             fitted["notes"] = Picker.Notes(fitted).Where(n => n.Long("start_ms") <= heard.Max(c => c.EndMs)).Select(n => (object?)n).ToList();
             states.Add(new Map { ["track"] = fitted, ["fitted"] = true, ["stats"] = Stats(report) });
         }

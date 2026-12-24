@@ -31,6 +31,9 @@ internal static class Fitter
     private const int NearMinWords = 2; // a one-word near line is never tried
     private const int AnywhereMinWords = 3; // a line looked for in the whole copy needs this many words
     private const int EnoughNotes = 8; // with this many notes to go by, one or two matches among many absences are chance
+    private const long BeforeStartMs = 20_000; // a note moved back past a copy's start by this much isn't in it (a trimmed logo is shorter)
+    private const long LongCutMs = 20 * 60_000; // few copies lack this much in one go; an incomplete subtitle file does
+    private const long OrderSlackMs = 5000; // notes pinned to neighbouring lines may trade places by this much
     private const int LongOdds = 20; // a clock with this many times more subtitles behind it outweighs a line that disagrees
     private const long CueToleranceMs = 150;
     public const long MaxLeadMs = 1000;
@@ -98,10 +101,11 @@ internal static class Fitter
     /// <summary>
     /// Fit a compiled track to this copy using its own dialogue. Notes whose scene may be missing from this copy are
     /// hidden, never shown on the wrong scene. When the dialogue says nothing (another language, say), a cut named by
-    /// <paramref name="edition"/> or picked out by <paramref name="durationMs"/> still moves the notes.
+    /// <paramref name="edition"/> or picked out by <paramref name="durationMs"/> still moves the notes. Dialogue that is
+    /// still arriving is <paramref name="live"/>: its first line is all there is to go by.
     /// </summary>
     public static (Dictionary<string, object?> Track, FitReport Report) Sync(
-        Dictionary<string, object?> track, IEnumerable<Cue>? dialogue, string? edition = null, long? durationMs = null)
+        Dictionary<string, object?> track, IEnumerable<Cue>? dialogue, string? edition = null, long? durationMs = null, bool live = false)
     {
         var result = Json.Clone(track);
         var notes = Picker.InOrder(Picker.Notes(result));
@@ -315,6 +319,23 @@ internal static class Fitter
 
         offsets = Settled(notes, offsets, found, groups, speed);
         var matched = offsets.Keys.ToList();
+        if (matched.Count > 0 && timing == null && !live)
+        {
+            // Another film's subtitles share a "Get out of here!" or three. A few matches out of many notes say nothing
+            // about the timing when they are all over the place, are one line, or are two that need another speed to agree.
+            var end = cues.Max(c => c.EndMs);
+            var reached = notes.Count(n => n.Long("start_ms") <= end);
+            var lines = matched.Select(i => found[i]).Distinct().Count();
+            var apart = offsets.Values.Max() - offsets.Values.Min() > WrongLineMs;
+            var chance = reached >= EnoughNotes && (lines == 1 || (lines == 2 && speed != 1));
+            if (matched.Count <= 6 && matched.Count * 4 <= reached && (apart || chance))
+            {
+                offsets.Clear();
+                matched.Clear();
+                speed = 1.0;
+            }
+        }
+
         var uniform = matched.Count > 0 && offsets.Values.Max() - offsets.Values.Min() <= AgreeMs;
         // Last resort for an otherwise unverified clock. Never override a good match, infer a speed or lend this shift
         // to an unrelated scene.
@@ -344,6 +365,7 @@ internal static class Fitter
         }
 
         var kept = new List<object?>();
+        var placed = new List<Spot>();
         var hidden = new List<string>();
         for (var i = 0; i < notes.Count; i++)
         {
@@ -387,10 +409,19 @@ internal static class Fitter
                 (shift, method) = (0, "scaled");
             }
 
-            n["start_ms"] = Math.Max(0, (long)(n.Long("start_ms") * speed) + shift);
+            var reference = (long)(n.Long("start_ms") * speed);
+            n["start_ms"] = Math.Max(0, reference + shift);
             n["duration_ms"] = Math.Max(1, (long)(n.Long("duration_ms") * speed));
             n["sync"] = new Dictionary<string, object?> { ["method"] = method };
             kept.Add(n);
+            placed.Add(new Spot(reference, reference + shift, method == "anchor"));
+        }
+
+        if (matched.Count > 0 && Misplaced(placed) is { Count: > 0 } wrong)
+        {
+            var gone = wrong.Select(k => (string)((Dictionary<string, object?>)kept[k]!)["id"]!).Concat(hidden).ToHashSet();
+            kept.RemoveAll(n => gone.Contains((string)((Dictionary<string, object?>)n!)["id"]!));
+            hidden = notes.Select(n => (string)n["id"]!).Where(gone.Contains).ToList();
         }
 
         result["notes"] = kept;
@@ -401,6 +432,103 @@ internal static class Fitter
         }
 
         return (result, new FitReport(kept.Count, offsets.Count, hidden, Math.Round(speed, 4), timing?.Count));
+    }
+
+    /// <summary>
+    /// Which of the placed notes can't be where the fit put them (SPEC 6.3 step 8). An incomplete subtitle file, or one
+    /// of the film's second half only, misleads the fit in two ways: notes from before the copy's start pile up at 0,
+    /// and a line said twice stands in for one the file no longer has.
+    /// </summary>
+    private static HashSet<int> Misplaced(List<Spot> placed)
+    {
+        var wrong = Enumerable.Range(0, placed.Count).Where(k => placed[k].At <= 0 && -placed[k].Shift >= BeforeStartMs).ToHashSet();
+
+        // On either side of a leap back that no ordinary cut makes, the larger part is the copy; but a copy that really
+        // lacks a long stretch goes on after it, in order and with several notes at lines of their own.
+        var parts = new List<List<int>>();
+        for (var k = 0; k < placed.Count; k++)
+        {
+            if (wrong.Contains(k))
+            {
+                continue;
+            }
+
+            if (parts.Count == 0 || placed[k].Shift - placed[parts[^1][^1]].Shift < -LongCutMs)
+            {
+                parts.Add([]);
+            }
+
+            parts[^1].Add(k);
+        }
+
+        var joined = new List<List<int>>();
+        foreach (var part in parts)
+        {
+            var ends = joined.Count > 0 ? joined[^1].Where(k => placed[k].Own).TakeLast(3).Select(k => placed[k].At).Order().ToList() : [];
+            var starts = part.Where(k => placed[k].Own).Take(3).Select(k => placed[k].At).Order().ToList();
+            if (ends.Count == 3 && starts.Count == 3 && starts[1] > ends[1])
+            {
+                joined[^1].AddRange(part);
+            }
+            else
+            {
+                joined.Add(part);
+            }
+        }
+
+        var main = joined.MaxBy(p => p.Count) ?? [];
+        wrong.UnionWith(joined.Where(p => p != main).SelectMany(p => p));
+
+        // What remains keeps the film's order: the longest run that does stays, and a note clearly on the wrong side of
+        // the ones around it goes. Of runs of one length, the one whose shift changes least from note to note.
+        var endsAt = new List<long>(); // the lowest time a run of each length can end at
+        var byLength = new List<List<int>>(); // the notes that end one, in note order
+        var length = new Dictionary<int, int>();
+        foreach (var k in main)
+        {
+            var n = endsAt.FindIndex(e => e > placed[k].At);
+            if (n < 0)
+            {
+                n = endsAt.Count;
+                endsAt.Add(0);
+                byLength.Add([]);
+            }
+
+            (length[k], endsAt[n]) = (n, placed[k].At);
+            byLength[n].Add(k);
+        }
+
+        // How much the shift changes to a note from the one before it in its run, and that one
+        (long Change, int? Before) Earlier(int k) => length[k] == 0 ? (0, null)
+            : byLength[length[k] - 1].Where(j => j < k && placed[j].At <= placed[k].At).Select(j => (Math.Abs(placed[k].Shift - placed[j].Shift), (int?)j)).MinBy(x => x.Item1);
+
+        var run = new HashSet<int>();
+        for (int? k = byLength.Count > 0 ? byLength[^1].MinBy(k => Earlier(k).Change) : null; k is { } one; k = Earlier(one).Before)
+        {
+            run.Add(one);
+        }
+
+        long? before = null;
+        var waiting = new List<int>();
+        foreach (var k in main)
+        {
+            if (run.Contains(k))
+            {
+                before = placed[k].At;
+                wrong.UnionWith(waiting.Where(j => placed[j].At > before + OrderSlackMs));
+                waiting.Clear();
+            }
+            else if (placed[k].At < before - OrderSlackMs)
+            {
+                wrong.Add(k);
+            }
+            else
+            {
+                waiting.Add(k);
+            }
+        }
+
+        return wrong;
     }
 
     public static bool CueTime(object? v) => v is long and >= 0 and <= Json.MaxExact;
@@ -818,6 +946,12 @@ internal static class Fitter
     }
 
     private readonly record struct Line(long StartMs, string[] Words);
+
+    /// <summary>A placed note: its time in the reference at this copy's speed, in this copy, and whether a line of its own put it there.</summary>
+    private readonly record struct Spot(long Ref, long At, bool Own)
+    {
+        public long Shift => At - Ref;
+    }
 
     internal sealed record Clock(double Speed, long Shift, Dictionary<long, long> Agreed, int Count);
 }

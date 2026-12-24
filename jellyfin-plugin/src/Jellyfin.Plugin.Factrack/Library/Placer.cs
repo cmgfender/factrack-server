@@ -16,7 +16,7 @@ internal static class Placer
     {
         if (copy.Dialogue.Count > 0)
         {
-            var (fitted, report) = Placing.Checked(track, Fitter.Sync(track, copy.Dialogue.Select(c => c.ToCue())));
+            var (fitted, report) = Fitter.Sync(track, copy.Dialogue.Select(c => c.ToCue()));
             if (report.Placed || Cuts.Of(track).Count == 1)
             {
                 return fitted;
@@ -115,7 +115,7 @@ internal static class Placer
                 }
             }
 
-            foreach (var n in Picker.Notes(Placing.Checked(moved, Fitter.Sync(moved, cues)).Track))
+            foreach (var n in Picker.Notes(Fitter.Sync(moved, cues).Track))
             {
                 notes.Add(new(n) { ["id"] = FormattableString.Invariant($"{i:000}/{n["id"]}") });
             }
