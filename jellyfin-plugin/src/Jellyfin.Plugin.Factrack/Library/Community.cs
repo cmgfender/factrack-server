@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -16,10 +17,27 @@ namespace Jellyfin.Plugin.Factrack.Library;
 internal sealed class CommunityDownException(string message, Exception? inner = null) : Exception(message, inner);
 
 /// <summary>What every repository lists, read at one moment.</summary>
-internal sealed record Catalog(IReadOnlyList<Repository> Repositories);
+internal sealed record Catalog(IReadOnlyList<Repository> Repositories)
+{
+    /// <summary>Gets the repositories that can't be read just now, and why. What was kept of them stands in.</summary>
+    public ConcurrentDictionary<string, string> Down { get; } = new();
+
+    /// <summary>Gets a value indicating whether nothing was kept of one that is down: a title that isn't listed may still have facts.</summary>
+    public bool Partial { get; init; }
+
+    /// <summary>Gets what to tell people about it, or nothing.</summary>
+    public string? Problem => Down.IsEmpty ? null : string.Join(". ", Down.OrderBy(d => d.Key, StringComparer.Ordinal).Select(d => d.Value)) + ". Facts from there stay as they were, and the next check tries again.";
+}
 
 /// <summary>One repository: where it is read from now, its commit when it is on GitHub, and the titles it lists.</summary>
-internal sealed record Repository(string Name, string Url, string? Commit, IReadOnlySet<string> Paths, IReadOnlyDictionary<string, string> ByTmdb);
+internal sealed record Repository(string Name, string Url, string? Commit, IReadOnlySet<string> Paths, IReadOnlyDictionary<string, string> ByTmdb)
+{
+    /// <summary>Gets or sets how long reading its titles took so far.</summary>
+    public TimeSpan Spent { get; set; }
+
+    /// <summary>Gets or sets how many were read.</summary>
+    public int Reads { get; set; }
+}
 
 /// <summary>
 /// Reads community repositories: the index once per run, then only the titles this library has. Everything read is kept
@@ -34,6 +52,8 @@ public sealed partial class Community
     private const int MaxBundleBytes = 16 << 20; // SPEC 12
     private const int MaxNotes = 10_000;
     private static readonly TimeSpan _timeout = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan _patience = TimeSpan.FromMinutes(2); // for all of a slow repository's titles, so the others' never wait hours
+    private static readonly TimeSpan _slow = TimeSpan.FromSeconds(3);
 
     private readonly IHttpClientFactory _http;
     private readonly ILogger<Community> _log;
@@ -58,54 +78,125 @@ public sealed partial class Community
         return names.Count > 0 ? names : [Default];
     }
 
-    /// <summary>Every repository's list of titles. Throws when one can't be read: a title would seem to have lost its facts.</summary>
+    /// <summary>
+    /// Every repository's list of titles. One that can't be read never holds up the others: the list kept from last time
+    /// stands in. Throws when none can be read.
+    /// </summary>
     internal async Task<Catalog> ReadCatalog(IEnumerable<string> names, CancellationToken cancel)
     {
         var found = new List<Repository>();
+        var down = new Dictionary<string, CommunityDownException>();
+        var (live, partial) = (false, false);
         foreach (var name in names)
         {
-            var github = OwnerName().IsMatch(name);
-            var commit = github ? await Commit(name, cancel).ConfigureAwait(false) : null;
-            // GitHub keeps a branch's files up to 5 minutes; a commit's files never change, so reading by commit is never stale
-            var url = github ? $"https://raw.githubusercontent.com/{name}/{commit ?? "dist"}" : name.TrimEnd('/');
-            var body = await Read(name, url, "index.json", commit, MaxIndexBytes, cancel).ConfigureAwait(false);
-            if (body == null || Parse(body) is not Dictionary<string, object?> index || index.Str("format")?.StartsWith("factrack-index/0.", StringComparison.Ordinal) != true)
+            try
             {
-                throw new CommunityDownException($"{name} has no list of Factrack titles");
+                found.Add(await ReadIndex(name, cancel).ConfigureAwait(false));
+                live = true;
             }
-
-            var paths = new HashSet<string>();
-            var tmdb = new Dictionary<string, string>();
-            foreach (var t in index.Arr("titles").OfType<Dictionary<string, object?>>())
+            catch (CommunityDownException e)
             {
-                if (t.Str("path") is { } path && TitlePath().IsMatch(path) && t.Get("notes") is not 0L)
+                down[name] = e;
+                var kept = ReadKept(KeptPath(name, "index.json")).Body is { } body ? Listed(name, string.Empty, null, body) : null;
+                partial |= kept == null;
+                if (kept != null)
                 {
-                    paths.Add(path);
-                    if (t.Obj("ids").Get("tmdb") is long id)
-                    {
-                        tmdb.TryAdd(path.StartsWith("tv/", StringComparison.Ordinal) ? $"tv/{id}/{path[(path.LastIndexOf('/') + 1)..]}" : $"movies/{id}", path);
-                    }
+                    found.Add(kept);
                 }
             }
-
-            found.Add(new Repository(name, url, commit, paths, tmdb));
         }
 
-        return new Catalog(found);
+        if (!live && down.Count > 0)
+        {
+            throw down.Values.First();
+        }
+
+        var catalog = new Catalog(found) { Partial = partial };
+        foreach (var (name, e) in down)
+        {
+            _log.LogWarning("{Message}. The other sources go on", e.Message);
+            catalog.Down[name] = e.Message;
+        }
+
+        return catalog;
+    }
+
+    private async Task<Repository> ReadIndex(string name, CancellationToken cancel)
+    {
+        var github = OwnerName().IsMatch(name);
+        var commit = github ? await Commit(name, cancel).ConfigureAwait(false) : null;
+        // GitHub keeps a branch's files up to 5 minutes; a commit's files never change, so reading by commit is never stale
+        var url = github ? $"https://raw.githubusercontent.com/{name}/{commit ?? "dist"}" : name.TrimEnd('/');
+        var body = await Read(name, url, "index.json", commit, MaxIndexBytes, cancel).ConfigureAwait(false);
+        return (body == null ? null : Listed(name, url, commit, body)) ?? throw new CommunityDownException($"{name} has no list of Factrack titles");
+    }
+
+    private static Repository? Listed(string name, string url, string? commit, byte[] body)
+    {
+        if (Parse(body) is not Dictionary<string, object?> index || index.Str("format")?.StartsWith("factrack-index/0.", StringComparison.Ordinal) != true)
+        {
+            return null;
+        }
+
+        var paths = new HashSet<string>();
+        var tmdb = new Dictionary<string, string>();
+        foreach (var t in index.Arr("titles").OfType<Dictionary<string, object?>>())
+        {
+            if (t.Str("path") is { } path && TitlePath().IsMatch(path) && t.Get("notes") is not 0L)
+            {
+                paths.Add(path);
+                if (t.Obj("ids").Get("tmdb") is long id)
+                {
+                    tmdb.TryAdd(path.StartsWith("tv/", StringComparison.Ordinal) ? $"tv/{id}/{path[(path.LastIndexOf('/') + 1)..]}" : $"movies/{id}", path);
+                }
+            }
+        }
+
+        return new Repository(name, url, commit, paths, tmdb);
     }
 
     /// <summary>
-    /// A title's facts from every repository that lists it, best first, and a fingerprint that changes when they do.
+    /// A title's facts from every repository that lists it, best first, a fingerprint that changes when they do, and
+    /// whether one that lists it couldn't be read and nothing of it was kept.
     /// </summary>
-    internal async Task<(List<Dictionary<string, object?>> Bundles, string Print)> ReadTitle(Catalog catalog, string path, CancellationToken cancel)
+    internal async Task<(List<Dictionary<string, object?>> Bundles, string Print, bool Missing)> ReadTitle(Catalog catalog, string path, CancellationToken cancel)
     {
         var bundles = new List<Dictionary<string, object?>>();
         var print = new StringBuilder();
+        var missing = false;
         foreach (var repository in catalog.Repositories.Where(r => r.Paths.Contains(path)))
         {
-            var body = await Read(repository.Name, repository.Url, path + "/bundle.json", repository.Commit, MaxBundleBytes, cancel).ConfigureAwait(false);
+            var file = path + "/bundle.json";
+            byte[]? body = null;
+            if (!catalog.Down.ContainsKey(repository.Name))
+            {
+                var started = Stopwatch.GetTimestamp();
+                try
+                {
+                    body = await Read(repository.Name, repository.Url, file, repository.Commit, MaxBundleBytes, cancel).ConfigureAwait(false);
+                    if (body == null)
+                    {
+                        continue;
+                    }
+                }
+                catch (CommunityDownException e)
+                {
+                    _log.LogWarning("{Message}. What was kept of it is used until the next check", e.Message);
+                    catalog.Down[repository.Name] = e.Message;
+                }
+
+                repository.Spent += Stopwatch.GetElapsedTime(started);
+                repository.Reads++;
+                if (repository.Name != Default && repository.Spent > _patience && repository.Spent / repository.Reads > _slow)
+                {
+                    catalog.Down.TryAdd(repository.Name, $"{repository.Name} answers too slowly");
+                }
+            }
+
+            body ??= ReadKept(KeptPath(repository.Name, file)).Body;
             if (body == null)
             {
+                missing = true;
                 continue;
             }
 
@@ -120,7 +211,7 @@ public sealed partial class Community
             }
         }
 
-        return (bundles, print.ToString());
+        return (bundles, print.ToString(), missing);
     }
 
     [GeneratedRegex(@"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\z")]
@@ -162,10 +253,13 @@ public sealed partial class Community
         }
     }
 
+    private string KeptPath(string repository, string file)
+        => Path.Combine(_folder, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{repository}\n{file}")))[..32]);
+
     /// <summary>A repository's file, or null when it has none. Kept on disk with its ETag.</summary>
     private async Task<byte[]?> Read(string repository, string url, string file, string? commit, int most, CancellationToken cancel)
     {
-        var kept = Path.Combine(_folder, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{repository}\n{file}")))[..32]);
+        var kept = KeptPath(repository, file);
         var (body, tag) = ReadKept(kept);
         if (body != null && commit != null && _checked.GetValueOrDefault(kept) == commit)
         {
@@ -259,11 +353,8 @@ public sealed partial class Community
         {
             Directory.CreateDirectory(_folder);
             File.Delete(path + ".etag"); // never a new file under an old tag
-            if (tag != null)
-            {
-                File.WriteAllBytes(path, body);
-                File.WriteAllText(path + ".etag", $"{tag}\n{Convert.ToHexString(SHA256.HashData(body))}");
-            }
+            File.WriteAllBytes(path, body);
+            File.WriteAllText(path + ".etag", $"{tag}\n{Convert.ToHexString(SHA256.HashData(body))}");
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

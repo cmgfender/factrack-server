@@ -225,12 +225,12 @@ public sealed class FactsService : IDisposable
 
             // Titles that left the library, that the community dropped, or in a library now left alone
             var kept = items.Select(t => t.Item.Id).ToHashSet();
-            foreach (var id in known.Where(id => !kept.Contains(id) && _state.Value.Titles.ContainsKey(id)))
+            foreach (var id in known.Where(id => !kept.Contains(id) && _state.Value.Titles.ContainsKey(id) && !Unsure(id, catalog, settings)))
             {
                 Withdraw(id);
             }
 
-            Change(s => (s.Checked, s.Problem) = (DateTime.UtcNow, null));
+            Change(s => (s.Checked, s.Problem) = (DateTime.UtcNow, catalog.Problem));
             _log.LogInformation("Facts are ready on {Count} titles", _state.Value.Titles.Values.Count(t => t.Files.Count > 0));
         }
         catch (CommunityDownException e)
@@ -284,10 +284,15 @@ public sealed class FactsService : IDisposable
                 {
                     await Process(item, paths, catalog, settings, cancel).ConfigureAwait(false);
                 }
-                else if (_state.Value.Titles.ContainsKey(item.Id))
+                else if (_state.Value.Titles.ContainsKey(item.Id) && !Unsure(item.Id, catalog, settings))
                 {
                     Withdraw(item.Id); // matched to another title: its old facts are wrong
                 }
+            }
+
+            if (catalog.Problem is { } problem)
+            {
+                Change(s => s.Problem ??= problem); // so the next check comes sooner
             }
         }
         finally
@@ -296,6 +301,9 @@ public sealed class FactsService : IDisposable
             _turn.Release();
         }
     }
+
+    /// <summary>Not listed, but a source that can't be read just now may list it: what it has stays.</summary>
+    private bool Unsure(Guid id, Catalog catalog, PluginConfiguration settings) => catalog.Partial && _library.GetItemById(id) is Video item && Wanted(item, settings);
 
     private static List<string?> TitlePaths(Video item, Catalog catalog)
     {
@@ -385,6 +393,7 @@ public sealed class FactsService : IDisposable
     private async Task Process(Video item, List<string?> paths, Catalog catalog, PluginConfiguration settings, CancellationToken cancel)
     {
         var before = _state.Value.Titles.GetValueOrDefault(item.Id);
+        var unread = false;
         var after = new TitleState { Name = item is Episode e ? $"{e.SeriesName} S{e.ParentIndexNumber:00}E{e.IndexNumber:00}{(e.IndexNumberEnd > e.IndexNumber ? $"-E{e.IndexNumberEnd:00}" : null)}" : item.Name, Files = before?.Files ?? [], Group = Group(item), GroupName = (item as Episode)?.SeriesName ?? item.Name };
         try
         {
@@ -399,7 +408,13 @@ public sealed class FactsService : IDisposable
                     continue;
                 }
 
-                var (bundles, print) = await _community.ReadTitle(catalog, path, cancel).ConfigureAwait(false);
+                var (bundles, print, missing) = await _community.ReadTitle(catalog, path, cancel).ConfigureAwait(false);
+                if (missing && bundles.Count == 0)
+                {
+                    unread = true; // its only source can't be read just now: what is there stays
+                    return;
+                }
+
                 titles.Add(bundles.Count > 0 ? bundles : null);
                 stamp.Append(path).Append(print);
             }
@@ -481,7 +496,10 @@ public sealed class FactsService : IDisposable
         }
         finally
         {
-            Change(s => s.Titles[item.Id] = after);
+            if (!unread)
+            {
+                Change(s => s.Titles[item.Id] = after);
+            }
         }
     }
 
@@ -651,7 +669,9 @@ public sealed class FactsService : IDisposable
             return;
         }
 
-        if (files.Any(f => !Directory.Exists(Path.GetDirectoryName(f))))
+        // A drive that is away: the title stays known. When Jellyfin dropped the title, its folder went with it, and the
+        // receipts still say which files are ours should they come back
+        if (files.Any(f => !Directory.Exists(Path.GetDirectoryName(f))) && _library.GetItemById(id) != null)
         {
             return;
         }

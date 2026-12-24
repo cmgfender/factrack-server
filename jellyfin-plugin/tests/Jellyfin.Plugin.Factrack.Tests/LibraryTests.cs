@@ -264,7 +264,7 @@ public sealed class LibraryTests : IDisposable
         var catalog = await community.ReadCatalog(["a/b"], default);
         Assert.Equal(["movies/tt1"], catalog.Repositories[0].Paths);
         Assert.Equal("movies/tt1", catalog.Repositories[0].ByTmdb["movies/9"]);
-        var (bundles, print) = await community.ReadTitle(catalog, "movies/tt1", default);
+        var (bundles, print, _) = await community.ReadTitle(catalog, "movies/tt1", default);
         Assert.Equal(2, Picker.Notes(Assert.Single(bundles)).Count());
 
         web.Asked.Clear();
@@ -273,6 +273,59 @@ public sealed class LibraryTests : IDisposable
 
         web.Down = true;
         await Assert.ThrowsAsync<CommunityDownException>(() => new Community(web, Paths(), NullLogger<Community>.Instance).ReadCatalog(["a/b"], default));
+    }
+
+    [Fact]
+    public async Task ABrokenSourceNeverHoldsUpTheOthers()
+    {
+        static string Index(params string[] paths) => $$"""{"format":"factrack-index/0.2","titles":[{{string.Join(',', paths.Select(p => $$"""{"path":"{{p}}","notes":1}"""))}}]}""";
+        static string Bundle(int facts) => Encoding.UTF8.GetString(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(Film(facts)));
+        const string Main = "https://main.example", Friend = "https://friend.example";
+        var web = new Web();
+        web.Files["main.example/index.json"] = Index("movies/tt1", "movies/tt2");
+        web.Files["main.example/movies/tt1/bundle.json"] = Bundle(2);
+        web.Files["main.example/movies/tt2/bundle.json"] = Bundle(2);
+        web.Files["friend.example/index.json"] = Index("movies/tt1", "movies/tt3", "movies/tt4");
+        web.Files["friend.example/movies/tt1/bundle.json"] = Bundle(3);
+        web.Files["friend.example/movies/tt3/bundle.json"] = Bundle(3);
+        Community New() => new(web, Paths(), NullLogger<Community>.Instance);
+
+        // Never read before: the main one goes on, and nobody takes the friend's titles for gone
+        web.Broken.Add("friend.example");
+        var catalog = await New().ReadCatalog([Main, Friend], default);
+        Assert.True(catalog.Partial);
+        Assert.Contains(Friend, catalog.Problem, StringComparison.Ordinal);
+        Assert.Single((await New().ReadTitle(catalog, "movies/tt1", default)).Bundles);
+
+        web.Broken.Clear();
+        var community = New();
+        catalog = await community.ReadCatalog([Main, Friend], default);
+        Assert.Null(catalog.Problem);
+        var before = await community.ReadTitle(catalog, "movies/tt1", default);
+        Assert.Equal(2, before.Bundles.Count);
+        await community.ReadTitle(catalog, "movies/tt3", default);
+
+        // Gone for good: what was kept stands in, the main one's news still arrives, and the friend is asked only once
+        web.Files.Keys.Where(k => k.StartsWith("friend", StringComparison.Ordinal)).ToList().ForEach(k => web.Files.Remove(k));
+        catalog = await New().ReadCatalog([Main, Friend], default);
+        Assert.False(catalog.Partial);
+        web.Asked.Clear();
+        Assert.Equal(before.Print, (await New().ReadTitle(catalog, "movies/tt1", default)).Print);
+        Assert.Single((await New().ReadTitle(catalog, "movies/tt3", default)).Bundles);
+        Assert.True((await New().ReadTitle(catalog, "movies/tt4", default)).Missing); // listed, never read
+        web.Files["main.example/movies/tt1/bundle.json"] = Bundle(4);
+        Assert.NotEqual(before.Print, (await New().ReadTitle(catalog, "movies/tt1", default)).Print);
+        Assert.DoesNotContain(web.Asked, a => a.StartsWith("friend", StringComparison.Ordinal));
+
+        // Failing halfway through a check is no different
+        catalog = await New().ReadCatalog([Main], default);
+        web.Broken.Add("main.example");
+        web.Asked.Clear();
+        Assert.Single((await New().ReadTitle(catalog, "movies/tt1", default)).Bundles);
+        Assert.True((await New().ReadTitle(catalog, "movies/tt2", default)).Missing);
+        Assert.Single(web.Asked);
+        Assert.Contains(Main, catalog.Problem, StringComparison.Ordinal);
+        await Assert.ThrowsAsync<CommunityDownException>(() => New().ReadCatalog([Main, Friend], default)); // none left
     }
 
     [Fact]
@@ -333,13 +386,15 @@ public sealed class LibraryTests : IDisposable
 
         public bool Down { get; set; }
 
+        public HashSet<string> Broken { get; } = [];
+
         public HttpClient CreateClient(string name) => new(this, false);
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var url = request.RequestUri!.Host + request.RequestUri.AbsolutePath;
             Asked.Add(url);
-            if (Down)
+            if (Down || Broken.Contains(request.RequestUri.Host))
             {
                 throw new HttpRequestException("no internet");
             }
