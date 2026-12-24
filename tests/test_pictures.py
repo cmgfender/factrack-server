@@ -159,3 +159,18 @@ def test_other_languages_are_not_read(server, monkeypatch):
     make_video(video, LINES[:20], lang="ger", length_s=60)
     monkeypatch.setattr(pictures, "read_line_times", lambda *a: pytest.fail("read a German track"))
     assert service.process("1")["status"] == "no-subs"
+
+
+@needs_ffmpeg
+def test_check_setup_counts_picture_subtitles(server):
+    """It said "None for: Film (2020)", with how to add subtitles, for a copy whose facts were already on screen."""
+    from factrack import doctor
+    store, service, video = server
+    make_video(video, LINES)
+    store.update_settings(media_folders=[str(video.parent.parent)])
+    item = next(iter(service.items.values()))
+    assert service.subtitle_source(item) == "pictures inside the video"
+    checks = {c["name"]: c for c in doctor.run(service)}
+    subs = checks["Dialogue subtitles"]
+    assert subs["status"] == "ok" and not subs["fix"] and "None for" not in subs["detail"]
+    assert "(1 pictures inside the video). Pictures (Blu-ray, DVD) can time community facts" in subs["detail"]

@@ -326,6 +326,12 @@ class PlexServer:
             if d.get("type") in ("movie", "show") and d.get("key") is not None
         ]
 
+    def sample_files(self, library: dict) -> list[str]:
+        """A few of a library's files, to find its folder by."""
+        rows = _rows(self._get(f"/library/sections/{library['key']}/all", type=4 if library["type"] == "show" else 1,
+                               **{"X-Plex-Container-Start": 0, "X-Plex-Container-Size": 5}), "Metadata")
+        return [f for m in rows[:5] for f in _files(m)]
+
     def movies(self, section_key: str) -> list[PlexItem]:
         items = []
         for m in _rows(self._get(f"/library/sections/{section_key}/all", type=1, includeGuids=1), "Metadata"):
@@ -431,6 +437,51 @@ def suggest_mapping(plex_path: str, roots: list[str]) -> str | None:
         if parts and rp.name.lower() == parts[-1].lower():
             return str(rp)
     return None
+
+
+FOLDERS_TRIED = 1000   # enough for any layout of shares, and still quick
+LIBRARY_FOLDERS = 150  # a folder with more folders than this is a library itself: its titles aren't looked into
+
+
+def find_mapping(location: str, samples: list[str], roots: list[str]) -> str | None:
+    """`suggest_mapping`, checked with a few of the library's own files. Names alone often differ (Jellyfin's Docker
+    image has /data/tvshows where the share is called TV) or meet the wrong folder (a second Movies share), but the
+    folder that holds the very same files is the right one."""
+    named = suggest_mapping(location, roots)
+    windows = _windows(location)
+    base = location.replace("\\", "/").rstrip("/") if windows else location.rstrip("/")
+    tails = []
+    for path in samples:
+        path = path.replace("\\", "/") if windows else path
+        if path.lower().startswith(base.lower() + "/") if windows else path.startswith(base + "/"):
+            tails.append(path[len(base) + 1:])
+    if not tails:
+        return named
+
+    def holds(folder: str) -> bool:
+        try:
+            return any(map_path(f"{folder}/{tail}", {}).is_file() for tail in tails)
+        except OSError:
+            return False
+
+    if named and holds(named):
+        return named
+    level, tried = [r for r in roots if Path(r).is_dir()], 0
+    for _ in range(4):  # /media, then /media/data, /media/data/media and /media/data/media/tv
+        below = []
+        for folder in level:
+            if (tried := tried + 1) > FOLDERS_TRIED:
+                return named
+            if holds(folder):
+                return folder
+            try:
+                with os.scandir(folder) as entries:
+                    inside = sorted(e.path for e in entries if not e.name.startswith((".", "@", "#")) and e.is_dir())
+            except OSError:
+                continue
+            below += inside if len(inside) <= LIBRARY_FOLDERS else []
+        level = below
+    return named
 
 
 _WINDOWS = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\)")  # D:\Movies or \\nas\share

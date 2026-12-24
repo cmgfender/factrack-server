@@ -40,7 +40,7 @@ from ..llm import AI_DEFAULTS, ai_mismatch, explain as explain_ai_error, replace
 from ..config import TRACK_KEY, Store
 from ..logs import version as _version
 from ..addresses import own_machine, tidy, usable
-from ..service import CANT_SEE, NOT_KEPT, RESUMED, LibrarySelectionError, Service, count_unchecked, friendly, title_row
+from ..service import CANT_SEE, NOT_KEPT, PICTURES_INSIDE, RESUMED, LibrarySelectionError, Service, count_unchecked, friendly, title_row
 from ..writing import cannot_write, disk_trouble
 from .. import client
 from .. import highlights as highlights_mod
@@ -806,15 +806,26 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             libs = service.plex().libraries()
         except httpx.HTTPError as e:
             raise HTTPException(502, f"Plex didn't answer: {e}")
-        maps = store.settings.path_mappings
         for lib in libs:
             lib["selected"] = lib["key"] in store.settings.libraries
             lib["connection"] = revision
-            lib["paths"] = []
-            for loc in lib["locations"]:
-                mapped = maps.get(loc) or plexmod.suggest_mapping(loc, store.settings.media_roots)
-                lib["paths"].append({"plex": loc, "local": mapped, "ok": bool(mapped and Path(mapped).is_dir())})
+            lib["paths"] = _library_paths(lib, service.plex())
         return libs
+
+    def _library_paths(lib: dict, server) -> list[dict]:
+        """Each folder of a library as its media server names it, and as this container sees it."""
+        maps, roots, samples, out = store.settings.path_mappings, store.settings.media_roots, None, []
+        for loc in lib["locations"]:
+            mapped = maps.get(loc)
+            if not mapped:
+                if samples is None:
+                    try:
+                        samples = server.sample_files(lib)
+                    except (httpx.HTTPError, ValueError):  # its name has to do
+                        samples = []
+                mapped = plexmod.find_mapping(loc, samples, roots)
+            out.append({"plex": loc, "local": mapped, "ok": bool(mapped and Path(mapped).is_dir())})
+        return out
 
     def _save_libraries(kind: str, body: dict) -> dict:
         keys, paths = body.get("keys"), body.get("paths", [])
@@ -1007,10 +1018,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         for lib in libs:
             lib["selected"] = lib["key"] in chosen
             lib["connection"] = revision
-            lib["paths"] = []
-            for loc in lib["locations"]:
-                mapped = s.path_mappings.get(loc) or plexmod.suggest_mapping(loc, s.media_roots)
-                lib["paths"].append({"plex": loc, "local": mapped, "ok": bool(mapped and Path(mapped).is_dir())})
+            lib["paths"] = _library_paths(lib, service.media_server(kind))
         return libs
 
     @app.post("/api/ui/{kind}/libraries")
@@ -1302,7 +1310,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 elif time.monotonic() > until or service.local_video(it) is None:
                     unsure.append(it)
                 else:
-                    (good if service.subtitle_source(it) else without).append(it)
+                    found = service.subtitle_source(it)
+                    (without if not found else unsure if found == PICTURES_INSIDE else good).append(it)
             data["suggestions"] = [service.item_dict(it) for it in (good + unsure + without)[:6]]
         return data
 

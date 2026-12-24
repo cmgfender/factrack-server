@@ -13,7 +13,7 @@ from pathlib import Path
 import httpx
 
 from .plex import map_path, media_app
-from .service import friendly
+from .service import PICTURES_INSIDE, friendly
 from .writing import cannot_write, disk_trouble, mount_help, not_mounted
 
 OK, WARN, FAIL = "ok", "warn", "fail"
@@ -156,13 +156,14 @@ def run(service, sample: int = 12) -> list[dict]:
         detail += " (" + ", ".join(f"{v} {k}" for k, v in kinds.items()) + ")"
     missing_titles = where.get("_missing", [])
     out.append(_check("Dialogue subtitles", OK if len(have) == n else WARN if have else FAIL,
-                      detail + (f". None for: {', '.join(missing_titles[:3])}" if missing_titles else ""),
+                      detail + (f". None for: {', '.join(missing_titles[:3])}" if missing_titles else "")
+                      + (". Pictures (Blu-ray, DVD) can time community facts, but not every title's"
+                         if PICTURES_INSIDE in kinds else ""),
                       "" if not missing_titles else (
                           "In Plex, open the title, pick Subtitles > Search and choose an English one, or put an .srt "
                           "next to the video." if "plex" in s.sources() else
                           "Put an English .srt next to the video with the same name (Movie.en.srt), or have Jellyfin "
-                          "or Emby download one with its OpenSubtitles plugin.")
-                      + " Picture subtitles (Blu-ray, DVD) can time community facts, but not every title's."))
+                          "or Emby download one with its OpenSubtitles plugin.")))
 
     # Note repositories
     sources = service.community_sources()

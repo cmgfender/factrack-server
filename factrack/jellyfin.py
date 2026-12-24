@@ -196,6 +196,13 @@ class MediaServer:
             if not rows or total is None or start >= total:
                 return out
 
+    def sample_files(self, library: dict) -> list[str]:
+        """A few of a library's files, to find its folder by."""
+        body = self._get(f"/Users/{self.user_id}/Items", ParentId=library["key"], IncludeItemTypes="Movie,Episode",
+                         Fields="Path", StartIndex=0, Limit=5, Recursive="true")
+        rows = body.get("Items") if isinstance(body, dict) else None
+        return [r["Path"] for r in rows or [] if isinstance(r, dict) and isinstance(r.get("Path"), str)]
+
     def items(self, library: dict) -> list[MediaItem]:
         lib = library["key"]
         shows = {str(s["Id"]): (s.get("Name"), _ids(s), _poster(s))

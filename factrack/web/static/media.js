@@ -210,10 +210,14 @@ async function mediaLibraries(el, kind) {
       <b>${esc(l.title)}</b> <span class="pill">${label[l.type] || esc(l.type)}</span></label>
     ${l.paths.map((p, j) => `<div class="pathrow"><code>${esc(p.plex)}</code><span>→</span>
       <input type="text" data-path="${i}-${j}" value="${esc(p.local || "")}" placeholder="Folder in this container, e.g. /media/movies">
-      <span class="status-dot ${p.ok ? "ok" : ""}" title="${p.ok ? "Found" : "Not found"}"></span></div>`).join("")}
+      <span class="status-dot ${p.ok ? "ok" : ""}" title="${p.ok ? "Found" : "Not found"}"></span></div>${p.ok ? ""
+      : `<div class="hint pathnote">Factrack can't see this folder yet, so nothing in it gets facts. Type where it is, or map it into the container.</div>`}`).join("")}
   </div>`).join("") + `<div class="hint">Left: where ${esc(name)} keeps the files. Right: the same folder as Factrack sees it.
     Green means found. In Docker, map your media share to /media.${kind !== "plex" && !LIBS.some(l => l.paths.length)
       ? ` ${esc(name)} only tells admins where its folders are: sign in as an admin to have them filled in.` : ""}</div>`;
+  $all("[data-path]", el).forEach(inp => inp.addEventListener("input", () => {
+    const note = inp.closest(".pathrow").nextElementSibling;
+    if (note && note.classList.contains("pathnote")) note.hidden = !!inp.value.trim(); }));
   return async () => {
     const keys = [], paths = [];
     $all("[data-lib]", el).forEach(cb => { if (cb.checked) keys.push(LIBS[+cb.dataset.lib].key); });

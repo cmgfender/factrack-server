@@ -33,7 +33,7 @@ from .generate import generate_notes
 from .media import (NoSubtitles, edition_name, embedded_text_streams, find_dialogue, glob_escape, sidecar_candidates,
                     stacked, unplaced_parts, video_duration_ms, VIDEO_EXTS)
 from .notify import Notifier
-from .pictures import WHERE as PICTURES_WHERE, fit as fit_pictures, line_times
+from .pictures import WHERE as PICTURES_WHERE, fit as fit_pictures, line_times, picture_streams
 from .plex import PlexItem, PlexServer, _files, _rows, map_path, media_app, optimized_copy, own_subtitle_streams, plex_subtitle_streams
 from .jellyfin import KINDS as SERVER_KINDS, MediaServer
 from . import folders as folders_mod
@@ -51,6 +51,8 @@ from .client import _number as fk_number, usable as fk_usable
 from . import fill as fill_mod
 
 log = logging.getLogger("factrack")
+
+PICTURES_INSIDE = "pictures inside the video"  # what subtitle_source() says of a copy with only picture subtitles
 
 def _give_back_memory() -> None:
     """After a job: what it used goes back to the system. Python's allocator keeps it otherwise, for good, and on a
@@ -3898,7 +3900,7 @@ class Service:
                     return f"downloaded by {item.app}"
         except httpx.HTTPError:
             pass
-        return None
+        return PICTURES_INSIDE if picture_streams(video) else None
 
     def item_dict(self, item: PlexItem) -> dict:
         d = asdict(item)
