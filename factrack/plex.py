@@ -115,7 +115,8 @@ class PlexItem:
             se = (f"S{self.season:02}E{self.episode:02}" if self.season is not None and self.episode is not None
                   else f"E{self.episode:02}" if self.episode is not None else "")
             return " · ".join(x for x in (" ".join(x for x in (self.show_title or "", se) if x), self.title) if x) or "Episode"
-        return f"{self.title} ({self.year})" if self.year else self.title
+        # (Jellyfin calls a film it has no details for by its folder: "Skyfall (2012)")
+        return f"{self.title} ({self.year})" if self.year and not self.title.endswith(f"({self.year})") else self.title
 
     @property
     def app(self) -> str:
@@ -135,7 +136,8 @@ class PlexItem:
             return (f"{self.app} has no season and episode number for this episode, so its facts can't be found. In "
                     f"{self.app}, check the show's episode ordering, or use {fix}.")
         return (f"{self.app} has no " + ("IMDb, TMDB or TVDB ID for this show" if self.kind == "episode" else "IMDb or TMDB ID for this title")
-                + f", so its facts can't be found. In {self.app}, use {fix}… and pick the right one.")
+                + f", so its facts can't be found. In {self.app}, use {fix}… and pick the right one. If you only just "
+                  "added it, wait a few minutes: its facts come by themselves once it's matched.")
 
 
 MediaItem = PlexItem  # every library's titles use the same shape

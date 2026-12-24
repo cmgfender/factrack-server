@@ -192,3 +192,8 @@ def test_a_mistyped_key_stays_out_of_the_log():
     r = logging.LogRecord("uvicorn.access", 20, "", 0, '%s - "%s %s HTTP/%s" %d',
                           ("1.2.3.4", "POST", "/api/v1/files/webhook?key=the-real-ke&x=1", "1.1", 403), None)
     assert f.filter(r) and r.args[2] == "/api/v1/files/webhook?key=[hidden]&x=1"
+
+
+def test_a_folder_name_as_title_says_the_year_once():
+    assert PlexItem("1", "Skyfall (2012)", 2012, "movie", []).label == "Skyfall (2012)"
+    assert PlexItem("1", "Skyfall", 2012, "movie", []).label == "Skyfall (2012)"

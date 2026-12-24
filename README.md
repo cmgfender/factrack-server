@@ -241,7 +241,8 @@ When Plex reports a unique active Media ID for a title with multiple copies, Now
 Interactive docs at `/api/docs`. The `…/generate` endpoints above also live at `/api/v1/media/{library}/{item}/generate`.
 Jellyfin (Webhook plugin) and Emby can call `/api/v1/media/webhook?kind=jellyfin|emby&key=…` (Settings shows it)
 for new titles. With plain media folders, Radarr and Sonarr can call `/api/v1/files/webhook?key=…` (Settings > Connect >
-Webhook, with On File Import, On File Upgrade and On Rename ticked). Plex Pass owners can add a Plex webhook to get tracks for new titles right away:
+Webhook, with On File Import, On File Upgrade and On Rename ticked). They also say which film or episode each file is, so its
+name doesn't have to. Plex Pass owners can add a Plex webhook to get tracks for new titles right away:
 copy its address from **Settings** (it ends in a secret `?key=…`, so strangers can't trigger work) into Plex under
 Settings > Webhooks. Upgrading from 0.3.1 or earlier? Copy the address again, because the old one without a key is
 now refused.
