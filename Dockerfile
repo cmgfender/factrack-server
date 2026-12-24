@@ -6,9 +6,9 @@ COPY docker/build-ffmpeg.sh /usr/local/bin/
 RUN set -e; \
     sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources; \
     here=$(dpkg --print-architecture); for_=${TARGETARCH:-$here}; \
-    if [ "$for_" = "$here" ]; then tools="gcc zlib1g-dev"; else \
+    if [ "$for_" = "$here" ]; then tools=zlib1g-dev; else \
       dpkg --add-architecture "$for_"; tools="crossbuild-essential-$for_ zlib1g-dev:$for_"; fi; \
-    apt-get update; apt-get install -y --no-install-recommends dpkg-dev make libc6-dev $tools; \
+    apt-get update; apt-get install -y --no-install-recommends dpkg-dev make gcc libc6-dev $tools; \
     mkdir /src; cd /src; apt-get source ffmpeg; \
     build-ffmpeg.sh /src/ffmpeg-*/ /out "$for_"
 
