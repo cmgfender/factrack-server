@@ -1900,6 +1900,11 @@ class Service:
             self._lengths[key] = video_duration_ms(video)
         return self._lengths[key]
 
+    def video_length(self, item: PlexItem) -> int | None:
+        """How long a title's file runs (its first file, when it has several)."""
+        video = self.local_video(item)
+        return self._file_length(video) if video else None
+
     def file_dialogue(self, video: Path, rating_key: str | None = None, progress=None) -> tuple[list, str]:
         """The dialogue of one video file, and where it came from: a sidecar or embedded track first, then the
         subtitles the media app itself downloaded for that file. Raises NoSubtitles when there are none."""

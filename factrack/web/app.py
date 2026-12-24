@@ -1614,6 +1614,17 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 log.exception("Could not save notes for %s", key)
                 raise HTTPException(503, "Couldn’t save the facts. Check storage space and permissions, then try again.") from e
 
+    def _with_credits(it, track: dict, before: list[dict]) -> dict:
+        """`track` with this copy's whole length. Facts fitted to a copy say it ends with its last subtitle, but some
+        show over the closing credits: on a third of the films any edit was refused, because of facts nobody touched."""
+        reference = track.get("reference") if isinstance(track.get("reference"), dict) else {}
+        said = reference.get("runtime_ms")
+        if not isinstance(said, int) or said <= 0:
+            return track
+        starts = [n["start_ms"] for n in before if isinstance(n, dict) and isinstance(n.get("start_ms"), int)]
+        end = max(said, service.video_length(it) or 0, *starts)
+        return dict(track, reference=dict(reference, runtime_ms=end))
+
     @app.put("/api/ui/items/{key}/track")
     def save_track(key: str, track: dict = Body(...), rev: str | None = None):
         it = service.items.get(key)
@@ -1632,6 +1643,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         ids = {n["id"] for n in track["notes"]}
         official = [i for i in track.get("official", []) if i in ids]
         track["official"] = official + sorted(ids - set(official))  # new notes join the end of the ranking
+        shown, _ = service.bundle_for_item(it, _editor_source())
+        track = _with_credits(it, track, (shown or {}).get("notes") or [])
         problems = validate_track(public_bundle(track))
         if problems:
             raise HTTPException(400, "; ".join(problems[:5]))
@@ -1768,6 +1781,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             notes[n["id"]] = n
             official.append(n["id"])
         track = dict(base, notes=sorted(notes.values(), key=lambda n: n["start_ms"]), official=official)
+        track = _with_credits(it, track, base.get("notes") or [])
         problems = validate_track(public_bundle(track))
         if problems:
             raise HTTPException(400, "; ".join(problems[:5]))
