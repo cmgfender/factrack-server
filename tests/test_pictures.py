@@ -174,3 +174,30 @@ def test_check_setup_counts_picture_subtitles(server):
     subs = checks["Dialogue subtitles"]
     assert subs["status"] == "ok" and not subs["fix"] and "None for" not in subs["detail"]
     assert "(1 pictures inside the video). Pictures (Blu-ray, DVD) can time community facts" in subs["detail"]
+
+
+@needs_ffmpeg
+def test_an_update_looks_again_at_titles_without_subtitles(server, monkeypatch):
+    """After updating to the version that can time facts from picture subtitles, such titles still said "can't be read
+    yet" until the next nightly check."""
+    store, service, video = server
+    make_video(video, LINES)
+    other = PlexItem("2", "Unknown film", 2021, "movie", [str(video)], imdb="tt2")
+    service.items["2"] = other
+    for key in ("1", "2"):
+        store.set_state(key, status="no-subs", nosubs_stamp="0.6.1 " + service.copy_stamp(service.items[key]))
+    monkeypatch.setattr(service, "may_have_community_notes", lambda key: key == "movies/tt1")
+    service._upgrade_subtitles()
+    service._upgrade_thread.join(10)
+    assert store.get_state("1")["status"] == "queued" and store.get_state("2")["status"] == "no-subs"  # no facts for it
+    assert service.process("1")["status"] == "ready"
+
+    # Once: this version's own answer isn't asked for again at the next start.
+    store.set_state("1", status="no-subs", nosubs_stamp=service._no_subs_stamp(service.items["1"]))
+    (store.root / "subtitle-format").unlink()
+    again = Service(store)
+    again.items, again._ensure_worker, again.may_have_community_notes = service.items, lambda: None, lambda key: True
+    store.set_state("2", status="no-subs", nosubs_stamp=again._no_subs_stamp(other))
+    again._upgrade_subtitles()
+    again._upgrade_thread.join(10)
+    assert store.get_state("1")["status"] == store.get_state("2")["status"] == "no-subs"

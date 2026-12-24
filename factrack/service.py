@@ -589,6 +589,8 @@ class Service:
                     self._upgrade_pending = set()
                     return
                 log.info("Subtitle files written again for this version: %d titles", n)
+            if not current:
+                self._look_again_for_subtitles()
             if deferred:
                 log.info("%d title%s couldn't be looked at just now (the community or the media folder wasn't "
                          "reachable): their subtitle files are written again at a later check", len(deferred),
@@ -605,6 +607,26 @@ class Service:
                 log.warning("Couldn't note the subtitle format: %s", e)
         self._upgrade_thread = threading.Thread(target=run, daemon=True, name="subtitle-upgrade")
         self._upgrade_thread.start()
+
+    def _look_again_for_subtitles(self) -> None:
+        """After an update, titles the version before found no subtitles for are looked at again, when there are
+        facts for them (no AI): this one may read more kinds. The nightly check would, but until then their pages
+        say the new version can't do what it was installed for."""
+        from .logs import version
+        s = self.store.settings
+        if not (s.nightly_scan or s.community_updates):
+            return
+        queued = 0
+        for key, item in list(self.items.items()):
+            state = self.store.get_state(key)
+            if state.get("status") != "no-subs" or not item.track_key:
+                continue
+            if (state.get("nosubs_stamp") or "").split(" ")[0] == version() or not self.may_have_community_notes(item.track_key):
+                continue
+            queued += bool(self.enqueue_if_current(item, "community"))
+        if queued:
+            log.info("Looking again for subtitles, now that this version can read more of them: %d title%s", queued,
+                     "" if queued == 1 else "s")
 
     # ---- files the name couldn't settle: look them up in the background ----
     LOOKUP_RETRY_S = 7 * 86400  # a title not found is tried again a week later (catalogues grow)
