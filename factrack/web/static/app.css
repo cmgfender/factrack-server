@@ -120,7 +120,7 @@ table.items { width: 100%; border-collapse: collapse; }
 table.items td, table.items th { padding: 10px 12px; border-bottom: 1px solid var(--line); text-align: left; }
 table.items th { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; }
 table.items tr:hover td { background: var(--panel-2); }
-table.items .t a { font-weight: 600; text-decoration: none; }
+table.items .t a { font-weight: 600; text-decoration: none; padding-block: 2px; }
 table.items .m { color: var(--muted); font-size: 13px; }
 .empty { text-align: center; color: var(--muted); padding: 40px; }
 
@@ -528,6 +528,6 @@ h1 .skel { margin: .2em 0; }
 .api-fields { margin: 4px 0 0; padding-left: 18px; font-size: 14px; }
 .api-fields li { margin: 3px 0; overflow-wrap: anywhere; }
 .api-answer { margin: 0 0 12px; }
-.api-answer summary { cursor: pointer; }
+.api-answer summary { cursor: pointer; padding: 3px 0; }
 #turn-on { margin-top: 12px; }
 #turn-on .btn:not(.ghost) { background: var(--panel); }

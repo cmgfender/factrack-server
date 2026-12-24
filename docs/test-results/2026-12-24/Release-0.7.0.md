@@ -1,6 +1,6 @@
 # Factrack server 0.7.0 release checks
 
-With the v0.7.0 tag checks enabled, 1,249 tests and 10 subtests passed, with one skipped. All 59 browser checks passed on the same code. The package, Settings card, Unraid change list, README image pin and [release notes](../../releases/v0.7.0.md) agree.
+With the v0.7.0 tag checks enabled, 1,287 tests and 10 subtests passed, with one skipped. All 59 browser checks passed on the same code. The package, Settings card, Unraid change list, README image pin and [release notes](../../releases/v0.7.0.md) agree.
 
 ## What changed since 0.6.1
 
@@ -19,6 +19,18 @@ With the v0.7.0 tag checks enabled, 1,249 tests and 10 subtests passed, with one
 - Hours of random events on several servers: titles added, renamed, upgraded and deleted, subtitles arriving late or synced again, community corrections, outages, power cuts, shares going away. Every few minutes the files were compared with what a brand new server writes for the same library. This found ten faults, all fixed, and the runs were repeated on the fixed code.
 - The Apple TV app’s own library, both the current version and the next one, against a running server on Plex, Jellyfin and plain folders.
 - Every address of the server without the password, once one is set.
+
+## More checks, from other angles
+
+- 28 awkward file names (very long, accents, emoji, other alphabets, quotes, line breaks), and the same random events on exFAT and NTFS drives.
+- About 25,000 junk requests, a community source that sends damaged and hostile facts, 300 damaged or hostile backup files, and 915 attempts to get past the password. None got in, and nothing was written outside the settings folder.
+- 60 people browsing at once, and a library of 30,000 titles: about 240 MB of memory, and the **Library** page opens in 2.3 seconds on a simulated slow phone.
+- The subtitle files of all 680 community titles at all four amounts, read line by line. Every fact was word for word and within a second of its moment, none overlapped, and no line of dialogue was missing.
+- A year of clock changes in eight time zones, clocks set back, and a media server whose clock is behind.
+- An accessibility check of every page, in light, dark and phone sizes and by keyboard. Every link and command in the README and the Unraid listing.
+- A second reading of all the code that changed since 0.6.1.
+
+This found nine faults, all fixed: names too long for the new Jellyfin and Emby track names, a title that lost its match while it waited, a match without a proper title, server errors for junk requests, damaged community facts, damaged backups and settings files, a server clock set back, a media server clock that is behind, and unclear errors from the `factrack` command.
 
 ## Not covered
 

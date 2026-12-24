@@ -60,3 +60,25 @@ def test_validate_names_the_problem(files, capsys, name, says):
     assert any(says in problem for problem in validate_file(files / name))
     assert cli.main(["validate", name]) == 1
     assert says in capsys.readouterr().out
+
+
+def test_wikipedia_or_the_ai_not_answering_is_one_line(files, capsys, monkeypatch):
+    """Wikidata limits how often it's asked: that was a page of Python."""
+    import httpx
+
+    def busy(*a, **k):
+        raise httpx.HTTPStatusError("429", request=httpx.Request("GET", "https://w"), response=httpx.Response(429))
+    monkeypatch.setattr(cli, "fetch_wikipedia", busy)
+    args = ["generate", "--subs", "subs.srt", "--imdb", "tt1", "--title", "T"]
+    assert cli.main(args) == 1
+    err = capsys.readouterr().err
+    assert "Wikipedia couldn't be read just now" in err and err.count("\n") == 1
+
+    (files / "article.txt").write_text("An article about the film.")
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "FACTRACK_API_KEY", "FACTRACK_PROVIDER", "FACTRACK_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(cli, "generate_notes", lambda *a, **k: (_ for _ in ()).throw(
+        TypeError("Could not resolve authentication method. Expected one of api_key or auth_token to be set.")))
+    assert cli.main([*args, "--source", "article.txt"]) == 1  # another text was given: it goes on without Wikipedia
+    err = capsys.readouterr().err
+    assert "Set ANTHROPIC_API_KEY first" in err and err.count("\n") == 1

@@ -173,11 +173,15 @@ _ONE_OF = {"notes_source": ("community", "server", "both"), "notes_set": ("offic
            "ai_provider": ("none", "anthropic", "gemini", "openai", "ollama"), "ai_when": ("new", "play", "ask")}
 
 
+_HALF_CHARACTER = re.compile(rb"\\u[dD]|\xed[\xa0-\xbf]")
+
+
 def read_json(body: bytes | bytearray, **how):
-    """A repository's file (or one of ours), as JSON. Half a character ("\\ud83d" without its other half, from an emoji cut in two) is
-    valid JSON, but nothing can send or save it: one in one fact and the list of every title answered 500."""
+    """A repository's file (or one of ours), as JSON. Half a character (an emoji cut in two: "\\ud83d" without its other half,
+    or the same as bytes) can be read, but nothing can send or save it: one in one fact and the list of every title
+    answered 500."""
     data = json.loads(bytes(body), **how)
-    if b"\\ud" in body or b"\\uD" in body:
+    if _HALF_CHARACTER.search(body):
         text = json.dumps(data, ensure_ascii=False)
         whole = text.encode("utf-8", "replace").decode("utf-8")  # half a character becomes "?"
         if whole != text:

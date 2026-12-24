@@ -2759,7 +2759,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             return {"ok": True}
         now = time.time()
         for a in list(wrong_tries):
-            wrong_tries[a] = [t for t in wrong_tries[a] if now - t < WRONG_WINDOW_S]
+            wrong_tries[a] = [t for t in wrong_tries[a] if 0 <= now - t < WRONG_WINDOW_S]
             if not wrong_tries[a]:
                 del wrong_tries[a]
         addr = _visitor(request)
@@ -3432,11 +3432,11 @@ def look_again(store: Store, service: Service, seen: dict, now=time.time) -> lis
                 queued.append(key)
         elif status == "no-subs" and by not in ("bulk", "bulk-community", "nightly", "community"):
             started = state.get("started")
-            if not isinstance(started, (int, float)) or not 0 <= now() - started < LOOK_AGAIN_FOR_S:
+            if not isinstance(started, (int, float)) or now() - started >= LOOK_AGAIN_FOR_S:
                 continue
             waiting.add(key)
             gap, due = seen.setdefault(key, (LIBRARY_WATCH_S, started + LIBRARY_WATCH_S))
-            if now() + 5 < due:
+            if now() + 5 < due <= now() + gap:  # (later than that: the clock was set back)
                 continue
             seen[key] = (gap * 2, now() + gap * 2)
             if not service.scheduled_no_subs_same(key, item) and service.enqueue_if_current(item, "new"):
@@ -3465,7 +3465,7 @@ def _writable_again(store: Store, service: Service, tried: dict, now) -> list[st
             disk = os.stat(folder).st_dev
         except OSError:
             continue
-        if now() + 5 < due or disk in full or not os.access(folder, os.W_OK | os.X_OK):
+        if now() + 5 < due <= now() + gap or disk in full or not os.access(folder, os.W_OK | os.X_OK):
             continue
         if cannot_write(Path(folder), sure=True):
             full.add(disk)  # looks open and isn't: a full disk, so no other folder on it is tried this time
@@ -3508,7 +3508,7 @@ def library_watch(store: Store, service: Service, last: dict) -> list[str]:
             arrived = arrived_while_off(store, service)
         last["chosen"], last["known"] = chosen, set(service.items)
         _note_unasked(store, service, last)
-    since, last["looked"] = last.get("looked", now), now
+    since, last["looked"] = min(last.get("looked", now), now), now  # (min: the clock may have been set back)
     # (a title read before the media server had matched it: matching it later doesn't always count as a change)
     unmatched = any(not it.track_key and time.time() - (store.get_state(k).get("skipped_at") or 0) < UNMATCHED_S
                     for k, it in list(service.items.items()))

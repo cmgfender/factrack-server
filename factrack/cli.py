@@ -11,6 +11,8 @@ import re
 import sys
 from pathlib import Path
 
+import httpx
+
 from . import llm as llm_mod
 from .generate import generate_notes
 from .media import NoSubtitles, find_subtitles
@@ -57,7 +59,13 @@ def cmd_generate(a: argparse.Namespace) -> int:
 
     sources = []
     if not a.no_wikipedia:
-        wiki = fetch_wikipedia(a.imdb, title)
+        try:
+            wiki = fetch_wikipedia(a.imdb, title)
+        except httpx.HTTPError as e:
+            if not a.source:
+                raise Problem("Wikipedia couldn't be read just now. Try again in a minute, or give it a text with "
+                              "--source.") from e
+            wiki = None
         if wiki:
             print(f"Source: {wiki.name} ({len(wiki.text):,} characters)")
             sources.append(wiki)
@@ -73,10 +81,15 @@ def cmd_generate(a: argparse.Namespace) -> int:
     number_sources(sources)
 
     model = llm_mod.from_env(a.provider, a.model, a.base_url)
-    accepted, rejected = generate_notes(
-        model, title, cues, sources, max_notes=a.max_notes, verify=not a.no_verify,
-        min_gap_ms=a.min_gap * 1000,
-    )
+    try:
+        accepted, rejected = generate_notes(
+            model, title, cues, sources, max_notes=a.max_notes, verify=not a.no_verify,
+            min_gap_ms=a.min_gap * 1000,
+        )
+    except Exception as e:  # noqa: BLE001 - each provider raises its own kinds
+        if "could not resolve authentication" in str(e).lower():
+            raise Problem("No API key was given. Set ANTHROPIC_API_KEY first, or pick another AI with --provider.") from e
+        raise Problem(llm_mod.explain(e)) from e
 
     model_name = getattr(model, "model", "unknown")
     track = build_track(accepted, cues, a.imdb, a.tmdb, title, model_name, edition=a.edition)
@@ -203,7 +216,7 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--no-verify", action="store_true", help="skip the second fact-check pass")
     g.add_argument("--lang", default="zxx", help="language code for the trivia subtitle file (default zxx)")
     g.add_argument("--out", help="output folder (default: next to the subtitle file)")
-    g.add_argument("--provider", help="anthropic (default), openai, or ollama")
+    g.add_argument("--provider", help="anthropic (default), gemini, openai or ollama")
     g.add_argument("--model", help="model name")
     g.add_argument("--base-url", help="API base URL for openai-compatible providers")
     g.set_defaults(func=cmd_generate)

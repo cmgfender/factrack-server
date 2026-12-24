@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import time
+from email.utils import parsedate_to_datetime
 
 import httpx
 
@@ -99,6 +100,8 @@ def item_key(kind: str, item_id: str) -> str:
 class MediaServer:
     """One Jellyfin or Emby server, signed in as one user."""
 
+    clock_behind = 0.0  # how many seconds its clock is behind ours, by its last answer
+
     def __init__(self, kind: str, url: str, token: str = "", user_id: str = "", device_id: str = "factrack",
                  transport: httpx.BaseTransport | None = None, verify: bool = False):
         if kind not in KINDS:
@@ -113,6 +116,10 @@ class MediaServer:
 
     def _req(self, method: str, path: str, **kw):
         r = self.client.request(method, path, **kw)
+        try:
+            self.clock_behind = time.time() - parsedate_to_datetime(r.headers["date"]).timestamp()
+        except (KeyError, TypeError, ValueError, OverflowError):
+            self.clock_behind = 0.0
         r.raise_for_status()
         return _json(r, self.kind) if r.content else None
 
@@ -198,8 +205,13 @@ class MediaServer:
                 return out
 
     def saved_since(self, when: float) -> set[str]:
-        """Ids of the films and episodes this server has saved since then, by its own clock, newest first and no more
-        than a hundred. (Jellyfin also saves titles again that nothing happened to.)"""
+        """Ids of the films and episodes this server has saved since then, newest first and no more than a hundred.
+        (Jellyfin also saves titles again that nothing happened to.) `when` is by our clock and the server answers by
+        its own: one five minutes behind never seemed to have saved anything, so then it's asked again by that one."""
+        out = self._saved_since(when)
+        return out | self._saved_since(when - self.clock_behind) if self.clock_behind > 60 else out
+
+    def _saved_since(self, when: float) -> set[str]:
         body = self._get("/Items", Recursive="true", IncludeItemTypes="Movie,Episode", SortBy="DateCreated",
                          SortOrder="Descending", Limit="100", EnableTotalRecordCount="false", EnableImages="false",
                          EnableUserData="false", **({"UserId": self.user_id} if self.user_id else {}),

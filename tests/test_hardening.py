@@ -1,6 +1,8 @@
 """Hostile or careless input from the network: counted per visitor, kept inside the home network, and answered with
 a sentence instead of a server error."""
 
+import re
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -210,7 +212,8 @@ def test_saving_a_list_of_facts_of_the_wrong_kind(made, wrong):
 
 # ---- a community that publishes something damaged ----
 
-def test_half_a_character_in_a_communitys_file(made):
+@pytest.mark.parametrize("escaped", [True, False])
+def test_half_a_character_in_a_communitys_file(made, escaped):
     """An emoji cut in two is valid JSON, and one of them took down the list of every title for apps."""
     import json
     import httpx
@@ -222,7 +225,8 @@ def test_half_a_character_in_a_communitys_file(made):
 
     def answer(request):
         body = files.get(request.url.path)
-        return httpx.Response(200, content=json.dumps(body).encode()) if body else httpx.Response(404)
+        return httpx.Response(200, content=json.dumps(body, ensure_ascii=escaped).encode("utf-8", "surrogatepass")
+                              ) if body else httpx.Response(404)
 
     store.update_settings(community_enabled=True, community_url="https://facts.example")
     app.state.service.http_transport = httpx.MockTransport(answer)
@@ -232,7 +236,7 @@ def test_half_a_character_in_a_communitys_file(made):
                  "/api/v1/tracks/movies/tt0113277/quality"):
         assert c.get(path).status_code == 200, path
     texts = [n["text"] for n in app.state.service.community_bundle("movies/tt0113277")["notes"]]
-    assert texts == ["A fact ?.", "Another 😀."]
+    assert re.sub(r"\?+", "?", texts[0]) == "A fact ?." and texts[1] == "Another 😀."
 
 
 def test_a_fact_no_subtitle_file_could_hold_is_left_out():

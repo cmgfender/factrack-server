@@ -1536,7 +1536,9 @@ class Service:
         self._repo_down_until[url.rstrip("/")] = time.time() + self.REPO_REST_S
 
     def _repo_resting(self, url: str) -> bool:
-        return time.time() < self._repo_down_until.get(url.rstrip("/"), 0)
+        # (never longer than that: with no internet yet and the clock wrong as well, just after a server starts, setting
+        # the clock back an hour left the community alone for that hour)
+        return 0 < self._repo_down_until.get(url.rstrip("/"), 0) - time.time() <= self.REPO_REST_S
 
     # ---- Freshness: read a GitHub-published repository at its newest commit ----
     # raw.githubusercontent.com keeps a branch's files up to 5 minutes. A commit's files never change, so reading
@@ -1555,7 +1557,7 @@ class Service:
         if re.fullmatch(r"[0-9a-f]{40}", branch):
             return branch
         hit = self._heads.get(url)
-        if hit and time.time() - hit[0] < self.HEAD_CHECK_S or self._repo_resting(url):
+        if hit and _gone(hit[0]) < self.HEAD_CHECK_S or self._repo_resting(url):
             return hit[2] if hit else None
         api = f"https://api.github.com/repos/{owner}/{repo}/commits/{branch}"
         headers = {"Accept": "application/vnd.github.sha", **self.repo_headers(api)}
@@ -1609,7 +1611,7 @@ class Service:
         with self._cache_lock:
             hit = self._index.get(url)
             epoch = self._index_epoch
-        if hit and time.time() - hit[0] < (self.INDEX_CACHE_S if hit[1] is not None else self.MISSING_CACHE_S):
+        if hit and _gone(hit[0]) < (self.INDEX_CACHE_S if hit[1] is not None else self.MISSING_CACHE_S):
             return hit[1]
         if self._repo_resting(url):
             return hit[1] if hit else None  # not asked while it rests; not kept either, so asked again after
@@ -1675,7 +1677,7 @@ class Service:
     def _small_json(self, full: str, repo: str):
         """A small JSON file from a repository (quality.json, ratings.json), cached like bundles; None if absent."""
         hit = self._small.get(full)
-        if hit and time.time() - hit[0] < (self.COMMUNITY_CACHE_S if hit[1] is not None else self.MISSING_CACHE_S):
+        if hit and _gone(hit[0]) < (self.COMMUNITY_CACHE_S if hit[1] is not None else self.MISSING_CACHE_S):
             return hit[1]
         got = None
         try:
@@ -1822,7 +1824,7 @@ class Service:
         hit = self._community.get((url, track_key))
         # "No notes for this title" is kept only a few minutes: newly published notes take a while to reach
         # GitHub's servers, and a title shouldn't stay without them for an hour because it was checked too early.
-        if hit and time.time() - hit[0] < (self.COMMUNITY_CACHE_S if hit[1] is not None else self.MISSING_CACHE_S):
+        if hit and _gone(hit[0]) < (self.COMMUNITY_CACHE_S if hit[1] is not None else self.MISSING_CACHE_S):
             return _unpack(hit[1])
         with self._reading(track_key, url) as token:
             try:
@@ -2153,10 +2155,10 @@ class Service:
         hit = self._bundles.get((track_key, source))
         if hit and hit[0] == key and stale_ok:
             # The caller can use the previous version until the refresh finishes.
-            if time.time() - hit[1] >= self.BUNDLE_CACHE_S:
+            if _gone(hit[1]) >= self.BUNDLE_CACHE_S:
                 self._refresh_later(track_key, source)
             return hit[2].read()
-        if hit and hit[0] == key and time.time() - hit[1] < self.BUNDLE_CACHE_S:
+        if hit and hit[0] == key and _gone(hit[1]) < self.BUNDLE_CACHE_S:
             return hit[2].read(private=True)
         with self._reading(track_key) as token:
             out = self._bundle_for(track_key, source)
@@ -2199,7 +2201,7 @@ class Service:
         hit = self._bundles.get((track_key, source))
         if not hit or hit[0] != self._bundle_key(track_key, source, path):
             return NOT_KEPT
-        if time.time() - hit[1] >= self.BUNDLE_CACHE_S:
+        if _gone(hit[1]) >= self.BUNDLE_CACHE_S:
             self._refresh_later(track_key, source)
         return hit[2].row if summary else hit[2].read()
 
@@ -4232,6 +4234,13 @@ def _cue_dicts(cues) -> list[dict]:
     return [c if isinstance(c, dict) else
             {"start_ms": c.start_ms, "end_ms": c.end_ms, "text": c.text, "lines": list(c.lines) or [c.text]}
             for c in cues or []]
+
+
+def _gone(at: float) -> float:
+    """Seconds since `at`. Less than none is a clock that was set back meanwhile, as on a server that starts with the
+    wrong time and gets the right one a minute later: then it counts as long ago, so nothing kept is kept for longer."""
+    gone = time.time() - at
+    return gone if gone >= 0 else float("inf")
 
 
 CLOCK_END_MS = 100 * 3_600_000  # a subtitle file's clock stops at 99:59:59

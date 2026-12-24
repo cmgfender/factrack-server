@@ -318,7 +318,7 @@ community fact is left out. On a title's page:
   To replace the whole local set, fix any problems first. Open **Replace all local facts instead** and select
   **Review replacement** to compare the totals. **Keep current facts** cancels. The previous set is backed up
   when you confirm. Community facts stay in place.
-- **Send to Plex** writes the subtitle files now. With *Send new AI facts to Plex automatically* off in Settings,
+- **Send to Plex** writes the subtitle files now. With *Show new AI facts automatically* off in Settings,
   new AI facts wait there as *Ready to review*.
 - **More > Replace unchecked drafts** requests new drafts. Factrack keeps facts you wrote, imported or checked and
   corrections saved since the server began recording edits. Older unchecked corrections may look like untouched drafts.
