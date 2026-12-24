@@ -16,7 +16,14 @@ internal static class Placer
     {
         if (copy.Dialogue.Count > 0)
         {
-            return Fitter.Sync(track, copy.Dialogue.Select(c => c.ToCue()), copy.Edition, copy.LengthMs).Track;
+            var (fitted, report) = Placing.Checked(track, Fitter.Sync(track, copy.Dialogue.Select(c => c.ToCue())));
+            if (report.Placed || Cuts.Of(track).Count == 1)
+            {
+                return fitted;
+            }
+
+            // Another language's subtitles, or another film's: which cut this copy is still helps
+            return Cuts.Pick(track, copy.Edition, copy.LengthMs) is { Map: not null } ? Cuts.Move(track, copy.Edition, copy.LengthMs).Track : fitted;
         }
 
         if (Format.Pictures.Fit(track, title ?? track, copy.Pictures, copy.LengthMs) is { } placed)
@@ -108,7 +115,7 @@ internal static class Placer
                 }
             }
 
-            foreach (var n in Picker.Notes(Fitter.Sync(moved, cues).Track))
+            foreach (var n in Picker.Notes(Placing.Checked(moved, Fitter.Sync(moved, cues)).Track))
             {
                 notes.Add(new(n) { ["id"] = FormattableString.Invariant($"{i:000}/{n["id"]}") });
             }

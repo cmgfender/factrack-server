@@ -64,7 +64,7 @@ public sealed class LibraryState
 /// <summary>Finds the community's facts for the library, fits them to each copy and writes them as subtitle tracks.</summary>
 public sealed class FactsService : IDisposable
 {
-    private const string FormatVersion = "2"; // change it when the files should be written again
+    private const string FormatVersion = "3"; // change it when the files should be written again
     private static readonly TimeSpan _catalogAge = TimeSpan.FromMinutes(10);
 
     private readonly ILibraryManager _library;
@@ -437,6 +437,15 @@ public sealed class FactsService : IDisposable
                 after.Waiting = groups.Count > 0;
                 after.Problem = groups.Count == 0 ? "The video can't be reached just now." : null;
                 return;
+            }
+
+            foreach (var f in groups.SelectMany(g => g).Where(f => !_dialogue.Open(f.Item.Id)))
+            {
+                // Radarr and Sonarr rename our files with the video, to names they'd keep on the menu under for good
+                if (f.Source.MediaStreams.Where(s => s.IsExternal && s.Path != null && SubtitleNames.Renamed(s.Path, f.Source.Path) && _sidecars.Ours(s.Path)).ToList().Count(s => Remove(s.Path)) > 0)
+                {
+                    Refresh(f.Item.Id);
+                }
             }
 
             foreach (var f in groups.SelectMany(g => g))

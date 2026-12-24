@@ -26,7 +26,10 @@ internal enum Written
 /// </summary>
 public sealed class Sidecars
 {
+    private static readonly TimeSpan _remembered = TimeSpan.FromDays(30);
+
     private readonly string _folder;
+    private readonly Lazy<HashSet<string>> _gone; // digests of what we wrote and someone took away or renamed
     private readonly Lazy<Dictionary<string, HashSet<string>>> _receipts; // path -> digests of what we wrote there
 
     /// <summary>Initializes a new instance of the <see cref="Sidecars"/> class.</summary>
@@ -40,6 +43,7 @@ public sealed class Sidecars
     {
         _folder = folder;
         _receipts = new(Load);
+        _gone = new(LoadGone);
     }
 
     /// <summary>Every place a file was written and not removed again.</summary>
@@ -60,7 +64,7 @@ public sealed class Sidecars
 
             var digest = Digest(File.ReadAllBytes(path));
             // These exact bytes under another name are ours too: the file moved here with its video
-            return _receipts.Value.TryGetValue(path, out var here) ? here.Contains(digest) : _receipts.Value.Values.Any(r => r.Count == 1 && r.Contains(digest));
+            return _receipts.Value.TryGetValue(path, out var here) ? here.Contains(digest) : _receipts.Value.Values.Any(r => r.Count == 1 && r.Contains(digest)) || _gone.Value.Contains(digest);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -111,6 +115,11 @@ public sealed class Sidecars
 
         if (ours || !File.Exists(path))
         {
+            if (!ours && _receipts.Value.TryGetValue(path, out var had))
+            {
+                Remember(had); // renamed with its video, perhaps: still ours under the new name
+            }
+
             File.Delete(Temporary(path));
             Forget(path);
         }
@@ -180,6 +189,36 @@ public sealed class Sidecars
         Save(receipt + ".new", Encoding.UTF8.GetBytes(string.Join('\n', digests.Prepend(path))));
         File.Move(receipt + ".new", receipt, true);
         _receipts.Value[path] = [.. digests];
+    }
+
+    private void Remember(IEnumerable<string> digests)
+    {
+        Directory.CreateDirectory(_folder + "-gone");
+        foreach (var digest in digests.Where(_gone.Value.Add))
+        {
+            File.WriteAllBytes(Path.Combine(_folder + "-gone", digest), []);
+        }
+    }
+
+    private HashSet<string> LoadGone()
+    {
+        var gone = new HashSet<string>();
+        if (Directory.Exists(_folder + "-gone"))
+        {
+            foreach (var file in new DirectoryInfo(_folder + "-gone").EnumerateFiles())
+            {
+                if (DateTime.UtcNow - file.LastWriteTimeUtc < _remembered)
+                {
+                    gone.Add(file.Name);
+                }
+                else
+                {
+                    file.Delete();
+                }
+            }
+        }
+
+        return gone;
     }
 
     private Dictionary<string, HashSet<string>> Load()

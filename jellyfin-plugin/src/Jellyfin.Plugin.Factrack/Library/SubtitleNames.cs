@@ -43,7 +43,17 @@ internal static partial class SubtitleNames
     public static bool Factrack(string path)
     {
         var tags = Path.GetFileName(path).ToLowerInvariant().Split('.');
-        return tags.Contains("zxx") || tags.Contains("mis") || tags.Contains("factrack") || Marked(path);
+        return tags.Contains("zxx") || tags.Contains("mis") || tags.Any(t => t is "factrack" or "subtitles + factrack") || Marked(path);
+    }
+
+    /// <summary>
+    /// The name Radarr or Sonarr leave one of Factrack's files with when they rename its video: without the language
+    /// codes, which they don't know, and sometimes with a number. Any other name is one its owner chose.
+    /// </summary>
+    public static bool Renamed(string path, string video)
+    {
+        var (name, own) = (Path.GetFileName(path), Path.GetFileNameWithoutExtension(video));
+        return name.StartsWith(own, StringComparison.Ordinal) && RenamedEnd().IsMatch(name[own.Length..]);
     }
 
     /// <summary>Does the file carry Factrack's mark?</summary>
@@ -60,6 +70,9 @@ internal static partial class SubtitleNames
             return false;
         }
     }
+
+    [GeneratedRegex(@"^\.(Factrack|Subtitles \+ Factrack|Factrack with dialogue)(\.[0-9]+)?\.srt\z")]
+    private static partial Regex RenamedEnd();
 
     [GeneratedRegex("[^a-z]+")]
     private static partial Regex NotLetters();

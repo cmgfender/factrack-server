@@ -104,6 +104,48 @@ public sealed class LibraryTests : IDisposable
     }
 
     [Fact]
+    public void AFileRadarrRenamedWithItsVideoIsStillOurs()
+    {
+        var (was, now) = (At("Film.Factrack.zxx.srt"), At("Film (1999).Factrack.srt"));
+        Files().Write(was, "one");
+        File.Move(was, now);
+        Assert.False(Files().Remove(was)); // Jellyfin noticed that the old video is gone
+        Assert.Empty(Files().Paths);
+        Assert.True(Files().Remove(now));
+        Assert.False(File.Exists(now));
+        File.WriteAllText(now, "theirs");
+        Assert.False(Files().Remove(now));
+    }
+
+    [Theory]
+    [InlineData("Film.Factrack.srt", true)]
+    [InlineData("Film.Subtitles + Factrack.1.srt", true)]
+    [InlineData("Film.Factrack.zxx.srt", false)] // the name we give
+    [InlineData("Film.srt", false)]
+    [InlineData("Film.en.srt", false)]
+    [InlineData("Film 2.Factrack.srt", false)] // another video's
+    public void OnlyNamesARenameLeavesAreClearedAway(string name, bool renamed)
+        => Assert.Equal(renamed, SubtitleNames.Renamed("/m/" + name, "/m/Film.mkv"));
+
+    [Fact]
+    public void AnotherFilmsSubtitlesMoveNoFacts()
+    {
+        var film = Film(16);
+        var others = Enumerable.Range(0, 200).Select(i => Said((i * 6000) + 1000, $"Something else entirely, part {i * 7} of the {(char)('a' + (i % 26))}{(char)('a' + (i % 23))}{(char)('a' + (i % 19))} story")).ToList();
+        others.Add(Said(900_000, Line("charlie", 2))); // one line both films have
+        var placed = Placer.Film(film, new Copy(others.OrderBy(c => c.StartMs).ToList(), null, null));
+        Assert.Equal(Starts(film), Starts(placed!));
+    }
+
+    [Fact]
+    public void SubtitlesOfTheSecondHalfPileNothingUpAtTheStart()
+    {
+        var film = Film(20);
+        var half = Enumerable.Range(10, 10).Select(i => Said((i * 60_000L) + 29_000 - 600_000, Line("charlie", i))).ToList();
+        Assert.Equal(Starts(film).Skip(10).Select(s => s - 600_000), Starts(Placer.Film(film, new Copy(half, null, null))!));
+    }
+
+    [Fact]
     public void ARemovedFileIsForgotten()
     {
         var files = Files();
@@ -338,6 +380,8 @@ public sealed class LibraryTests : IDisposable
 
     private static MediaStream Track(int index, string? language, string? path, bool forced = false, string codec = "subrip")
         => new() { Type = MediaStreamType.Subtitle, Index = index, Language = language, Path = path, IsExternal = path != null, IsForced = forced, Codec = codec };
+
+    private static DialogueCue Said(long at, string text) => new(at, at + 2500, text, [text], [text]);
 
     private static List<long> Starts(Map track) => Picker.Notes(track).Select(n => n.Long("start_ms")).ToList();
 
