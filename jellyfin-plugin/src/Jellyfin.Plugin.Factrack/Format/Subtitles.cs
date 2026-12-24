@@ -16,6 +16,8 @@ internal static partial class Subtitles
 {
     public const long TsZero = 900_000; // the MPEG-TS time (90 kHz) of a stream's start in HLS
 
+    private const int LongestLine = 2000; // no one can read more at once; a damaged or made-up file can hold millions
+
     private static readonly Dictionary<string, string> _named = new()
     {
         ["amp"] = "&", ["lt"] = "<", ["gt"] = ">", ["quot"] = "\"", ["apos"] = "'", ["nbsp"] = "\u00a0", ["lrm"] = "\u200e", ["rlm"] = "\u200f"
@@ -102,6 +104,7 @@ internal static partial class Subtitles
         text = text.StartsWith('\ufeff') ? text[1..] : text;
         // Line ends as Windows (CRLF), doubled by a second conversion (CR CR LF) or as classic Mac OS (CR alone)
         text = WindowsEnd().Replace(text, "\n").Replace('\r', '\n');
+        text = string.Join('\n', text.Split('\n').Where(l => l.Length <= LongestLine));
         var cues = new List<DialogueCue>();
         foreach (var lines in Pieces(LooseBlocks().Split(text.Trim()), s => s.Trim(), LooseTime()))
         {
@@ -113,7 +116,7 @@ internal static partial class Subtitles
 
             var times = lines[t].Split("-->", 2).Select(x => LooseTime().Match(x)).ToList();
             var (plain, styled) = Styled(lines.Skip(t + 1));
-            if (plain.Count == 0 || times.Any(m => m.Groups[1].Length > 6))
+            if (plain.Count == 0 || plain.Sum(l => l.Length) > LongestLine || times.Any(m => m.Groups[1].Length > 6))
             {
                 continue;
             }

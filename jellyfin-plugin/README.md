@@ -34,6 +34,8 @@ The first check starts by itself about half a minute later. To see how it's goin
   nothing matches, the settings page says so instead of guessing.
 - **Not for this one?** On the settings page, open the list of titles and press **Leave alone** next to a film or show.
   Its facts go away until you add them again.
+- **Nothing changes under a viewer.** While someone has a title open, its files stay as they are. They catch up within
+  about a minute after everyone stops watching.
 - **Your files are safe.** The plugin keeps a receipt of what it wrote. It never replaces or removes a file that it
   didn't write, or that someone edited since.
 - **Facts come on by themselves?** Jellyfin does that for people with the subtitle mode *Default*, and for people with

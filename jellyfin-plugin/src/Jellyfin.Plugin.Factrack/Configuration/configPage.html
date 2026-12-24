@@ -86,7 +86,7 @@
                     : s.Checked ? 'No facts yet for the titles in your library' : 'Your library hasn\'t been checked yet';
                 el('ftDetail').textContent = s.Problem || (s.Checked ? 'Last checked ' + new Date(s.Checked).toLocaleString() + '. New facts are looked for every 6 hours.' : 'The first check starts by itself, soon after Jellyfin starts.');
                 if (s.Waiting) { el('ftDetail').textContent += ' ' + count(s.Waiting, 'more title follows', 'more titles follow') + ' when Jellyfin\'s own library scan has looked inside.'; }
-                if (s.Held) { el('ftDetail').textContent += ' ' + count(s.Held, 'disc rip waits', 'disc rips wait') + ' until nobody is watching, because reading one keeps the disk busy for minutes.'; }
+                if (s.Held) { el('ftDetail').textContent += ' ' + count(s.Held, 'title waits', 'titles wait') + ' until nobody is watching.'; }
                 el('ftCheck').disabled = s.Running;
                 el('ftOne').textContent = s.Tracks[0];
                 el('ftTwo').textContent = s.Tracks[1];

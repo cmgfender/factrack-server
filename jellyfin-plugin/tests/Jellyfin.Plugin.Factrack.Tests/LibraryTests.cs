@@ -40,6 +40,50 @@ public sealed class LibraryTests : IDisposable
     }
 
     [Fact]
+    public void WhatAKilledJellyfinLeftHalfWrittenGoesWithTheNextWrite()
+    {
+        var path = At("Film.Factrack.zxx.srt");
+        var held = Path.Combine(_folder, "held");
+        File.WriteAllText(held, "someone's");
+        string? temporary = null;
+        using (var watcher = new FileSystemWatcher(_folder, ".factrack-*") { EnableRaisingEvents = true })
+        {
+            using var seen = new ManualResetEventSlim();
+            watcher.Created += (_, e) => (temporary, _) = (e.FullPath, Set());
+            Files().Write(path, "one");
+            Assert.True(seen.Wait(TimeSpan.FromSeconds(10)));
+            bool Set()
+            {
+                seen.Set();
+                return true;
+            }
+        }
+
+        File.CreateSymbolicLink(temporary!, held); // worse than half a file: one that leads elsewhere
+        Assert.Equal(Written.Changed, Files().Write(path, "two"));
+        Assert.Equal("two", File.ReadAllText(path));
+        Assert.Equal("someone's", File.ReadAllText(held));
+        Assert.Empty(Directory.GetFiles(_folder, ".*"));
+
+        File.WriteAllText(temporary!, "hal");
+        Assert.True(Files().Remove(path));
+        Assert.Empty(Directory.GetFiles(_folder, ".*"));
+    }
+
+    [Fact]
+    public void ADamagedReceiptOnlyCostsItsOwnFile()
+    {
+        var (a, b) = (At("A.srt"), At("B.srt"));
+        Files().Write(a, "a");
+        var receipt = Directory.GetFiles(At("receipts")).Single();
+        Files().Write(b, "b");
+        File.WriteAllText(receipt, string.Empty);
+        Assert.Equal(Written.NotOurs, Files().Write(a, "new"));
+        Assert.Equal(Written.Changed, Files().Write(b, "new"));
+        Assert.Equal("a", File.ReadAllText(a));
+    }
+
+    [Fact]
     public void ALinkIsNeverFollowed()
     {
         var real = At("real.srt");
@@ -119,6 +163,20 @@ public sealed class LibraryTests : IDisposable
         Assert.Equal([.. Starts(first), .. Starts(second).Select(s => s + Gap)], Starts(both));
         Assert.Equal(20, Picker.Notes(both).Select(n => n["id"]).Distinct().Count());
         Assert.Equal(Starts(second).Select(s => s + Gap), Starts(Placer.Episodes([null, second], new(said, 2_500_000, null))!));
+    }
+
+    [Fact]
+    public void AFileOfJunkDoesNotKeepTheServerBusy()
+    {
+        const string Good = "1\n00:00:01,000 --> 00:00:02,000\nHello\n\n";
+        foreach (var junk in new[] { "<", "{\\", "[", "[\n" })
+        {
+            var text = Good + "2\n00:00:03,000 --> 00:00:04,000\n" + string.Concat(Enumerable.Repeat(junk, 500_000));
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var cues = Subtitles.ReadFile(System.Text.Encoding.UTF8.GetBytes(text));
+            Assert.Equal("Hello", Assert.Single(cues, c => Subtitles.Spoken(c.Text)).Text);
+            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), junk);
+        }
     }
 
     [Fact]

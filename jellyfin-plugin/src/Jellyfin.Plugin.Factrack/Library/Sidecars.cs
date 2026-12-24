@@ -111,20 +111,33 @@ public sealed class Sidecars
 
         if (ours || !File.Exists(path))
         {
+            File.Delete(Temporary(path));
             Forget(path);
         }
 
         return ours;
     }
 
+    /// <summary>Always the same name for a file, so what a killed Jellyfin leaves half written goes with the next write.</summary>
+    private string Temporary(string path) => Path.Combine(Path.GetDirectoryName(path)!, $".factrack-{Digest(Encoding.UTF8.GetBytes(_folder + '\n' + path))[..24]}.tmp");
+
+    /// <summary>On the disk itself before anything counts on it: after a power cut a file may otherwise be there but empty.</summary>
+    private static void Save(string path, byte[] bytes)
+    {
+        File.Delete(path); // and never through a link someone put there
+        using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write);
+        file.Write(bytes);
+        file.Flush(true);
+    }
+
     /// <summary>A whole file at once, never half of one: a full disk or a crash leaves what was there.</summary>
     private void Replace(string path, byte[] bytes, params string[] ours)
     {
-        var temporary = Path.Combine(Path.GetDirectoryName(path)!, $".factrack-{Guid.NewGuid():N}.tmp");
+        var temporary = Temporary(path);
         var had = _receipts.Value.ContainsKey(path);
         try
         {
-            File.WriteAllBytes(temporary, bytes);
+            Save(temporary, bytes);
             Receipt(path, ours);
             File.Move(temporary, path, ours.Length > 1); // a file that just appeared there is not replaced
         }
@@ -164,7 +177,7 @@ public sealed class Sidecars
 
         Directory.CreateDirectory(_folder);
         var receipt = ReceiptPath(path);
-        File.WriteAllText(receipt + ".new", string.Join('\n', digests.Prepend(path)));
+        Save(receipt + ".new", Encoding.UTF8.GetBytes(string.Join('\n', digests.Prepend(path))));
         File.Move(receipt + ".new", receipt, true);
         _receipts.Value[path] = [.. digests];
     }
@@ -176,7 +189,16 @@ public sealed class Sidecars
         {
             foreach (var receipt in Directory.EnumerateFiles(_folder).Where(f => !f.EndsWith(".new", StringComparison.Ordinal)))
             {
-                var lines = File.ReadAllText(receipt).Split('\n');
+                string[] lines;
+                try
+                {
+                    lines = File.ReadAllText(receipt).Split('\n');
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    continue; // that one file is left alone; the rest go on
+                }
+
                 if (lines.Length > 1)
                 {
                     all[string.Join('\n', lines.TakeWhile(l => !IsDigest(l)))] = [.. lines.Where(IsDigest)];

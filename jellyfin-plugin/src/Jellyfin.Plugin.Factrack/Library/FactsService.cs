@@ -262,7 +262,13 @@ public sealed class FactsService : IDisposable
             var settings = Settings;
             if (!settings.Enabled)
             {
+                ids.Where(_state.Value.Titles.ContainsKey).ToList().ForEach(Withdraw);
                 return;
+            }
+
+            foreach (var item in Items(ids).Where(i => !Wanted(i, settings) && _state.Value.Titles.ContainsKey(i.Id)))
+            {
+                Withdraw(item.Id); // left alone while someone had it open
             }
 
             var catalog = await Catalog(settings, false, cancel).ConfigureAwait(false);
@@ -304,7 +310,7 @@ public sealed class FactsService : IDisposable
         string? Named() => Identifier.Identify(item.Path).Key is { } key && catalog.Repositories.Any(r => r.Paths.Contains(key)) ? key : null;
         if (item is not Episode e)
         {
-            return [Listed("movies", item, string.Empty) ?? (item.ProviderIds.Count == 0 ? Named() : null)];
+            return [Listed("movies", item, string.Empty) ?? (string.IsNullOrEmpty(item.GetProviderId(MetadataProvider.Imdb)) ? Named() : null)];
         }
 
         if (e.Series is not { } series || e.ParentIndexNumber is not { } season || e.IndexNumber is not { } first)
@@ -313,8 +319,9 @@ public sealed class FactsService : IDisposable
         }
 
         var last = Math.Clamp(e.IndexNumberEnd ?? first, first, first + 9);
-        return Enumerable.Range(first, last - first + 1)
+        var paths = Enumerable.Range(first, last - first + 1)
             .Select(n => Listed("tv", series, FormattableString.Invariant($"/s{season:00}e{n:00}"))).ToList();
+        return last == first && paths[0] == null && string.IsNullOrEmpty(series.GetProviderId(MetadataProvider.Imdb)) ? [Named()] : paths;
     }
 
     private static Dictionary<string, object?> Pick(Dictionary<string, object?> bundle, PluginConfiguration settings)
@@ -425,9 +432,14 @@ public sealed class FactsService : IDisposable
             after.Stamp = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(stamp.ToString())));
             if (before?.Stamp == after.Stamp && before.Files.All(File.Exists))
             {
-                (before.Group, before.GroupName) = (after.Group, after.GroupName);
+                (before.Group, before.GroupName, before.Held) = (after.Group, after.GroupName, false);
                 after = before;
                 return;
+            }
+
+            if (groups.Any(g => g.Any(f => _dialogue.Open(f.Item.Id))))
+            {
+                throw new SomeoneWatchingException();
             }
 
             var made = new List<string>();
@@ -633,6 +645,12 @@ public sealed class FactsService : IDisposable
     private void Withdraw(Guid id)
     {
         var files = _state.Value.Titles[id].Files;
+        if (files.Count > 0 && _dialogue.Open(id) && !_leaving.IsCancellationRequested)
+        {
+            Change(s => s.Titles[id].Held = true);
+            return;
+        }
+
         if (files.Any(f => !Directory.Exists(Path.GetDirectoryName(f))))
         {
             return;
@@ -653,7 +671,8 @@ public sealed class FactsService : IDisposable
             Withdraw(id);
         }
 
-        foreach (var path in _sidecars.Paths)
+        var open = _state.Value.Titles.Values.SelectMany(t => t.Files).ToHashSet();
+        foreach (var path in _sidecars.Paths.Where(p => !open.Contains(p)))
         {
             Remove(path);
         }

@@ -17,7 +17,7 @@ namespace Jellyfin.Plugin.Factrack.Library;
 /// <summary>A copy has dialogue subtitles, but they couldn't be read just now.</summary>
 internal sealed class DialogueUnreadableException(string message, Exception? inner) : Exception(message, inner);
 
-/// <summary>Someone is watching, and what is needed would keep the disk busy for minutes.</summary>
+/// <summary>Someone is watching: this very title, or anything while what is needed would keep the disk busy for minutes.</summary>
 internal sealed class SomeoneWatchingException : Exception;
 
 /// <summary>Finds and reads a copy's own English dialogue subtitles.</summary>
@@ -25,6 +25,8 @@ public sealed class DialogueReader
 {
     private const int ClearBytes = 64; // a picture that only clears the screen is a few dozen bytes
     private static readonly TimeSpan _probeTime = TimeSpan.FromMinutes(45); // a 70 GB file at a slow array's 50 MB/s takes 25
+
+    private const long LargestFile = 20 << 20;
 
     private readonly ISubtitleEncoder _subtitles;
     private readonly IMediaEncoder _encoder;
@@ -49,6 +51,12 @@ public sealed class DialogueReader
 
     /// <summary>Gets a value indicating whether someone is watching or listening to something right now.</summary>
     internal bool SomeoneWatching => _sessions.Sessions.Any(s => s.NowPlayingItem != null && s.PlayState?.IsPaused != true);
+
+    /// <summary>
+    /// Does someone have this title open, playing or paused? Jellyfin numbers a video's tracks anew when a file beside it
+    /// comes or goes, and a player that asks for sound track 1 again after a skip would then get another one.
+    /// </summary>
+    internal bool Open(Guid id) => _sessions.Sessions.Any(s => s.NowPlayingItem?.Id == id || (Guid.TryParse(s.PlayState?.MediaSourceId, out var version) && version == id));
 
     /// <summary>
     /// The tracks that can be the dialogue, best first. The video's own come before files beside it: a file is often
@@ -127,6 +135,11 @@ public sealed class DialogueReader
     {
         if (track.IsExternal && track.Path.EndsWith(".srt", StringComparison.OrdinalIgnoreCase))
         {
+            if (new FileInfo(track.Path).Length > LargestFile)
+            {
+                throw new InvalidDataException("the file is far too large to be subtitles");
+            }
+
             return await File.ReadAllBytesAsync(track.Path, cancel).ConfigureAwait(false);
         }
 
