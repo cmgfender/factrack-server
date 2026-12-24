@@ -2010,6 +2010,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         ensure_scanned(patience=None)
         try:  # started again with the right user or mount: titles that failed for that go on now, not in ten minutes
             look_again(store, service, {})
+            owed_facts(store, service, set())
         except Exception:
             log.exception("Couldn't look again at titles that were waiting")
 
