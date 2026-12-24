@@ -11,6 +11,7 @@
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />
+    <None Include="data/**" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="..\..\src\Jellyfin.Plugin.Factrack\Jellyfin.Plugin.Factrack.csproj" />
   </ItemGroup>
 </Project>

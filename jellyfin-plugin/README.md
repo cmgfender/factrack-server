@@ -30,7 +30,7 @@ The first check starts by itself about half a minute later. To see how it's goin
   can't be reached, it tries again after 15 minutes.
 - **A title needs English subtitles**, inside the video or as an `.srt` beside it, because the facts are timed by what is
   said. The picture subtitles of a Blu-ray or DVD work too when the times they appear clearly match. The first time,
-  that means reading the whole video, so those titles come last, and none is started while someone is watching. When
+  can mean reading the whole video, so those titles come last, and that never starts while someone is watching. When
   nothing matches, the settings page says so instead of guessing.
 - **Not for this one?** On the settings page, open the list of titles and press **Leave alone** next to a film or show.
   Its facts go away until you add them again.
@@ -52,6 +52,8 @@ The first check starts by itself about half a minute later. To see how it's goin
 ## Build
 
 The version is in `Directory.Build.props`. Its last part is added per build: 11 for Jellyfin 10.11, 12 for Jellyfin 12.
+To release, raise it, say what changed in `CHANGELOG.md`, and push a tag such as `v0.1.0`: GitHub builds both zips and the
+catalog entry, and Jellyfin offers the update.
 
 ```sh
 ./pack.sh                                             # dist/: both zips and the catalog entry (.NET 10 SDK, Python 3)

@@ -299,4 +299,14 @@ public sealed class LibraryTests : IDisposable
     [InlineData("https://facts.example/x?key=1 didn't answer", "(address) didn't answer")]
     [InlineData("No English subtitles to time the facts with. Add an .srt next to the video.", "No English subtitles to time the facts with. Add an .srt next to the video.")]
     public void ABugReportNamesNoFiles(string problem, string shown) => Assert.Equal(shown, Api.FactrackController.Anonymous(problem));
+
+    [Fact]
+    public void ALinkIsAsNewAsTheFileItLeadsTo()
+    {
+        File.WriteAllText(At("real.mkv"), "one");
+        File.CreateSymbolicLink(At("link.mkv"), At("real.mkv"));
+        Assert.Equal(DialogueReader.Stamp(At("real.mkv")), DialogueReader.Stamp(At("link.mkv")));
+        File.Delete(At("real.mkv"));
+        Assert.Empty(DialogueReader.Stamp(At("link.mkv")));
+    }
 }

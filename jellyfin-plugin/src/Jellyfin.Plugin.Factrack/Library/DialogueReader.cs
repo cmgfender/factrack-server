@@ -23,6 +23,7 @@ internal sealed class SomeoneWatchingException : Exception;
 /// <summary>Finds and reads a copy's own English dialogue subtitles.</summary>
 public sealed class DialogueReader
 {
+    private const int ClearBytes = 64; // a picture that only clears the screen is a few dozen bytes
     private static readonly TimeSpan _probeTime = TimeSpan.FromMinutes(45); // a 70 GB file at a slow array's 50 MB/s takes 25
 
     private readonly ISubtitleEncoder _subtitles;
@@ -65,7 +66,7 @@ public sealed class DialogueReader
     /// </summary>
     internal static List<int> Pictures(MediaSourceInfo source)
     {
-        var inside = (source.MediaStreams ?? []).Where(s => s.Type == MediaStreamType.Subtitle && !s.IsExternal).OrderBy(s => s.Index).ToList();
+        var inside = Inside(source);
         return Tracks(source).Where(s => !s.IsExternal && !s.IsTextSubtitleStream).OrderBy(s => SubtitleNames.Rank(s.Language)).ThenBy(s => s.Index).Select(s => inside.IndexOf(s)).ToList();
     }
 
@@ -79,7 +80,8 @@ public sealed class DialogueReader
 
     /// <summary>A file's size and time, or nothing when it is gone.</summary>
     internal static string Stamp(string path)
-        => new FileInfo(path) is { Exists: true } f ? FormattableString.Invariant($"{f.Length}-{f.LastWriteTimeUtc.Ticks}") : string.Empty;
+        => File.Exists(path) && (File.ResolveLinkTarget(path, true) as FileInfo ?? new FileInfo(path)) is { Exists: true } f
+            ? FormattableString.Invariant($"{f.Length}-{f.LastWriteTimeUtc.Ticks}") : string.Empty;
 
     /// <summary>The copy's dialogue, empty when it has none, and whether its times could be checked against the video.</summary>
     internal async Task<(IReadOnlyList<DialogueCue> Cues, bool Checked)> Read(BaseItem item, MediaSourceInfo source, CancellationToken cancel)
@@ -105,6 +107,9 @@ public sealed class DialogueReader
         return trouble == null ? ([], true) : throw new DialogueUnreadableException("Its subtitles couldn't be read: " + trouble.Message, trouble);
     }
 
+    private static List<MediaStream> Inside(MediaSourceInfo source)
+        => (source.MediaStreams ?? []).Where(s => s.Type == MediaStreamType.Subtitle && !s.IsExternal).OrderBy(s => s.Index).ToList();
+
     private static IEnumerable<MediaStream> Tracks(MediaSourceInfo source)
     {
         var own = Path.GetFileNameWithoutExtension(source.Path);
@@ -125,12 +130,52 @@ public sealed class DialogueReader
             return await File.ReadAllBytesAsync(track.Path, cancel).ConfigureAwait(false);
         }
 
+        // Through the video's own index when it has a whole one: Jellyfin has to read all of the video, minutes for a large one
+        if (!track.IsExternal)
+        {
+            var inside = Inside(source);
+            if (MkvIndex.Lines(source.Path, inside.IndexOf(track), inside.Count, true, cancel) is { } lines
+                && MkvIndex.ToSrt(lines, await ClockStart(source.Path, cancel).ConfigureAwait(false)) is { } text)
+            {
+                return Encoding.UTF8.GetBytes(text);
+            }
+        }
+
         var stream = await _subtitles.GetSubtitles(item, source.Id, track.Index, "srt", 0, 0, false, cancel).ConfigureAwait(false);
         await using (stream.ConfigureAwait(false))
         {
             using var all = new MemoryStream();
             await stream.CopyToAsync(all, cancel).ConfigureAwait(false);
             return all.ToArray();
+        }
+    }
+
+    /// <summary>Where the video's clock starts, in ms. Players count from there.</summary>
+    private async Task<long> ClockStart(string video, CancellationToken cancel)
+    {
+        using var probe = new Process
+        {
+            StartInfo = new(_encoder.ProbePath) { RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true }
+        };
+        foreach (var a in new[] { "-v", "error", "-show_entries", "format=start_time", "-of", "csv=p=0", video })
+        {
+            probe.StartInfo.ArgumentList.Add(a);
+        }
+
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        limit.CancelAfter(TimeSpan.FromMinutes(2));
+        probe.Start();
+        try
+        {
+            var said = await probe.StandardOutput.ReadToEndAsync(limit.Token).ConfigureAwait(false);
+            await probe.WaitForExitAsync(limit.Token).ConfigureAwait(false);
+            return double.TryParse(said.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var s) && Math.Abs(s) < 1e9 ? (long)Math.Round(s * 1000) : 0;
+        }
+        catch (OperationCanceledException)
+        {
+            probe.Kill(true);
+            cancel.ThrowIfCancellationRequested();
+            throw new DialogueUnreadableException("The video took too long to answer. The next check tries again.", null);
         }
     }
 
@@ -197,6 +242,14 @@ public sealed class DialogueReader
             // not read yet
         }
 
+        // Through the video's own index when it has a whole one: seconds, so nobody notices
+        var indexed = tracks.Select(t => MkvIndex.Lines(source.Path, t, Inside(source).Count, false, cancel)).ToList();
+        if (indexed.TrueForAll(l => l != null))
+        {
+            var start = await ClockStart(source.Path, cancel).ConfigureAwait(false);
+            return await Keep(indexed.ConvertAll(l => l!.Where(x => x.Size > ClearBytes).Select(x => x.StartMs - start).Where(ms => ms >= 0).Distinct().Order().ToList())).ConfigureAwait(false);
+        }
+
         if (SomeoneWatching)
         {
             throw new SomeoneWatchingException();
@@ -243,7 +296,7 @@ public sealed class DialogueReader
                     }
 
                     if (parts.Length >= 4 && Ms(parts[2]) is { } at
-                        && !(int.TryParse(parts[3], NumberStyles.None, CultureInfo.InvariantCulture, out var size) && size <= 64)) // only clears the screen
+                        && !(int.TryParse(parts[3], NumberStyles.None, CultureInfo.InvariantCulture, out var size) && size <= ClearBytes)) // only clears the screen
                     {
                         track.Add(at);
                     }
@@ -265,10 +318,15 @@ public sealed class DialogueReader
         }
 
         var all = times.Values.ToList();
-        var found = tracks.Where(t => t < all.Count).Select(t => all[t].Select(ms => ms - zero).Where(ms => ms >= 0).ToList()).Where(t => t.Count > 0).ToList();
-        Directory.CreateDirectory(_folder);
-        await File.WriteAllTextAsync(kept, JsonSerializer.Serialize(found), cancel).ConfigureAwait(false);
-        return found;
+        return await Keep(tracks.Where(t => t < all.Count).Select(t => all[t].Select(ms => ms - zero).Where(ms => ms >= 0).ToList()).ToList()).ConfigureAwait(false);
+
+        async Task<List<List<long>>> Keep(List<List<long>> found)
+        {
+            found.RemoveAll(t => t.Count == 0);
+            Directory.CreateDirectory(_folder);
+            await File.WriteAllTextAsync(kept, JsonSerializer.Serialize(found), cancel).ConfigureAwait(false);
+            return found;
+        }
 
         static long? Ms(string seconds)
             => double.TryParse(seconds, NumberStyles.Float, CultureInfo.InvariantCulture, out var s) && Math.Abs(s) < 1e9 ? (long)Math.Round(s * 1000) : null;

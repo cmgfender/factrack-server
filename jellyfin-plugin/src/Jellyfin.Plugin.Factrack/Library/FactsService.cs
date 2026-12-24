@@ -329,6 +329,23 @@ public sealed class FactsService : IDisposable
             settings.Spoilers);
     }
 
+    /// <summary>
+    /// The title's versions, each by the name it has in the library. For a link Jellyfin 10.11 gives the file it leads to
+    /// instead, but only looks for subtitles beside the link.
+    /// </summary>
+    private IEnumerable<MediaSourceInfo> Sources(Video item)
+    {
+        foreach (var source in item.GetMediaSources(false))
+        {
+            if (Guid.TryParse(source.Id, out var id) && (id == item.Id ? item : _library.GetItemById(id)) is Video { IsFileProtocol: true } video)
+            {
+                source.Path = video.Path;
+            }
+
+            yield return source;
+        }
+    }
+
     private IEnumerable<Video> Items(IReadOnlyCollection<Guid>? ids)
     {
         var query = new InternalItemsQuery { IncludeItemTypes = [BaseItemKind.Movie, BaseItemKind.Episode], IsVirtualItem = false, Recursive = true };
@@ -381,11 +398,11 @@ public sealed class FactsService : IDisposable
             }
 
             // Every version of a title (4K, 1080p...) gets its own fit; a film in several files gets one over them all
-            var groups = item.GetMediaSources(false).Where(s => s.Protocol == MediaProtocol.File && s.VideoType is null or VideoType.VideoFile && File.Exists(s.Path))
+            var groups = Sources(item).Where(s => s.Protocol == MediaProtocol.File && s.VideoType is null or VideoType.VideoFile && File.Exists(s.Path))
                 .Select(s => new List<VideoFile> { new(s.Id == item.Id.ToString("N") ? item : _library.GetItemById(Guid.Parse(s.Id)) as Video ?? item, s) }).ToList();
             foreach (var part in item.GetAdditionalParts())
             {
-                if (groups.Find(g => g[0].Item.Id == item.Id) is { } film && part.GetMediaSources(false).FirstOrDefault(s => s.Id == part.Id.ToString("N")) is { } source)
+                if (groups.Find(g => g[0].Item.Id == item.Id) is { } film && Sources(part).FirstOrDefault(s => s.Id == part.Id.ToString("N")) is { } source)
                 {
                     film.Add(new(part, source));
                 }
@@ -537,6 +554,11 @@ public sealed class FactsService : IDisposable
             try
             {
                 written = settings.NextToVideos ? Write(path, text) : Keep();
+            }
+            catch (PathTooLongException)
+            {
+                state.Problem = $"The video's name is too long: with \"{fileName[name.Length..]}\" after it, no disk takes it. A shorter name fixes that.";
+                continue;
             }
             catch (Exception e) when (settings.NextToVideos && e is IOException or UnauthorizedAccessException)
             {
