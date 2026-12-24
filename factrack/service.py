@@ -133,6 +133,14 @@ class _Queue(queue.Queue):
 
 
 
+class BeingWatched(Exception):
+    """New subtitle files wait until nobody has the title open in Jellyfin (see _would_move_tracks)."""
+
+
+WAITS_FOR_VIEWER = "Someone is watching this now. Its facts go on in your player once they've finished."
+SESSIONS_S = 10  # how long one look at who is watching serves: a long job asks for every title
+
+
 class HandEdited(FileExistsError):
     """A facts file Factrack wrote has been changed by its owner since. It is never written over."""
 
@@ -169,6 +177,7 @@ class Service:
         self._sidecar_lock = threading.Lock()
         self._receipt_lock = threading.Lock()
         self._receipts_by_digest: dict[bytes, set[Path]] | None = None
+        self._playing: dict[str, tuple[float, list]] = {}  # media server -> (when asked, sessions playing something)
         self._lengths: dict = {}  # (path, size, mtime) -> running time in ms, measured once per file
         self.plex_transport = plex_transport
         self.media_transport = media_transport  # Jellyfin and Emby (tests swap in fakes)
@@ -860,7 +869,7 @@ class Service:
         (it lost its dialogue subtitles) kept them under the old code for good, beside nothing that says so."""
         removed = 0
         codes = self._retired_codes(item)
-        if not codes:
+        if not codes or self.store.get_state(item.rating_key).get("after_viewing"):
             return 0
         try:
             videos = self.local_videos(item)
@@ -2729,6 +2738,12 @@ class Service:
             return self.store.set_state(rating_key, status="error", message=self.no_video_message(item))
         try:
             srt, sync = self.write_sidecars(videos, track, rating_key, vars(s), cues=cues, cue_video=cue_video)
+        except BeingWatched:
+            state = self.store.get_state(rating_key)
+            was = state.get("before") if state.get("status") in ("queued", "working") else state.get("status")
+            log.info("%s: someone is watching it; its files are written afterwards", item.label)
+            return self.store.set_state(rating_key, status=was if was in ("ready", "empty") else "new", progress=1,
+                                        after_viewing=True, message=WAITS_FOR_VIEWER)
         except HandEdited as e:  # the title is as its owner left it: said plainly, not as an error
             log.info("%s: %s", item.label, e)
             return self.store.set_state(rating_key, status="ready", progress=1, message=str(e))
@@ -2904,6 +2919,8 @@ class Service:
         known = self._known_parts(rating_key)
         first, unplaced, timed = None, unplaced_parts(videos, known), None
         item = self.items.get(rating_key) if rating_key else None
+        if item and self._would_move_tracks(item, videos) and self.being_watched(item):
+            raise BeingWatched
         for group in stacked(videos, known):
             current = bundle
             dialogue = cues if group[0] == cue_video else None
@@ -2933,6 +2950,48 @@ class Service:
                 if video == cue_video and (cues or done[1].get("pictures")):
                     timed = done
         return timed or first
+
+    def _would_move_tracks(self, item: PlexItem, videos: list[Path]) -> bool:
+        """Jellyfin numbers a title's tracks with the files beside it first: one more file there and the video goes
+        from 1 to 2, the sound from 2 to 3. A player that has the title open goes on asking by the old numbers, at
+        its next skip or change of quality, and gets another track. (Seen on Jellyfin 12.4. Emby puts files last and
+        Plex gives tracks numbers of their own; a file written again under its name moves nothing.)"""
+        if item.source != "jellyfin":
+            return False
+        s = self.store.settings
+        facts, both = self._track_codes(item)
+        wanted = {facts, both} if s.sub_combined else {facts}
+        return any(v.with_name(f"{v.stem}.{code}.srt").is_file() != (code in wanted)
+                   for v in videos for code in {*self._all_codes(), facts, both})
+
+    def being_watched(self, item: PlexItem) -> bool:
+        """Whether anyone has this title open in the media server, also paused. False when it doesn't say."""
+        read, rows = self._playing.get(item.source, (float("-inf"), []))
+        if time.monotonic() - read >= SESSIONS_S:
+            try:
+                got = self.media_server(item.source)._get("/Sessions")
+                rows = [r for r in got if isinstance(r, dict) and isinstance(r.get("NowPlayingItem"), dict)]
+            except Exception as e:  # noqa: BLE001 - facts never wait for an answer that doesn't come
+                log.info("Couldn't ask %s who is watching: %s", item.app, type(e).__name__)
+                rows = []
+            self._playing[item.source] = (time.monotonic(), rows)
+        ours = str(item.extra.get("id") or item.rating_key.split("-", 1)[-1]).replace("-", "").lower()
+        for r in rows:
+            now = r["NowPlayingItem"]
+            if str(now.get("Id") or "").replace("-", "").lower() == ours or (
+                    now.get("Path") and now["Path"] in item.files):  # another version of it goes by its own id
+                return True
+        return False
+
+    def after_viewing(self) -> list[str]:
+        """Titles whose files waited for someone to finish watching: written now, for those nobody has open."""
+        queued = []
+        for key, item in list(self.items.items()):
+            if self.store.get_state(key).get("after_viewing") and not self.being_watched(item):
+                self.store.set_state(key, after_viewing=None)
+                if self.enqueue_if_current(item, "community"):
+                    queued.append(key)
+        return queued
 
     def _episodes_in(self, video: Path, rating_key: str | None) -> list[tuple[str, PlexItem]]:
         """The episodes whose notes go in this file, in order, when the file holds more than one (Plex lists a double
@@ -3387,6 +3446,9 @@ class Service:
             # shows in the media app only once it looks at the folder again. A file rewritten in place needs nothing.
             if {p for p in files if p.is_file()} != had:
                 self.refresh_in_app(item)
+        except BeingWatched:
+            self.store.set_state(key, after_viewing=True)
+            return 0
         except HandEdited as exc:  # ("Subtitle update failed" read like a fault for a file left alone on purpose)
             self.store.set_state(key, message=str(exc))
             log.info("%s: %s", key, exc)

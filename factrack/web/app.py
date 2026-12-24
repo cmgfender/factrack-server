@@ -3211,6 +3211,7 @@ def _community_watcher(store: Store, service: Service):
         try:
             moved = False
             owed_facts(store, service, owed)
+            service.after_viewing()
             for _, url in service.community_sources():
                 sha = service.dist_commit(url.rstrip("/"))
                 moved = moved or (sha is not None and heads.get(url) not in (None, sha))
