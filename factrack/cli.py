@@ -14,7 +14,6 @@ from pathlib import Path
 from . import llm as llm_mod
 from .generate import generate_notes
 from .media import NoSubtitles, find_subtitles
-from .placing import checked
 from .sync import sync_track
 from .validate import validate_file
 from .sources import fetch_wikipedia, load_file_source, number_sources
@@ -140,7 +139,7 @@ def cmd_sync(a: argparse.Namespace) -> int:
     cues = read_srt(subs)
     if not cues:
         raise Problem(f"No subtitle cues found in {subs}")
-    synced, stats = checked(track, *sync_track(track, cues))
+    synced, stats = sync_track(track, cues)
     speed = "" if stats["speed"] == 1 else f", playback speed {stats['speed']}"
     print(f"Matched {stats['anchored']} of {stats['notes']} notes by their dialogue line{speed}.")
     track_to_srt(synced, a.out)

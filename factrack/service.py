@@ -44,7 +44,6 @@ from .sources import fetch_wikipedia, number_sources
 from .srt import Cue, read_srt
 from .sync import sync_track
 from .render import legacy_to_combined_srt, legacy_to_srt, to_combined_srt, to_srt
-from .placing import checked
 from .writing import cannot_write, disk_trouble, mount_help, not_mounted, trouble_folder
 from .track import build_track, edited_ids, playable, write_replacing
 from .client import COMMUNITY_REPO, SOURCES, TIERS, languages, merge_bundles, quality, cuts, pick_cut, to_cut, unchecked
@@ -3071,7 +3070,7 @@ class Service:
                 base = base or track
                 moved = dict(track, notes=[_later(n, at) for n in track["notes"]])
                 moved.pop("editions", None)
-                fitted, stats = checked(moved, *sync_track(moved, cues)) if cues else (
+                fitted, stats = sync_track(moved, cues) if cues else (
                     moved, {"notes": len(moved["notes"]), "anchored": 0, "hidden": [], "speed": 1})
                 tag = f"s{episode.season or 0:02}e{episode.episode or 0:02}/"
                 notes += [dict(n, id=tag + n["id"]) for n in fitted["notes"]]
@@ -3125,7 +3124,7 @@ class Service:
         says nothing about the timing (another language, another film's subtitles): then the cut map still helps.
         With no dialogue, the times of the copy's picture subtitles come first (`bundle`: see picture_fit)."""
         if cues:
-            fitted, stats = checked(track, *sync_track(track, cues))
+            fitted, stats = sync_track(track, cues)
             if stats["anchored"] or stats.get("timing_matches") or len(cuts(track)) == 1:
                 return fitted, stats
             moved, report = self._cut_for_video(track, video, rating_key, parts)

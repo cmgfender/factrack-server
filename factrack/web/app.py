@@ -51,7 +51,6 @@ from ..compile import LEVELS, SETS
 from ..fill import AMOUNTS, MAXIMALIST, pick
 from ..importer import SHARE_QUOTE_MAX, SHARE_URL_MAX, share_batches, share_note_url, share_proof
 from ..posters import Busy, Posters, kind_of, version as poster_version
-from ..placing import checked
 from ..render import to_srt, to_vtt
 from ..sync import sync_track
 from ..track import public_bundle, record_edits
@@ -2122,7 +2121,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 raise HTTPException(400, "No subtitle lines found: send the copy's dialogue as SubRip or WebVTT text")
             _, t = _find_track(track_id, source, cues=dialogue)
             wanted = service.playable(t, *_pick(set, level, lang, categories, spoilers))
-            return checked(wanted, *sync(wanted, dialogue))  # the same facts the subtitle files show
+            return sync(wanted, dialogue)  # the same facts the subtitle files show
         track, stats = await run_in_threadpool(fit)
         return {"track": track, "stats": stats}
 
@@ -2829,7 +2828,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                         bundle = service.bundle_for(it.track_key, cues=cues) if cues and it.track_key else None
                         if bundle:
                             wanted = service.playable(bundle)
-                            _, stats = checked(wanted, *sync_track(wanted, cues))
+                            _, stats = sync_track(wanted, cues)
                             ok = _has_fit(stats)
                     except (NoSubtitles, OSError, ValueError):
                         ok = False

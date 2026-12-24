@@ -7,7 +7,7 @@ import random
 import pytest
 
 from factrack.config import Store
-from factrack.placing import another_films, misplaced
+from factrack.client import sync
 from factrack.service import Service
 from factrack.srt import Cue
 
@@ -67,22 +67,35 @@ def test_a_file_that_stops_half_way(film):
     assert all(at == next(n["start_ms"] for n in notes if n["id"] == k) for k, at in got.items()) and len(got) >= 11
 
 
+def test_a_copy_without_a_long_stretch_keeps_the_rest(film):
+    """A cut that lacks 25 minutes in one go looked like a broken file, and lost the smaller of its two parts."""
+    said, notes, fit, _ = film
+    got = fit([(at - (25 * MIN if at > 55 * MIN else 0), t) for at, t in said if not 30 * MIN <= at < 55 * MIN])
+    assert got == {n["id"]: n["start_ms"] - (25 * MIN if n["start_ms"] > 55 * MIN else 0) for n in notes
+                   if not 30 * MIN <= n["start_ms"] < 55 * MIN}
+
+
+def placed(moves):
+    """Where facts go whose lines the copy says at other times: {reference time: time in the copy}."""
+    said = {at: " ".join(WORDS[i * 7:i * 7 + 7]) for i, at in enumerate(moves)}
+    track = {"notes": [{"id": str(at), "text": "A fact.", "start_ms": at, "duration_ms": 6000,
+                        "anchor": {"text": said[at], "cue_start_ms": at}} for at in moves]}
+    fitted, _ = sync(track, [{"start_ms": moves[at], "end_ms": moves[at] + 2000, "text": said[at]} for at in sorted(moves, key=moves.get)])
+    return {int(n["id"]): n["start_ms"] for n in fitted["notes"]}
+
+
 def test_a_trimmed_beginning_keeps_its_facts():
-    track = {"notes": [{"id": "logo", "start_ms": 8000}, {"id": "a", "start_ms": 60000}]}
-    fitted = {"notes": [{"id": "logo", "start_ms": 0}, {"id": "a", "start_ms": 48000}]}
-    assert misplaced(track, fitted, {"anchored": 2, "speed": 1}) == []
+    assert placed({12000: 0, 60000: 48000, 90000: 78000}) == {12000: 0, 60000: 48000, 90000: 78000}
 
 
 def test_neighbours_may_trade_places():
-    track = {"notes": [{"id": c, "start_ms": t} for c, t in (("a", 60000), ("b", 64000), ("c", 90000))]}
-    fitted = {"notes": [{"id": "a", "start_ms": 65000}, {"id": "b", "start_ms": 63000}, {"id": "c", "start_ms": 90000}]}
-    assert misplaced(track, fitted, {"anchored": 3, "speed": 1}) == []
+    moves = {60000: 65000, 64000: 63000, 90000: 90000}
+    assert placed(moves) == moves
 
 
 def test_a_short_track_is_not_called_another_films():
-    track = {"notes": [{"id": c, "start_ms": t} for c, t in (("a", 60000), ("b", 600000), ("c", 900000))]}
-    fitted = {"notes": [{"id": "a", "start_ms": 60000}, {"id": "b", "start_ms": 900000}, {"id": "c", "start_ms": 1200000}]}
-    assert not another_films(track, fitted, {"anchored": 2, "speed": 1})
+    moves = {60000: 60000, 600000: 900000, 900000: 1200000}
+    assert placed(moves) == moves
 
 
 def test_apps_get_the_same_facts_as_the_subtitle_files(film, tmp_path):

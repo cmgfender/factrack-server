@@ -481,6 +481,9 @@ WRONG_RATIO = 4  # ... or, when the neighbours drift apart, this many times furt
 NEAR_MIN_WORDS = 2  # a one-word near line is never tried
 ANYWHERE_MIN_WORDS = 3  # a line looked for in the whole copy needs this many words
 ENOUGH_NOTES = 8  # with this many notes to go by, one or two matches among many absences are chance
+BEFORE_START_MS = 20_000  # a note moved back past a copy's start by this much isn't in it (a trimmed logo is shorter)
+LONG_CUT_MS = 20 * 60_000  # few copies lack this much in one go; an incomplete subtitle file does
+ORDER_SLACK_MS = 5000  # notes pinned to neighbouring lines may trade places by this much
 LONG_ODDS = 20  # a clock with this many times more subtitles behind it outweighs a line that disagrees
 
 
@@ -809,8 +812,67 @@ def _settled(notes, offsets, found, groups, speed) -> dict[int, int]:
     return out
 
 
+def _misplaced(placed: list[tuple[int, int, bool]]) -> set[int]:
+    """Which of the placed notes can't be where the fit put them (SPEC 6.3 step 8). Each is (its time in the reference
+    at this copy's speed, its time in this copy, placed by a line of its own), in note order.
+
+    An incomplete subtitle file, or one of the film's second half only, misleads the fit in two ways: notes from before
+    the copy's start pile up at 0, and a line said twice stands in for one the file no longer has."""
+    out = {k for k, (ref, at, _) in enumerate(placed) if at <= 0 and ref - at >= BEFORE_START_MS}
+    # On either side of a leap back that no ordinary cut makes, the larger part is the copy; but a copy that really
+    # lacks a long stretch goes on after it, in order and with several notes at lines of their own.
+    parts: list[list[int]] = []
+    for k in (k for k in range(len(placed)) if k not in out):
+        if parts and placed[k][1] - placed[k][0] - (placed[parts[-1][-1]][1] - placed[parts[-1][-1]][0]) >= -LONG_CUT_MS:
+            parts[-1].append(k)
+        else:
+            parts.append([k])
+    joined: list[list[int]] = []
+    for part in parts:
+        ends = [placed[k][1] for k in (joined[-1] if joined else []) if placed[k][2]][-3:]
+        starts = [placed[k][1] for k in part if placed[k][2]][:3]
+        if len(ends) == len(starts) == 3 and sorted(starts)[1] > sorted(ends)[1]:
+            joined[-1] += part
+        else:
+            joined.append(part)
+    main = max(joined, key=len, default=[])
+    out.update(k for part in joined if part is not main for k in part)
+    # What remains keeps the film's order: the longest run that does stays, and a note clearly on the wrong side of
+    # the ones around it goes. Of runs of one length, the one whose shift changes least from note to note.
+    ends_at: list[int] = []  # the lowest time a run of each length can end at
+    by_length: list[list[int]] = []  # the notes that end one, in note order
+    length = {}
+    for k in main:
+        n = length[k] = bisect.bisect_right(ends_at, placed[k][1])
+        if n == len(ends_at):
+            by_length.append([])
+        ends_at[n:n + 1] = [placed[k][1]]
+        by_length[n].append(k)
+
+    def before_it(k: int) -> tuple[int, int | None]:
+        """How much the shift changes to this note from the one before it in its run, and that one."""
+        fits = [j for j in by_length[length[k] - 1] if j < k and placed[j][1] <= placed[k][1]] if length[k] else []
+        return min(((abs(placed[k][1] - placed[k][0] - placed[j][1] + placed[j][0]), j) for j in fits), default=(0, None))
+    run, k = set(), min(by_length[-1], key=lambda k: before_it(k)[0]) if by_length else None
+    while k is not None:
+        run.add(k)
+        k = before_it(k)[1]
+    before, waiting = None, []
+    for k in main:
+        if k not in run:
+            if before is not None and placed[k][1] < before - ORDER_SLACK_MS:
+                out.add(k)
+            else:
+                waiting.append(k)
+            continue
+        before = placed[k][1]
+        out.update(j for j in waiting if placed[j][1] > before + ORDER_SLACK_MS)
+        waiting = []
+    return out
+
+
 def sync(track: dict, cues: list[dict], edition: str | None = None,
-         duration_ms: int | None = None) -> tuple[dict, dict]:
+         duration_ms: int | None = None, *, live: bool = False) -> tuple[dict, dict]:
     """Fit a compiled track to this copy using its own dialogue subtitles (from parse_srt).
 
     Returns (fitted track, stats). Notes whose scene may be missing from this copy are hidden, never
@@ -943,6 +1005,16 @@ def sync(track: dict, cues: list[dict], edition: str | None = None,
     wrong = {i for p, i, q in triples if far(i, p, q)}
     offsets = _settled(notes, {i: o for i, o in offsets.items() if i not in wrong}, found, groups, speed)
     matched = sorted(offsets)
+    if found and matched and not timing and not live:
+        # Another film's subtitles share a "Get out of here!" or three. A few matches out of many notes say nothing
+        # about the timing when they are all over the place, are one line, or are two that need another speed to agree.
+        end = max(c["end_ms"] for c in cues)
+        reached = sum(n["start_ms"] <= end for n in notes)
+        lines = len({found[i] for i in matched})
+        apart = max(offsets.values()) - min(offsets.values()) > WRONG_LINE_MS
+        chance = reached >= ENOUGH_NOTES and (lines == 1 or (lines == 2 and speed != 1))
+        if len(matched) <= 6 and len(matched) * 4 <= reached and (apart or chance):
+            offsets, matched, speed = {}, [], 1.0
     uniform = bool(matched) and max(offsets.values()) - min(offsets.values()) <= AGREE_MS
     # Last resort for an otherwise unverified clock. Never override a good match,
     # infer a speed or lend this shift to an unrelated scene.
@@ -959,7 +1031,7 @@ def sync(track: dict, cues: list[dict], edition: str | None = None,
         cut = pick_cut(track, edition, duration_ms)
         if cut and cut["map"] is not None:
             return to_cut(track, edition, duration_ms)
-    kept, hidden = [], []
+    kept, hidden, placed = [], [], []
     for i, n in enumerate(notes):
         if i in offsets:
             shift, method = offsets[i], "anchor"
@@ -987,10 +1059,16 @@ def sync(track: dict, cues: list[dict], edition: str | None = None,
             method = "timing"
         else:
             shift, method = 0, "scaled"
-        n["start_ms"] = max(0, int(n["start_ms"] * speed) + shift)
+        ref = int(n["start_ms"] * speed)
+        n["start_ms"] = max(0, ref + shift)
         n["duration_ms"] = max(1, int(n["duration_ms"] * speed))
         n["sync"] = {"method": method}
         kept.append(n)
+        placed.append((ref, ref + shift, method == "anchor"))
+    if matched and (gone := {kept[k]["id"] for k in _misplaced(placed)}):
+        kept = [n for n in kept if n["id"] not in gone]
+        gone.update(hidden)
+        hidden = [n["id"] for n in notes if n["id"] in gone]
     out["notes"] = kept
     if cues:
         out["reference"] = dict(_dict(out.get("reference")), runtime_ms=max(c["end_ms"] for c in cues))
@@ -1534,7 +1612,7 @@ class Session:
                 shown = to_cut(shown, self.edition, self.duration_ms)[0]
             self.track, self.fitted, self.stats = copy.deepcopy(shown), False, None
             return
-        track, self.stats = sync(self.unfitted, self.cues, self.edition, self.duration_ms)
+        track, self.stats = sync(self.unfitted, self.cues, self.edition, self.duration_ms, live=True)
         end = max(c["end_ms"] for c in self.cues)
         track["notes"] = [n for n in track["notes"] if n["start_ms"] <= end]
         self.track, self.fitted = track, True
