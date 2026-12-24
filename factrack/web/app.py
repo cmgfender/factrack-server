@@ -2008,6 +2008,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         """Restore library metadata and interrupted work. A viewer may never request the full list of notes."""
         time.sleep(5)
         ensure_scanned(patience=None)
+        try:  # started again with the right user or mount: titles that failed for that go on now, not in ten minutes
+            look_again(store, service, {})
+        except Exception:
+            log.exception("Couldn't look again at titles that were waiting")
 
     shown_highlights: dict = {}  # key -> (the bundle they were worked out from, its highlights)
 
