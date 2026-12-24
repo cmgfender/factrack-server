@@ -15,6 +15,7 @@ from typing import BinaryIO, Iterator, NamedTuple
 
 SEGMENT, SEEK_HEAD, INFO, TRACKS, CLUSTER, CUES, TAGS = (0x18538067, 0x114D9B74, 0x1549A966, 0x1654AE6B, 0x1F43B675,
                                                          0x1C53BB6B, 0x1254C367)
+VOID = 0xEC            # room left empty: a file may have several
 MAX_PART = 64 << 20   # an index or a header bigger than this isn't one
 MAX_LINES = 50_000
 MAX_LINE = 4 << 20    # one subtitle picture
@@ -101,7 +102,7 @@ def _parts(f: BinaryIO) -> tuple[int, dict[int, bytes]]:
             break
         if kind == SEEK_HEAD:
             heads.append(at)
-        elif kind in where:
+        elif kind in where and kind != VOID:
             raise _Odd
         else:
             where[kind] = at

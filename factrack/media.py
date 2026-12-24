@@ -454,7 +454,7 @@ def extract_stream(video: Path, stream_index: int, dest: Path, progress=None,
         pass  # (ffmpeg says what is wrong with the file)
     total = video_duration_ms(video) if progress else None
     cmd = ["ffmpeg", "-v", "error", "-nostats", "-progress", "pipe:1", "-y", "-i", str(video),
-           "-map", f"0:{stream_index}", "-f", "srt", str(dest)]
+           "-map", f"0:{stream_index}", "-avoid_negative_ts", "disabled", "-f", "srt", str(dest)]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     timed_out = []
     timer = threading.Timer(timeout_s, lambda: (timed_out.append(True), proc.kill()))
@@ -476,7 +476,18 @@ def extract_stream(video: Path, stream_index: int, dest: Path, progress=None,
         raise subprocess.TimeoutExpired(cmd, timeout_s)
     if code != 0:
         raise subprocess.CalledProcessError(code, cmd, stderr=err)
+    _from_zero(dest)
     return dest
+
+
+def _from_zero(srt: Path) -> None:
+    """Lines from before the picture starts, which ffmpeg writes with minus signs (00:00:-1,-224), start at zero.
+    (Left to itself, ffmpeg moves every line of the film later instead, by as much as the first one is early.)"""
+    text = srt.read_bytes()
+    if b":-" in text or b",-" in text:
+        time = rb"\d+:-?\d+:-?\d+,-?\d+"
+        srt.write_bytes(re.sub(rb"(?m)^" + time + rb" --> " + time, lambda line: re.sub(
+            time, lambda t: b"00:00:00,000" if b"-" in t[0] else t[0], line[0]), text))
 
 
 @lru_cache(maxsize=512)

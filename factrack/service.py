@@ -1289,7 +1289,7 @@ class Service:
             raise ValueError("Your facts track is marked as English in Settings > Display, so Factrack can't tell it from "
                              "the film's own subtitles in Plex. Pick it in your Plex app.")
         items = [item]
-        if whole_show and item.kind == "episode":
+        if whole_show and item.kind == "episode" and item.track_key:
             items = [i for i in list(self.items.values()) if i.source == "plex" and i.kind == "episode" and i.track_key
                      and i.track_key.rsplit("/", 1)[0] == item.track_key.rsplit("/", 1)[0]
                      and self.store.get_state(i.rating_key).get("status") == "ready"]
@@ -2729,6 +2729,11 @@ class Service:
         except FileExistsError as e:
             log.warning("%s: %s", item.label, e)
             return self.store.set_state(rating_key, status="error", message=str(e))
+        now = self.items.get(rating_key)
+        if now is not None and sorted(now.files) != sorted(item.files):
+            # Its video was replaced while this was being written (reading a large file takes minutes): the look that
+            # noticed has already cleared up beside the old one, and these came after.
+            self._clear_beside_gone(rating_key, now, item.files)
         refreshed = self.refresh_in_app(item)
         origin = origin or self.store.get_state(rating_key).get("origin") or "saved"
         # Once every note shown is the community's own (ours gave way to their checked copies, or were removed), the

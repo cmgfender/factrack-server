@@ -1257,6 +1257,7 @@ def test_a_jellyfin_library_of_links_gets_facts_beside_the_links(tmp_path):
                           jellyfin_token="tok-123", jellyfin_user_id="u1", jellyfin_libraries=["lm"])
     store.save_track("movies/tt0113277", _bundle("tt0113277", "Heat"))
     svc = Service(store, media_transport=httpx.MockTransport(fake))
+    svc._ensure_worker = lambda: None
     svc.scan()  # as 0.6.1 saw it
     svc.publish("jellyfin-m1")
     beside_real = [p.with_name(f"{p.stem}.Factrack.zxx.srt") for p in real]
@@ -1271,3 +1272,39 @@ def test_a_jellyfin_library_of_links_gets_facts_beside_the_links(tmp_path):
     assert all(p.with_name(f"{p.stem}.Factrack.zxx.srt").is_file() for p in links)
     assert not any(p.is_file() for p in beside_real)
     assert all(p.with_name(f"{p.stem}.en.srt").is_file() for p in real)  # only ever its own
+
+
+def test_a_video_replaced_while_its_facts_are_written_leaves_nothing_behind(tmp_path, monkeypatch):
+    folder = tmp_path / "Heat (1995)"
+    folder.mkdir()
+    old, new = folder / "Heat 1080p.mkv", folder / "Heat 2160p.mkv"
+    for video in (old, new):
+        video.with_suffix(".en.srt").write_text(SRT)
+    old.write_bytes(b"x")
+
+    class Upgraded(FakeMediaServer):
+        def items(self, parent, types):
+            path = str(old if old.exists() else new)
+            return [{"Id": "m1", "Type": "Movie", "Name": "Heat", "ProductionYear": 1995, "Path": path, "ProviderIds": {
+                "Imdb": "tt0113277"}, "MediaSources": [{"Id": "m1", "Path": path}]}] if types == "Movie,Episode" else []
+
+    store = Store(tmp_path / "config")
+    store.update_settings(media_roots=[str(tmp_path)], community_enabled=False, jellyfin_url="http://tower:8096",
+                          jellyfin_token="tok-123", jellyfin_user_id="u1", jellyfin_libraries=["lm"])
+    store.save_track("movies/tt0113277", _bundle("tt0113277", "Heat"))
+    svc = Service(store, media_transport=httpx.MockTransport(Upgraded("jellyfin")))
+    svc._ensure_worker = lambda: None
+    svc.scan()
+    write = svc.write_sidecars
+
+    def upgraded_meanwhile(*args, **kwargs):
+        old.unlink()
+        new.write_bytes(b"xx")
+        svc.scan()
+        return write(*args, **kwargs)
+
+    monkeypatch.setattr(svc, "write_sidecars", upgraded_meanwhile)
+    svc.publish("jellyfin-m1")
+    monkeypatch.setattr(svc, "write_sidecars", write)
+    svc.publish("jellyfin-m1")  # what that scan asked for
+    assert [p.name for p in folder.glob("*.zxx.srt")] == ["Heat 2160p.Factrack.zxx.srt"]

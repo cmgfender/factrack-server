@@ -91,3 +91,10 @@ def test_an_episode_that_left_plex_does_not_stop_the_show(world, monkeypatch):
         return real(self, key)
     monkeypatch.setattr(PlexServer, "item", item)
     assert web.post("/api/ui/items/3/turn-on?show=true").json() == {"done": 1, "waiting": 0}
+
+
+def test_whole_show_from_an_episode_nobody_recognised(world):
+    store, plex, web = world
+    plex["streams"]["2"] = [stream(72, "zxx")]
+    web.app.state.service.items["2"].show_imdb = None
+    assert web.post("/api/ui/items/2/turn-on?show=true").json() == {"done": 1, "waiting": 0}

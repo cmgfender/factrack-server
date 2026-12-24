@@ -88,3 +88,36 @@ def test_damaged_files_are_left_to_ffmpeg(tmp_path):
             assert got is None or len(got) == len(want[n])
     assert mkvindex.lines(FILM, 0, 3) is None and mkvindex.lines(FILM, 4, 4) is None and mkvindex.lines(FILM, 3, 4, text=True) is None
     assert mkvindex.lines(tmp_path / "gone.mkv", 0, 1) is None
+
+
+def early(tmp_path):
+    """A film whose first two lines come before its picture, which starts 5 s in."""
+    srt, film = tmp_path / "s.srt", tmp_path / "film.mkv"
+    srt.write_text("1\n00:00:01,000 --> 00:00:02,000\nGone\n\n2\n00:00:04,000 --> 00:00:06,000\nHalf\n\n"
+                   "3\n00:00:07,000 --> 00:00:08,000\nUtter --> nonsense\n")
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-itsoffset", "5", "-f", "lavfi", "-i", "color=black:s=32x32:r=5:d=9",
+                    "-i", str(srt), "-map", "0", "-map", "1", "-c:s", "srt", str(film)], check=True)
+    return film
+
+
+@needs_ffmpeg
+def test_lines_before_the_picture_starts_do_not_move_the_rest(tmp_path, monkeypatch):
+    film = early(tmp_path)
+    monkeypatch.setattr(media, "indexed_lines", lambda *a, **k: None)
+    got = [(a, b) for a, b, _, _ in cues(media.extract_stream(film, 1, tmp_path / "x.srt"))]
+    assert got == [(0, 1000), (2000, 3000)]
+
+
+def test_room_left_empty_twice_is_no_reason_to_read_it_all(tmp_path):
+    whole = FILM.read_bytes()
+    void = b"\xec\x82\x00\x00"
+    f = open(FILM, "rb")
+    with f:
+        _, start, size = mkvindex._head(f, 0)
+        _, base, _ = mkvindex._head(f, start + size)
+    # Before anything else, so every place the file names has moved: only the walk over its start is looked at
+    film = tmp_path / "film.mkv"
+    film.write_bytes(whole[:base] + void * 2 + whole[base:])
+    with open(film, "rb") as f, pytest.raises(mkvindex._Odd) as odd:
+        mkvindex._parts(f)
+    assert odd.traceback[-1].name == "_part"
