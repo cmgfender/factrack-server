@@ -1215,3 +1215,59 @@ def test_subtitles_without_match_are_not_reported_as_fitted(tmp_path):
     notes = c.get(f"/api/v1/media/files/{fid}/notes").json()
     assert notes["fitted_to_file"] is False
     assert notes["sync"]["speed"] == 1 and notes["notes"][0]["start_ms"] == 10000
+
+
+def test_a_jellyfin_library_of_links_gets_facts_beside_the_links(tmp_path):
+    """Jellyfin 10.11 gives the file a link leads to as each version's path, and looks for subtitle files beside the
+    link. Seen on a real 10.11.11: the facts never showed up. Files written there before are taken away."""
+    media = tmp_path / "media"
+    real = [_video(media, f"store/{n}.mkv", srt=False) for n in ("a", "b")]
+    lib = media / "movies" / "Heat (1995)"
+    lib.mkdir(parents=True)
+    links = [lib / f"Heat (1995) - {n}.mkv" for n in ("1080p", "2160p")]
+    for link, to in zip(links, real):
+        link.symlink_to(to)
+        link.with_name(f"{link.stem}.en.srt").write_text(SRT)
+        to.with_name(f"{to.stem}.en.srt").write_text(SRT)
+    asked = []
+
+    class Links(FakeMediaServer):
+        links_shown = False
+
+        def __call__(self, request):
+            q = dict(request.url.params)
+            if q.get("Ids"):
+                asked.append(q["Ids"])
+                return httpx.Response(200, json={"Items": [{"Id": "m1b", "Path": str(links[1] if self.links_shown else real[1])}]})
+            if request.url.path == "/Users/u1/Items/m1":
+                return httpx.Response(200, json=self.items("lm", "Movie,Episode")[0])
+            return super().__call__(request)
+
+        def items(self, parent, types):
+            if parent != "lm" or types != "Movie,Episode":
+                return []
+            return [{"Id": "m1", "Type": "Movie", "Name": "Heat", "ProductionYear": 1995, "ProviderIds": {"Imdb": "tt0113277"},
+                     "Path": str(links[0] if self.links_shown else real[0]),
+                     "MediaSources": [{"Id": "m1b", "Path": str(real[1])}, {"Id": "m1", "Path": str(real[0])}]}]
+
+    fake = Links("jellyfin")
+    fake.root = str(media)
+    store = Store(tmp_path / "config")
+    store.update_settings(media_roots=[str(media)], community_enabled=False, jellyfin_url="http://tower:8096",
+                          jellyfin_token="tok-123", jellyfin_user_id="u1", jellyfin_libraries=["lm"])
+    store.save_track("movies/tt0113277", _bundle("tt0113277", "Heat"))
+    svc = Service(store, media_transport=httpx.MockTransport(fake))
+    svc.scan()  # as 0.6.1 saw it
+    svc.publish("jellyfin-m1")
+    beside_real = [p.with_name(f"{p.stem}.Factrack.zxx.srt") for p in real]
+    assert all(p.is_file() for p in beside_real)
+
+    fake.links_shown = True
+    svc.scan()
+    assert sorted(svc.items["jellyfin-m1"].files) == sorted(map(str, links))
+    assert asked[-1] == "m1b"
+    assert [s["Path"] for s in svc.media_server("jellyfin").item("m1")["MediaSources"]] == [str(links[1]), str(links[0])]
+    svc.publish("jellyfin-m1")
+    assert all(p.with_name(f"{p.stem}.Factrack.zxx.srt").is_file() for p in links)
+    assert not any(p.is_file() for p in beside_real)
+    assert all(p.with_name(f"{p.stem}.en.srt").is_file() for p in real)  # only ever its own

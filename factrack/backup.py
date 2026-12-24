@@ -16,6 +16,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 from .config import TRACK_KEY, Settings, Store
+from .track import playable
 
 log = logging.getLogger("factrack")
 
@@ -106,10 +107,23 @@ def read(data: bytes) -> dict[str, bytes]:
                        ("devices.json", dict), ("subtitle-files.json", dict)):
         if name in files or name == "settings.json":
             _json(files, name, kind)
-    for name in files:
-        if name.startswith("tracks/"):
-            _json(files, name, dict)
+    try:
+        json.dumps(_json(files, "settings.json", dict), ensure_ascii=False).encode()
+    except UnicodeEncodeError as e:  # it could never be saved again
+        raise BadBackup("This backup is damaged (settings.json holds text that isn't text).") from e
+    for name in [n for n in files if n.startswith("tracks/")]:
+        if not _shows(_json(files, name, dict)):  # it failed every app that asked for the title
+            del files[name]
+            log.warning("Left out of the restore: %s holds damaged facts", name)
     return files
+
+
+def _shows(track: dict) -> bool:
+    try:
+        playable(track, "all", "heavy", "en")
+        return True
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return False
 
 
 def _allowed(name: str) -> bool:

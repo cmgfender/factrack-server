@@ -13,6 +13,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from .addresses import usable
+
 log = logging.getLogger("factrack")
 
 KINDS = ("discord", "ntfy", "json")
@@ -43,6 +45,8 @@ def check_url(url: str) -> str:
         raise ValueError("The address should start with https:// (or http:// for one at home).")
     if len(url) > 2000:
         raise ValueError("That address is too long.")
+    if not usable(url):
+        raise ValueError("That address has a typo in it. Copy it again.")
     return url
 
 

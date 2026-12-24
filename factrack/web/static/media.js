@@ -32,7 +32,7 @@ function plexConnect(el, onDone) {
     <div class="hint">Opens Plex in a new tab. Factrack only uses this to read your libraries and refresh titles.</div>
     <details><summary class="hint" style="cursor:pointer">Use a server URL and token instead</summary>
       <div class="stack" style="margin-top:12px">
-        <div><label>Server URL</label><input type="url" data-x="url" placeholder="http://192.168.1.10:32400"></div>
+        <div><label>Server URL</label><input type="url" autocapitalize="off" autocorrect="off" spellcheck="false" data-x="url" placeholder="http://192.168.1.10:32400"></div>
         <div><label>Plex token</label><input type="password" data-x="token"></div>
         <button class="btn" data-x="manual">Connect</button></div></details>
     <div data-x="servers" class="stack" hidden><label>Pick your server</label><div data-x="list" class="stack"></div>
@@ -78,7 +78,7 @@ function serverConnect(el, kind, onDone) {
   const name = mediaName(kind);
   el.innerHTML = `<div class="stack">
     <div class="msg">${esc(name)} support is experimental: it works, but it's newer and less tested than Plex.</div>
-    <div><label>${esc(name)} address</label><div class="row"><input type="url" class="grow" data-x="url" placeholder="http://192.168.1.10:8096">
+    <div><label>${esc(name)} address</label><div class="row"><input type="url" autocapitalize="off" autocorrect="off" spellcheck="false" class="grow" data-x="url" placeholder="http://192.168.1.10:8096">
       <button class="btn" data-x="check">Connect</button></div>
       <div class="hint">The address you open ${esc(name)} at in a browser, with its port (usually 8096).</div></div>
     <div class="msg" data-x="msg" hidden></div>

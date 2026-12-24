@@ -163,7 +163,7 @@ def videos(roots: list[str], extras: list[Path] | None = None, strays: list[Path
                     "" if len(discs) == 1 else "s", "; ".join(sorted(set(discs))[:5]))
     if bad:
         log.warning("Left out %d video file%s whose name isn't readable text (often from an old copy tool); rename "
-                    "%s to get notes for %s: %s", len(bad), "" if len(bad) == 1 else "s",
+                    "%s to get facts for %s: %s", len(bad), "" if len(bad) == 1 else "s",
                     "it" if len(bad) == 1 else "them", "it" if len(bad) == 1 else "them", "; ".join(bad[:5]))
     return out
 

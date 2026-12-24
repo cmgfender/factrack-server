@@ -16,6 +16,7 @@ from .plex import MediaItem, PlexBadAnswer
 
 KINDS = ("jellyfin", "emby")
 PAGE = 500
+VERSIONS_AT_ONCE = 100  # ids in one address
 MAX_EPISODES_PER_FILE = 10  # a file said to hold more is taken as its first episode alone (a numbering mistake)
 # A file named as the first of several parts (Jellyfin's and Emby's stacking names: cd1, dvd1, part1, pt1, disc1,
 # disk1, or part a): its other parts are worth asking for even when the item doesn't say how many there are.
@@ -60,6 +61,10 @@ def _int(v) -> int | None:
         return int(v)
     except (TypeError, ValueError):
         return None
+
+
+def _same_id(a, b) -> bool:
+    return str(a or "").replace("-", "").lower() == str(b or "").replace("-", "").lower()
 
 
 def _ids(item: dict) -> dict:
@@ -197,7 +202,9 @@ class MediaServer:
                  for s in self._all(ParentId=lib, IncludeItemTypes="Series", Fields="ProviderIds")}
         out = []
         fields = "ProviderIds,Path,MediaSources" + (",ProductionYear" if self.kind == "emby" else "")  # (only when asked)
-        for it in self._all(ParentId=lib, IncludeItemTypes="Movie,Episode", Fields=fields):
+        rows = self._all(ParentId=lib, IncludeItemTypes="Movie,Episode", Fields=fields)
+        self._links_kept(rows)
+        for it in rows:
             files = [m["Path"] for m in it.get("MediaSources") or [] if isinstance(m, dict) and isinstance(m.get("Path"), str)]
             if not files and isinstance(it.get("Path"), str):
                 files = [it["Path"]]
@@ -227,6 +234,33 @@ class MediaServer:
                 out.append(MediaItem(kind="movie", extra={**extra, **_poster(it)}, **common))
         return out
 
+    def _links_kept(self, rows: list[dict]) -> None:
+        """Each version's path as it is in the library. Where a video there is a link to a file somewhere else,
+        Jellyfin 10.11 gives the file it leads to as the version's path, but looks for subtitle files beside the
+        link: written beside the other file, the facts never showed up."""
+        if self.kind != "jellyfin":
+            return
+        others = {}
+        for it in rows:
+            srcs = [m for m in it.get("MediaSources") or [] if isinstance(m, dict) and isinstance(m.get("Path"), str)]
+            for src in srcs:
+                if len(srcs) == 1 or _same_id(src.get("Id"), it.get("Id")):
+                    if isinstance(it.get("Path"), str) and it["Path"]:
+                        src["Path"] = it["Path"]
+                elif src.get("Id"):  # another version is an item of its own, and only that says where it is
+                    others.setdefault(str(src["Id"]), []).append(src)
+        ids = list(others)
+        for at in range(0, len(ids), VERSIONS_AT_ONCE):
+            try:
+                body = self._get(f"/Users/{self.user_id}/Items", Ids=",".join(ids[at:at + VERSIONS_AT_ONCE]), Fields="Path")
+            except (httpx.HTTPError, MediaServerError, ValueError):
+                return  # as given: right for every video that isn't a link
+            found = body.get("Items") if isinstance(body, dict) else None
+            for v in found if isinstance(found, list) else []:
+                if isinstance(v, dict) and isinstance(v.get("Path"), str) and v["Path"]:
+                    for src in others.get(str(v.get("Id")), []):
+                        src["Path"] = v["Path"]
+
     def _parts(self, it: dict, files: list[str]) -> dict:
         """Films (or episodes) split into several files ("Movie - cd1.mkv", "cd2"): Jellyfin and Emby list only each
         version's first file, and its other files as that version's additional parts. {"parts": each split version's
@@ -243,7 +277,7 @@ class MediaServer:
                 lengths[first] = _int(src["RunTimeTicks"]) // 10_000
             # The title's own file (sources may be sorted best first), or another version, an item of its own
             own = first == it.get("Path") or len(srcs) == 1 or \
-                str(src.get("Id") or "").replace("-", "").lower() == str(it["Id"]).replace("-", "").lower()
+                _same_id(src.get("Id"), it["Id"])
             named = _PART_ONE.search(first.replace("\\", "/").rsplit("/", 1)[-1].rsplit(".", 1)[0])
             if not named and not (own and count > 1):
                 continue
@@ -276,7 +310,10 @@ class MediaServer:
 
     def item(self, item_id: str) -> dict:
         body = self._get(f"/Users/{self.user_id}/Items/{item_id}", Fields="MediaSources,Path,ProviderIds")
-        return body if isinstance(body, dict) else {}
+        if not isinstance(body, dict):
+            return {}
+        self._links_kept([body])
+        return body
 
     def subtitle_streams(self, meta: dict, file: str | None = None) -> list[dict]:
         """English text subtitles the server has for a file (its downloads and sidecars it indexed), best first.

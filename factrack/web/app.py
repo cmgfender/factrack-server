@@ -38,7 +38,8 @@ from .. import media as media_mod
 from ..llm import AI_DEFAULTS, ai_mismatch, explain as explain_ai_error, replacement_model
 from ..config import TRACK_KEY, Store
 from ..logs import version as _version
-from ..service import NO_VIDEO, NOT_KEPT, RESUMED, LibrarySelectionError, Service, count_unchecked, disk_trouble, friendly, title_row
+from ..addresses import own_machine, tidy, usable
+from ..service import CANT_SEE, NOT_KEPT, RESUMED, LibrarySelectionError, Service, count_unchecked, disk_trouble, friendly, title_row
 from .. import client
 from .. import highlights as highlights_mod
 from ..client import identify as client_identify
@@ -54,6 +55,8 @@ from ..track import public_bundle, record_edits
 from ..validate import validate_track
 
 HERE = Path(__file__).parent
+LOCALHOST_HELP = ("In Docker or on Unraid, localhost is Factrack's own container. Use the address of the computer {0} runs "
+                  "on, like http://192.168.1.10:{1}.")
 LEVELS_DEFAULT = "medium"
 MAX_DIALOGUE_BYTES = 5_000_000  # a feature film's dialogue is about 100 KB
 MAX_FIT_CUES = 20_000  # a feature film has about 1,500 subtitle lines, a 4-hour cut about 4,000
@@ -570,6 +573,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             url = (changes["community_url"] or "").strip().rstrip("/")
             if url and not re.match(r"^https?://", url):
                 raise HTTPException(400, "Community tracks URL should start with https://")
+            if url and not usable(url):
+                raise HTTPException(400, "Community tracks URL has a typo in it")
             changes["community_url"] = url or f"https://raw.githubusercontent.com/{store.settings.community_repo}/dist"
         if "community_extra" in changes:  # more note repositories, read after the default one
             extras = []
@@ -582,6 +587,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                     raise HTTPException(400, f"{repo!r} should look like owner/name")
                 if url and not re.match(r"^https?://", url):
                     raise HTTPException(400, f"{url!r} should start with https://")
+                if url and not usable(url):
+                    raise HTTPException(400, f"{url!r} has a typo in it")
                 if not (repo or url):
                     continue
                 extras.append({"name": (e.get("name") or repo or url).strip(), "repo": repo,
@@ -729,7 +736,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if not token:
             raise HTTPException(400, "Sign in with Plex or paste a token first")
         errors = []
-        for url in [u.strip() for u in urls if u and u.strip()]:
+        for url in [tidy(u) for u in urls if u and u.strip()]:
+            if not usable(url):
+                errors.append(f"{url}: not an address (it looks like http://192.168.1.10:32400)")
+                continue
             if not pasted and not _token_may_go(url):
                 # The saved Plex token only goes to your own Plex: an address plex.tv listed for your servers, the one
                 # already saved, or one on your home network. Anything else needs the token pasted with it.
@@ -745,7 +755,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             switched = _change_media("plex", server_id=ident.pop("machine_id", ""), plex_url=url,
                                      plex_token=token, plex_name=ident.get("name") or "")
             return {"ok": True, "url": url, **ident, **switched}
-        raise HTTPException(502, "Couldn't reach the server. Tried: " + "; ".join(errors))
+        raise HTTPException(502, "Couldn't reach the server. Tried: " + "; ".join(errors) + (
+            ". " + LOCALHOST_HELP.format("Plex", 32400) if any(own_machine(tidy(u)) for u in urls) else ""))
 
     def _token_may_go(url: str) -> bool:
         try:
@@ -890,9 +901,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         return {"items": count}
 
     def _server_at(kind: str, url: str, token: str = "", user_id: str = "") -> jfmod.MediaServer:
-        url = url.strip() if isinstance(url, str) else ""
-        if not re.match(r"^https?://[^\s/]+", url):
-            raise HTTPException(400, f"{kind.title()}'s address should start with http:// or https://, like "
+        if not usable(url):
+            raise HTTPException(400, f"That isn't an address Factrack can use. {kind.title()}'s address looks like "
                                 "http://192.168.1.10:8096")
         return jfmod.MediaServer(kind, url, token, user_id, device_id=store.settings.client_id or "factrack",
                                  transport=service.media_transport)
@@ -900,10 +910,17 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     @app.post("/api/ui/{kind}/check")
     def media_server_check(kind: str, body: dict = Body(...)):
         """Is this address a Jellyfin or Emby server? Says which, so the page can warn about a mix-up."""
-        srv = _server_at(_kind(kind), body.get("url"))
+        url = tidy(body.get("url"))
+        srv = _server_at(_kind(kind), url)
         try:
             info = srv.public_info()
         except httpx.HTTPError as e:
+            if isinstance(e, httpx.HTTPStatusError) and e.response.is_redirect:
+                to, asked, _ = str(e.response.headers.get("location") or "").partition("/System/Info/Public")
+                if asked and usable(to):  # (http:// to https://, most often; not to a sign-in page in front of it)
+                    raise HTTPException(400, f"That address sends visitors on to {to}. Use that one.")
+            if own_machine(url):
+                raise HTTPException(502, f"Couldn't reach {srv.name} there. {LOCALHOST_HELP.format(srv.name, 8096)}")
             raise HTTPException(502, f"Couldn't reach {srv.name} at that address ({type(e).__name__}). Check the "
                                 "address and port (Jellyfin and Emby usually use 8096).")
         quick = False
@@ -918,8 +935,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     def quick_connect_start(kind: str, body: dict = Body(...)):
         if _kind(kind) != "jellyfin":
             raise HTTPException(400, "Emby has no Quick Connect: sign in with a user name and password")
-        url = body.get("url")
-        url = url.strip() if isinstance(url, str) else ""
+        url = tidy(body.get("url"))
         srv = _server_at(kind, url)
         try:
             got = srv.quick_connect_start()
@@ -949,8 +965,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     @app.post("/api/ui/{kind}/signin")
     def media_server_signin(kind: str, body: dict = Body(...)):
-        url = body.get("url")
-        url = url.strip() if isinstance(url, str) else ""
+        url = tidy(body.get("url"))
         srv = _server_at(_kind(kind), url)
         try:
             got = srv.sign_in(str(body.get("username") or ""), str(body.get("password") or ""))
@@ -3136,13 +3151,8 @@ def _check_settings(changes: dict, current) -> None:
     for k, name in (("plex_url", "Plex address"), ("ai_base_url", "API base URL")):
         if k in changes and changes[k] and not re.match(r"^https?://[^\s/]+", changes[k].strip()):
             raise HTTPException(400, f"{name} should start with http:// or https://")
-        if k in changes and changes[k]:
-            try:  # a port that isn't a number (http://plex:abc) passed the check above and failed later
-                port = httpx.URL(changes[k].strip()).port
-            except Exception:  # noqa: BLE001 - httpx raises several kinds for a bad address
-                port = 0
-            if port is not None and not 1 <= port <= 65535:
-                raise HTTPException(400, f"{name} isn't a valid address (check the port number)")
+        if k in changes and changes[k] and not usable(changes[k].strip()):
+            raise HTTPException(400, f"{name} isn't a valid address (check it for typos, and the port number)")
     if "path_mappings" in changes and not all(isinstance(a, str) and isinstance(b, str) for a, b in changes["path_mappings"].items()):
         raise HTTPException(400, "Folder mappings must map a folder to a folder")
 
@@ -3298,7 +3308,7 @@ def look_again(store: Store, service: Service, seen: dict, now=time.time) -> lis
         status, by = state.get("status"), state.get("queued_by")
         if not item.track_key:
             continue
-        if status == "error" and state.get("message") == NO_VIDEO:
+        if status == "error" and str(state.get("message") or "").startswith(CANT_SEE):
             if service.local_videos(item) and service.enqueue_if_current(item, by if by in RESUMED else "new"):
                 queued.append(key)
         elif status == "no-subs" and by not in ("bulk", "bulk-community", "nightly", "community"):

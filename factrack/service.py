@@ -1002,11 +1002,12 @@ class Service:
                 self.store.move_state(olds[0], news[0])
 
     def _clear_beside_gone(self, key: str, item: PlexItem, before: list[str]) -> None:
-        """Our files beside the videos a title had before and has no more, where the video is gone."""
+        """Our files beside the videos a title had before and has no more, where the video is gone, or is one the
+        title still has under another path (see _led_to)."""
         old = PlexItem(key, item.title, item.year, item.kind, [f for f in before if f not in item.files],
                        source=item.source)
         # (and Plex's own optimized copies, which a trivia file was written beside before 0.4.9)
-        gone = [p for p in self._mapped(old) if not p.exists() or optimized_copy(str(p))]
+        gone = [p for p in self._mapped(old) if not p.exists() or optimized_copy(str(p))] + self._led_to(old, item)
         # Its folder renamed in the same go (Radarr and Sonarr rename files and folders together): our files under
         # the old name came along to where the title's videos are now, and nothing looked for them there.
         here = {p.parent for p in self._mapped(item)}
@@ -1020,6 +1021,18 @@ class Service:
                             self._remove_own(p)
                     except OSError as e:
                         log.warning("Couldn't remove %s: %s", p, e)
+
+    def _led_to(self, old: PlexItem, item: PlexItem) -> list[Path]:
+        """Videos the title's own videos are links to. Before 0.7, facts for a Jellyfin 10.11 library made of links
+        were written beside those, where Jellyfin never looks. Not one that is a title's own video too."""
+        held = getattr(self, "_held", None)
+        if held is None or held[0] is not self.items:
+            held = self._held = (self.items, {f for i in self.items.values() for f in i.files})
+        was = [p for f, p in zip(old.files, self._mapped(old)) if f not in held[1] and p.is_file()]
+        if not was:
+            return []
+        now = {p.resolve(): p.parent.resolve() for p in self.local_videos(item)}
+        return [p for p in was if now.get(p.resolve(), p.parent.resolve()) != p.parent.resolve()]
 
     def _files_changed(self, key: str, item: PlexItem, before: list[str]) -> None:
         """The title's video file changed (Radarr or Sonarr upgraded it to a new file name): the new file has no notes
@@ -1238,6 +1251,13 @@ class Service:
         if self.disc_folder(item):
             return ("This copy is a DVD or Blu-ray folder (VIDEO_TS or BDMV). Players can't show subtitle files "
                     "with a disc folder; a single video file such as an MKV gets facts.")
+        for p in self._mapped(item):  # its folder is there, so the folder mappings are right
+            try:
+                if p.is_symlink():
+                    to = os.path.normpath(p.parent / os.readlink(p))
+                    return f"{LINKED_AWAY}{to}, which Factrack can't see. {LINK_HELP}"
+            except OSError:
+                continue
         return NO_VIDEO
 
     def refresh_in_app(self, item: PlexItem) -> bool:
@@ -3934,6 +3954,9 @@ def _words(text: str) -> set[str]:
 
 # The community has nothing and there's no AI to ask: say what a person can do, not what failed.
 NO_VIDEO = "Can't see the video file. Check folder mappings in Settings."
+LINKED_AWAY = "This video is a link to "
+LINK_HELP = "If that file is still there, add its folder to Factrack's container too, at the same path."
+CANT_SEE = (NO_VIDEO, LINKED_AWAY)  # how every message about a video this container can't see begins
 LOOKING_UP = "Looking up which title this is, by its name. Its facts come by themselves once that's known."
 LOOK_UP_LATER = ("This title couldn't be looked up by its name just now. The next check of your folders tries again, or "
                  "use Fix match below.")

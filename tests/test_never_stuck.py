@@ -144,6 +144,22 @@ def test_a_share_mounted_after_the_start_is_noticed(make, tmp_path):
     assert look_again(store, service, {}) == ["1"] and queued == [("1", "bulk")]
 
 
+def test_a_link_to_a_folder_that_is_not_there_yet(make, tmp_path):
+    """The message sent people to the folder mappings, which were right."""
+    store, service, queued = make()
+    video, real = tmp_path / "library" / "Film.mkv", tmp_path / "remote" / "f.mkv"
+    video.parent.mkdir()
+    video.symlink_to("../remote/f.mkv")
+    service.items = {"1": movie("1", video)}
+    service.process("1", trigger="new")
+    said = store.get_state("1")
+    assert said["status"] == "error" and str(real) in said["message"] and "mapping" not in said["message"]
+    assert look_again(store, service, {}) == []
+    real.parent.mkdir()
+    real.write_bytes(b"x")
+    assert look_again(store, service, {}) == ["1"]
+
+
 # ---- Fix match for a whole show ----
 
 @pytest.fixture

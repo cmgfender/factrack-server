@@ -111,13 +111,13 @@ def test_a_backup_without_keys_never_moves_a_saved_token(server):
     assert web.post("/api/ui/restore-backup", content=edited(sub_lang="../x")).status_code == 400
 
 
-@pytest.mark.parametrize("bad", ["text", "name", "json", "format", "bomb", "track"])
+@pytest.mark.parametrize("bad", ["text", "name", "json", "format", "bomb", "track", "surrogate"])
 def test_a_bad_file_changes_nothing(server, bad, monkeypatch):
     store, _, web = full(server)
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("factrack-backup.json", json.dumps({"format": backup.FORMAT if bad != "format" else "factrack-backup/9"}))
-        z.writestr("settings.json", "{}" if bad != "json" else "{")
+        z.writestr("settings.json", {"json": "{", "surrogate": '{"sub_prefix": "\\ud800"}'}.get(bad, "{}"))
         if bad == "name":
             z.writestr("tracks/../../evil.json", "{}")
         if bad == "track":
@@ -146,3 +146,18 @@ def test_files_written_since_the_backup_are_still_ours(server):
     s = store.settings
     assert s.sub_names_used and "qaa" in s.sub_codes_past
     assert (s.notify_url, s.notify_kind) == ("https://ntfy.sh/mine", "ntfy")  # the two belong together
+
+
+def test_damaged_facts_in_a_backup_are_left_out(server):
+    """One title's broken file made every app that asked for it fail, for good."""
+    store, _, web = full(server)
+    good = json.dumps(store.load_track("movies/tt1"))
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        z.writestr("factrack-backup.json", json.dumps({"format": backup.FORMAT}))
+        z.writestr("settings.json", "{}")
+        z.writestr("tracks/movies/tt1.json", good)
+        z.writestr("tracks/movies/tt2.json", json.dumps({"title": "Odd", "notes": 5}))
+        z.writestr("tracks/movies/tt3.json", json.dumps({"title": "Odd", "notes": [{"id": "n1", "start_ms": "x"}, 4]}))
+    assert web.post("/api/ui/restore-backup", content=out.getvalue()).status_code == 200
+    assert store.load_track("movies/tt1") and not store.load_track("movies/tt2") and not store.load_track("movies/tt3")
