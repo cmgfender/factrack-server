@@ -568,6 +568,22 @@ def test_a_folder_renamed_with_another_video_in_it_leaves_nothing_behind(plex_ho
                                                            "Film 1 WEBDL.zxx.srt"]
 
 
+def test_a_folder_renamed_twice_does_not_make_its_files_look_edited_by_hand(plex_home):
+    """The record of what was first written there went along to the third folder, beside a file written since: the
+    title said its facts were edited by hand, and never got new ones."""
+    home = plex_home
+    folder, name = home.media / "Film 1 (2001)", "Film 1 (2001)"
+    for turn, key in enumerate(("201", "301", "401")):
+        name += " x"
+        folder = folder.rename(home.media / name)
+        home.listed[key] = dict(home.listed.pop(("101", "201", "301")[turn]), file=f"/movies/{name}/Film 1.mkv")
+        home.day()
+        home.set(sub_prefix=f"{turn} ")  # written again, other words
+        home.day()
+        assert "edited by hand" not in home.store.get_state(key)["message"], turn
+        assert f"{turn} A fact" in (folder / "Film 1.zxx.srt").read_text(encoding="utf-8")
+
+
 def test_a_fix_match_and_a_replaced_file_together_leave_nothing_behind(plex_home):
     home = plex_home
     folder = home.media / "Film 1 (2001)"

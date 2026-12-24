@@ -1086,7 +1086,9 @@ class Service:
                 for new in [folder / video.name for folder in here if not video.parent.is_dir()]:
                     for code in self._all_codes():
                         was, now = (self._receipt(v.with_name(f"{v.stem}.{code}.srt")) for v in (video, new))
-                        if was.is_file() and not now.exists() and new.with_name(f"{new.stem}.{code}.srt").is_file():
+                        path = new.with_name(f"{new.stem}.{code}.srt")
+                        # (not one just as Factrack wrote it, by a later record from another folder it was in)
+                        if was.is_file() and not now.exists() and path.is_file() and not self._owned(path):
                             self._change_receipt(now, was.read_text())
 
     def _led_to(self, old: PlexItem, item: PlexItem) -> list[Path]:
