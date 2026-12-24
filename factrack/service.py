@@ -1036,6 +1036,14 @@ class Service:
                             self._remove_own(p)
                     except OSError as e:
                         log.warning("Couldn't remove %s: %s", p, e)
+            # A file edited by hand came along with its folder: still a file of ours that its owner changed. Not
+            # knowing it, the title showed an error and advised other subtitle codes.
+            for video in gone:
+                for new in [folder / video.name for folder in here if not video.parent.is_dir()]:
+                    for code in self._all_codes():
+                        was, now = (self._receipt(v.with_name(f"{v.stem}.{code}.srt")) for v in (video, new))
+                        if was.is_file() and not now.exists() and new.with_name(f"{new.stem}.{code}.srt").is_file():
+                            self._change_receipt(now, was.read_text())
 
     def _led_to(self, old: PlexItem, item: PlexItem) -> list[Path]:
         """Videos the title's own videos are links to. Before 0.7, facts for a Jellyfin 10.11 library made of links
@@ -1256,6 +1264,21 @@ class Service:
         if was != now:
             log.info("%s: its video or subtitle files changed; fitting its notes again", item.label)
         return was != now
+
+    def file_deleted(self, key: str, item: PlexItem) -> bool:
+        """A subtitle file written beside this title is no longer there, though its video is: a cleanup tool took it,
+        or a restored backup didn't have it. The title went on saying it shows facts. Written again once: whoever
+        deletes it a second time doesn't want it."""
+        if self.store.get_state(key).get("put_back"):
+            return False
+        for video in self.local_videos(item):
+            for code in self._track_codes(item):
+                path = video.with_name(f"{video.stem}.{code}.srt")
+                if self._receipt(path).is_file() and not path.exists():
+                    log.info("%s: its subtitle file was deleted; writing it again", item.label)
+                    self.store.set_state(key, put_back=True)
+                    return True
+        return False
 
     def disc_folder(self, item: PlexItem) -> bool:
         """The title is a DVD or Blu-ray folder this container can see, and no single video file."""

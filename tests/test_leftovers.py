@@ -128,6 +128,41 @@ def test_files_beside_a_renamed_video_go_and_the_new_name_gets_its_own(home):
     assert home.srt() == ["Film 1 1080p.mis.srt", "Film 1 1080p.zxx.srt", "Film 2.mis.srt", "Film 2.zxx.srt"]
 
 
+def test_a_file_something_deleted_comes_back_once(home):
+    """A cleanup tool, or a backup restored without them: the title went on saying "Showing 2 facts" with no file there.
+    Whoever deletes it again means it."""
+    folder = home.film(1).parent
+    key = next(k for k, i in home.svc.items.items() if i.title.startswith("Film 1"))
+    for name in ("Film 1.zxx.srt", "Film 1.mis.srt"):
+        home.store.set_state(key, put_back=None)
+        (folder / name).unlink()
+        home.day()
+        assert home.srt() == ["Film 1.mis.srt", "Film 1.zxx.srt", "Film 2.mis.srt", "Film 2.zxx.srt"]
+        (folder / name).unlink()
+        home.day()
+        assert name not in home.srt()
+        home.svc.send(key)  # asked for by hand
+        assert name in home.srt()
+    home.set(sub_combined=False)  # a track switched off isn't one that was deleted
+    home.idle()
+    assert home.srt() == ["Film 1.zxx.srt", "Film 2.zxx.srt"]
+    home.store.set_state(key, put_back=None)
+    assert appmod.run_scheduled(home.store, home.svc) == []
+
+
+def test_a_file_edited_by_hand_stays_one_when_its_folder_is_renamed(home):
+    """It read "isn't a Factrack file we can verify. Choose unused subtitle codes", an error, for the owner's own edit."""
+    folder = home.film(1).parent
+    mine = folder / "Film 1.zxx.srt"
+    mine.write_text(mine.read_text(encoding="utf-8-sig") + "\n9\n00:01:30,000 --> 00:01:35,000\nMy words.\n", encoding="utf-8")
+    new = folder.with_name("Film 1 (2001) Remastered {imdb-tt0000001}")
+    folder.rename(new)
+    home.day()
+    home.day()
+    assert "My words." in (new / "Film 1.zxx.srt").read_text(encoding="utf-8")
+    assert home.state(1)["status"] == "ready" and "edited by hand" in home.state(1)["message"]
+
+
 def _upgrade(home, n, name):
     video = home.film(n)
     video.rename(video.with_name(f"{name}.mkv"))
