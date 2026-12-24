@@ -14,6 +14,7 @@ import httpx
 
 from .plex import map_path, media_app
 from .service import friendly
+from .writing import cannot_write, disk_trouble, mount_help, not_mounted
 
 OK, WARN, FAIL = "ok", "warn", "fail"
 
@@ -79,6 +80,7 @@ def run(service, sample: int = 12) -> list[dict]:
                           f"Reading {', '.join(there)}" if there else "None of the media folders is there",
                           "" if len(there) == len(s.media_folders) else
                           "Mount the folder into the container (-v /mnt/user/media:/media) or pick it again in Settings"))
+    bare = next((r for r in s.media_roots if not_mounted(r)), None)
 
     # Libraries
     chosen = (len(s.libraries) if "plex" in sources else 0) + sum(
@@ -97,7 +99,8 @@ def run(service, sample: int = 12) -> list[dict]:
                       f"{len(items)} title{'' if len(items) == 1 else 's'}"
                       + (f" in {chosen} librar{'y' if chosen == 1 else 'ies'}" if chosen else "")
                       + (f"; {no_id} not matched to a title yet, which will be skipped" if no_id else ""),
-                      "" if items else "Check the chosen libraries have titles"))
+                      "" if items else mount_help(bare) if bare and "files" in sources
+                      else "Check the chosen libraries have titles"))
     if not items:
         return out
 
@@ -120,6 +123,7 @@ def run(service, sample: int = 12) -> list[dict]:
         out.append(_check("Video files", FAIL,
                           f"None of {len(picked)} sampled titles can be found. {it.app.capitalize()} has \"{plex_file}\", "
                           f"which here would be \"{mapped}\", and that doesn't exist.",
+                          mount_help(bare) if bare else
                           f"Give the container the same media folder {it.app} uses (-v /mnt/user/media:/media), then "
                           "set the folder mapping in Settings"))
         return out
@@ -131,14 +135,10 @@ def run(service, sample: int = 12) -> list[dict]:
 
     # Writing next to videos
     folder = service.local_video(seen[0]).parent
-    try:
-        probe = folder / f".factrack-write-test-{uuid.uuid4().hex[:6]}"
-        probe.write_text("")
-        probe.unlink()
-        out.append(_check("Writing subtitles", OK, f"Can write next to videos (tested in {folder})"))
-    except OSError as e:
-        out.append(_check("Writing subtitles", FAIL, f"Can't write in {folder}: {e.strerror}",
-                          "Mount the media folder read-write (no :ro on the -v line), and check its owner"))
+    closed = cannot_write(folder, sure=True)
+    out.append(_check("Writing subtitles", FAIL, f"Can't write in {folder}: {closed.strerror}", disk_trouble(closed)
+                      or "Mount the media folder read-write (no :ro on the -v line), and check its owner") if closed
+               else _check("Writing subtitles", OK, f"Can write next to videos (tested in {folder})"))
 
     # Dialogue subtitles: the timeline notes are pinned to
     have, where = [], {}

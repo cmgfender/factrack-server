@@ -44,6 +44,7 @@ from .sources import fetch_wikipedia, number_sources
 from .srt import Cue, read_srt
 from .sync import sync_track
 from .render import legacy_to_combined_srt, legacy_to_srt, to_combined_srt, to_srt
+from .writing import cannot_write, disk_trouble, mount_help, not_mounted, trouble_folder
 from .track import build_track, edited_ids, playable, write_replacing
 from .client import COMMUNITY_REPO, SOURCES, TIERS, languages, merge_bundles, quality, cuts, pick_cut, to_cut, unchecked
 from .client import _number as fk_number, usable as fk_usable
@@ -131,28 +132,8 @@ class _Queue(queue.Queue):
 
 
 
-_DISK_TROUBLE = {
-    errno.ENOSPC: "The disk is full: couldn't write to {where}. Free some space, then press Get facts.",
-    errno.EDQUOT: "The disk quota is used up: couldn't write to {where}. Free some space, then press Get facts.",
-    errno.EROFS: "{where} is read-only. Factrack writes a subtitle file next to each video: make the Media path "
-                 "read/write (on Unraid, the template's Media path without :ro), then press Get facts.",
-    errno.EACCES: "Factrack isn't allowed to write to {where}. Give its user (PUID/PGID, 99:100 on Unraid) write "
-                  "access to your media folders, then press Get facts.",
-    errno.ENAMETOOLONG: "A video's file name in {where} is too long to put a subtitle file beside it (a file name "
-                        "can be at most 255 bytes). Shorten the video's name, then press Get facts.",
-}
-
-
 class HandEdited(FileExistsError):
     """A facts file Factrack wrote has been changed by its owner since. It is never written over."""
-
-
-def disk_trouble(e: BaseException) -> str | None:
-    """The plain sentence for a full, read-only or forbidden folder, or None for any other error."""
-    if isinstance(e, OSError) and e.errno in _DISK_TROUBLE:
-        return _DISK_TROUBLE[e.errno].format(where=Path(e.filename).parent if e.filename
-                                             else "the media or settings folder")
-    return None
 
 
 def media_trouble(source: str, e: Exception) -> str:
@@ -1258,7 +1239,26 @@ class Service:
                     return f"{LINKED_AWAY}{to}, which Factrack can't see. {LINK_HELP}"
             except OSError:
                 continue
+        for root in self.store.settings.media_roots:
+            if not_mounted(root):
+                return f"{NO_VIDEO} {mount_help(root)}"
         return NO_VIDEO
+
+    def write_trouble(self, sample: int = 24) -> str | None:
+        """What stops facts from reaching this library, said before the first title is tried: nothing mounted where the
+        media should be, or folders Factrack may not write in. A few titles spread over the library are looked at."""
+        s = self.store.settings
+        items = list(self.items.values())
+        if not items:
+            return next((mount_help(r) for r in s.media_roots if not_mounted(r)), None)
+        step, looked = max(1, len(items) // sample), set()
+        for item in items[::step][:sample]:
+            for video in self.local_videos(item)[:1]:
+                if video.parent not in looked:
+                    looked.add(video.parent)
+                    if (e := cannot_write(video.parent, sure=True)):
+                        return disk_trouble(e) or f"Can't write in {video.parent}: {e.strerror}"
+        return None if looked else next((mount_help(r) for r in s.media_roots if not_mounted(r)), None)
 
     def refresh_in_app(self, item: PlexItem) -> bool:
         """Ask the media app to pick up the new subtitle files. Players reading plain folders find them anyway.
@@ -2492,6 +2492,11 @@ class Service:
         why_not = NOTHING_YET if s.ai_provider == "none" else self.ai_permission(trigger)
         if why_not and self._nothing_known(item.track_key):
             return st(rating_key, trigger=trigger, **self._no_facts(rating_key, item, why_not))
+        if trigger in ("community", "bulk-community") and (closed := cannot_write(video.parent)):
+            # A whole library that can't be written to: every video's subtitles were read, hours of it, for nothing.
+            # (Facts the AI writes are kept on this server and reach apps that ask it, so those aren't held up.)
+            return st(rating_key, status="error", message=disk_trouble(closed) or str(closed)[:300],
+                      blocked=str(video.parent), trigger=trigger)
         st(rating_key, status="working", message="Finding subtitles", started=time.time(), progress=0.05, live=None,
            trigger=trigger)
         cues = None
@@ -2729,6 +2734,9 @@ class Service:
         except FileExistsError as e:
             log.warning("%s: %s", item.label, e)
             return self.store.set_state(rating_key, status="error", message=str(e))
+        now = self.items.get(rating_key)
+        if now is not None and now is not item and now.files != item.files:
+            self._clear_beside_gone(rating_key, now, item.files)  # its video moved while these were being written
         refreshed = self.refresh_in_app(item)
         origin = origin or self.store.get_state(rating_key).get("origin") or "saved"
         # Once every note shown is the community's own (ours gave way to their checked copies, or were removed), the
@@ -3383,7 +3391,9 @@ class Service:
                 return 0
             message = str(exc) if isinstance(exc, FileExistsError) else "Check subtitle files and storage permissions."
             message = disk_trouble(exc) or message  # the same sentence Get facts gives
-            self.store.set_state(key, status="error", message="Subtitle update failed. Existing subtitles may be outdated. " + message)
+            blocked = trouble_folder(exc)
+            self.store.set_state(key, status="error", blocked=str(blocked) if blocked else None,
+                                 message="Subtitle update failed. Existing subtitles may be outdated. " + message)
             if disk_trouble(exc):  # a full or read-only disk fails for every title: one line each, not a traceback
                 log.error("re-rendering %s failed: %s", key, disk_trouble(exc))
             else:
@@ -3530,11 +3540,11 @@ class Service:
                     continue
                 if self._folder_went(key, e):
                     continue
-                log.error("processing %s failed: %s", key, traceback.format_exc())
+                trouble, blocked = disk_trouble(e), trouble_folder(e)
+                log.error("processing %s failed: %s", key, trouble or traceback.format_exc())
                 plain = isinstance(e, (RuntimeError, httpx.HTTPError, OSError)) and str(e)
-                if disk_trouble(e):
-                    plain, e = True, RuntimeError(disk_trouble(e))
-                self.store.set_state(key, status="error", message=str(e)[:300] if plain else
+                self.store.set_state(key, status="error", blocked=str(blocked) if blocked else None,
+                                     message=trouble or str(e)[:300] if trouble or plain else
                                      f"Something went wrong ({type(e).__name__}: {str(e)[:200]}). Press Get facts to try "
                                      "again. If it keeps happening, Settings › Download diagnostics and send the file.")
             finally:

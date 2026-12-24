@@ -237,13 +237,23 @@ function mediaStep() {
 $("#next-0").onclick = () => go(1);
 
 // ---- step 2: libraries (or, for folders, what was found)
-let libraryRequest = 0, saveLibrary = null;
+let libraryRequest = 0, saveLibrary = null, toldTrouble = "";
+// Folders Factrack may not write in, or nothing mounted: every title would fail later. Said here, once; what puts it
+// right is often outside these pages (the container's settings), so it's possible to go on.
+async function libraryTrouble() {
+  const { trouble } = await api("/api/ui/setup/trouble").catch(() => ({}));
+  if (!trouble || trouble === toldTrouble) return false;
+  toldTrouble = trouble;
+  show($("#lib-msg"), trouble, "bad");
+  $("#next-1").textContent = "Continue anyway";
+  return true;
+}
 $("#retry-libs").onclick = loadLibs;
 async function loadLibs() {
   const id = ++libraryRequest, source = S.sources[0], panel = $("#libs");
   $("#next-1").disabled = true; $("#retry-libs").hidden = true;
   $("#retry-libs").textContent = "Retry";
-  show($("#lib-msg"), ""); saveLibrary = null;
+  show($("#lib-msg"), ""); saveLibrary = null; toldTrouble = ""; $("#next-1").textContent = "Continue";
   if (!source) { mediaStep(); return go(0); }
   const files = source.kind === "files";
   $("#lib-h").textContent = files ? "Your folders" : "Pick libraries";
@@ -264,6 +274,8 @@ async function loadLibs() {
       list.textContent = `${source.titles} title${source.titles === 1 ? "" : "s"} in ${source.name}. ` +
         (source.titles ? "Use Fix match in the Library for titles Factrack can't name yet."
                        : "Check your media mount or go back and choose Change folders. You can add videos later.");
+      await libraryTrouble();
+      if (id !== libraryRequest || step !== 1) return;
     } else {
       const save = await mediaLibraries(list, source.kind);
       if (id !== libraryRequest || step !== 1) return;
@@ -287,6 +299,7 @@ submitStep("#next-1", "#lib-msg", async () => {
       throw e;
     }
   }
+  if (await libraryTrouble()) return;
   go(2);
 });
 
@@ -370,10 +383,10 @@ async function loadSuggestions() {
     if (id !== catalogId) return;
     suggestions = r;
     const n = Object.keys(r.matches).length;
-    offerAll(r.waiting || 0);
+    offerAll(r.waiting || 0, r.sources.some(s => s.state === "unavailable"));
     hint.textContent = n ? `${n} of your titles ${n === 1 ? "has" : "have"} facts from the community, free.`
       : !r.sources.length ? "No communities enabled. You can still try a title."
-      : r.sources.some(s => s.state !== "current") ? "Some community lists are unavailable. You can still try a title."
+      : r.sources.some(s => s.state !== "current") ? "The community's list can't be reached just now. Is this server on the internet?"
       : "No community matches yet. You can still try a title.";
     if (lastChoices) drawChoices();
   } catch (e) {
@@ -381,9 +394,14 @@ async function loadSuggestions() {
   }
 }
 // Without this, titles already in the library sit empty until the first scheduled check, with nothing to say so.
-function offerAll(n) {
-  $("#add-all-row").hidden = !n;
-  if (!n) { $("#add-all").checked = false; return; }
+function offerAll(n, later) {
+  $("#add-all-row").hidden = !n && !later;
+  if (!n && !later) { $("#add-all").checked = false; return; }
+  if (!n) {
+    $("#add-all-title").textContent = "Add facts to every matching title once the list can be reached";
+    $("#add-all-help").textContent = "Free. Factrack keeps trying by itself, also after you finish.";
+    return;
+  }
   const h = S.schedule_hour ?? 3, at = `${h % 12 || 12} ${h < 12 ? "AM" : "PM"}`;
   $("#add-all-title").textContent = n === 1 ? "Add facts to 1 matching title when I finish" : `Add facts to all ${n} matching titles when I finish`;
   $("#add-all-help").textContent = "Free, and runs in the background. " + (S.nightly_scan
