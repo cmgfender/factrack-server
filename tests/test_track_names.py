@@ -80,6 +80,28 @@ def test_the_update_renames_the_files_of_a_title_that_lost_its_subtitles(home, m
         assert files() == set()
 
 
+def test_the_update_renames_the_files_of_a_copy_that_lost_its_subtitles(home, monkeypatch):
+    """Two copies of a film, and the first one's subtitles are gone: its facts keep their times under the new names."""
+    service, _, files, video = home
+    other = video.with_name("Film 4K.mkv")
+    other.write_bytes(b"4" * 2000)
+    service.items = {"jellyfin-1": PlexItem("jellyfin-1", "Film", 2020, "movie", [str(video), str(other)], imdb="tt1",
+                                            source="jellyfin")}
+    for v, second in ((video, 15), (other, 25)):
+        v.with_name(f"{v.stem}.en.srt").write_text(f"1\n00:00:{second},000 --> 00:00:{second + 2},000\nHello there, friend.\n")
+    with monkeypatch.context() as m:
+        m.setattr(Service, "_track_codes", lambda self, item: ("zxx", "mis"))
+        assert service.process("jellyfin-1")["status"] == "ready"
+    before = video.with_name("Film.zxx.srt").read_text(encoding="utf-8")
+    assert "00:00:15" in before
+    video.with_name("Film.en.srt").unlink()
+    service.rerender_all()
+    assert files() == {FACTS, BOTH, "Film 4K.en.srt", *(n.replace("Film.", "Film 4K.") for n in (FACTS, BOTH))}
+    assert video.with_name(FACTS).read_text(encoding="utf-8") == before
+    assert "00:00:25" in other.with_name("Film 4K.Factrack.zxx.srt").read_text(encoding="utf-8")
+    assert service.store.get_state("jellyfin-1")["status"] == "ready"
+
+
 def test_an_edited_old_file_stays_the_only_one(home, monkeypatch):
     service, use, files, video = home
     with monkeypatch.context() as m:

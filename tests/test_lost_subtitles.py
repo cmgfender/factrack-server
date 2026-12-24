@@ -114,3 +114,23 @@ def test_a_video_that_can_never_be_read_is_not_tried_for_ever(home):
     _subtitles(home, 1)
     home.day()
     assert home.state(1)["status"] == "ready" and not home.state(1).get("unread")
+
+
+def test_one_of_two_copies_that_lost_its_subtitles_keeps_its_times(home):
+    """A film kept as 1080p and 4K, each with its own subtitles, and the first copy's are deleted."""
+    folder = home.film(1).parent
+    for name, later in (("1080p", 12), ("2160p", 20)):
+        (folder / f"Film 1 - {name}.mkv").write_bytes(name.encode())
+        _subtitles(home, 1, later)
+        (folder / "Film 1.en.srt").rename(folder / f"Film 1 - {name}.en.srt")
+    (folder / "Film 1.mkv").unlink()
+    home.day()
+    starts = lambda name: [c.start_ms for c in read_srt(folder / f"Film 1 - {name}.zxx.srt")]
+    assert (starts("1080p"), starts("2160p")) == ([13_000], [21_000])
+    (folder / "Film 1 - 1080p.en.srt").unlink()
+    home.set(sub_prefix="* ")
+    assert (starts("1080p"), starts("2160p")) == ([13_000], [21_000])
+    assert "* A fact" in (folder / "Film 1 - 2160p.zxx.srt").read_text(encoding="utf-8")
+    home.day()  # and the scheduled check, which sees the subtitles went
+    assert (starts("1080p"), starts("2160p")) == ([13_000], [21_000])
+    assert home.state(1)["status"] == "ready"

@@ -1,6 +1,6 @@
 # Factrack server 0.7.0 release checks
 
-With the v0.7.0 tag checks enabled, 1208 tests and 10 subtests passed, with one skipped. All 59 browser checks passed on the same code. The package, Settings card, Unraid change list, README image pin and [release notes](../../releases/v0.7.0.md) agree.
+With the v0.7.0 tag checks enabled, 1,238 tests and 10 subtests passed, with one skipped. All 59 browser checks passed on the same code. The package, Settings card, Unraid change list, README image pin and [release notes](../../releases/v0.7.0.md) agree.
 
 ## What changed since 0.6.1
 
@@ -9,8 +9,17 @@ With the v0.7.0 tag checks enabled, 1208 tests and 10 subtests passed, with one 
 - Internet, power, disk space and the media server were each cut in the middle of a big job. Every title got its facts afterwards without help.
 - Subtitles were damaged in six ways (another film, another episode, half a file, scenes cut, adverts added) on 72 titles at a time, in three rounds. Facts at the wrong moment went from 562 in 0.6.1 to 87. Undamaged subtitles gave none.
 - The whole community job on an 8,180-title library took 17 seconds of processor time, against 52 in 0.6.1, and wrote 26 MB, against 150.
-- The Docker image was built for PC and Raspberry Pi. The Raspberry Pi one was started in an emulator.
+- The Docker image was built for PC and Raspberry Pi. In an emulator the Raspberry Pi one did a whole job, and all its files were the same as the PC one’s.
+
+## Deeper checks before the release
+
+- Picture subtitles: 30 made-up Blu-ray and DVD style files, with other languages and commentary beside the English ones. Every fact was within 0.02 seconds of its moment. Subtitles of another film with the same length were refused 8,456 times out of 8,456.
+- An install from the Unraid listing on a share made of two disks, with plain folders and with Jellyfin.
+- 408 titles from 0.6.1 to 0.7.0, back, and forward again. Facts, edits, hand-edited files, password and paired devices were the same each time. 25 titles had lost their subtitles just before the update; their facts kept their times.
+- Hours of random events on several servers: titles added, renamed, upgraded and deleted, subtitles arriving late or synced again, community corrections, outages, power cuts, shares going away. Every few minutes the files were compared with what a brand new server writes for the same library. This found six faults, all fixed, and the runs were repeated on the fixed code.
+- The Apple TV app’s own library, both the current version and the next one, against a running server on Plex, Jellyfin and plain folders.
+- Every address of the server without the password, once one is set.
 
 ## Not covered
 
-A real Blu-ray or DVD rip, the Plex app on a real TV, a real Raspberry Pi or NAS, the image running on Unraid, and Discord. The most damage left is in files that hold only the second half of a film, copies with scenes cut out and copies with adverts left in.
+A rip of a real Blu-ray or DVD, the Plex app on a real TV, a real Raspberry Pi or NAS, a real Unraid server, and a real Discord channel. The most damage left is in files that hold only the second half of a film, copies with scenes cut out and copies with adverts left in.
