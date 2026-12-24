@@ -38,7 +38,7 @@ from .. import media as media_mod
 from ..llm import AI_DEFAULTS, ai_mismatch, explain as explain_ai_error, replacement_model
 from ..config import TRACK_KEY, Store
 from ..logs import version as _version
-from ..service import NOT_KEPT, LibrarySelectionError, Service, count_unchecked, disk_trouble, friendly, title_row
+from ..service import NO_VIDEO, NOT_KEPT, RESUMED, LibrarySelectionError, Service, count_unchecked, disk_trouble, friendly, title_row
 from .. import client
 from .. import highlights as highlights_mod
 from ..client import identify as client_identify
@@ -1099,9 +1099,12 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 raise HTTPException(400, "That's a show. Pick a movie")
             track_key = f"movies/{show}"
         try:
-            new = service.match_file(key, track_key, body.get("title"), body.get("year") if isinstance(body.get("year"), int) else None)
+            new = service.match_file(key, track_key, body.get("title"), body.get("year") if isinstance(body.get("year"), int) else None,
+                                     show=body.get("show") is True)
         except ValueError as e:
             raise HTTPException(400, str(e))
+        if new.track_key:  # what the community has comes at once; the AI only as Settings allow for a new title
+            service.enqueue(key, "new")
         return service.item_dict(new)
 
     # ---------------- UI API: AI ----------------
@@ -1380,7 +1383,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
         items = [it for key, it in service.items.items()
                  if not (library and it.extra.get("library") != library or show and it.show_title != show)
-                 and (store.get_state(key).get("status") or "new") in ("new", "missing", "error")]
+                 and ((status := store.get_state(key).get("status") or "new") in ("new", "missing", "error")
+                      or status == "no-sources" and it.track_key and service.may_have_community_notes(it.track_key))]
         u = store.usage()
         s = copy(store.settings)
         left = [lim - used for lim, used in ((s.ai_daily_limit, u["auto_today"]), (s.ai_monthly_limit, u["auto_month"]))
@@ -1446,6 +1450,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             except Exception:
                 log.warning("Community check failed for %s", key, exc_info=True)
         d = service.item_dict(it)
+        home, _, others = service.show_files(it)
+        d["fix_show"] = {"folder": home.name, "others": len({service.items[k].files[0] for k in others if k in service.items}),
+                         "picked": str(home) in store.settings.file_matches} if home else None
         view = _editor_source()
         # Read the revision first. A write during fitting must never give old text a newer revision.
         d["track_rev"] = _track_rev(it.track_key) if it.track_key else ""
@@ -3235,7 +3242,9 @@ def community_watch(store: Store, service: Service, seen: dict) -> list[str]:
         if item.track_key not in changed:
             continue
         status = store.get_state(key).get("status") or "new"
-        if status in ("ready", "empty", "missing"):
+        if status in ("ready", "empty", "missing") or (
+                # the AI found nothing to read about it, but now someone wrote facts for it
+                status == "no-sources" and service.may_have_community_notes(item.track_key)):
             service.enqueue(key, "community")
             queued.append(key)
         elif status == "working":
@@ -3263,8 +3272,52 @@ def _library_watcher(store: Store, service: Service, sleep=time.sleep):
             library_watch(store, service, last)
         except Exception as e:  # the media server is off or busy: try again at the next look
             log.info("Couldn't check the libraries for new titles just now: %s", e)
+        try:
+            look_again(store, service, last.setdefault("again", {}))
+        except Exception:
+            log.exception("Couldn't look again at titles that were waiting for a file")
         service.notifier.sources(service.scan_errors)
         sleep(LIBRARY_WATCH_S)
+
+
+LOOK_AGAIN_FOR_S = 12 * 3600
+
+
+def look_again(store: Store, service: Service, seen: dict, now=time.time) -> list[str]:
+    """New titles that were missing a file when they were looked at. Subtitles often arrive minutes after the film
+    (Bazarr, or Plex's own search), and a media share can be mounted after the server started: those titles waited
+    for the next scheduled check, often a whole day. A title without subtitles is looked at again after 10 minutes,
+    then after twice as long each time, for half a day; only its files' names and times are read. One long job's
+    titles aren't: that could be the whole library. `seen` is kept between calls."""
+    s = store.settings
+    if not (s.setup_complete and s.auto_new_media):
+        return []
+    queued, waiting = [], set()
+    for key, item in list(service.items.items()):
+        state = store.get_state(key)
+        status, by = state.get("status"), state.get("queued_by")
+        if not item.track_key:
+            continue
+        if status == "error" and state.get("message") == NO_VIDEO:
+            if service.local_videos(item) and service.enqueue_if_current(item, by if by in RESUMED else "new"):
+                queued.append(key)
+        elif status == "no-subs" and by not in ("bulk", "bulk-community", "nightly", "community"):
+            started = state.get("started")
+            if not isinstance(started, (int, float)) or not 0 <= now() - started < LOOK_AGAIN_FOR_S:
+                continue
+            waiting.add(key)
+            gap, due = seen.setdefault(key, (LIBRARY_WATCH_S, started + LIBRARY_WATCH_S))
+            if now() + 5 < due:
+                continue
+            seen[key] = (gap * 2, now() + gap * 2)
+            if not service.scheduled_no_subs_same(key, item) and service.enqueue_if_current(item, "new"):
+                queued.append(key)
+    for key in set(seen) - waiting:
+        if store.get_state(key).get("status") not in ("queued", "working"):
+            del seen[key]
+    if queued:
+        log.info("Their files are here now: %d title%s queued", len(queued), "" if len(queued) == 1 else "s")
+    return queued
 
 
 def library_watch(store: Store, service: Service, last: dict) -> list[str]:
@@ -3286,19 +3339,28 @@ def library_watch(store: Store, service: Service, last: dict) -> list[str]:
     if source in service.scan_errors and mark is not None:
         service.scan_errors = {k: v for k, v in service.scan_errors.items() if k != source}
     before, last["print"] = last.get("print"), mark
+    # What was there at the last look, not what is known now: a new title can have been read meanwhile by someone
+    # opening or refreshing the Library, and was then never taken for new. (Another choice of libraries starts over.)
+    chosen = (source, service.connection_revision, tuple(getattr(s, "libraries" if source == "plex" else f"{source}_libraries", [])))
+    known = last.get("known") if last.get("chosen") == chosen else None
+    last["chosen"], last["known"] = chosen, set(service.items)
     # (a title read before the media server had matched it: matching it later doesn't always count as a change)
     unmatched = any(not it.track_key and time.time() - (store.get_state(k).get("skipped_at") or 0) < UNMATCHED_S
                     for k, it in list(service.items.items()))
     if mark is None or before is None or mark == before and not unmatched or not service.items:
         return []  # first look, nothing changed, media folders, or the library wasn't read yet (then all are new)
-    known = set(service.items)
+    had = set(service.items)
+    known = had if known is None else known
     try:
         service.scan()
     except httpx.HTTPError:
-        last["print"] = before  # look again next time
+        last["print"], last["known"] = before, known  # look again next time
         raise
+    last["known"] = set(service.items)
     queued = []
     for key in service.items:
+        if key in had and (store.get_state(key).get("status") or "new") != "new":
+            continue  # looked at already since the last look (a webhook, or you)
         if key not in known and (store.get_state(key).get("status") or "new") in ("new", "missing"):
             service.enqueue(key, "new")
             queued.append(key)
@@ -3358,6 +3420,8 @@ def run_scheduled(store: Store, service: Service) -> list[str]:
             # an error is often fixed meanwhile (a folder mapping, a full disk, the AI provider back up)
             if not (status == "no-subs" and service.scheduled_no_subs_same(key, item)):
                 trigger = "nightly" if s.nightly_scan else "community"
+        elif status == "no-sources" and item.track_key and service.may_have_community_notes(item.track_key):
+            trigger = "community"  # nothing for the AI to read, but the community has facts for it now
         elif status in ("ready", "empty") and item.track_key and service.copy_changed(key, item):
             # a better copy saved over the old one, or new or re-synced subtitles: fit again, never asking the AI
             trigger = "community"

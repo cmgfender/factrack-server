@@ -46,6 +46,7 @@
     <button class="btn" id="fix-go">Search</button></div>
   <div id="fix-ep" class="row" hidden><label>Season <input type="number" id="fix-s" min="0" style="max-width:90px"></label>
     <label>Episode <input type="number" id="fix-e" min="0" style="max-width:90px"></label></div>
+  <label class="choice" id="fix-all-row" hidden><input type="checkbox" id="fix-all" checked><div><b>Every episode in this show's folder</b><span id="fix-all-hint"></span></div></label>
   <div id="fix-res" class="stack"></div>
   <div class="row"><input type="text" class="grow" id="fix-imdb" placeholder="Or paste its IMDb link or id (tt0111161)"><button class="btn" id="fix-use">Use this id</button></div>
   <div class="row"><span class="grow"></span><button class="btn ghost small" id="fix-clear" hidden>Go back to guessing from the name</button></div>
@@ -122,6 +123,8 @@ function fixMatch() {
   if (!$("#fix-q").value) { $("#fix-q").value = D.kind === "episode" ? (D.show_title || "") : D.title; $("#fix-y").value = D.kind === "episode" ? "" : (D.year || ""); }
   $("#fix-ep").hidden = D.kind !== "episode"; $("#fix-s").value = D.season ?? ""; $("#fix-e").value = D.episode ?? "";
   $("#fix-clear").hidden = D.matched_by !== "viewer";
+  $("#fix-all-row").hidden = !D.fix_show;
+  if (D.fix_show) $("#fix-all-hint").textContent = `${D.fix_show.others ? `This one and ${D.fix_show.others} other${D.fix_show.others === 1 ? "" : "s"} in “${D.fix_show.folder}”` : `All of “${D.fix_show.folder}”`}, also episodes you add later. Season and episode numbers come from each file's name.`;
 }
 // Keep the original rejection until its replacement survives Save.
 const restored = new Map();
@@ -158,8 +161,12 @@ function titleAction(action, allowEdits = false) {
   };
 }
 const useMatch = titleAction(async body => {
-  if (D.kind === "episode") Object.assign(body, { season: parseInt($("#fix-s").value), episode: parseInt($("#fix-e").value) });
-  try { await api(`/api/ui/items/${KEY}/match`, { method: "POST", body }); show($("#fix-msg"), "Matched. Press Get facts.", "ok"); await load(); }
+  if (D.kind === "episode") Object.assign(body, { season: parseInt($("#fix-s").value), episode: parseInt($("#fix-e").value), show: !$("#fix-all-row").hidden && $("#fix-all").checked });
+  try {
+    const got = await api(`/api/ui/items/${KEY}/match`, { method: "POST", body });
+    show($("#fix-msg"), !got.track_key ? "Back to guessing from the name." : body.show ? "Matched the whole show. Getting its facts now." : "Matched. Getting its facts now.", "ok");
+    await load();
+  }
   catch (e) { show($("#fix-msg"), e.message, "bad"); }
 });
 document.addEventListener("DOMContentLoaded", () => {

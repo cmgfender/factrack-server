@@ -8,6 +8,7 @@ owner can always correct a match on its title page.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import logging
 import os
@@ -298,6 +299,23 @@ def identify(video: Path, root: str = "", matches: dict | None = None, looked_up
     return found
 
 
+def show_home(video: Path, root: str) -> Path | None:
+    """The folder that holds all of an episode's show: its own, or the one above its season's folder. None when that
+    is the media folder itself, which holds more than one show."""
+    home = video.parent
+    while home.name and str(home) != str(Path(root)) and fk._SEASON_DIR.fullmatch(fk._tidy(home.name)):
+        home = home.parent
+    return home if root and Path(root) in home.parents else None
+
+
+@functools.lru_cache(maxsize=20_000)
+def called(video: str, root: str) -> str:
+    """What a file's own names call its title, to tell one show's episodes from another's in the same folder. Only its
+    path is looked at, never the disk."""
+    inside = root and video.startswith(str(Path(root)) + os.sep)
+    return lookup_mod.norm(fk.identify(str(Path(video).relative_to(root)) if inside else video, None, None).get("title") or "")
+
+
 def _identify(video: Path, root: str = "", matches: dict | None = None, looked_up: dict | None = None) -> dict:
     """What a file is: the owner's own pick first, then names and .nfo files, then an earlier lookup."""
     rel = str(video.relative_to(root)) if root and str(video).startswith(str(Path(root)) + os.sep) else video.name
@@ -309,6 +327,14 @@ def _identify(video: Path, root: str = "", matches: dict | None = None, looked_u
         if got:
             return {**found, **got, "key": picked["key"], "title": picked.get("title") or found["title"],
                     "year": picked.get("year", found.get("year")), "by": "viewer"}
+    if found["kind"] == "episode" and found["season"] is not None and found["episode"] is not None and matches:
+        for folder in video.parents:  # the owner's pick for a whole show, also for episodes added since
+            pick = matches.get(str(folder))
+            if isinstance(pick, dict) and pick.get("show") and pick.get("called") == called(str(video), root):
+                key = f"tv/{pick['show']}/s{found['season']:02}e{found['episode']:02}"
+                if got := from_key(key):
+                    return {**found, **got, "key": key, "title": pick.get("title") or found["title"],
+                            "year": pick.get("year") or found.get("year"), "by": "viewer"}
     if found["key"] is None and looked_up:
         hit = looked_up.get(str(video))
         if isinstance(hit, dict) and hit.get("ids"):
@@ -372,6 +398,13 @@ def scan(roots: list[str], matches: dict | None = None, looked_up: dict | None =
         matches[new] = matches.pop(old)
         if moved is not None:
             moved[old] = new
+        for root in roots:  # and the pick for its whole show, when the show's folder was the one renamed or moved
+            home = show_home(Path(old), root)
+            to = next((h for r in roots if (h := show_home(Path(new), r))), None)
+            if home and to and isinstance(matches.get(str(home)), dict) and not home.exists() and str(to) not in matches:
+                matches[str(to)] = matches.pop(str(home))
+                if moved is not None:
+                    moved[str(home)] = str(to)
     root_of = {v: next((r for r in roots if str(v).startswith(str(Path(r)) + os.sep)), "") for v in found_videos}
     if told:
         news = _learn(found_videos, told, looked_up or {}, root_of)

@@ -1040,14 +1040,44 @@ class Service:
         return "not-found" if any(f in done for f in item.files) else "searching" if (
             self._lookup_thread and self._lookup_thread.is_alive()) else "not-found"
 
-    def match_file(self, key: str, track_key: str | None, title: str | None = None, year: int | None = None) -> PlexItem:
-        """The owner says which title a file is (or, with no track_key, to go back to guessing from its name)."""
+    def show_files(self, item: PlexItem) -> tuple[Path | None, str, list[str]]:
+        """For an episode in a media folder: its show's folder, what the files there call the show, and the other
+        episodes of it. No folder when it can't be told apart from other shows."""
+        root = item.extra.get("root") or ""
+        if item.source != "files" or item.kind != "episode" or not item.files or not root:
+            return None, "", []
+        home = folders_mod.show_home(Path(item.files[0]), root)
+        name = folders_mod.called(item.files[0], root)
+        if home is None or not name:
+            return None, "", []
+        others = [k for k, it in list(self.items.items()) if it.source == "files" and it.kind == "episode" and it.files
+                  and it.files[0] != item.files[0] and home in Path(it.files[0]).parents
+                  and folders_mod.called(it.files[0], root) == name]
+        return home, name, others
+
+    def match_file(self, key: str, track_key: str | None, title: str | None = None, year: int | None = None,
+                   show: bool = False) -> PlexItem:
+        """The owner says which title a file is (or, with no track_key, to go back to guessing from its name). With
+        `show`, every episode of its show in that folder is, also those added later: The Office took one Fix match
+        for each of its 200 episodes."""
         item = self.items[key]
         if item.source != "files":
             raise ValueError(f"Fix this title's match in {item.app}")
         if track_key and not folders_mod.from_key(track_key):
             raise ValueError("That isn't a title Factrack knows how to find")
+        first = self.items.get(re.sub(r"^(file-[0-9a-f]+)-e\d+$", r"\1", key))
+        if track_key and first is not None and first is not item and item.episode is not None and first.episode is not None:
+            # a later episode of a file holding several (S01E01-E02): the pick is kept for the file, by its first one
+            show_part, _, number = track_key.rpartition("e")
+            track_key = f"{show_part}e{max(0, int(number) - (item.episode - first.episode)):02}"
         matches = dict(self.store.settings.file_matches)
+        home, name, others = self.show_files(item)
+        whole = home is not None and (show if track_key else str(home) in matches and (
+            show or not any(f in matches for f in item.files)))
+        if whole and track_key:
+            matches[str(home)] = {"show": track_key.split("/")[1], "called": name, "title": title or "", "year": year}
+        elif whole:
+            matches.pop(str(home))
         for f in item.files:
             if track_key:
                 matches[f] = {"key": track_key, "title": title or "", "year": year}
@@ -1059,9 +1089,23 @@ class Service:
                 matches.pop(f, None)
         self.store.update_settings(file_matches=matches)
         self.drop_sidecars(item)  # they hold the notes of the title it was taken for
-        self._refresh_file(item.files[0])
-        self.store.set_state(key, status="new", message="Matched by hand. Press Get facts.", origin=None,
-                             track_key=None, notes=0, sidecar=None, community_ids=[], community_print="")
+        # every other title this changes: the other episodes in the same file, and with `show` the rest of the show
+        rest = set(others) if whole else set()
+        others = [k for k, it in list(self.items.items()) if k != key and it.source == "files" and it.files
+                  and (k in rest or it.files[0] == item.files[0])]
+        before = {k: self.items[k].track_key for k in others}
+        for path in dict.fromkeys([item.files[0]] + [self.items[k].files[0] for k in others]):
+            self._refresh_file(path)
+        fresh = dict(status="new", origin=None, track_key=None, notes=0, sidecar=None, community_ids=[], community_print="")
+        self.store.set_state(key, message="Matched by hand. Press Get facts.", **fresh)
+        for k in others:
+            it = self.items.get(k)
+            if it is None or it.track_key == before[k] or self.store.get_state(k).get("status") in ("queued", "working"):
+                continue  # (one being worked on: the next scan sees it became another title)
+            self.drop_sidecars(it)
+            self.store.set_state(k, message="Matched by hand with its show.", **fresh)
+            if it.track_key:
+                self.enqueue(k, "new")
         return self.items[key]
 
     def file_hash(self, path: str) -> str:
@@ -1194,7 +1238,7 @@ class Service:
         if self.disc_folder(item):
             return ("This copy is a DVD or Blu-ray folder (VIDEO_TS or BDMV). Players can't show subtitle files "
                     "with a disc folder; a single video file such as an MKV gets facts.")
-        return "Can't see the video file. Check folder mappings in Settings."
+        return NO_VIDEO
 
     def refresh_in_app(self, item: PlexItem) -> bool:
         """Ask the media app to pick up the new subtitle files. Players reading plain folders find them anyway.
@@ -3889,6 +3933,7 @@ def _words(text: str) -> set[str]:
 
 
 # The community has nothing and there's no AI to ask: say what a person can do, not what failed.
+NO_VIDEO = "Can't see the video file. Check folder mappings in Settings."
 LOOKING_UP = "Looking up which title this is, by its name. Its facts come by themselves once that's known."
 LOOK_UP_LATER = ("This title couldn't be looked up by its name just now. The next check of your folders tries again, or "
                  "use Fix match below.")

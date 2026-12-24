@@ -111,7 +111,7 @@ const status = it => it.state.status || "new";
 function fits(it, f) {
   if (f === "community") return covered(it);
   if (f === "community-subs") return covered(it) && status(it) === "no-subs";
-  if (f === "available") return covered(it) && ["new", "missing"].includes(status(it));
+  if (f === "available") return covered(it) && ["new", "missing", "no-sources"].includes(status(it));
   if (f === "ready" || f === "no-subs") return status(it) === f;
   if (f === "unchecked") return (it.state.unchecked || 0) > 0;
   return !f || BUCKET[status(it)] === f;
@@ -127,7 +127,7 @@ function action(it) {
   if (!it.track_key) return `<a class="btn small ghost" href="{{ base }}/title/${it.rating_key}" title="${it.source === "files" ? "Factrack couldn't tell which title this file is" : esc(it.app) + " hasn't matched this title"}, so there are no facts to get. Open it to see how to fix that.">${it.source === "files" ? "Fix match" : "How to fix"}</a>`;
   const s = status(it);
   if (s === "no-subs") return `<a class="btn small" href="{{ base }}/title/${it.rating_key}">Subtitle help</a>`;
-  if (covered(it) && ["new", "missing"].includes(s))
+  if (covered(it) && ["new", "missing", "no-sources"].includes(s))
     return `<button class="btn small" data-run="${it.rating_key}" data-community title="Uses facts the community already has.">Get facts <small>Free</small></button>`;
   if (unlisted(it) && s === "missing" && {{ (settings.ai_provider == "none") | tojson }})
     return `<a class="btn small ghost" href="{{ base }}/title/${it.rating_key}">How to add some</a>`;
