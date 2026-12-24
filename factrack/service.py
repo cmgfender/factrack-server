@@ -35,7 +35,7 @@ from .media import (NoSubtitles, UnreadSubtitles, edition_name, embedded_text_st
 from .notify import Notifier
 from .pictures import WHERE as PICTURES_WHERE, fit as fit_pictures, line_times, picture_streams
 from .plex import PlexItem, PlexServer, _files, _rows, map_path, media_app, optimized_copy, own_subtitle_streams, plex_subtitle_streams
-from .jellyfin import KINDS as SERVER_KINDS, MediaServer
+from .jellyfin import KINDS as SERVER_KINDS, MediaServer, item_key
 from . import folders as folders_mod
 from . import lookup as lookup_mod
 from . import posters
@@ -306,6 +306,18 @@ class Service:
             finally:
                 srv.client.close()
         return None
+
+    def unread_titles(self, since: float) -> set[str]:
+        """Titles Jellyfin or Emby saved since then that aren't among those read from it. A film swapped for a better
+        copy, or renamed, comes back as another title there, while the counts in `library_print` stay the same."""
+        source = (self.store.settings.sources() or [None])[0]
+        if source not in ("jellyfin", "emby"):
+            return set()
+        srv = self.media_server(source)
+        try:
+            return {item_key(source, i) for i in srv.saved_since(since)} - self.items.keys()
+        finally:
+            srv.client.close()
 
     def _scan_server(self, source: str, selected: list[str] | None = None) -> tuple[list[dict], dict[str, PlexItem]]:
         s = self.store.settings

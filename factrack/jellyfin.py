@@ -8,6 +8,7 @@ Jellyfin's sign-in with a code, which Emby doesn't have (Emby signs in with a us
 from __future__ import annotations
 
 import re
+import time
 
 import httpx
 
@@ -195,6 +196,16 @@ class MediaServer:
             start += len(rows)
             if not rows or total is None or start >= total:
                 return out
+
+    def saved_since(self, when: float) -> set[str]:
+        """Ids of the films and episodes this server has saved since then, by its own clock, newest first and no more
+        than a hundred. (Jellyfin also saves titles again that nothing happened to.)"""
+        body = self._get("/Items", Recursive="true", IncludeItemTypes="Movie,Episode", SortBy="DateCreated",
+                         SortOrder="Descending", Limit="100", EnableTotalRecordCount="false", EnableImages="false",
+                         EnableUserData="false", **({"UserId": self.user_id} if self.user_id else {}),
+                         MinDateLastSaved=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(when)))
+        rows = body.get("Items") if isinstance(body, dict) else None
+        return {str(it["Id"]) for it in rows or [] if isinstance(it, dict) and it.get("Id")}
 
     def sample_files(self, library: dict) -> list[str]:
         """A few of a library's files, to find its folder by."""

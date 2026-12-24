@@ -2036,6 +2036,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             look_again(store, service, {})
             owed_facts(store, service, set())
             service.finish_lost()
+            arrived_while_off(store, service)
         except Exception:
             log.exception("Couldn't look again at titles that were waiting")
 
@@ -3478,6 +3479,7 @@ def library_watch(store: Store, service: Service, last: dict) -> list[str]:
     s = store.settings
     if not (s.setup_complete and s.auto_new_media):
         last.clear()
+        (store.root / UNASKED).unlink(missing_ok=True)  # (what comes while this is off isn't fetched later either)
         return []
     from ..service import media_trouble
     source = (s.sources() or [None])[0]
@@ -3492,31 +3494,94 @@ def library_watch(store: Store, service: Service, last: dict) -> list[str]:
     before, last["print"] = last.get("print"), mark
     # What was there at the last look, not what is known now: a new title can have been read meanwhile by someone
     # opening or refreshing the Library, and was then never taken for new. (Another choice of libraries starts over.)
-    chosen = (source, service.connection_revision, tuple(getattr(s, "libraries" if source == "plex" else f"{source}_libraries", [])))
+    chosen = (service.connection_revision, *_chosen_libraries(s))
     known = last.get("known") if last.get("chosen") == chosen else None
-    last["chosen"], last["known"] = chosen, set(service.items)
+    arrived, now = [], time.time()
+    if service.items:  # (not read yet: there is nothing to note, and it must not look like a library of new titles)
+        if "chosen" not in last:
+            arrived = arrived_while_off(store, service)
+        last["chosen"], last["known"] = chosen, set(service.items)
+        _note_unasked(store, service, last)
+    since, last["looked"] = last.get("looked", now), now
     # (a title read before the media server had matched it: matching it later doesn't always count as a change)
     unmatched = any(not it.track_key and time.time() - (store.get_state(k).get("skipped_at") or 0) < UNMATCHED_S
                     for k, it in list(service.items.items()))
-    if mark is None or before is None or mark == before and not unmatched or not service.items:
-        return []  # first look, nothing changed, media folders, or the library wasn't read yet (then all are new)
+    if mark is None or before is None or not service.items:
+        return arrived  # first look, media folders, or the library wasn't read yet (then all are new)
+    # (those a read didn't bring are in a library that wasn't chosen)
+    elsewhere = last.setdefault("elsewhere", set())
+    unread = set()
+    if mark == before and not unmatched:
+        try:
+            unread = service.unread_titles(since - 120) - elsewhere
+        except (httpx.HTTPError, OSError, ValueError):
+            last["looked"] = since  # look again next time
+        if not unread:
+            return arrived
     had = set(service.items)
     known = had if known is None else known
     try:
         service.scan()
     except httpx.HTTPError:
-        last["print"], last["known"] = before, known  # look again next time
+        last["print"], last["known"], last["looked"] = before, known, since  # look again next time
         raise
     last["known"] = set(service.items)
-    queued = []
+    elsewhere |= unread - last["known"]
+    queued = list(arrived)
     for key in service.items:
         if key in had and (store.get_state(key).get("status") or "new") != "new":
             continue  # looked at already since the last look (a webhook, or you)
         if key not in known and (store.get_state(key).get("status") or "new") in ("new", "missing"):
             service.enqueue(key, "new")
             queued.append(key)
-    if queued:
+    if len(queued) > len(arrived):
         log.info("New in the library: %d title%s queued", len(queued), "" if len(queued) == 1 else "s")
+    _note_unasked(store, service, last)
+    return queued
+
+
+UNASKED = "unasked-titles.json"  # in the settings folder: titles nobody has asked facts for, as of the last look
+
+
+def _chosen_libraries(s) -> list[str]:
+    source = (s.sources() or [""])[0]
+    return [source, *map(str, s.media_folders if source == "files"
+                         else getattr(s, "libraries" if source == "plex" else f"{source}_libraries", []))]
+
+
+def _unasked(store: Store, service: Service) -> set[str]:
+    return {k for k in list(service.items) if (store.get_state(k).get("status") or "new") == "new"}
+
+
+def _note_unasked(store: Store, service: Service, last: dict) -> None:
+    """What `arrived_while_off` needs after the next start. Every other title has a state, so it is known anyway."""
+    if service.scan_errors:
+        return  # a library that couldn't be read just now: its titles aren't new when they are back
+    note = {"libraries": _chosen_libraries(store.settings), "titles": sorted(_unasked(store, service))}
+    if note != last.get("noted"):
+        store._write_text(store.root / UNASKED, json.dumps(note, separators=(",", ":")))
+        last["noted"] = note
+
+
+def arrived_while_off(store: Store, service: Service) -> list[str]:
+    """Titles that came while Factrack was stopped, for an update or because the whole machine started again. The
+    first look after a start only noted them, so a new film waited for the nightly check, and one swapped for a
+    better copy meanwhile lost its facts until then. Without a note from before, or with other libraries chosen,
+    nothing can be said to be new."""
+    s = store.settings
+    if not (s.setup_complete and s.auto_new_media):
+        return []
+    try:
+        note = json.loads((store.root / UNASKED).read_text(encoding="utf-8"))
+        if note["libraries"] != _chosen_libraries(s):
+            return []
+        before = set(note["titles"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    queued = [k for k in sorted(_unasked(store, service) - before)
+              if (item := service.items.get(k)) and service.enqueue_if_current(item, "new")]
+    if queued:
+        log.info("Arrived while Factrack was stopped: %d title%s queued", len(queued), "" if len(queued) == 1 else "s")
     return queued
 
 
