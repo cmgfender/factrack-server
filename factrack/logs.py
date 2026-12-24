@@ -7,6 +7,7 @@ import json
 import logging
 import logging.handlers
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -16,6 +17,8 @@ from pathlib import Path
 
 log = logging.getLogger("factrack")
 FORMAT = "%(asctime)s %(levelname)-7s %(name)s: %(message)s"
+# A key in an address that isn't the saved one: usually the right one with a letter missing, or the one before.
+_QUERY_KEY = re.compile(r"([?&](?:key|token|x-plex-token|api_key)=)[^&\s]+", re.I)
 SECRET_KEYS = ("plex_token", "ai_api_key", "github_token")
 
 
@@ -62,7 +65,7 @@ class _Redact(logging.Filter):
                     return a
                 for s in values:
                     a = a.replace(s, "[hidden]")
-                return a
+                return _QUERY_KEY.sub(r"\1[hidden]", a)
             record.args = tuple(clean(a) for a in record.args)
             return True
         if values:

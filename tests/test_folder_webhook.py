@@ -3,6 +3,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
+from factrack import folders
 from factrack.config import Store
 from factrack.service import Service
 from factrack.web import app as web_module
@@ -34,7 +35,7 @@ def world(tmp_path, monkeypatch):
 def test_only_the_new_title_is_queued(world):
     store, service, add, queued = world
     p = add("New Film (2020)")
-    look_in_folders(store, service, {web_module._file_tail("D:\\\\Films\\New Film (2020)\\New Film (2020).mkv")})
+    look_in_folders(store, service, {folders.tail("D:\\\\Films\\New Film (2020)\\New Film (2020).mkv")})
     assert queued == [("New Film", "new")]
     queued.clear()
     key = next(k for k, i in service.items.items() if i.title == "New Film")

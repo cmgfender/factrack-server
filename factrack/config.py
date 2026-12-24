@@ -616,9 +616,12 @@ class Store:
             return dict(self._lookups)
 
     def save_lookup(self, path: str, found: dict) -> None:
+        self.save_lookups({path: found})
+
+    def save_lookups(self, found: dict[str, dict]) -> None:
         with self._lock:
             self.lookups()
-            self._lookups[path] = found
+            self._lookups.update(found)
             self._write_json(self.root / "lookups.json", self._lookups)
 
     @staticmethod

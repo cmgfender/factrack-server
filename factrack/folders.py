@@ -12,6 +12,7 @@ import hashlib
 import logging
 import os
 import re
+import time
 from pathlib import Path
 
 from . import client as fk
@@ -43,6 +44,76 @@ def file_id(path: str | Path) -> str:
 
 def item_key(fid: str) -> str:
     return f"file-{fid}"
+
+
+def tail(path) -> str:
+    """A file's folder and name, whatever the program calls the folders above (its container has its own paths)."""
+    parts = re.split(r"[/\\]+", path) if isinstance(path, str) else []
+    return "/".join(parts[-2:]).casefold()
+
+
+def told(payload: dict) -> dict[str, dict]:
+    """What a Radarr or Sonarr webhook says about the files it names: {tail(path): {"kind", "ids", "title", ...}}, with
+    no ids when it gave none. They know exactly which title a file is; their usual folder names ("Skyfall (2012)")
+    don't say, and looking that up by name can find two films, or nobody answering."""
+    def number(v) -> int | None:
+        return v if type(v) is int and v > 0 else None
+
+    def files(*fields) -> list[dict]:
+        rows = [r for f in fields for r in (payload[f] if isinstance(payload.get(f), list) else [payload.get(f)])]
+        return [r for r in rows if isinstance(r, dict) and tail(r.get("path"))]
+    film, show = payload.get("movie"), payload.get("series")
+    movies, episodes = files("movieFile", "renamedMovieFiles"), files("episodeFile", "episodeFiles", "renamedEpisodeFiles")
+    about, rows = (film, movies) if movies else (show, episodes)
+    about = about if isinstance(about, dict) else {}
+    ids: dict = {}
+    if isinstance(about.get("imdbId"), str) and re.fullmatch(r"tt\d{7,9}", about["imdbId"]):
+        ids["imdb"] = about["imdbId"]
+    for field in ("tmdb",) if movies else ("tmdb", "tvdb"):
+        if number(about.get(f"{field}Id")):
+            ids[field] = about[f"{field}Id"]
+    hit = {"kind": "movie" if movies else "episode", "ids": ids, "year": number(about.get("year")),
+           "title": about["title"][:300] if isinstance(about.get("title"), str) else None}
+    if not movies:
+        hit["folder"] = tail(about.get("path")).rpartition("/")[2]
+        listed = payload.get("episodes")
+        numbers = [(e.get("seasonNumber"), e.get("episodeNumber")) for e in listed if isinstance(e, dict)] if isinstance(
+            listed, list) else []
+        if (numbers and len({tail(r["path"]) for r in rows}) == 1
+                and all(type(s) is int and s >= 0 and number(e) for s, e in numbers) and len({s for s, _ in numbers}) == 1):
+            hit |= {"season": numbers[0][0], "episode": min(e for _, e in numbers)}
+    return {tail(r["path"]): hit for r in rows}
+
+
+def _learn(found_videos: list[Path], told: dict[str, dict], looked_up: dict, root_of: dict) -> dict[str, dict]:
+    """Put what Radarr and Sonarr said with the files it is about: {path: lookup}, only what's new. A show's ids go
+    for every episode in its folder."""
+    def add(video: Path, hit: dict, **more) -> None:
+        entry = {"kind": hit["kind"], "ids": hit["ids"], "title": hit["title"], "year": hit["year"], "by": "arr", **more}
+        was = looked_up.get(str(video))
+        if not isinstance(was, dict) or {k: was.get(k) for k in entry} != entry:
+            learned[str(video)] = {**entry, "at": time.time(), "v": lookup_mod.VERSION}
+    learned: dict[str, dict] = {}
+    shows: dict[Path, dict] = {}
+    named = set()
+    for video in found_videos:
+        hit = told.get(tail(str(video)))
+        if not hit or not hit["ids"]:
+            continue
+        named.add(video)
+        add(video, hit, **{k: hit[k] for k in ("season", "episode") if k in hit})
+        if hit["kind"] == "episode" and hit["folder"]:
+            home = next((p for p in video.parents if p.name.casefold() == hit["folder"]), None)
+            if home is not None and str(home) != str(Path(root_of[video])):
+                shows[home] = hit
+    for video in found_videos if shows else ():
+        home = next((p for p in video.parents if p in shows), None)
+        if home is None or video in named or (looked_up.get(str(video)) or {}).get("by") == "arr":
+            continue
+        own = identify(video, root_of[video])
+        if own["key"] is None and own["kind"] == "episode":
+            add(video, shows[home])
+    return learned
 
 
 def videos(roots: list[str], extras: list[Path] | None = None, strays: list[Path] | None = None,
@@ -242,6 +313,12 @@ def _identify(video: Path, root: str = "", matches: dict | None = None, looked_u
         hit = looked_up.get(str(video))
         if isinstance(hit, dict) and hit.get("ids"):
             ids = hit["ids"]
+            if hit.get("by") == "arr" and hit.get("kind") == "movie":
+                found = {**found, "kind": "movie", "season": None, "episode": None}
+            elif hit.get("by") == "arr" and isinstance(hit.get("episode"), int) and (
+                    found["kind"] != "episode" or found["season"] is None or found["episode"] is None):
+                # (an anime's running number, or a daily show's date: Sonarr knows the season and episode)
+                found = {**found, "kind": "episode", "season": hit.get("season"), "episode": hit["episode"]}
             if found["kind"] == "episode":
                 show = ids.get("imdb") or (f"tmdb-{ids['tmdb']}" if ids.get("tmdb") else None) or \
                     (f"tvdb-{ids['tvdb']}" if ids.get("tvdb") else None)
@@ -283,10 +360,11 @@ def follow_moves(found_videos: list[Path], matches: dict) -> dict:
 
 def scan(roots: list[str], matches: dict | None = None, looked_up: dict | None = None,
          extras: list[Path] | None = None, moved: dict | None = None, strays: list[Path] | None = None,
-         codes: tuple[str, ...] = ()) -> tuple[list[MediaItem], list[dict]]:
+         codes: tuple[str, ...] = (), told: dict | None = None,
+         learned: dict | None = None) -> tuple[list[MediaItem], list[dict]]:
     """Every title in the folders, and what still needs a lookup: [{"path", "title", "year", "kind"}]. The extras
     beside titles go in `extras`, and the owner's picks that followed their file to a new place in `moved` ({old
-    path: new path}), if given."""
+    path: new path}), if given. `told`: what Radarr and Sonarr said (see told()); what that settles goes in `learned`."""
     items, todo, seen = [], [], {}
     found_videos = list(videos(roots, extras, strays, codes))
     matches = dict(matches or {})
@@ -295,6 +373,11 @@ def scan(roots: list[str], matches: dict | None = None, looked_up: dict | None =
         if moved is not None:
             moved[old] = new
     root_of = {v: next((r for r in roots if str(v).startswith(str(Path(r)) + os.sep)), "") for v in found_videos}
+    if told:
+        news = _learn(found_videos, told, looked_up or {}, root_of)
+        looked_up = {**(looked_up or {}), **news}
+        if learned is not None:
+            learned.update(news)
     ids = {v: identify(v, root_of[v], matches, looked_up) for v in found_videos}
 
     def same(v: Path) -> tuple:  # what the file's own name, tags and .nfo say (a lookup or a fix names only one part)

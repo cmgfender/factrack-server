@@ -118,7 +118,7 @@ function fixMatch() {
   const box = $("#fix");
   box.hidden = D.source !== "files"; if (box.hidden) return;
   $("#fix-file").innerHTML = `File: <code>${esc((D.files || [])[0] || "")}</code>` + (D.track_key
-    ? ` · matched ${D.matched_by === "viewer" ? "by you" : D.matched_by === "name" ? "by searching its name" : D.matched_by === "hash" ? "by its hash" : "from its name"} to <code>${esc(D.track_key)}</code>. Wrong? Search below.` : "");
+    ? ` · matched ${D.matched_by === "viewer" ? "by you" : D.matched_by === "name" ? "by searching its name" : D.matched_by === "hash" ? "by its hash" : D.matched_by === "arr" ? "by Radarr or Sonarr" : "from its name"} to <code>${esc(D.track_key)}</code>. Wrong? Search below.` : "");
   if (!$("#fix-q").value) { $("#fix-q").value = D.kind === "episode" ? (D.show_title || "") : D.title; $("#fix-y").value = D.kind === "episode" ? "" : (D.year || ""); }
   $("#fix-ep").hidden = D.kind !== "episode"; $("#fix-s").value = D.season ?? ""; $("#fix-e").value = D.episode ?? "";
   $("#fix-clear").hidden = D.matched_by !== "viewer";

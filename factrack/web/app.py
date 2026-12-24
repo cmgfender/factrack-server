@@ -2562,9 +2562,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         log.info("%s webhook: %s", str(payload.get("instanceName") or "Radarr/Sonarr")[:60], event or "no event")
         if event not in FOLDER_EVENTS or not store.settings.auto_new_media or "files" not in store.settings.sources():
             return {"ok": True}
-        got = [payload.get("movieFile"), payload.get("episodeFile"), *(payload.get("episodeFiles") or []
-               if isinstance(payload.get("episodeFiles"), list) else [])]
-        names = {_file_tail(f.get("path")) for f in got if isinstance(f, dict)} - {""}
+        told = folders_mod.told(payload)
+        names = set(told)
+        if len(service._told) < 5000:
+            service._told.update({name: hit for name, hit in told.items() if hit["ids"]})
         with folder_lock:
             now = time.monotonic()
             folder_news["files"] |= names if len(folder_news["files"]) < 5000 else set()
@@ -3245,6 +3246,7 @@ def community_watch(store: Store, service: Service, seen: dict) -> list[str]:
 
 
 LIBRARY_WATCH_S = 600  # how often the media server is asked (cheaply) whether its libraries changed
+UNMATCHED_S = 2 * 3600  # how long a new title with no match yet is looked at again at every look
 HOUSEKEEPING_S = 86400
 
 
@@ -3284,7 +3286,10 @@ def library_watch(store: Store, service: Service, last: dict) -> list[str]:
     if source in service.scan_errors and mark is not None:
         service.scan_errors = {k: v for k, v in service.scan_errors.items() if k != source}
     before, last["print"] = last.get("print"), mark
-    if mark is None or before is None or mark == before or not service.items:
+    # (a title read before the media server had matched it: matching it later doesn't always count as a change)
+    unmatched = any(not it.track_key and time.time() - (store.get_state(k).get("skipped_at") or 0) < UNMATCHED_S
+                    for k, it in list(service.items.items()))
+    if mark is None or before is None or mark == before and not unmatched or not service.items:
         return []  # first look, nothing changed, media folders, or the library wasn't read yet (then all are new)
     known = set(service.items)
     try:
@@ -3307,19 +3312,13 @@ FOLDER_EVENTS = {"Download", "ImportComplete", "Rename", "MovieFileDelete", "Epi
 FOLDER_QUIET_S, FOLDER_WAIT_S = 20, 180
 
 
-def _file_tail(path) -> str:
-    """A file's folder and name, whatever the program calls the folders above (its container has its own paths)."""
-    parts = re.split(r"[/\\]+", path) if isinstance(path, str) else []
-    return "/".join(parts[-2:]).casefold()
-
-
 def look_in_folders(store: Store, service: Service, names: set[str]) -> list[str]:
     """Read the media folders and queue the titles that are new, and those at `names` (folder/file) that changed."""
     known = set(service.items)
     service.scan()
     queued = []
     for key, item in list(service.items.items()):
-        named = any(_file_tail(f) in names for f in item.files)
+        named = any(folders_mod.tail(f) in names for f in item.files)
         if not named and (key in known or not known):  # (nothing known yet: everything would look new)
             continue
         status = store.get_state(key).get("status") or "new"

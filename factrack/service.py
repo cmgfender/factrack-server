@@ -195,6 +195,8 @@ class Service:
         self._lookup_todo: list[dict] = []
         self._lookup_lock = threading.Lock()
         self._lookup_thread: threading.Thread | None = None
+        self._lookup_wait = threading.Event().wait  # how a pause is taken when Wikidata doesn't answer
+        self._told: dict[str, dict] = {}  # what Radarr and Sonarr said about files not read yet (folders.told)
         self.http_transport = http_transport
         self._repo_http: tuple | None = None  # (transport, client): the connection kept for reading repositories
         self._repo_http_lock = threading.Lock()
@@ -436,8 +438,15 @@ class Service:
                     moved: dict[str, str] = {}
                     strays: list[Path] = []
                     st_ = self.store.settings
+                    told, learned = dict(self._told), {}
                     found, todo = folders_mod.scan(st_.media_folders, st_.file_matches, self.store.lookups(), extras,
-                                                   moved, strays, tuple(self._all_codes()))
+                                                   moved, strays, tuple(self._all_codes()), told, learned)
+                    for name in told:
+                        self._told.pop(name, None)
+                    if learned:
+                        self.store.save_lookups(learned)
+                        with self._lookup_lock:
+                            self._lookup_todo = [t for t in self._lookup_todo if t["path"] not in learned]
                     self._clear_extras(extras)
                     self._clear_strays(strays)
                     if moved:  # the owner's picks go with their files, so going back to a guess still works
@@ -482,6 +491,8 @@ class Service:
             log.info("Going on with %d titles that were waiting when the server stopped", len(waiting))
         self._adopt_states(items)
         for key, it in items.items():
+            if self._known_at_last(key, it):
+                continue
             st = self.store.get_state(key)
             was = st.get("track_key")
             if was and it.track_key and was != it.track_key and st.get("status") not in ("queued", "working"):
@@ -509,6 +520,22 @@ class Service:
             self._upgrade_subtitles()
             self._resume_display_change()
         return len(items)
+
+    def _known_at_last(self, key: str, item: PlexItem) -> bool:
+        """A title skipped because nobody knew yet which film or episode it is, and now it's known: the media server
+        finished matching it, it was matched by hand there, or its name was looked up. It gets its facts now. Every
+        automatic check passed skipped titles by, so one added a moment before it was matched never got any."""
+        st = self.store.get_state(key)
+        if st.get("status") != "skipped" or not item.track_key:
+            return False
+        s = self.store.settings
+        asked = st.get("queued_by")
+        self.store.set_state(key, status="new", message="", skipped_at=None)
+        if asked in ("bulk", "bulk-community"):
+            self.enqueue(key, asked)
+        elif s.auto_new_media or s.nightly_scan:
+            self.enqueue(key, "new" if s.auto_new_media else "nightly")
+        return True
 
     # Changed whenever an update writes subtitle files differently: titles already sent are written again once.
     SUBTITLE_FORMAT = "2026-12-23.11"  # .11: Jellyfin shows the track as "Factrack"
@@ -588,6 +615,7 @@ class Service:
 
     # ---- files the name couldn't settle: look them up in the background ----
     LOOKUP_RETRY_S = 7 * 86400  # a title not found is tried again a week later (catalogues grow)
+    LOOKUP_PAUSES_S = (60, 120, 300, 900, 1800)  # when Wikidata is too busy or can't be reached, then the next scan
 
     def _queue_lookups(self, todo: list[dict]) -> None:
         done = self.store.lookups()
@@ -606,6 +634,7 @@ class Service:
 
     def _run_lookups(self) -> None:
         searched: dict = {}  # every episode of a show has the same name to look up: once per run is enough
+        failed = 0  # times in a row that nobody answered
         while True:
             with self._lookup_lock:
                 if not self._lookup_todo:
@@ -614,15 +643,46 @@ class Service:
             before = self.store.lookups().get(t["path"])
             try:
                 found = self.look_up(t, searched)
-            except Exception as e:  # offline, rate-limited: try again at the next scan
-                log.info("Couldn't look up %s just now: %s", t["path"], e)
+            except Exception as e:
+                code = e.response.status_code if isinstance(e, httpx.HTTPStatusError) else None
+                if not (isinstance(e, httpx.TransportError) or code == 429 or code and code >= 500):
+                    log.info("Couldn't look up %s: %s", t["path"], e)
+                    continue  # this one only: again at the next scan
+                # Offline, or too many questions: wait, then go on with the same title. Asking about every other
+                # title right away got the same answer for all of them, and left them without facts until the next day.
+                with self._lookup_lock:
+                    if failed >= len(self.LOOKUP_PAUSES_S):
+                        self._lookup_todo.clear()
+                    else:
+                        self._lookup_todo.insert(0, t)
+                    left = len(self._lookup_todo)
+                if not left:
+                    for k in [k for k, st in list(self.store.state.items()) if isinstance(st, dict)
+                              and st.get("message") == LOOKING_UP]:
+                        self.store.set_state(k, message=LOOK_UP_LATER)
+                    log.warning("Titles couldn't be looked up by name: Wikidata didn't answer (%s). The next check of "
+                                "your folders tries again.", code or type(e).__name__)
+                    return
+                pause = self.LOOKUP_PAUSES_S[failed]
+                asked = e.response.headers.get("retry-after", "") if code else ""
+                pause = min(max(pause, int(asked)), self.LOOKUP_PAUSES_S[-1]) if asked.isdecimal() else pause
+                failed += 1
+                log.info("Wikidata didn't answer (%s). %d title%s waiting to be looked up; trying again in %d minutes",
+                         code or type(e).__name__, left, "" if left == 1 else "s", -(-pause // 60))
+                self._lookup_wait(pause)
                 continue
+            failed = 0
+            if (self.store.lookups().get(t["path"]) or {}).get("by") == "arr":
+                continue  # Radarr or Sonarr said which title it is meanwhile
             cached = found.pop("cached", False)
             self.store.save_lookup(t["path"], found)
             if found.get("ids"):
                 self._refresh_file(t["path"])
             elif lookup_mod.outdated(before):  # a title it got wrong loses that title's notes
                 self._unmatched(t["path"], before)
+            for k, it in [(k, it) for k, it in list(self.items.items()) if t["path"] in it.files]:
+                if not self._known_at_last(k, it) and self.store.get_state(k).get("message") == LOOKING_UP:
+                    self.store.set_state(k, message=it.unmatched_reason())
             if not cached:
                 time.sleep(0.5)  # be gentle with Wikidata
 
@@ -2355,7 +2415,9 @@ class Service:
         from_ms = self._from_ms.pop(rating_key, None) if trigger == "app" else None
         s = self.store.settings
         if not item.track_key:
-            return st(rating_key, status="skipped", message=item.unmatched_reason())
+            looking = self.lookup_state(item) == "searching"
+            return st(rating_key, status="skipped", skipped_at=time.time(), message=LOOKING_UP if looking
+                      else item.unmatched_reason())
         videos = self.local_videos(item)
         video = videos[0] if videos else None
         if video is None:
@@ -3827,6 +3889,9 @@ def _words(text: str) -> set[str]:
 
 
 # The community has nothing and there's no AI to ask: say what a person can do, not what failed.
+LOOKING_UP = "Looking up which title this is, by its name. Its facts come by themselves once that's known."
+LOOK_UP_LATER = ("This title couldn't be looked up by its name just now. The next check of your folders tries again, or "
+                 "use Fix match below.")
 NOTHING_YET = ("Nobody has added this title to the community yet. You can add the first ones yourself, or "
                "set up an AI in Settings to write them.")
 
