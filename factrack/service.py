@@ -538,7 +538,7 @@ class Service:
         return True
 
     # Changed whenever an update writes subtitle files differently: titles already sent are written again once.
-    SUBTITLE_FORMAT = "2026-12-23.11"  # .11: Jellyfin shows the track as "Factrack"
+    SUBTITLE_FORMAT = "2026-12-23.12"  # .11: Jellyfin shows the track as "Factrack"; .12: a fact whose line is broken up another way moves to its place
 
     UPGRADE_RETRY_S = 600  # titles the rewrite couldn't reach are tried again at a later scan, this far apart
 
