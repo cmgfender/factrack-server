@@ -7,10 +7,10 @@ It reads the [Factrack community](https://github.com/cmgfender/factrack), times 
 using its subtitles, and writes two subtitle tracks next to the video:
 
 - `Film.Factrack.zxx.srt`: the facts
-- `Film.Factrack with dialogue.mis.srt`: the dialogue with the facts under it
+- `Film.Subtitles + Factrack.mis.srt`: the dialogue with the facts under it
 
-While something plays, open the subtitle menu and pick one. Jellyfin 12 calls them **Factrack** and **Factrack with
-dialogue**; Jellyfin 10.11 shows **Factrack.zxx** and **Factrack with dialogue.mis**.
+While something plays, open the subtitle menu and pick one. Jellyfin 12 calls them **Factrack** and **Subtitles +
+Factrack**; Jellyfin 10.11 shows **Factrack.zxx** and **Subtitles + Factrack.mis**.
 
 ## Install
 

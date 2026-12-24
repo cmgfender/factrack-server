@@ -41,9 +41,9 @@ public class FactrackController(FactsService facts, ITaskManager tasks, IApplica
             Held = state.Titles.Values.Count(t => t.Held),
             WithProblems = state.Titles.Values.Count(t => t.Problem != null),
 #if NET10_0_OR_GREATER
-            Tracks = new[] { "Factrack", "Factrack with dialogue" }
+            Tracks = new[] { "Factrack", "Subtitles + Factrack" }
 #else
-            Tracks = new[] { "Factrack.zxx", "Factrack with dialogue.mis" } // how Jellyfin 10.11 lists them
+            Tracks = new[] { "Factrack.zxx", "Subtitles + Factrack.mis" } // how Jellyfin 10.11 lists them
 #endif
         });
     }

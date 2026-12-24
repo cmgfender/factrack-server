@@ -6,7 +6,10 @@ namespace Jellyfin.Plugin.Factrack.Library;
 internal static partial class SubtitleNames
 {
     public const string Facts = ".Factrack.zxx.srt";
-    public const string WithDialogue = ".Factrack with dialogue.mis.srt";
+    public const string WithDialogue = ".Subtitles + Factrack.mis.srt"; // after the facts by name: Jellyfin may start the first by itself
+
+    /// <summary>The ends of the names a Factrack server gives its files, now and before.</summary>
+    public static readonly string[] Server = [".zxx.srt", ".mis.srt", Facts, WithDialogue, ".Factrack with dialogue.mis.srt"];
 
     private static readonly HashSet<string> _partial = ["forced", "foreign", "commentary", "commentaries", "trivia"];
     private static readonly HashSet<string> _someLines = ["signs", "sign", "songs", "song", "lyrics", "karaoke"];

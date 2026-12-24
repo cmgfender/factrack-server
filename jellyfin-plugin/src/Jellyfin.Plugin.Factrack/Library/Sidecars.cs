@@ -45,6 +45,9 @@ public sealed class Sidecars
     /// <summary>Every place a file was written and not removed again.</summary>
     internal IReadOnlyCollection<string> Paths => _receipts.Value.Keys.ToList();
 
+    /// <summary>Did Factrack write a file there, even if someone edited it since?</summary>
+    internal bool Wrote(string path) => _receipts.Value.ContainsKey(path) || Ours(path);
+
     internal bool Ours(string path)
     {
         try

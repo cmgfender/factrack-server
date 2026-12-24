@@ -64,7 +64,7 @@ public sealed class LibraryState
 /// <summary>Finds the community's facts for the library, fits them to each copy and writes them as subtitle tracks.</summary>
 public sealed class FactsService : IDisposable
 {
-    private const string FormatVersion = "1"; // change it when the files should be written again
+    private const string FormatVersion = "2"; // change it when the files should be written again
     private static readonly TimeSpan _catalogAge = TimeSpan.FromMinutes(10);
 
     private readonly ILibraryManager _library;
@@ -512,9 +512,9 @@ public sealed class FactsService : IDisposable
     {
         var name = Path.GetFileNameWithoutExtension(file.Source.Path);
         var beside = Path.GetDirectoryName(file.Source.Path)!;
-        if (new[] { ".zxx.srt", ".mis.srt" }.Select(x => Path.Combine(beside, name + x)).Any(p => File.Exists(p) && SubtitleNames.Marked(p)))
+        if (SubtitleNames.Server.Select(x => Path.Combine(beside, name + x)).Any(p => File.Exists(p) && SubtitleNames.Marked(p) && !_sidecars.Wrote(p)))
         {
-            state.Problem = "A Factrack server already adds facts to this title, so the plugin leaves it alone.";
+            state.Problem = "This title already has facts from a Factrack server or an earlier install, so the plugin leaves it alone. Delete those files to let it take over.";
             state.Stamp = string.Empty; // looked at again each time: the file in the way may be gone
             return;
         }
