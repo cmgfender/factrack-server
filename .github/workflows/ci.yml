@@ -47,6 +47,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: docker build -t factrack-smoke .
+      - name: The Raspberry Pi's ffmpeg builds too (its image is only made after a merge, too late to find out)
+        run: docker build --target ffmpeg --build-arg TARGETARCH=arm64 -t factrack-arm64-ffmpeg .
       - run: docker run -d --name ft -p 8642:8642 factrack-smoke
       - name: Server starts and answers
         run: |
