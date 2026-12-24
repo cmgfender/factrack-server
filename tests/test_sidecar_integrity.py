@@ -8,6 +8,7 @@ from factrack.media import sidecar_candidates, viewer_subtitles
 from factrack.config import Store
 from factrack.plex import PlexItem
 from factrack.service import Service
+from factrack.srt import Cue
 from factrack.nowplaying import Watcher
 from factrack.client import Follower
 
@@ -86,7 +87,7 @@ class Sidecars(unittest.TestCase):
         self.assertFalse((self.root / "first.qaa.srt").exists())
 
     def test_code_change_retries_conflicts_only_and_keeps_the_unknown_file(self):
-        self.service.dialogue = lambda *args: ([], "none")
+        self.service.dialogue = lambda *args: ([Cue(1, 8000, 10000, "Clouds are very high today")], "test")
         self.store.set_state("r", status="ready")
         path = self.root / "first.zxx.srt"
         path.write_text("Keep this file")
@@ -177,9 +178,10 @@ class Sidecars(unittest.TestCase):
         self.assertFalse(Service(self.store)._owned(unrelated))
 
     def test_exact_legacy_upgrade_and_protected_dialogue(self):
+        self.service.dialogue = lambda *args: ([Cue(1, 8000, 10000, "Clouds are very high today")], "test")
         self.store.set_state("r", status="ready")
         old = vars(self.store.settings).copy()
-        path, _ = self.service.write_sidecar(self.video, self.store.load_track(self.item.track_key), [])
+        path, _ = self.service.write_sidecar(self.video, self.store.load_track(self.item.track_key))
         original = path.read_bytes()
         receipt = self.service._receipt(path)
         receipt.unlink()
@@ -196,8 +198,10 @@ class Sidecars(unittest.TestCase):
     def test_a_new_track_code_takes_the_old_files_away(self):
         """Settings > Display: a new code for the trivia track left the file under the old code, a second trivia
         track in the player that was never updated again."""
+        self.service.dialogue = lambda *args: ([Cue(1, 8000, 10000, "Clouds are very high today")], "test")
+        self.store.update_settings(sub_combined=False)
         self.store.set_state("r", status="ready")
-        self.service.write_sidecar(self.video, self.store.load_track(self.item.track_key), [])
+        self.service.write_sidecar(self.video, self.store.load_track(self.item.track_key))
         old = vars(self.store.settings).copy()
         self.store.update_settings(sub_lang="und")
         self.assertEqual(self.service.rerender_all(old), 1)
@@ -213,8 +217,10 @@ class Sidecars(unittest.TestCase):
     def test_the_media_app_is_told_when_a_rewrite_adds_or_removes_a_file(self):
         """A display change that adds or removes files (a new code, the dialogue + trivia track switched on) left the
         media app listing the old ones until its own next scan. One that only rewrites a file in place asks nothing."""
+        self.service.dialogue = lambda *args: ([Cue(1, 8000, 10000, "Clouds are very high today")], "test")
+        self.store.update_settings(sub_combined=False)
         self.store.set_state("r", status="ready")
-        self.service.write_sidecar(self.video, self.store.load_track(self.item.track_key), [])
+        self.service.write_sidecar(self.video, self.store.load_track(self.item.track_key))
         asked = []
         self.service.refresh_in_app = lambda item: asked.append(item.rating_key) or True
         old = vars(self.store.settings).copy()

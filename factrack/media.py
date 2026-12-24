@@ -31,6 +31,11 @@ class NoSubtitles(Exception):
     pass
 
 
+class UnreadSubtitles(NoSubtitles):
+    """There may well be subtitles, but reading them failed: a disk or network share that didn't answer for a moment,
+    or a damaged file. Worth another look later, unlike a video that has none."""
+
+
 def _belongs_to(video: Path):
     """Prefer the longest matching video name. Unnamed shared Subs files need a single owner."""
     stems = None
@@ -266,6 +271,7 @@ def dialogue_stream(disposition: dict, title: str, own: str = "") -> bool:
 
 _probes: dict[tuple, dict] = {}  # what ffprobe said of the last files looked at
 _probes_lock = threading.Lock()
+_unprobed: set[str] = set()  # videos ffprobe couldn't read when last asked
 
 
 def _probe(video: Path) -> dict:
@@ -287,6 +293,8 @@ def _probe(video: Path) -> dict:
         report = {}
     if not isinstance(report, dict):
         report = {}
+    with _probes_lock:
+        _unprobed.discard(str(video)) if report else _unprobed.add(str(video))
     if key and report:
         with _probes_lock:
             while len(_probes) >= 64:
@@ -494,6 +502,8 @@ def _from_zero(srt: Path) -> None:
 def _embedded_for_copy(video: Path, tag: str) -> tuple[tuple[int, str], ...]:
     """Keep only the ordered stream choices for this video identity. Never cache a failed or empty probe."""
     streams = embedded_text_streams(video)
+    if not streams and str(video) in _unprobed:
+        raise UnreadSubtitles(f"{video.name} couldn't be read, so Factrack can't tell if it has subtitles inside.")
     if not streams:
         raise NoSubtitles(
             f"No English text subtitles found for {video.name}. "
@@ -524,7 +534,7 @@ def find_dialogue(video: Path, workdir: Path | None = None, progress=None, skip=
             key = (str(path.absolute()),)
         return hashlib.sha256(repr(key).encode()).hexdigest()[:24]
 
-    tag = identity(video)
+    tag, unread = identity(video), None
     for candidate in side:
         try:
             cues = read_srt(candidate)
@@ -534,7 +544,9 @@ def find_dialogue(video: Path, workdir: Path | None = None, progress=None, skip=
                     cues = read_srt(path)
                 if cues:
                     return path, where, cues
-        except OSError:
+        except OSError as e:
+            if not isinstance(e, FileNotFoundError):  # (deleted since the folder was read: gone, not unread)
+                unread = UnreadSubtitles(f"The subtitle file {candidate.name} couldn't be read: {e.strerror or e}.")
             continue
 
     def cached(dest: Path, source: Path, make) -> tuple[Path, list[Cue]]:
@@ -561,7 +573,8 @@ def find_dialogue(video: Path, workdir: Path | None = None, progress=None, skip=
                 raise NoSubtitles(f"Reading the subtitles inside {source.name} took over {e.timeout // 60} minutes, so "
                                   "Factrack stopped. Put an .srt next to the video, or let Plex download one.") from e
             except (subprocess.CalledProcessError, OSError) as e:  # unreadable file: try the next option
-                raise NoSubtitles(f"Couldn't read subtitles from {source.name}: {e}") from e
+                why = getattr(e, "strerror", None) or "FFmpeg stopped with an error"
+                raise UnreadSubtitles(f"The subtitles of {source.name} couldn't be read: {why}.") from e
         return dest, cues
 
     if shutil.which("ffmpeg"):  # other sidecar formats Plex supports: convert them
@@ -576,7 +589,12 @@ def find_dialogue(video: Path, workdir: Path | None = None, progress=None, skip=
                     return dest, f"the subtitle file {other.name}", cues
                 except NoSubtitles:
                     continue
-    streams = _embedded_for_copy(video, tag)
+    try:
+        streams = _embedded_for_copy(video, tag)
+    except NoSubtitles:
+        if unread:
+            raise unread from None
+        raise
     try:
         gb = video.stat().st_size / 1e9
     except OSError:

@@ -60,6 +60,26 @@ def test_files_from_before_are_renamed_by_the_update(home, monkeypatch):
     assert files() == {FACTS, BOTH}
 
 
+def test_the_update_renames_the_files_of_a_title_that_lost_its_subtitles(home, monkeypatch):
+    """They were written again at the community's own times, or, once the title said it has no subtitles, deleted."""
+    service, use, files, video = home
+    for noticed in (False, True):
+        video.with_name("Film.en.srt").write_text("1\n00:00:15,000 --> 00:00:17,000\nHello there, friend.\n")
+        with monkeypatch.context() as m:
+            m.setattr(Service, "_track_codes", lambda self, item: ("zxx", "mis"))
+            assert use("jellyfin")["status"] == "ready"
+            before = video.with_name("Film.zxx.srt").read_text(encoding="utf-8")
+            assert "00:00:15" in before
+            video.with_name("Film.en.srt").unlink()
+            if noticed:
+                assert use("jellyfin")["status"] == "no-subs"
+        service.rerender_all()
+        assert files() == {FACTS, BOTH}
+        assert video.with_name(FACTS).read_text(encoding="utf-8") == before
+        service.drop_sidecars(service.items["jellyfin-1"])
+        assert files() == set()
+
+
 def test_an_edited_old_file_stays_the_only_one(home, monkeypatch):
     service, use, files, video = home
     with monkeypatch.context() as m:

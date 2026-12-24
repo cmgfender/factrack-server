@@ -121,7 +121,8 @@ def test_publish_and_rerender_all_cuts(editions, together):
     for render in range(2):
         if render:
             for key, item in service.items.items():
-                assert service._rerender(key, item, vars(service.store.settings)) == 1
+                # (nothing says where the silent copy's facts belong, so its file stays as it is)
+                assert service._rerender(key, item, vars(service.store.settings)) == (key != "silent")
         assert FACTS[1] not in (root / "short.zxx.srt").read_text()
         assert FACTS[1] in (root / "extended.zxx.srt").read_text()
         assert "00:01:50,000" in (root / "extended.zxx.srt").read_text()

@@ -96,7 +96,7 @@ def test_folders_find_titles_by_tags_nfo_and_name(tmp_path):
 
     r = c.post("/api/ui/folders", json={"folders": [str(media / "Movies"), str(media / "TV")]})
     assert r.status_code == 200, r.text
-    assert r.json()["videos"] == 4 and r.json()["matched"] == 2
+    assert r.json()["videos"] == 4 and r.json()["matched"] >= 2  # (more when the names are looked up at once)
     wait_lookups(svc)
     by_name = {it.label: it for it in svc.items.values()}
     assert by_name["The Shawshank Redemption (1994)"].track_key == "movies/tt0111161"

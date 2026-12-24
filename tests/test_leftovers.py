@@ -11,6 +11,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from factrack import media
 from factrack.config import Store
 from factrack.service import Service
 from factrack.web import app as appmod
@@ -325,13 +326,19 @@ def test_a_display_change_waits_for_a_community_that_did_not_answer(home):
 
 def test_a_title_without_subtitles_does_not_keep_files_under_an_old_code(home):
     home.film(1).with_name("Film 1.en.srt").unlink()
+    facts = home.film(1).with_name("Film 1.zxx.srt").read_text(encoding="utf-8")
     home.day()
     st = home.state(1)
     assert st["status"] == "no-subs" and "still show in your player" in st["message"]
     assert "Film 1.zxx.srt" in home.srt()  # still timed right for this video
     home.set(sub_lang="qaa", sub_combined_lang="qab")
-    assert home.srt() == ["Film 2.qaa.srt", "Film 2.qab.srt"]
+    assert home.srt() == ["Film 1.qaa.srt", "Film 1.qab.srt", "Film 2.qaa.srt", "Film 2.qab.srt"]
+    assert home.film(1).with_name("Film 1.qaa.srt").read_text(encoding="utf-8") == facts  # moved, not written again
     assert home.store.settings.sub_codes_past == ["zxx", "mis"]
+    home.set(sub_combined=False)
+    assert home.srt() == ["Film 1.qaa.srt", "Film 2.qaa.srt"]
+    home.svc.drop_sidecars(next(i for i in home.svc.items.values() if i.title.startswith("Film 1")))  # still ours
+    assert home.srt() == ["Film 2.qaa.srt"]
 
 
 def test_earlier_codes_are_the_servers_to_keep(home):
@@ -545,6 +552,20 @@ def test_a_replaced_file_under_an_earlier_code_leaves_nothing_behind(plex_home):
     home.day()
     assert sorted(p.name for p in folder.glob("*.srt")) == ["Film 1 WEBDL.en.srt", "Film 1 WEBDL.qaa.srt",
                                                               "Film 1 WEBDL.qab.srt"]
+
+
+def test_a_folder_renamed_with_another_video_in_it_leaves_nothing_behind(plex_home):
+    """Radarr did both between two looks at the library, and the media app gave the title a new id."""
+    home = plex_home
+    folder = home.media / "Film 1 (2001)"
+    new = folder.with_name("Film 1 (2001) Remastered")
+    folder.rename(new)
+    (new / "Film 1.mkv").rename(new / "Film 1 WEBDL.mkv")
+    (new / "Film 1.en.srt").rename(new / "Film 1 WEBDL.en.srt")
+    home.listed["201"] = dict(home.listed.pop("101"), file="/movies/Film 1 (2001) Remastered/Film 1 WEBDL.mkv")
+    home.day()
+    assert sorted(p.name for p in new.glob("*.srt")) == ["Film 1 WEBDL.en.srt", "Film 1 WEBDL.mis.srt",
+                                                           "Film 1 WEBDL.zxx.srt"]
 
 
 def test_a_fix_match_and_a_replaced_file_together_leave_nothing_behind(plex_home):
@@ -809,8 +830,15 @@ def test_the_ai_badge_counts_the_facts_the_title_shows(home):
     assert 0 < st["notes"] < 4 and st["unchecked"] == st["notes"]
 
 
-def test_a_title_without_subtitles_is_looked_at_again_only_when_something_beside_it_changed(home):
+def _no_subtitles_inside(monkeypatch):
+    """(The stand-in videos here can't be read at all, which is worth another try.)"""
+    monkeypatch.setattr(media, "_probe", lambda video: {"streams": [], "format": {}})
+    monkeypatch.setattr(media, "_unprobed", set())
+
+
+def test_a_title_without_subtitles_is_looked_at_again_only_when_something_beside_it_changed(home, monkeypatch):
     """Every scheduled check read every video without subtitles again; on a large library that took a long time."""
+    _no_subtitles_inside(monkeypatch)
     sub = home.film(1).with_name("Film 1.en.srt")
     text = sub.read_text(encoding="utf-8")
     sub.unlink()
@@ -1010,9 +1038,10 @@ def test_the_api_description_holds_only_what_apps_call(home):
     assert "/api/v1/media/files?limit=1" in page and 'library: "plex"' not in page  # examples come from this library
 
 
-def test_plex_is_asked_one_small_question_about_a_title_without_subtitles(plex_home):
+def test_plex_is_asked_one_small_question_about_a_title_without_subtitles(plex_home, monkeypatch):
     """Each scheduled check read the whole video again for every such title. Plex can download subtitles of its
     own, so it is asked whether it has any now; the video is read again only when it does."""
+    _no_subtitles_inside(monkeypatch)
     home = plex_home
     folder = home.media / "Film 1 (2001)"
     (folder / "Film 1.en.srt").rename(folder / "Film 1.en.bak")

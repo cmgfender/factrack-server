@@ -35,7 +35,7 @@ def files(tmp_path, monkeypatch):
     (["render", "track.json", "missing/out.srt"], "doesn't exist"),
     (["sync", "track.json", "out.srt", "--subs", "nope.srt"], "No such file or directory: nope.srt"),
     (["sync", "track.json", "out.srt", "--subs", "empty.srt"], "No subtitle cues found in empty.srt"),
-    (["sync", "track.json", "out.srt", "--video", "nope.mkv"], "No English text subtitles found"),
+    (["sync", "track.json", "out.srt", "--video", "nope.mkv"], "nope.mkv couldn't be read"),
     (["sync", "list.json", "out.srt", "--subs", "subs.srt"], "isn't a Factrack track"),
     (["generate", "--subs", "nope.srt"], "No such file or directory: nope.srt"),
 ])
