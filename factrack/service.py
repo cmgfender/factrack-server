@@ -3192,7 +3192,23 @@ class Service:
             for path in renamed:
                 if self._owned(path):
                     self._remove_own(path)
+            self._clear_renamed(video)
         return dest, stats
+
+    def _clear_renamed(self, video: Path) -> None:
+        """Radarr and Sonarr rename the subtitle files beside a video along with it, and leave out a language code
+        they don't know: Film.zxx.srt becomes Film.1.srt, Film.Factrack.zxx.srt becomes Film.Factrack.srt. Factrack
+        then wrote its files under the new name, and players listed the others too, as unknown subtitles, for good."""
+        named = "|".join(re.escape(n) for n in (FACTS_NAME, BOTH_NAME))
+        for p in video.parent.glob(f"{glob_escape(video.stem)}*.srt"):
+            if not re.fullmatch(rf"(\.({named}))?(\.\d+)?\.srt", p.name[len(video.stem):]):
+                continue  # any other name is one its owner chose (a copy of ours as Film.en.srt, for a player)
+            try:
+                if self._owned(p):
+                    self._remove_own(p)
+                    log.info("Removed %s: a file of Factrack's that was renamed with its video", p.name)
+            except OSError as e:
+                log.warning("Couldn't remove %s: %s", p, e)
 
     def settings_changed(self, previous: dict) -> int:
         """After a setting that decides what titles show was saved: every title's files are written again, and when
