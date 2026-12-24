@@ -63,7 +63,9 @@ def _give_back_memory() -> None:
 
 
 RESUMED = ("bulk", "bulk-community", "new", "nightly", "community")  # jobs that go on by themselves after a restart
-FACTS_NAME, BOTH_NAME = "Factrack", "Factrack with dialogue"  # the tracks' names in Jellyfin
+# The tracks' names in Jellyfin and Emby. In this order by the alphabet: with its default settings, Jellyfin turns on
+# the first subtitle file beside a film by itself, and nobody asked for the whole film's captions.
+FACTS_NAME, BOTH_NAME = "Factrack", "Subtitles + Factrack"
 
 # An app asked for notes for a title someone is about to watch: the AI writes the stretch from where they start
 # first (this long), saves those notes so the player can show them, then writes the rest of the title.
@@ -790,7 +792,7 @@ class Service:
 
     def _all_codes(self) -> list[str]:
         """Every code a file of ours can be under: the two tracks' codes now, and the ones they had before. With
-        Jellyfin, also each code with a track name before it (_track_codes)."""
+        Jellyfin or Emby, also each code with a track name before it (_track_codes)."""
         s = self.store.settings
         codes = [c for c in dict.fromkeys([s.sub_lang, s.sub_combined_lang, *s.sub_codes_past])
                  if isinstance(c, str) and re.fullmatch(r"[a-z]{2,3}", c)]
@@ -798,9 +800,10 @@ class Service:
 
     def _track_codes(self, item: PlexItem | None) -> tuple[str, str]:
         """What goes between the video's name and .srt for the facts track and the dialogue + facts one. Jellyfin
-        shows a word placed before the language as the track's name; Plex and Emby have no way to name one."""
+        shows a word placed before the language as the track's name, and Emby shows it under the track; Plex has no
+        way to name one."""
         s = self.store.settings
-        if item is None or item.source != "jellyfin":
+        if item is None or item.source not in ("jellyfin", "emby"):
             return s.sub_lang, s.sub_combined_lang
         return f"{FACTS_NAME}.{s.sub_lang}", f"{BOTH_NAME}.{s.sub_combined_lang}"
 
@@ -3016,7 +3019,7 @@ class Service:
                     for render in (to_combined_srt(old, old_dialogue, previous["sub_prefix"]),
                                    legacy_to_combined_srt(legacy, old_dialogue, previous["sub_prefix"])):
                         self._adopt_legacy(combined, render)
-            # The same track under its other name: Jellyfin's before 0.7, or a named one after moving to Plex
+            # The same track under its other name: Jellyfin's and Emby's before 0.7, or a named one after moving to Plex
             renamed = [video.with_name(f"{video.stem}.{c}.srt") for c in self._all_codes()
                        if c.rsplit(".", 1)[-1] in (s.sub_lang, s.sub_combined_lang)] if s.sub_names_used else []
             renamed = [p for p in renamed if p not in outputs and p != combined and p.is_file()]

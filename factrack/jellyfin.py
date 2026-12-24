@@ -196,7 +196,8 @@ class MediaServer:
         shows = {str(s["Id"]): (s.get("Name"), _ids(s), _poster(s))
                  for s in self._all(ParentId=lib, IncludeItemTypes="Series", Fields="ProviderIds")}
         out = []
-        for it in self._all(ParentId=lib, IncludeItemTypes="Movie,Episode", Fields="ProviderIds,Path,MediaSources"):
+        fields = "ProviderIds,Path,MediaSources" + (",ProductionYear" if self.kind == "emby" else "")  # (only when asked)
+        for it in self._all(ParentId=lib, IncludeItemTypes="Movie,Episode", Fields=fields):
             files = [m["Path"] for m in it.get("MediaSources") or [] if isinstance(m, dict) and isinstance(m.get("Path"), str)]
             if not files and isinstance(it.get("Path"), str):
                 files = [it["Path"]]
@@ -306,9 +307,10 @@ class MediaServer:
 
     def refresh(self, item_id: str) -> None:
         """Ask the server to look at the title's folder again, so it finds the new subtitle files."""
-        self.client.post(f"/Items/{item_id}/Refresh", params={"Recursive": "false", "MetadataRefreshMode": "Default",
-                                                              "ImageRefreshMode": "None", "ReplaceAllMetadata": "false"}
-                         ).raise_for_status()
+        params = {"Recursive": "false", "MetadataRefreshMode": "Default", "ReplaceAllMetadata": "false"}
+        if self.kind == "jellyfin":  # (Emby has no "None" here and answers 400: the new files stayed unseen for hours)
+            params["ImageRefreshMode"] = "None"
+        self.client.post(f"/Items/{item_id}/Refresh", params=params).raise_for_status()
 
 
 __all__ = ["MediaServer", "MediaServerError", "KINDS", "headers", "item_key", "PlexBadAnswer"]

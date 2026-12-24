@@ -129,9 +129,14 @@ What it writes next to each video file (every version Plex has, each fitted to i
 
 In any Plex app, pick one of those from the subtitles menu while playing. Plex can't give a subtitle file its own
 name, so apps name the track after its language code (some just say Unknown). The codes aren't real languages, so
-Factrack's tracks never replace your real subtitles. Jellyfin can show a name, so there the files are
-`Movie (Year).Factrack.zxx.srt` and `Movie (Year).Factrack with dialogue.mis.srt`, and the tracks read "Factrack" and
-"Factrack with dialogue".
+Factrack's tracks never replace your real subtitles.
+
+Jellyfin and Emby can show a name, so there the files are `Movie (Year).Factrack.zxx.srt` and
+`Movie (Year).Subtitles + Factrack.mis.srt`. Jellyfin lists them as "Factrack" and "Subtitles + Factrack". Emby shows
+the name in small print under "(SRT)". With Jellyfin's usual settings, it turns on a subtitle file by itself when a
+film has one, so facts may be on when you press play. Each person can change that in Jellyfin under
+**Settings › Subtitles**: Subtitle mode **Only Forced** stops it, and (Jellyfin 12 or newer) Preferred subtitle
+language **No linguistic content** always turns facts on.
 
 ## Where your media is
 

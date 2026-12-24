@@ -59,6 +59,9 @@ one of them).
    | Facts only (`.zxx.srt`) | No linguistic content (SRT External) | ZXX | the code, or Unknown |
    | Dialogue and facts together (`.mis.srt`) | Uncoded language (SRT External) | MIS | the code, or Unknown |
 
+   Jellyfin lists them as **Factrack** and **Subtitles + Factrack**. Emby shows **(SRT)** with `Factrack.zxx` or
+   `Subtitles+Factrack.mis` in small print under it.
+
    Factrack uses these codes because they aren't real languages, so its tracks never replace your real subtitles.
    You can change both codes in Settings > Advanced settings > Subtitle tracks, and the server's title pages show the names for your codes.
 
@@ -67,8 +70,7 @@ TVs, the Plex app may need the subtitle style set to show the whole line.
 
 If the subtitle isn't in the menu: media servers pick up new subtitle files when they refresh the movie. The server
 asks them to; if it hasn't, open the movie's ⋯ menu in Plex and choose *Refresh Metadata* (in Jellyfin or Emby,
-*Refresh metadata*), and in Plex check the library has *Use local assets* on. Jellyfin and Emby name the tracks by
-the same codes; how they show unknown codes varies by app.
+*Refresh metadata*), and in Plex check the library has *Use local assets* on.
 
 ## 4. Try the choices
 

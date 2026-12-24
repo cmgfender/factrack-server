@@ -65,8 +65,9 @@ const PLAYERS = { plex: "Plex", jellyfin: "Jellyfin", emby: "Emby" };
 const playerName = () => PLAYERS[window.WATCH?.kind] || "your player";
 function watchTracks(w = window.WATCH) {
   const both = w.combined && w.combinedLang && w.combinedLang !== w.lang;
-  // Jellyfin shows the name Factrack gives the file; Plex and Emby can't
-  if (w.kind === "jellyfin") return { facts: "Factrack", both: both ? "Factrack with dialogue" : "" };
+  // Jellyfin shows the name Factrack gives the file, and Emby shows it (with the code) under "(SRT)"; Plex can't
+  if (w.kind === "jellyfin") return { facts: "Factrack", both: both ? "Subtitles + Factrack" : "" };
+  if (w.kind === "emby") return { facts: `Factrack.${w.lang}`, both: both ? `Subtitles+Factrack.${w.combinedLang}` : "" };
   return { facts: trackLabel(w.lang), both: both ? trackLabel(w.combinedLang) : "" };
 }
 // One sentence for places with no room for the steps.
@@ -76,7 +77,7 @@ function watchLine(title = "it") {
 // A sketch of the subtitles menu, so the odd track name is recognised when it turns up.
 function trackMenu(w = window.WATCH) {
   const t = watchTracks(w), tail = !w.kind || w.kind === "plex" ? " (SRT External)" : "";
-  const row = (name, what) => `<li class="pick"><b>${esc(name)}${tail}</b><span>${what}</span></li>`;
+  const row = (name, what) => `<li class="pick"><b>${w.kind === "emby" ? "(SRT) " : ""}${esc(name)}${tail}</b><span>${what}</span></li>`;
   return `<div class="trackmenu"><div class="cap">Subtitles</div><ul><li>Off</li><li>English</li>
     ${row(t.facts, "facts only")}${t.both ? row(t.both, "facts and the dialogue") : ""}</ul></div>`;
 }
@@ -85,17 +86,23 @@ function trackHelp(w = window.WATCH) {
   return `<div class="watchhow"><ol>
       <li><b>Play the title in ${app}</b> as you always do, on a TV, phone or computer.</li>
       <li><b>Open the subtitles menu</b> while it plays.</li>
-      <li><b>Pick “${esc(t.facts)}”.</b> ${w.kind === "jellyfin" ? "That’s the facts." : "That’s Factrack."}${t.both ? ` Want normal subtitles too? Pick “${esc(t.both)}” instead.` : ""}</li>
+      <li><b>Pick “${esc(t.facts)}”.</b> ${w.kind === "jellyfin" ? "That’s the facts. It may be on already." : w.kind === "emby" ? "It’s the small line under “(SRT)”." : "That’s Factrack."}${t.both ? ` Want normal subtitles too? Pick “${esc(t.both)}” instead.` : ""}</li>
       <li><b>Keep watching.</b> Facts pop up where subtitles do${String(w.prefix || "").trim() ? `, starting with ${esc(w.prefix.trim())}` : ""}. There can be several minutes between them.</li>
     </ol>${trackMenu(w)}</div>
     <details class="watchmore"><summary>Can’t find it in the menu?</summary><ul>
-      <li>Some apps show only the code (${codes.join(" or ")}) or the word Unknown.</li>
+      ${w.kind === "emby" ? "<li>Some Emby apps show only “(SRT)”, twice: the first one is the facts. Emby 4.8 calls it “No linguistic content”.</li>"
+        : `<li>Some apps show only the code (${codes.join(" or ")}) or the word Unknown.</li>`}
       <li>The title must say <b>Ready</b> in the Factrack Library.</li>
       ${!w.kind || w.kind === "plex" ? "<li>In Plex, open the title’s ⋯ menu and choose Refresh Metadata. In the library’s settings, turn on “Use local assets”.</li>"
         : w.kind === "files" ? "<li>Close the video and open it again, so the player sees the new subtitle file.</li>"
         : `<li>In ${app}, open the title’s ⋯ menu and choose Refresh metadata.</li>`}
-      ${w.kind === "jellyfin" ? "" : `<li>Why the odd name? Players name a subtitle file after its language. Factrack uses codes that aren’t real languages, so it never replaces your own subtitles.</li>`}
-    </ul></details>`;
+      ${w.kind === "jellyfin" || w.kind === "emby" ? "" : `<li>Why the odd name? Players name a subtitle file after its language. Factrack uses codes that aren’t real languages, so it never replaces your own subtitles.</li>`}
+    </ul></details>
+    ${w.kind === "jellyfin" ? `<details class="watchmore"><summary>Facts always on, or never on by themselves</summary><ul>
+      <li>Jellyfin decides this for each person, in their own <b>Settings › Subtitles</b>. Unless you change it there, it turns on a subtitle file by itself when it finds one.</li>
+      ${w.lang === "zxx" ? "<li><b>Always on</b> (Jellyfin 12 or newer): set Preferred subtitle language to “No linguistic content”.</li>" : ""}
+      <li><b>Never by themselves</b>: set Subtitle mode to “Only Forced”. You can still pick Factrack while you watch.</li>
+    </ul></details>` : ""}`;
 }
 function renderTrackHelp(root = document) {
   $all(".trackhelp", root).forEach(el => {

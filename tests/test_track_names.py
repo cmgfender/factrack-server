@@ -1,4 +1,5 @@
-"""Jellyfin shows a word before the language code as the track's name, so ours is called Factrack there. No network."""
+"""Jellyfin and Emby show a word before the language code as the track's name, so ours is called Factrack there. No
+network."""
 
 import pytest
 
@@ -9,7 +10,7 @@ from factrack.service import Service
 NOTE = {"id": "n1", "start_ms": 5000, "duration_ms": 8000, "lang": "en", "text": "A fact.", "category": "production",
         "anchor": {"text": "Hello there, friend.", "cue_start_ms": 5000}, "origin": "human", "reviewed": True,
         "sources": [{"name": "S", "url": "https://example.org/a", "quote": "A fact."}]}
-FACTS, BOTH = "Film.Factrack.zxx.srt", "Film.Factrack with dialogue.mis.srt"
+FACTS, BOTH = "Film.Factrack.zxx.srt", "Film.Subtitles + Factrack.mis.srt"
 
 
 @pytest.fixture
@@ -35,13 +36,18 @@ def home(tmp_path):
     return service, use, files, video
 
 
-def test_named_in_jellyfin_only(home):
+def test_named_in_jellyfin_and_emby(home):
     _, use, files, _ = home
-    assert use("jellyfin")["status"] == "ready"
-    assert files() == {FACTS, BOTH}
-    for source in ("plex", "emby"):  # moved to another media server: one set of files, under its names
+    for source in ("jellyfin", "emby"):
         assert use(source)["status"] == "ready"
-        assert files() == {"Film.zxx.srt", "Film.mis.srt"}
+        assert files() == {FACTS, BOTH}
+    assert use("plex")["status"] == "ready"  # moved to another media server: one set of files, under its names
+    assert files() == {"Film.zxx.srt", "Film.mis.srt"}
+
+
+def test_facts_come_before_the_whole_dialogue():
+    # Jellyfin's default settings turn on the first subtitle file by itself: never the film's captions nobody asked for
+    assert sorted([FACTS, BOTH]) == [FACTS, BOTH] and sorted([FACTS.lower(), BOTH.lower()]) == [FACTS.lower(), BOTH.lower()]
 
 
 def test_files_from_before_are_renamed_by_the_update(home, monkeypatch):

@@ -83,7 +83,7 @@ class Settings:
     sub_combined_lang: str = "mis"
     # Codes the two tracks had before (kept by update_settings): files of ours still under one are leftovers
     sub_codes_past: list = field(default_factory=list)
-    sub_names_used: bool = False  # files named for Jellyfin (Film.Factrack.zxx.srt) were written: look for those too
+    sub_names_used: bool = False  # files named for Jellyfin or Emby (Film.Factrack.zxx.srt) were written: look for those too
     sub_prefix: str = "ⓘ "
     # Notifications (notify.py): one address, set with its own button in Settings. It works like a password.
     notify_url: str = ""

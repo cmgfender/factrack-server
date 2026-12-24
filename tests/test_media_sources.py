@@ -284,6 +284,8 @@ class FakeMediaServer:
         if p == "/Videos/m1/ms1/Subtitles/3/Stream.srt":
             return httpx.Response(200, content=SRT.encode())
         if p.startswith("/Items/") and p.endswith("/Refresh") and request.method == "POST":
+            if self.kind == "emby" and q.get("ImageRefreshMode") == "None":  # (as the real 4.8, 4.9 and 4.10 answer)
+                return httpx.Response(400, text="Requested value 'None' was not found.")
             self.refreshed.append(p.split("/")[2])
             return httpx.Response(204)
         return httpx.Response(404)
@@ -845,7 +847,7 @@ def test_split_film_and_double_episode_from_jellyfin_and_emby(tmp_path, kind, mo
     store.save_track("movies/tt0111161", dict(_bundle(), official=["n1", "n2"],
                                               notes=[_note("n1", 10_000, "A line from the first part."),
                                                      _note("n2", 3_610_000)]))
-    name = "Factrack." if kind == "jellyfin" else ""
+    name = "Factrack."
     assert svc.publish(f"{kind}-m5")["status"] == "ready"
     assert _starts(part_a.with_name(f"Gull Rock - part a.{name}zxx.srt")) == [10_000]
     assert _starts(part_b.with_name(f"Gull Rock - part b.{name}zxx.srt")) == [10_000]  # 1 h 0 min 10 s into the film
