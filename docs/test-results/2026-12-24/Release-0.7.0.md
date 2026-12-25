@@ -1,6 +1,6 @@
 # Factrack server 0.7.0 release checks
 
-With the v0.7.0 tag checks enabled, 1,313 tests and 10 subtests passed, with one skipped. All 59 browser checks passed on the same code. The package, Settings card, Unraid change list, README image pin and [release notes](../../releases/v0.7.0.md) agree.
+With the v0.7.0 tag checks enabled, 1,478 tests and 10 subtests passed, with one skipped. All 59 browser checks passed on the same code. The package, Settings card, Unraid change list, README image pin and [release notes](../../releases/v0.7.0.md) agree.
 
 ## What changed since 0.6.1
 
@@ -44,6 +44,24 @@ This found nine faults, all fixed: names too long for the new Jellyfin and Emby 
 - Known security holes in the image (Trivy and pip-audit): none that a newer version fixes, after pip was taken out of it. The release workflow was checked with actionlint.
 
 This found ten more faults, all fixed: subtitles that arrived while a title was being read, a new install refusing every file of the one before, changes refused behind a common nginx setup, answers from “thinking” local AI models thrown away, a slow check of long AI sources, one bad community fact blocking every edit of a title, your own facts not coming back after a change of source, titles with an edited file queued again at every look, the folder picker, and **Backup** and **Notifications** hidden in a closed section.
+
+## A fourth round
+
+- 165 rounds of requests, watchers and big jobs timed to clash with each other.
+- A disk that fails at any step, and about 330 power cuts at every point where a file is written, each followed by a restart.
+- 20 days of real community changes replayed on a running server with 680 titles. Each day ends with exactly the files a new server writes.
+- Every key and token the server holds, looked for in logs, messages, backups, the diagnostics file and API answers.
+- An idle server, watched for anything that would keep a disk awake.
+- About 3,700 API answers compared with what `/openapi.json` promises.
+- About 950 random renames, upgrades, changes of settings and restores beside the owner’s own subtitle files. None of those files was changed or lost.
+- The update from 0.6.1 with a title that shows no facts and the owner’s own `Film.srt` beside it, in 12 variants.
+- 6,500 made-up films through the server and the Python, JavaScript, Dart, Swift and C# versions of the timing code: no difference. 18 of them are now shared test cases.
+- The finished Docker image under about 800 random events on media folders and on Jellyfin, each time compared with a brand new server: no difference.
+- About 3,200 small breaks made in the new code on purpose, one at a time, to see if a test notices. The ones that matter and went unnoticed now have tests.
+
+This found these faults, all fixed: the password in a fact collection’s address could show in messages and the diagnostics file, three timing clashes, subtitle files that a power cut left cut off counted as edited by hand, facts that a vote reordered not matching a new server’s, a restored backup that left rewritten files marked as edited by hand, API answers that differed from their description, and a title that kept saying it had no English subtitles after the update. One fault was new in 0.7.0 and never released: when a title showed no facts, Factrack could take the owner’s own `Film.srt` for its file and delete it.
+
+One known gap is left. On a drive without hard links, a power cut within a few microseconds can leave an empty file that counts as edited by hand. **Use Factrack’s facts again** fixes it.
 
 ## Not covered
 

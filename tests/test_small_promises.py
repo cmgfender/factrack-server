@@ -13,7 +13,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from factrack import backup, folders, media, mkvindex, notify, pictures
+from factrack import backup, folders, media, mkvindex, notify, pictures, srt
 from factrack.config import Store
 from factrack.plex import find_mapping
 from factrack.srt import read_srt
@@ -540,3 +540,108 @@ def test_a_setting_nobody_knows_changes_nothing(home):
     s = home.store.settings
     assert r.status_code == 200 and s.notes_level == "light"
     assert s.sub_codes_past == was and not s.sub_names_used and not hasattr(s, "no_such_setting")
+
+
+def test_the_library_watch_tells_when_the_media_server_fails(home, monkeypatch):
+    class Enough(BaseException):
+        pass
+
+    def pause(seconds):
+        raise Enough
+    told = []
+    monkeypatch.setattr(home.svc.notifier, "sources", told.append)
+    home.svc.scan_errors = {"plex": "Plex isn't answering."}
+    with pytest.raises(Enough):
+        appmod._library_watcher(home.svc.store, home.svc, sleep=pause)
+    assert told == [{"plex": "Plex isn't answering."}]
+
+
+def test_a_title_that_shows_facts_again_after_none_is_no_news(tmp_path):
+    """Hiding all facts and showing them again is the owner's own doing. A title's first facts are news."""
+    store = Store(tmp_path)
+    store.update_settings(notify_url="https://ntfy.sh/films", notify_facts=True)
+    n = notify.Notifier(store, lambda: False)
+    n.title("Film 1", "empty", "ready")
+    assert not any(n._waiting.values())
+    n.title("Film 2", "missing", "ready")
+    assert [label for label, _ in n._waiting["facts"]] == ["Film 2"]
+
+
+def test_a_long_job_leaves_no_titles_to_look_at_every_ten_minutes(home):
+    """After "Get facts for every title", the titles without subtitles can be the whole library."""
+    key = _key(home, 1)
+    home.film(1).with_name("Film 1.en.srt").unlink()
+    home.svc.scan()
+    later = lambda: time.time() + 3600
+    for by, looked_at in (("bulk", False), ("nightly", False), ("new", True)):
+        home.svc.store.set_state(key, status="no-subs", queued_by=by, started=time.time(), nosubs_stamp=None)
+        assert (appmod.look_again(home.svc.store, home.svc, {}, now=later) == [key]) is looked_at, by
+    home.idle()
+
+
+def test_a_title_that_stopped_changing_is_left_alone(home):
+    key = _key(home, 1)
+    for f in home.film(1).parent.iterdir():
+        os.utime(f, (1e9, 1e9))
+    home.svc.enqueue(key, "community")
+    home.idle()
+    home.svc.store.set_state(key, changing=True)
+    assert appmod.look_again(home.svc.store, home.svc, {}) == []
+    assert not home.svc.store.get_state(key).get("changing")
+
+
+def test_the_community_can_help_where_the_ai_found_nothing_to_read(home):
+    key = _key(home, 1)
+    home.svc.store.set_state(key, status="no-sources")
+    assert key in appmod.run_scheduled(home.svc.store, home.svc)
+    home.idle()
+    assert home.state(1)["status"] == "ready"
+
+
+def test_the_ai_writes_for_new_titles_only_when_told_to(home, monkeypatch):
+    """The nightly check may settle an unlisted title without opening its video only when no AI would write for it."""
+    monkeypatch.setattr(home.svc, "_nothing_known", lambda track: True)
+    item = home.svc.items[_key(home, 1)]
+    home.svc.store.set_state(item.rating_key, status="new")
+    settings = home.svc.store.settings
+    for provider, when, settled in (("ollama", "new", False), ("ollama", "ask", True), ("none", "new", True)):
+        settings.ai_provider, settings.ai_when = provider, when
+        assert home.svc.scheduled_index_miss(item) is settled, (provider, when)
+
+
+def test_a_quiet_library_is_not_read_again(home, monkeypatch):
+    """Every ten minutes, all day: with nothing new, one small question to the media server is all it takes."""
+    monkeypatch.setattr(home.svc, "library_print", lambda: "same as before")
+    monkeypatch.setattr(home.svc, "unread_titles", lambda since: set())
+    scans = []
+    monkeypatch.setattr(home.svc, "scan", lambda *a, **k: scans.append(1))
+    home.svc.store.set_state(_key(home, 1), skipped_at=time.time())  # (had no match a minute ago, and has one now)
+    last = {}
+    for _ in range(3):
+        assert appmod.library_watch(home.svc.store, home.svc, last) == []
+    assert not scans
+
+
+def test_a_disk_that_fails_is_not_a_film_without_subtitles(home, monkeypatch, tmp_path):
+    """"No subtitles" is looked at again only once a file changes; "couldn't be read" is tried again."""
+    film = home.film(1)
+    monkeypatch.setattr(media, "_unprobed", set())
+    monkeypatch.setattr(media, "_probe", lambda v: media._unprobed.add(str(v)) or {})
+    media._embedded_for_copy.cache_clear()
+    film.with_name("Film 1.en.srt").unlink()
+    with pytest.raises(media.UnreadSubtitles):
+        media.find_dialogue(film, tmp_path)
+    # the subtitle file can't be read, and the video, which can, has none inside
+    film.with_name("Film 1.en.srt").write_text("1\n00:00:01,000 --> 00:00:03,000\nHello there.\n")
+    monkeypatch.setattr(media, "_probe", lambda v: {"streams": [], "format": {}})
+    media._embedded_for_copy.cache_clear()
+    media._unprobed.clear()
+    real = srt.read_srt
+
+    def read(path, *a, **k):
+        if path.name == "Film 1.en.srt":
+            raise OSError(errno.EIO, "Input/output error")
+        return real(path, *a, **k)
+    monkeypatch.setattr(srt, "read_srt", read)
+    with pytest.raises(media.UnreadSubtitles, match="Film 1.en.srt"):
+        media.find_dialogue(film, tmp_path)
