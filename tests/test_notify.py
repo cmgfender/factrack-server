@@ -69,7 +69,20 @@ def test_media_server_trouble_is_said_once(world):
         n.sources({"plex": "Sign in again."})
     assert len(sent) == 1 and b"Sign in again." in sent[0].content
     n.sources({})
-    n.sources({"plex": "Sign in again."}), n.sources({"plex": "Sign in again."})
+    n.sources({"plex": "Plex doesn't answer."}), n.sources({"plex": "Plex doesn't answer."})
+    assert len(sent) == 2 and b"doesn't answer" in sent[1].content  # another trouble
+
+
+def test_a_media_server_that_comes_and_goes_is_reported_once_a_day(world):
+    """A network that dropped every few minutes sent the same message each time, seven in ten hours."""
+    _, n, sent, clock, _ = world
+    for hour in range(20):
+        clock[0] = hour * 3600
+        n.sources({"plex": "x"}), n.sources({"plex": "x"}), n.sources({})
+    assert len(sent) == 1
+    for hour in range(20, 30):  # and now it stays away: said again once a day has passed
+        clock[0] = hour * 3600
+        n.sources({"plex": "x"})
     assert len(sent) == 2
 
 

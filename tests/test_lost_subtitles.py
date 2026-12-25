@@ -7,6 +7,7 @@ import re
 import pytest
 
 from factrack import media
+from factrack import service as service_module
 from factrack.srt import read_srt
 from factrack.web import app as appmod
 from test_leftovers import Home
@@ -184,3 +185,43 @@ def test_a_video_still_being_copied_is_read_again_once_it_is_whole(home, monkeyp
         os.utime(f, (1e9, 1e9))
     home.day()
     assert not home.state(1).get("changing") and appmod.look_again(home.store, home.svc, {}) == []
+
+
+@pytest.mark.parametrize("known, copy, stays", [
+    (None, (b"x" * 5000, 101_000), False),       # another encode, whose length was never read before
+    (None, (b"video.", 100_000), None),          # one byte more of five: too much to tell for a file this small
+    (100_000, (b"x" * 5000, 100_400), True),     # the same length: the same cut, saved again
+    (100_000, (b"x" * 5000, 112_000), False),    # twelve seconds of logos more
+    (100_000, (b"x" * 5000, None), True),        # can't be read, or is still being copied: no telling
+])
+def test_facts_timed_to_another_copy_go_when_nothing_times_them_to_this_one(home, monkeypatch, known, copy, stays):
+    """Radarr saved a better copy under the same name, without English subtitles: the player went on showing the
+    facts at the old copy's times, seconds or whole scenes off."""
+    monkeypatch.setattr(service_module, "known_duration_ms", lambda video: known)
+    home.set(sub_prefix="* ")  # written again, with this copy noted
+    data, length = copy
+    _lose(home, 1)
+    home.film(1).write_bytes(data)
+    monkeypatch.setattr(service_module, "video_duration_ms", lambda video: length)
+    home.day()
+    state = home.state(1)
+    assert state["status"] == "no-subs"
+    if stays is not None:
+        assert home.film(1).with_name("Film 1.zxx.srt").exists() == stays
+        assert ("still show in your player" in state["message"]) == stays
+    assert _starts(home, 2) == [13_000]
+    _subtitles(home, 1, 20)
+    home.day()
+    assert home.state(1)["status"] == "ready" and _starts(home, 1) == [21_000]
+
+
+def test_a_copy_replaced_after_moving_to_another_media_server_is_still_noticed(home, monkeypatch):
+    """What each file was written for is known by its place, whichever server listed it then."""
+    key = next(k for k, i in home.svc.items.items() if i.title.startswith("Film 1"))
+    home.store.state["@jellyfin:jellyfin-1"] = {"copies": dict(home.state(1)["copies"])}
+    home.store.set_state(key, copies=None)
+    _lose(home, 1)
+    home.film(1).write_bytes(b"x" * 5000)
+    monkeypatch.setattr(service_module, "video_duration_ms", lambda video: 100_000)
+    home.day()
+    assert not home.film(1).with_name("Film 1.zxx.srt").exists()

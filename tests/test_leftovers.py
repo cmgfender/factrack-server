@@ -1332,3 +1332,36 @@ def test_a_named_track_belongs_to_the_video_it_is_named_after(tmp_path):
     assert [v.name for v in videos([str(tmp_path)], strays=strays, codes=(
         "zxx", "mis", "Factrack.zxx", "Subtitles + Factrack.zxx", "Factrack.mis", "Subtitles + Factrack.mis"))] == ["Heat.mkv"]
     assert sorted(p.name for p in strays) == ["Gone.Factrack.zxx.srt", "Gone.zxx.srt"]
+
+
+def test_a_display_change_made_with_another_source_reaches_the_titles_of_the_one_before(home):
+    """How many facts was changed while Jellyfin was in use. Back at the media folders, their titles kept the old
+    choice for good: a change is written to the titles of the source in use only."""
+    folders = {"folders": [str(home.media)]}
+    home.svc.change_media("jellyfin", server_id="s", jellyfin_url="http://192.168.1.10:8096", jellyfin_token="t",
+                          jellyfin_user_id="u")
+    home.set(sub_prefix="* ")
+    assert "* A fact" not in home.film(1).with_name("Film 1.zxx.srt").read_text(encoding="utf-8")
+    assert home.c.post("/api/ui/folders", json=folders).status_code == 200
+    home.idle()
+    assert "* A fact" in home.film(1).with_name("Film 1.zxx.srt").read_text(encoding="utf-8")
+    assert appmod.run_scheduled(home.store, home.svc) == []
+
+    # The server stopped before it could: the daily check does it.
+    for key in list(home.svc.items):
+        home.store.set_state(key, look="another")
+    assert len(appmod.run_scheduled(home.store, home.svc)) == 2
+    home.idle()
+    assert appmod.run_scheduled(home.store, home.svc) == []
+
+
+def test_files_written_for_another_media_server_go_with_the_facts(home):
+    """The community withdrew a title's facts while another media server was in use: the title is new to this one, and
+    the files beside its video went on showing them."""
+    home.repo.bundles.clear()
+    home.svc.forget_community(None)
+    for key in list(home.svc.items):
+        home.store.state.pop(home.store.state_key(key), None)
+    assert appmod.run_scheduled(home.store, home.svc) == []
+    assert home.state(1)["status"] == "missing"
+    assert not [p for p in home.media.rglob("*.srt") if not p.name.endswith(".en.srt")]

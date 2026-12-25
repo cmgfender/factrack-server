@@ -68,7 +68,7 @@ MAX_BODY_BYTES = 16 << 20
 RESCAN_EVERY_S = 30  # with no titles found, look again this often at most (ensure_scanned)
 SCAN_PATIENCE_S = 20  # how long a request waits for a library reading already under way (ensure_scanned)
 # settings that change what's in the subtitle files: changing one rewrites them for every title
-RENDER_KEYS = ("notes_source", "notes_categories", "notes_spoilers", "notes_set", "notes_level", "notes_lang", "sub_prefix", "sub_lang", "sub_combined", "sub_combined_lang")
+RENDER_KEYS = Service.LOOK
 log = logging.getLogger("factrack")
 
 
@@ -651,8 +651,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             changes["ai_model"] = new  # a retired model would only fail: save its replacement instead
         # (which communities are read decides what a title shows as much as the display settings do: a title went
         # on saying "Showing 12 facts, from the community", and showing them, after the community was switched off)
-        before = {k: getattr(store.settings, k) for k in RENDER_KEYS + ("community_enabled", "community_url",
-                                                                        "community_extra")}
+        before = {k: getattr(store.settings, k) for k in RENDER_KEYS + ("community_url", "community_extra")}
         store.update_settings(**changes)
         if any(k.startswith("community_") for k in changes):
             service.forget_community(None)
@@ -3729,9 +3728,9 @@ def run_scheduled(store: Store, service: Service) -> list[str]:
             trigger = "community"  # nothing for the AI to read, but the community has facts for it now
         elif status in ("ready", "empty") and item.track_key and (
                 service.copy_changed(key, item) or service.file_deleted(key, item)
-                or service.written_elsewhere(key, item) and service.local_videos(item)):
-            # a better copy saved over the old one, new or re-synced subtitles, or a file of ours that something
-            # deleted: fit again, never asking the AI
+                or service.looks_old(key) or service.written_elsewhere(key, item) and service.local_videos(item)):
+            # a better copy saved over the old one, new or re-synced subtitles, a file of ours that something
+            # deleted, or one written under other display settings: fit again, never asking the AI
             trigger = "community"
         elif s.community_updates and status in ("ready", "empty") and item.track_key:
             try:  # community notes added, removed, corrected, retimed or checked: refit and rewrite (no AI)

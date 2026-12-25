@@ -417,6 +417,17 @@ def video_duration_ms(video: Path) -> int | None:
         return None
 
 
+def known_duration_ms(video: Path) -> int | None:
+    """video_duration_ms(), only when this file has been read already: never starts ffprobe."""
+    try:
+        st = video.stat()
+    except OSError:
+        return None
+    with _probes_lock:
+        read = (str(video), st.st_size, st.st_mtime_ns, st.st_ctime_ns) in _probes
+    return video_duration_ms(video) if read else None
+
+
 def clock_start_ms(video: Path) -> int:
     """Where the file's clock starts. Players count from there: a disc's .m2ts often starts minutes in."""
     try:

@@ -31,7 +31,7 @@ from . import client as client_mod, llm as llm_mod
 from .config import UNFINISHED, Settings, Store, read_json, remove_if_old
 from .generate import generate_notes
 from .media import (NoSubtitles, UnreadSubtitles, edition_name, embedded_text_streams, find_dialogue, glob_escape,
-                    sidecar_candidates, stacked, unplaced_parts, video_duration_ms, VIDEO_EXTS)
+                    sidecar_candidates, stacked, unplaced_parts, video_duration_ms, known_duration_ms, VIDEO_EXTS)
 from .notify import Notifier
 from .pictures import WHERE as PICTURES_WHERE, fit as fit_pictures, line_times, picture_streams
 from .plex import PlexItem, PlexServer, _files, _rows, map_path, media_app, optimized_copy, own_subtitle_streams, plex_subtitle_streams
@@ -531,7 +531,8 @@ class Service:
                     and isinstance(st.get("files"), list) and it.files and sorted(st["files"]) != sorted(it.files)):
                 self._files_changed(key, it, st["files"])
                 continue
-            if switched and self.written_elsewhere(key, it):
+            if switched and (self.written_elsewhere(key, it)
+                             or st.get("status") in ("ready", "empty") and st.get("look") != self._look()):
                 self.enqueue(key, "community")
                 continue
             if not st and it.track_key and self.store.load_track(it.track_key):
@@ -1369,6 +1370,20 @@ class Service:
         if was != now:
             log.info("%s: its video or subtitle files changed; fitting its notes again", item.label)
         return was != now
+
+    # The choices that decide what a title's files hold and what they are called.
+    LOOK = ("notes_source", "notes_categories", "notes_spoilers", "notes_set", "notes_level", "notes_lang", "sub_prefix",
+            "sub_lang", "sub_combined", "sub_combined_lang", "community_enabled")
+
+    def _look(self) -> str:
+        choices = [getattr(self.store.settings, k) for k in self.LOOK]
+        return hashlib.sha256(json.dumps(choices, default=str).encode()).hexdigest()[:12]
+
+    def looks_old(self, key: str) -> bool:
+        """Were this title's files written under other display settings? A change is written to the titles of the media
+        server in use only: back at the one used before, its titles kept the old Amount for good."""
+        state = self.store.get_state(key)
+        return bool(state.get("look")) and state["look"] != self._look() and not state.get("after_viewing")
 
     def written_elsewhere(self, key: str, item: PlexItem) -> bool:
         """Back to a media server, or to media folders, used before: the title still says what it showed then, but its
@@ -2362,8 +2377,12 @@ class Service:
             fields = self._missing_fields(state, message)
             if any(state.get(k) != v for k, v in fields.items()):
                 self.store.set_state(key, trigger="nightly", **fields)
-        if state.get("sidecar") and self._miss_confirmed(item) and self._withdraw_files(item):
-            # files left by a version that kept them after a withdrawal (0.4.21 to 0.6.0)
+        left = state.get("sidecar") or state.get("status", "new") == "new" and any(
+            self._receipt(v.with_name(f"{v.stem}.{code}.srt")).is_file()
+            for v in self._mapped(item) for code in self._all_codes(v))
+        if left and self._miss_confirmed(item) and self._withdraw_files(item):
+            # files left by a version that kept them after a withdrawal (0.4.21 to 0.6.0), or written for this video
+            # when another media server listed it
             self.store.set_state(key, sidecar=None, message=message)
         return True
 
@@ -2935,10 +2954,62 @@ class Service:
         log.info("%s: no subtitles to time its facts to now; its files stay as they are", item.label)
         return self.store.set_state(key, nosubs_stamp=None, **self._no_dialogue(key, item, why))
 
+    def _copies(self, item: PlexItem) -> dict[str, list]:
+        """Which copy of each video a title's files are being written for: its size, its length where that has been
+        read, and when. Kept by the video's place, which stays the same under another media server."""
+        out = {}
+        for video in self.local_videos(item):
+            try:
+                out[self._video_id(video)] = [video.stat().st_size, known_duration_ms(video), int(time.time())]
+            except OSError:
+                continue
+        return out
+
+    @staticmethod
+    def _video_id(video: Path) -> str:
+        return hashlib.sha256(str(video).encode("utf-8", "surrogateescape")).hexdigest()[:16]
+
+    OTHER_COPY_SIZE, OTHER_COPY_MS = 0.02, 1500  # a file only tagged, or given another cover, is still the same copy
+
+    def _another_copy(self, video: Path) -> bool:
+        """Is this another encode or cut than the one its files were written for? Radarr saves a better copy under
+        the same name."""
+        place = self._video_id(video)
+        # (the title can be listed by another media server since, which knows nothing of what was written then)
+        known = [was for st in list(self.store.state.values()) if isinstance(st, dict) and isinstance(st.get("copies"), dict)
+                 and isinstance(was := st["copies"].get(place), list) and len(was) == 3
+                 and type(was[0]) is int and type(was[2]) is int]
+        if not known:
+            return False
+        size_then, length_then, _ = max(known, key=lambda was: was[2])
+        size = video.stat().st_size
+        if size == size_then or not (length := self._file_length(video)):
+            return False
+        if type(length_then) is int:
+            return abs(length - length_then) > self.OTHER_COPY_MS
+        return abs(size - size_then) > self.OTHER_COPY_SIZE * max(size, size_then)
+
+    def _clear_replaced(self, item: PlexItem) -> None:
+        """A title without dialogue to time its facts to keeps the files it has, except beside a video that was
+        replaced by another copy since: they hold that one's times, seconds or whole scenes away from this one's."""
+        gone = 0
+        with self._sidecar_lock:
+            for video in self.local_videos(item):
+                ours = [p for code in self._all_codes(video) if self._owned(p := video.with_name(f"{video.stem}.{code}.srt"))]
+                if ours and self._another_copy(video):
+                    for p in ours:
+                        self._remove_own(p)
+                    gone += len(ours)
+        if gone:
+            log.info("%s: its video was replaced by another copy, without subtitles to time the facts to: removed %d "
+                     "subtitle file%s", item.label, gone, "" if gone == 1 else "s")
+            self.refresh_in_app(item)
+
     def _still_showing(self, item: PlexItem) -> str:
         """For a title that had facts and has lost its dialogue subtitles: its files from before are still there,
         so players still show them. Say so, next to "No subtitles found"."""
         try:
+            self._clear_replaced(item)
             return " The facts written earlier still show in your player." if self.own_sidecars(item) else ""
         except OSError:
             return ""
@@ -2971,6 +3042,7 @@ class Service:
         videos = self.local_videos(item)
         if cue_video is None and videos:
             cue_video = videos[0]
+        look = self._look()
         track, cues = self.bundle_for_item(item, cues=cues, video=cue_video)
         if track is None:
             return self.store.set_state(rating_key, **self._no_facts(rating_key, item, "No facts to show yet."))
@@ -2989,7 +3061,7 @@ class Service:
             # What was looked at is noted like for any other title: without it, every look at the title's page and
             # every check found "something new" and queued it again.
             return self.store.set_state(rating_key, status="ready", progress=1, message=str(e),
-                                        track_key=item.track_key, files=list(item.files),
+                                        track_key=item.track_key, files=list(item.files), look=look,
                                         stamp=self._stamp_read(rating_key, item),
                                         community_print=self.community_print(item.track_key),
                                         community_ids=self.community_ids(item.track_key))
@@ -3022,6 +3094,7 @@ class Service:
                       track_key=item.track_key,  # which title the files hold: a match fixed later is noticed
                       files=list(item.files),  # and beside which video files: an upgraded copy is noticed
                       stamp=self._stamp_read(rating_key, item),  # and what they were fitted to: one saved over the old is too
+                      copies=self._copies(item), look=look,
                       unchecked=sync.get("unchecked", count_unchecked(track)),
                       community_print=self.community_print(item.track_key),
                       community_ids=self.community_ids(item.track_key), sidecar=str(srt), sync=sync, message=msg,
@@ -3840,7 +3913,7 @@ class Service:
                 if deferred is not None:
                     deferred.add(key)
                 return 0
-            stamp = self._stamp_read(key, item)
+            stamp, look = self._stamp_read(key, item), self._look()
             timed, bundle, cues = self._timed_copy(key, item, videos)
             if not bundle:
                 # Nothing left to show under the settings as they are now (the community switched off, or Where
@@ -3864,7 +3937,7 @@ class Service:
             self.store.set_state(key, after_viewing=True)
             return 0
         except HandEdited as exc:  # ("Subtitle update failed" read like a fault for a file left alone on purpose)
-            self.store.set_state(key, message=str(exc))
+            self.store.set_state(key, message=str(exc), look=look)
             log.info("%s: %s", key, exc)
             return 0
         except Exception as exc:  # one bad title shouldn't stop the rest
@@ -3885,7 +3958,7 @@ class Service:
         # The same status line as Send to Plex: where the notes came from and what this copy leaves out stay.
         self.store.set_state(key, status="ready" if shown else "empty", notes=shown, available=total, sync=stats,
                              sidecar=str(srt), unchecked=stats.get("unchecked", count_unchecked(bundle)), track_key=item.track_key, files=list(item.files),
-                             stamp=stamp,
+                             stamp=stamp, copies=self._copies(item), look=look,
                              message=showing(shown, total, s.notes_level, self.store.get_state(key).get("origin"),
                                              len(stats.get("hidden") or [])) + ("" if shown else self._none_chosen(bundle)))
         return 1

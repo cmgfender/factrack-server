@@ -23,6 +23,7 @@ QUIET_S = 30          # after the last title, once nothing else is waiting
 WAIT_S = 6 * 3600     # a first run over a big library can take days: say how it's going this often
 RETRY_S = (60, 600, 3600, 6 * 3600)  # after a message didn't get through
 SHOWN = 5             # titles named in one message
+SAME_S = 24 * 3600    # a media server that comes and goes is reported once a day, not each time it goes
 DISCORD_MAX = 2000
 
 
@@ -80,7 +81,8 @@ class Notifier:
         self._waiting: dict[str, list[tuple[str, str]]] = {"facts": [], "review": [], "problem": []}
         self._first = self._last = 0.0
         self._thread: threading.Thread | None = None
-        self._sources: dict[str, int] = {}  # source -> looks in a row it failed
+        self._sources: dict[str, tuple[int, bool]] = {}  # source -> looks in a row it failed, and was that reported
+        self._said: dict[str, tuple[str, float]] = {}  # source -> what was last reported about it, and when
         self._unsent: list[tuple[float, int, tuple]] = []  # (when to try again, tries so far, what _send was given)
 
     def wanted(self, event: str) -> bool:
@@ -152,14 +154,18 @@ class Notifier:
 
     def sources(self, errors: dict[str, str]) -> None:
         """Each look at the media server: said once when it has failed twice in a row (a restart fails one look),
-        and again only after it has worked in between."""
+        and again only after it has worked in between, for the same trouble at most once a day."""
         for source in list(self._sources):
             if source not in errors:
                 del self._sources[source]
         for source, why in errors.items():
-            self._sources[source] = self._sources.get(source, 0) + 1
-            if self._sources[source] == 2 and self.wanted("problem"):
+            looks, told = self._sources.get(source, (0, False))
+            before, at = self._said.get(source, ("", 0.0))
+            if (looks and not told and (why != before or self.clock() - at >= SAME_S)
+                    and self.wanted("problem")):
+                told, self._said[source] = True, (why, self.clock())
                 self._send("problem", "Factrack can't read your media", why)
+            self._sources[source] = looks + 1, told
 
     def _send(self, event: str, head: str, text: str, titles: list[str] = (), tries: int = 0) -> None:
         s = self.store.settings
