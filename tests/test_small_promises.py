@@ -7,9 +7,11 @@ import os
 import random
 import time
 import zipfile
+from pathlib import Path
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 
 from factrack import backup, folders, media, mkvindex, notify, pictures
 from factrack.config import Store
@@ -346,6 +348,23 @@ def test_a_track_packed_in_a_way_it_cant_read_is_left_to_ffmpeg(how, readable):
         assert (got.packed, got.prefix) == (("zlib", b"") if how and b"ab" not in how else (None, b"ab" if how else b""))
 
 
+def test_the_index_is_read_by_the_files_own_clock(tmp_path):
+    """Nearly every .mkv counts in milliseconds. One that doesn't had better say so in every time read from it."""
+    film = (Path(__file__).parent / "data" / "subtitles.mkv").read_bytes()
+    scale = bytes.fromhex("2ad7b183")
+    assert film.count(scale + (1_000_000).to_bytes(3, "big")) == 1
+    slow = tmp_path / "slow.mkv"
+    slow.write_bytes(film.replace(scale + (1_000_000).to_bytes(3, "big"), scale + (2_000_000).to_bytes(3, "big")))
+    got = mkvindex.lines(slow, 0, 4, text=True)
+    assert [(x.start_ms, x.end_ms) for x in got[:2]] == [(2_000, 5_000), (8_000, 11_000)]
+
+
+def test_a_track_with_a_clock_of_its_own_is_left_to_ffmpeg():
+    plain = _el("d7", b"\1") + _el("83", b"\x11") + _el("86", b"S_TEXT/UTF8")
+    assert mkvindex._subtitle_tracks(_el("ae", plain + _el("23314f", b"\x3f\xf0\0\0\0\0\0\0"))) == [None]
+    assert mkvindex._subtitle_tracks(_el("ae", plain.replace(b"\x11", b"\1"))) == []  # the picture
+
+
 # ---- Radarr and Sonarr ----
 
 def test_radarr_knows_a_film_whose_name_looks_like_an_episode(tmp_path):
@@ -482,3 +501,42 @@ def test_another_copy_with_only_pictures_has_them_read(home, monkeypatch):
     key = next(k for k, i in home.svc.items.items() if str(video) in i.files)
     home.svc.process(key, trigger="community")
     assert set(read) == {other}
+
+
+def test_a_start_goes_on_with_all_that_was_waiting(home, monkeypatch):
+    ran = []
+    for name in ("look_again", "owed_facts", "arrived_while_off"):
+        monkeypatch.setattr(appmod, name, lambda *a, name=name, **k: ran.append(name))
+    monkeypatch.setattr(home.svc, "finish_lost", lambda: ran.append("finish_lost"))
+    monkeypatch.setattr(appmod.time, "sleep", lambda s: None)
+    started = []
+    real = appmod.threading.Thread
+
+    def thread(target=None, **k):  # (the server's own are only noted, not started)
+        if getattr(target, "__module__", "") != appmod.__name__:
+            return real(target=target, **k)
+        started.append(target)
+        return real(target=lambda: None)
+    monkeypatch.setattr(appmod.threading, "Thread", thread)
+    with TestClient(appmod.create_app(home.svc.store, home.svc)):
+        pass
+    library, = (t for t in started if t.__name__ == "startup_library")
+    library()
+    assert ran == ["look_again", "owed_facts", "finish_lost", "arrived_while_off"]
+
+
+def test_only_a_backup_may_be_big(home):
+    big = b" " * (appmod.MAX_BODY_BYTES + 1)
+    assert home.c.post("/api/ui/settings", content=big).status_code == 413
+    assert home.c.post("/api/ui/restore-backup", content=big).status_code == 400  # looked at, and no backup
+    r = home.c.post("/api/v1/tracks/movies/tt0000001/fit", content=b" " * (appmod.MAX_DIALOGUE_BYTES + 1))
+    assert r.status_code == 413 and f"{appmod.MAX_DIALOGUE_BYTES // 1_000_000} MB" in r.json()["detail"]
+
+
+def test_a_setting_nobody_knows_changes_nothing(home):
+    was = home.store.settings.sub_codes_past
+    r = home.c.post("/api/ui/settings", json={"no_such_setting": True, "sub_codes_past": ["xx"], "sub_names_used": True,
+                                              "notes_level": "light"})
+    s = home.store.settings
+    assert r.status_code == 200 and s.notes_level == "light"
+    assert s.sub_codes_past == was and not s.sub_names_used and not hasattr(s, "no_such_setting")
