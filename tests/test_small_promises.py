@@ -226,6 +226,26 @@ def test_the_owners_subtitles_are_never_taken_for_ours(home, name, sign):
 
 
 @pytest.mark.parametrize("sign", ["\u24d8 ", ""])
+def test_the_owners_subtitles_after_an_update(home, sign):
+    """Earlier versions kept no word on whether a file of theirs shows facts."""
+    own = home.film(1).with_name("Film 1.srt")
+    home.film(1).with_name("Film 1.en.srt").rename(own)
+    said = own.read_bytes()
+    home.set(sub_prefix=sign)
+    home.store.save_layer("movies/tt0000001", {"hidden": ["a"]})
+    home.day()
+    for receipt in (home.root / "config" / "sidecars").iterdir():
+        receipt.write_text(receipt.read_text().split()[0])
+    home.restart()
+    for hidden, status in ((["a"], "empty"), ([], "ready")):
+        home.store.save_layer("movies/tt0000001", {"hidden": hidden})
+        home.svc.scan()
+        home.svc.enqueue(_key(home, 1), "community")
+        home.idle()
+        assert home.state(1)["status"] == status and own.read_bytes() == said
+
+
+@pytest.mark.parametrize("sign", ["\u24d8 ", ""])
 def test_a_file_of_ours_that_radarr_renamed_still_goes(home, sign):
     home.set(sub_prefix=sign)
     film = home.film(1)
@@ -448,3 +468,17 @@ def test_a_closed_folder_anywhere_in_the_library_is_said_in_setup(home, monkeypa
     monkeypatch.setattr(servicemod, "cannot_write",
                         lambda folder, sure=False: OSError(errno.EROFS, "Read-only file system", str(folder)) if folder == shut else None)
     assert "ead-only" in home.svc.write_trouble()
+
+
+def test_another_copy_with_only_pictures_has_them_read(home, monkeypatch):
+    """A 4K rip beside the 1080p one: its own picture subtitles time its facts, once somebody has read them."""
+    video = home.film(1)
+    other = video.with_name(video.stem + " - 2160p.mkv")
+    other.write_bytes(b"another video")
+    read = []
+    monkeypatch.setattr(home.svc, "read_pictures", lambda v, key, progress=None: read.append(v) or False)
+    home.svc.scan()
+    home.idle()
+    key = next(k for k, i in home.svc.items.items() if str(video) in i.files)
+    home.svc.process(key, trigger="community")
+    assert set(read) == {other}

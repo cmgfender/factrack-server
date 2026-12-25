@@ -3054,15 +3054,16 @@ class Service:
         return any(path.name.endswith(f".{c}.srt") for c in self._all_codes() if c not in ("en", "eng"))
 
     def _shows_a_fact(self, data: bytes, digest: bytes) -> bool:
-        """...or its words. With no sign before each fact (Settings), the record of the file says it: twice the same
-        digest for one without facts (write_sidecar). An empty file is nobody's dialogue."""
+        """...or its words. With no sign before each fact (Settings), the record of the file says it: three times the
+        same digest, twice for one without facts (write_sidecar). Once, by an earlier version, says nothing. An empty
+        file is nobody's dialogue."""
         sign = self.store.settings.sub_prefix.strip()
         if not data.strip() or Settings.sub_prefix.strip().encode() in data or sign and sign.encode() in data:
             return True
         if sign:
             return False
         with self._receipt_lock:
-            return any(len(p.read_bytes().split()) == 1 for p in (self._receipts_by_digest or {}).get(digest, ()) if p.is_file())
+            return any(len(p.read_bytes().split()) == 3 for p in (self._receipts_by_digest or {}).get(digest, ()) if p.is_file())
 
     @staticmethod
     def _committed_digest(receipt: Path) -> bytes | None:
@@ -3570,7 +3571,8 @@ class Service:
             self._receipt(dest).parent.mkdir(exist_ok=True)
             for path, content in outputs.items():
                 digest = hashlib.sha256(content.encode()).hexdigest()
-                record = digest if fitted.get("notes") else f"{digest}\n{digest}"  # (see _shows_a_fact)
+                times = 2 if not fitted.get("notes") else 1 if s.sub_prefix.strip() else 3  # (see _shows_a_fact)
+                record = "\n".join([digest] * times)
                 if path.is_file():
                     self._refuse_to_replace(path)
                     old_digest = hashlib.sha256(path.read_bytes()).hexdigest()

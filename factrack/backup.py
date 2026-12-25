@@ -86,7 +86,7 @@ def make(store: Store, with_secrets: bool = False) -> bytes:
         for p in (store.root / "sidecars").glob("*"):
             if _DIGEST.fullmatch(p.name) and not p.is_symlink():
                 try:
-                    receipts[p.name] = p.read_text(encoding="ascii", errors="replace").split()[:2]
+                    receipts[p.name] = p.read_text(encoding="ascii", errors="replace").split()[:3]
                 except OSError:  # its subtitle file was removed just now
                     continue
         z.writestr("subtitle-files.json", json.dumps(receipts))
@@ -223,7 +223,7 @@ def restore(store: Store, files: dict[str, bytes], settings: dict) -> None:
             if (_DIGEST.fullmatch(name) and isinstance(digests, list) and digests
                     and all(isinstance(d, str) and _DIGEST.fullmatch(d) for d in digests)
                     and not _says_something(folder / name)):
-                _write(folder / name, "\n".join(digests[:2]).encode())
+                _write(folder / name, "\n".join(digests[:3]).encode())
         store._write_json(store.root / "settings.json", settings, private=True)
         store.settings = store._load_settings()
         state = json.loads(files.get("state.json", b"{}"))
