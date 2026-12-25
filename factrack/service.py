@@ -1370,6 +1370,11 @@ class Service:
             return False
         if was != now:
             log.info("%s: its video or subtitle files changed; fitting its notes again", item.label)
+        elif "copies" not in self.store.get_state(key):  # written before 0.7, and still the same video
+            if self._timed_by_nothing(self.store.get_state(key)):
+                log.info("%s: its facts were written with no subtitles to time them to; looking again", item.label)
+                return True
+            self.store.set_state(key, copies=self._copies(item))
         return was != now
 
     # The choices that decide what a title's files hold and what they are called.
@@ -2971,18 +2976,27 @@ class Service:
     def _video_id(video: Path) -> str:
         return hashlib.sha256(str(video).encode("utf-8", "surrogateescape")).hexdigest()[:16]
 
+    @staticmethod
+    def _timed_by_nothing(state: dict) -> bool:
+        """Did 0.6.1 write this title's files again, after a change in Settings, when its subtitles were gone? They
+        hold the community's own times then, seconds or whole scenes off on another copy. (A whole number for the
+        speed: nothing was compared with it. 0.7 never does this, and notes the copies it writes for.)"""
+        fit = state.get("sync")
+        return (isinstance(fit, dict) and "copies" not in state and bool(fit.get("notes")) and fit.get("anchored") == 0
+                and type(fit.get("speed")) is int)
+
     OTHER_COPY_SIZE, OTHER_COPY_MS = 0.02, 1500  # a file only tagged, or given another cover, is still the same copy
 
-    def _another_copy(self, video: Path) -> bool:
-        """Is this another encode or cut than the one its files were written for? Radarr saves a better copy under
-        the same name."""
+    def _another_copy(self, video: Path, ours: list[Path], untimed: bool) -> bool:
+        """Is this another encode or cut than the one its files (`ours`) were timed to? Radarr saves a better copy
+        under the same name. (`untimed`: before 0.7 they were timed to none, see _timed_by_nothing.)"""
         place = self._video_id(video)
         # (the title can be listed by another media server since, which knows nothing of what was written then)
         known = [was for st in list(self.store.state.values()) if isinstance(st, dict) and isinstance(st.get("copies"), dict)
                  and isinstance(was := st["copies"].get(place), list) and len(was) == 3
                  and type(was[0]) is int and type(was[2]) is int]
-        if not known:
-            return False
+        if not known:  # written before 0.7: a video saved long after its facts can't be the one they were timed to
+            return untimed or max(p.stat().st_mtime for p in ours) + 3600 < video.stat().st_mtime <= time.time()
         size_then, length_then, _ = max(known, key=lambda was: was[2])
         size = video.stat().st_size
         if size == size_then or not (length := self._file_length(video)):
@@ -2996,9 +3010,14 @@ class Service:
         replaced by another copy since: they hold that one's times, seconds or whole scenes away from this one's."""
         gone = 0
         with self._sidecar_lock:
-            for video in self.local_videos(item):
-                ours = [p for code in self._all_codes(video) if self._owned(p := video.with_name(f"{video.stem}.{code}.srt"))]
-                if ours and self._another_copy(video):
+            beside = {video: [p for code in self._all_codes(video)
+                              if self._owned(p := video.with_name(f"{video.stem}.{code}.srt"))]
+                      for video in self.local_videos(item)}
+            every = {str(p) for ours in beside.values() for p in ours}
+            untimed = bool(every) and any(isinstance(st, dict) and st.get("sidecar") in every and self._timed_by_nothing(st)
+                                          for st in list(self.store.state.values()))
+            for video, ours in beside.items():
+                if ours and self._another_copy(video, ours, untimed):
                     for p in ours:
                         self._remove_own(p)
                     gone += len(ours)

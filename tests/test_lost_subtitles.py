@@ -3,6 +3,7 @@ now, keeps the files it has, and is looked at again."""
 
 import os
 import re
+import time
 
 import pytest
 
@@ -213,6 +214,54 @@ def test_facts_timed_to_another_copy_go_when_nothing_times_them_to_this_one(home
     _subtitles(home, 1, 20)
     home.day()
     assert home.state(1)["status"] == "ready" and _starts(home, 1) == [21_000]
+
+
+def _written_before_copies_were_noted(home):
+    key = next(k for k, i in home.svc.items.items() if i.title.startswith("Film 1"))
+    home.store.state[key].pop("copies")
+    return key
+
+
+@pytest.mark.parametrize("later, stays", [(7200, False), (600, True), (-86400, True)])
+def test_a_copy_replaced_before_the_update_is_told_by_its_time(home, later, stays):
+    """0.6.1 left the old copy's facts beside a film replaced by one without subtitles, and noted no copy. A video
+    saved hours after its facts were written isn't the one they were timed to; a library copied to a new drive has
+    both saved within minutes."""
+    track = home.film(1).with_name("Film 1.zxx.srt")
+    _written_before_copies_were_noted(home)
+    _lose(home, 1)
+    home.film(1).write_bytes(b"another copy")
+    then = time.time() - 100_000
+    for file in (track, home.film(1).with_name("Film 1.mis.srt")):
+        os.utime(file, (then, then))
+    os.utime(home.film(1), (then + later, then + later))
+    home.day()
+    assert home.state(1)["status"] == "no-subs" and track.exists() == stays
+
+
+@pytest.mark.parametrize("back", [False, True])
+def test_facts_061_wrote_again_without_subtitles_are_put_right_after_the_update(home, back):
+    """0.6.1 wrote a title that had lost its subtitles again at the community's own times when Settings changed, and
+    called it ready. Its files are as that left them, so nothing looked at it again."""
+    key = _written_before_copies_were_noted(home)
+    if not back:
+        _lose(home, 1)
+    fit = {"notes": 1, "anchored": 0, "hidden": [], "speed": 1, "unchecked": 0}
+    home.store.set_state(key, sync=fit, stamp=home.svc.copy_stamp(home.svc.items[key]))
+    home.day()
+    if back:
+        assert home.state(1)["status"] == "ready" and _starts(home, 1) == [13_000]
+        assert appmod.run_scheduled(home.store, home.svc) == []
+    else:
+        assert home.state(1)["status"] == "no-subs" and "still show" not in home.state(1)["message"]
+        assert not list(home.film(1).parent.glob("*.zxx.srt")) and not list(home.film(1).parent.glob("*.mis.srt"))
+    assert _starts(home, 2) == [13_000]
+
+
+def test_the_copy_of_a_title_written_before_the_update_is_noted_at_the_next_check(home):
+    key = _written_before_copies_were_noted(home)
+    assert appmod.run_scheduled(home.store, home.svc) == []
+    assert [size for size, _, _ in home.store.get_state(key)["copies"].values()] == [home.film(1).stat().st_size]
 
 
 def test_a_copy_replaced_after_moving_to_another_media_server_is_still_noticed(home, monkeypatch):
