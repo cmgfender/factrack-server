@@ -253,6 +253,7 @@ class Service:
         # and goes on by itself: a restart or an update in the middle left the rest undone until the next night. Not the
         # one being worked on: if that is what brought the server down, it would do so again at every start.
         self._resume: set[str] = set()
+        self._switched = False  # the media comes from another place since the last scan
         self._resume_job: dict[str, tuple[int, str]] = {}  # title -> (its place in the queue, why it was queued)
         for stored, st in list(store.state.items()):
             key = stored.partition(":")[2] if stored.startswith("@") else stored
@@ -401,6 +402,7 @@ class Service:
                 self._title_groups = None
                 self._resume.clear()
                 self._resume_job.clear()
+                self._switched = True
             return [source for source in active if source != kind] if not disconnect else []
 
     def restored(self) -> None:
@@ -512,6 +514,7 @@ class Service:
         if waiting:
             log.info("Going on with %d titles that were waiting when the server stopped", len(waiting))
         self._adopt_states(items)
+        switched, self._switched = self._switched and bool(items), self._switched and not items
         for key, it in items.items():
             if self._known_at_last(key, it):
                 continue
@@ -527,6 +530,9 @@ class Service:
             if ((st.get("status") in ("ready", "empty") or st.get("sidecar") and st.get("status") in ("no-subs", "error"))
                     and isinstance(st.get("files"), list) and it.files and sorted(st["files"]) != sorted(it.files)):
                 self._files_changed(key, it, st["files"])
+                continue
+            if switched and self.written_elsewhere(key, it):
+                self.enqueue(key, "community")
                 continue
             if not st and it.track_key and self.store.load_track(it.track_key):
                 # Facts saved here for a title this server hasn't seen under this id: its video was renamed in a
@@ -1363,6 +1369,17 @@ class Service:
         if was != now:
             log.info("%s: its video or subtitle files changed; fitting its notes again", item.label)
         return was != now
+
+    def written_elsewhere(self, key: str, item: PlexItem) -> bool:
+        """Back to a media server, or to media folders, used before: the title still says what it showed then, but its
+        files have since been written for the other one, under that one's names, or cleared. None of ours is where it
+        belongs now, so it said "Showing 12 facts" for good beside a video without any."""
+        state = self.store.get_state(key)
+        if state.get("status") not in ("ready", "empty") or not item.track_key or state.get("after_viewing"):
+            return False
+        videos = self._mapped(item)
+        return bool(videos) and not any(
+            self._receipt(v.with_name(f"{v.stem}.{self._track_codes(item, v)[0]}.srt")).is_file() for v in videos)
 
     def file_deleted(self, key: str, item: PlexItem) -> bool:
         """A subtitle file written beside this title is no longer there, though its video is: a cleanup tool took it,
@@ -2996,6 +3013,8 @@ class Service:
         shown = sync["notes"]
         hidden = len(sync["hidden"])
         msg = showing(shown, total, s.notes_level, origin, hidden)
+        if not shown:
+            msg += self._none_chosen(track)
         if not refreshed:
             msg += DIDNT_LOOK.format(app=item.app)
         log.info("%s: %s", item.label, msg)
@@ -3010,6 +3029,17 @@ class Service:
         if where:
             fields["subtitles"] = where
         return self.store.set_state(rating_key, **fields)
+
+    def _none_chosen(self, bundle: dict) -> str:
+        """For a title that has facts and shows none: which choice in Settings leaves them all out, if one does."""
+        if not bundle.get("notes") or self.playable(bundle)["notes"]:
+            return ""
+        left = lambda **k: self.playable(bundle, "all", "maximalist", **k)["notes"]  # noqa: E731
+        if not left(categories=[], spoilers=True):
+            return f". None of them are in the fact language in Settings ({self.store.settings.notes_lang})"
+        if not left(categories=[]):
+            return ". They all give something away, and Show spoilers is off in Settings"
+        return "" if left() else ". None of them are of the kinds chosen in Settings"
 
     def playable(self, bundle: dict, which: str | None = None, level: str | None = None,
                  lang: str | None = None, categories: list | None = None, spoilers: bool | None = None) -> dict:
@@ -3857,7 +3887,7 @@ class Service:
                              sidecar=str(srt), unchecked=stats.get("unchecked", count_unchecked(bundle)), track_key=item.track_key, files=list(item.files),
                              stamp=stamp,
                              message=showing(shown, total, s.notes_level, self.store.get_state(key).get("origin"),
-                                             len(stats.get("hidden") or [])))
+                                             len(stats.get("hidden") or [])) + ("" if shown else self._none_chosen(bundle)))
         return 1
 
     def _web_pages(self, item: PlexItem, wiki, model, st) -> list:

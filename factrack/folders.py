@@ -126,6 +126,7 @@ def videos(roots: list[str], extras: list[Path] | None = None, strays: list[Path
     out: list[Path] = []
     bad: list[str] = []
     discs: list[str] = []
+    ends = [f".{c}.srt" for c in codes]
     for root in roots:
         base = Path(root)
         if not base.is_dir():
@@ -138,9 +139,10 @@ def videos(roots: list[str], extras: list[Path] | None = None, strays: list[Path
             if strays is not None and codes:
                 stems = {os.path.splitext(f)[0] for f in filenames if os.path.splitext(f)[1].lower() in VIDEO}
                 for f in filenames:
-                    parts = f.rsplit(".", 2)
-                    if (len(parts) == 3 and parts[2] == "srt" and parts[1] in codes and parts[0] not in stems
-                            and not f.startswith(".")):
+                    # (a code can have a track name before it, "Film.Factrack.zxx.srt": the video is Film, and taken
+                    # for "Film.Factrack" its facts were cleared)
+                    beside = [f[:-len(end)] for end in ends if f.endswith(end)]
+                    if beside and not f.startswith(".") and stems.isdisjoint(beside):
                         strays.append(Path(dirpath) / f)
             for f in sorted(filenames):
                 p = Path(dirpath) / f

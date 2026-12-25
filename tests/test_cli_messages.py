@@ -21,6 +21,7 @@ def files(tmp_path, monkeypatch):
     (tmp_path / "list.json").write_text("[]", encoding="utf-8")
     (tmp_path / "other.json").write_text('{"tier": "gold"}', encoding="utf-8")
     (tmp_path / "binary.json").write_bytes(b"\xff\xfe\x00")
+    (tmp_path / "deep.json").write_text("[" * 100_000, encoding="utf-8")
     (tmp_path / "folder").mkdir()
     return tmp_path
 
@@ -31,6 +32,7 @@ def files(tmp_path, monkeypatch):
     (["render", "list.json", "out.srt"], "isn't a Factrack track"),
     (["render", "other.json", "out.srt"], "isn't a Factrack track"),
     (["render", "binary.json", "out.srt"], "isn't text in UTF-8"),
+    (["render", "deep.json", "out.srt"], "nested too deep"),
     (["render", "track.json", "folder"], "is a folder"),
     (["render", "track.json", "missing/out.srt"], "doesn't exist"),
     (["sync", "track.json", "out.srt", "--subs", "nope.srt"], "No such file or directory: nope.srt"),

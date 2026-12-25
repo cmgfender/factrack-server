@@ -3728,7 +3728,8 @@ def run_scheduled(store: Store, service: Service) -> list[str]:
         elif status == "no-sources" and item.track_key and service.may_have_community_notes(item.track_key):
             trigger = "community"  # nothing for the AI to read, but the community has facts for it now
         elif status in ("ready", "empty") and item.track_key and (
-                service.copy_changed(key, item) or service.file_deleted(key, item)):
+                service.copy_changed(key, item) or service.file_deleted(key, item)
+                or service.written_elsewhere(key, item) and service.local_videos(item)):
             # a better copy saved over the old one, new or re-synced subtitles, or a file of ours that something
             # deleted: fit again, never asking the AI
             trigger = "community"

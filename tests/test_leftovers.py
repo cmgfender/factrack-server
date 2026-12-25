@@ -1290,3 +1290,45 @@ def test_a_file_whose_folder_is_renamed_as_it_is_removed_is_still_known_as_ours(
     folder = old.parent.rename(old.parent.with_name("Film 1 (2001) renamed {imdb-tt0000001}"))
     home.svc._remove_own(old)
     assert home.svc._owned(folder / old.name)
+
+
+def test_going_back_to_the_media_folders_after_trying_a_server_writes_the_facts_again(home):
+    """Someone tried Jellyfin and went back: every title said "Showing 1 of 1 facts" with no file beside its video, for
+    good. Jellyfin's files have a track name in theirs, so its names had replaced the folders' own."""
+    written = home.srt()
+    assert written and home.state(1)["status"] == "ready"
+    home.svc.change_media("jellyfin", server_id="s", jellyfin_url="http://192.168.1.10:8096", jellyfin_token="t",
+                          jellyfin_user_id="u")
+    home.store.update_settings(sub_names_used=True)
+    for path in home.media.rglob("*.srt"):  # what writing them for Jellyfin does
+        if path.name.endswith((".zxx.srt", ".mis.srt")):
+            name = "Factrack" if ".zxx." in path.name else "Subtitles + Factrack"
+            assert home.svc._move_own(path, home.film(path.name[5]), f"{name}.{path.name.split('.')[-2]}")
+    named = sorted(p.name for p in home.media.rglob("*Factrack*.srt"))
+    assert len(named) == 4
+    assert home.c.post("/api/ui/folders", json={"folders": [str(home.media)]}).status_code == 200
+    home.idle()
+    assert home.srt() == written and not list(home.media.rglob("*Factrack*.srt"))
+    assert appmod.run_scheduled(home.store, home.svc) == []  # and nothing is written over and over
+
+
+def test_a_title_whose_files_went_with_another_source_is_put_right_by_the_daily_check(home):
+    """The same, on a server that was already in that state before this version."""
+    written = home.srt()
+    for path in list(home.media.rglob("*.srt")):
+        if path.name.endswith((".zxx.srt", ".mis.srt")):
+            home.svc._remove_own(path)
+    assert home.state(1)["status"] == "ready"
+    home.day()
+    assert home.srt() == written
+
+
+def test_a_named_track_belongs_to_the_video_it_is_named_after(tmp_path):
+    from factrack.folders import videos
+    for name in ("Heat.mkv", "Heat.zxx.srt", "Heat.Factrack.zxx.srt", "Heat.Subtitles + Factrack.mis.srt",
+                 "Gone.zxx.srt", "Gone.Factrack.zxx.srt", "Heat.en.srt", "Gone.en.srt"):
+        (tmp_path / name).write_bytes(b"x")
+    strays = []
+    assert [v.name for v in videos([str(tmp_path)], strays=strays, codes=(
+        "zxx", "mis", "Factrack.zxx", "Subtitles + Factrack.zxx", "Factrack.mis", "Subtitles + Factrack.mis"))] == ["Heat.mkv"]
+    assert sorted(p.name for p in strays) == ["Gone.Factrack.zxx.srt", "Gone.zxx.srt"]

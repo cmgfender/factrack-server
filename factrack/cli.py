@@ -252,6 +252,8 @@ def main(argv: list[str] | None = None) -> int:
         problem = str(e)
     except json.JSONDecodeError as e:
         problem = f"Not valid JSON: {e}"
+    except RecursionError:
+        problem = "That file's JSON is nested too deep"
     except UnicodeDecodeError:
         problem = "That file isn't text in UTF-8."
     except OSError as e:  # no such file, a folder where a file goes, no permission, a full disk

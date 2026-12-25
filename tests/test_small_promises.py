@@ -669,3 +669,23 @@ def test_a_disk_that_fails_is_not_a_film_without_subtitles(home, monkeypatch, tm
     monkeypatch.setattr(srt, "read_srt", read)
     with pytest.raises(media.UnreadSubtitles, match="Film 1.en.srt"):
         media.find_dialogue(film, tmp_path)
+
+
+@pytest.mark.parametrize("choice, why", [
+    ({"notes_lang": "fr"}, "None of them are in the fact language in Settings (fr)"),
+    ({"notes_spoilers": False}, "They all give something away, and Show spoilers is off"),
+    ({"notes_categories": ["goofs"]}, "None of them are of the kinds chosen in Settings"),
+])
+def test_a_title_showing_none_of_its_facts_says_which_choice_leaves_them_out(home, choice, why):
+    """"Showing 0 of 1 facts" alone left someone with French chosen looking for what was broken."""
+    home.repo.bundles["movies/tt0000001"]["notes"][0].update(category="production", spoiler=True)
+    home.svc.forget_community(None)
+    home.set(notes_spoilers=True)
+    home.day()
+    assert home.state(1)["status"] == "ready" and "None" not in home.state(1)["message"]
+    home.set(**choice)  # (the files are rewritten where they stand)
+    assert home.state(1)["status"] == "empty" and why in home.state(1)["message"]
+    key = next(k for k, it in home.svc.items.items() if it.title.startswith("Film 1"))
+    assert why in home.svc.send(key)["message"]
+    home.set(notes_lang="en", notes_spoilers=True, notes_categories=[])
+    assert home.state(1)["message"].startswith("Showing 1 of 1") and "Settings" not in home.state(1)["message"]
