@@ -972,6 +972,22 @@ def check_editor_recovery(browser):
         page.close()
 
 
+def check_title_page_goes_on(browser):
+    """The server restarts, or a phone changes networks, while a title's facts are being made: the page goes on."""
+    page = browser.new_page(viewport={"width": 390, "height": 844})
+    title = {"label": "Harbour", "app": "Plex", "send_label": "Send to Plex", "state": {"status": "working", "message": "Reading"},
+             "track_key": "movies/tt9000001", "track_rev": "a", "track": None, "files": [], "from": {}, "levels": {}, "choice": {}}
+    answers = [lambda r: r.fulfill(json=title), lambda r: r.abort(), lambda r: r.fulfill(status=502, body="<html>Bad gateway</html>"),
+               lambda r: r.fulfill(json=dict(title, state={"status": "missing", "message": "Nobody has facts yet"}))]
+    page.route("**/api/ui/items/101", lambda r: answers.pop(0)(r) if len(answers) > 1 else answers[0](r))
+    page.goto(BASE + "/title/101")
+    expect(page.locator("#msg")).to_contain_text("Updating this title")
+    expect(page.locator("#msg")).to_contain_text("Trying again shortly", timeout=8000)
+    expect(page.locator("#get")).to_be_enabled(timeout=15000)
+    expect(page.locator("#msg")).not_to_contain_text("Trying again")
+    page.close()
+
+
 def check_rewind_history(browser):
     page = browser.new_page()
     current = {"id": "one", "item": "101", "title": "Example", "mine": True, "player": {"id": "tv"},
@@ -1601,6 +1617,8 @@ def main(root: Path) -> None:
         ok("facts read as a list, open to edit, and keep an edit when closed")
         check_editor_recovery(browser)
         ok("the editor preserves drafts and timing across conflicting actions and failed saves")
+        check_title_page_goes_on(browser)
+        ok("a title's page goes on by itself when the server drops out while facts are being made")
         check_rewind_history(browser)
         ok("rewound facts appear once and history survives a brief interruption on the same screen")
         check_screen_selection(browser)

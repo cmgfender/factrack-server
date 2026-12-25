@@ -131,7 +131,7 @@ const restored = new Map();
 const openNotes = new Set(), seenNotes = new Set();  // by id, kept across saves
 const rejectedNotes = () => (T.rejected || []).filter(r => !restored.has(r));
 let busy = false, unsaved = false, hideBar, nextPoll, savedText = new Map();
-let refreshBackups = false, backupRequest = 0;
+let refreshBackups = false, backupRequest = 0, lostTouch = false;
 function lockControls() {
   const locked = busy || unsaved || ["queued", "working"].includes(D?.state.status);
   $all("#title-actions button").forEach(b => b.disabled = locked);
@@ -192,8 +192,13 @@ async function load() {
     // A failed Undo leaves the draft intact. After a write, don't show stale saved notes.
     if (unsaved) throw new Error("Couldn't undo your changes. Your edits are still here. Try again.");
     $("#editor").hidden = $("#rej-card").hidden = $("#share-card").hidden = true;
-    throw new Error("Couldn't refresh this title. Reload the page to try again. " + e.message);
+    if ([401, 403, 404].includes(e.status)) throw new Error("Couldn't refresh this title. Reload the page to try again. " + e.message);
+    // The server restarting, or a phone changing networks, while facts are being made: go on when it answers.
+    lostTouch = true;
+    nextPoll = setTimeout(reload, 5000);
+    throw new Error("Couldn't refresh this title. Trying again shortly. " + e.message);
   }
+  if (lostTouch) { lostTouch = false; show($("#msg"), ""); }
   if (D.track_rev !== previousRevision) {
     ++copyRequest;
     $("#imp-manual").hidden = true;
