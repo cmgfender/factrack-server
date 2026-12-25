@@ -1425,13 +1425,16 @@ def test_a_display_change_made_with_another_source_reaches_the_titles_of_the_one
     assert appmod.run_scheduled(home.store, home.svc) == []
 
 
-def test_files_written_for_another_media_server_go_with_the_facts(home):
+@pytest.mark.parametrize("known", [None, {"status": "new", "message": "Not started"}])
+def test_files_written_for_another_media_server_go_with_the_facts(home, known):
     """The community withdrew a title's facts while another media server was in use: the title is new to this one, and
     the files beside its video went on showing them."""
     home.repo.bundles.clear()
     home.svc.forget_community(None)
     for key in list(home.svc.items):
         home.store.state.pop(home.store.state_key(key), None)
+        if known:  # as a stop before its turn came leaves it
+            home.store.state[home.store.state_key(key)] = dict(known)
     assert appmod.run_scheduled(home.store, home.svc) == []
     assert home.state(1)["status"] == "missing"
     assert not [p for p in home.media.rglob("*.srt") if not p.name.endswith(".en.srt")]

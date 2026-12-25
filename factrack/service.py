@@ -2387,7 +2387,7 @@ class Service:
         # Index reads can block. Never hold the media lock for them, or undo a request or switch made meanwhile.
         key = item.rating_key
         with self._media_lock:
-            state = self.store.get_state(key)
+            state = dict(self.store.get_state(key))  # (as it is now, also after the change below)
             if (self.items.get(key) is not item or key in self._triggers or self.current == key
                     or state.get("status", "new") not in ("new", "missing")):
                 return True
@@ -2946,15 +2946,17 @@ class Service:
             return videos[0], first, []
         return next((v for v in videos if self.picture_fit(first, first, v, key)), None), first, []
 
-    def _keeps_its_times(self, video: Path, item: PlexItem, track: dict, previous: dict | None) -> Path | None:
+    def _keeps_its_times(self, video: Path, item: PlexItem, track: dict, previous: dict | None,
+                         intact: bool = True) -> Path | None:
         """The facts file of a copy without dialogue (another copy of the title has some) that was timed to subtitles
         this copy had once. It stays, for the reason _keep_as_written gives. None for a file at the community's own
-        times written before 0.7, as such a copy got when it never had any, and for one timed to another copy."""
+        times written before 0.7, as such a copy got when it never had any, and for one timed to another copy.
+        (`intact`: the files are as this version left them.)"""
         if len(cuts(track)) > 1 or self.picture_fit(track, track, video, item.rating_key):
             return None
         place = self._video_id(video)
-        noted = any(isinstance(st, dict) and isinstance(st.get("copies"), dict) and place in st["copies"]
-                    for st in list(self.store.state.values()))
+        noted = intact and any(isinstance(st, dict) and isinstance(st.get("copies"), dict) and place in st["copies"]
+                               for st in list(self.store.state.values()))
         codes = self._new_code_for(item, previous, video)
         facts, _ = self._track_codes(item, video)
         given = {n.get("start_ms") for n in track.get("notes") or []}
@@ -3403,6 +3405,8 @@ class Service:
         # (copies are only held to this when one of them has times that something vouches for)
         strict = bool(item and cue_video and len(videos) > 1 and len(cuts(bundle)) == 1
                       and (cues or self.picture_fit(bundle, bundle, cue_video, rating_key)))
+        wrote = self.store.get_state(rating_key).get("wrote") if strict else None
+        intact = not wrote or wrote == self._written(item)  # (0.6.1, gone back to for a while, may have written them)
         untimed: list[str] = []
         groups = stacked(videos, known)
         timers = [g[0] for g in groups if len(g) == 1 and g[0] not in unplaced] if strict else []
@@ -3445,7 +3449,7 @@ class Service:
                     current, dialogue = self.bundle_for_item(item, cues=lines, video=video)
                     alone = False
                 if (item and not dialogue and video != cue_video and len(together) < 2
-                        and (kept := self._keeps_its_times(video, item, current, previous))):
+                        and (kept := self._keeps_its_times(video, item, current, previous, intact))):
                     was = self.store.get_state(rating_key).get("sync")
                     done = kept, was or {"notes": 0, "anchored": 0, "hidden": [], "speed": 1}
                 elif alone and not self.picture_fit(current, current, video, rating_key):
