@@ -1399,8 +1399,27 @@ class Service:
         if state.get("status") not in ("ready", "empty") or not item.track_key or state.get("after_viewing"):
             return False
         videos = self._mapped(item)
-        return bool(videos) and not any(
-            self._receipt(v.with_name(f"{v.stem}.{self._track_codes(item, v)[0]}.srt")).is_file() for v in videos)
+        if videos and not any(
+                self._receipt(v.with_name(f"{v.stem}.{self._track_codes(item, v)[0]}.srt")).is_file() for v in videos):
+            return True
+        if not state.get("wrote") or (now := self._written(item)) == state["wrote"]:
+            return False
+        # Under the same names, for what the other one took this video for: a film picked with Fix match in media
+        # folders showed the other film's facts once Plex had been used. Two titles of one library can also share a
+        # file (S01E01-E02), and the one written last wrote for both.
+        return not any(self.store.get_state(k).get("wrote") == now for k, it in list(self.items.items())
+                       if k != key and any(f in it.files for f in item.files))
+
+    def _written(self, item: PlexItem) -> str:
+        """What Factrack last wrote beside a title's videos, told by its receipts."""
+        said = []
+        for video in self._mapped(item):
+            for code in self._track_codes(item, video):
+                try:
+                    said.append(self._receipt(video.with_name(f"{video.stem}.{code}.srt")).read_bytes())
+                except OSError:
+                    said.append(b"")
+        return hashlib.sha256(b"|".join(said)).hexdigest()[:16]
 
     def file_deleted(self, key: str, item: PlexItem) -> bool:
         """A subtitle file written beside this title is no longer there, though its video is: a cleanup tool took it,
@@ -2384,7 +2403,7 @@ class Service:
             if any(state.get(k) != v for k, v in fields.items()):
                 self.store.set_state(key, trigger="nightly", **fields)
         left = state.get("sidecar") or state.get("status", "new") == "new" and any(
-            self._receipt(v.with_name(f"{v.stem}.{code}.srt")).is_file()
+            self._receipt(p := v.with_name(f"{v.stem}.{code}.srt")).is_file() or self._owned(p)
             for v in self._mapped(item) for code in self._all_codes(v))
         if left and self._miss_confirmed(item) and self._withdraw_files(item):
             # files left by a version that kept them after a withdrawal (0.4.21 to 0.6.0), or written for this video
@@ -3066,7 +3085,7 @@ class Service:
         look = self._look()
         # What the community says is noted as it was before its facts are read, like the files (_stamp_read): a
         # correction, or a title withdrawn, while the files were being written counted as shown already, for good.
-        print_, ids = self.community_print(item.track_key), self.community_ids(item.track_key)
+        print_, ids = (self.community_print(item.track_key), self.community_ids(item.track_key)) if item.track_key else ("", [])
         track, cues = self.bundle_for_item(item, cues=cues, video=cue_video)
         if track is None:
             return self.store.set_state(rating_key, **self._no_facts(rating_key, item, "No facts to show yet."))
@@ -3085,7 +3104,7 @@ class Service:
             # What was looked at is noted like for any other title: without it, every look at the title's page and
             # every check found "something new" and queued it again.
             return self.store.set_state(rating_key, status="ready", progress=1, message=str(e),
-                                        track_key=item.track_key, files=list(item.files), look=look,
+                                        track_key=item.track_key, files=list(item.files), look=look, wrote=self._written(item),
                                         stamp=self._stamp_read(rating_key, item),
                                         community_print=print_, community_ids=ids)
         except FileExistsError as e:
@@ -3117,7 +3136,7 @@ class Service:
                       track_key=item.track_key,  # which title the files hold: a match fixed later is noticed
                       files=list(item.files),  # and beside which video files: an upgraded copy is noticed
                       stamp=self._stamp_read(rating_key, item),  # and what they were fitted to: one saved over the old is too
-                      copies=self._copies(item), look=look,
+                      copies=self._copies(item), look=look, wrote=self._written(item),
                       unchecked=sync.get("unchecked", count_unchecked(track)),
                       community_print=print_, community_ids=ids, sidecar=str(srt), sync=sync, message=msg,
                       unread=None, tell_app=None if refreshed else True, finished=time.time(), progress=1)  # not the last step's 0.57 on a finished title
@@ -3981,7 +4000,7 @@ class Service:
             self.store.set_state(key, after_viewing=True)
             return 0
         except HandEdited as exc:  # ("Subtitle update failed" read like a fault for a file left alone on purpose)
-            self.store.set_state(key, message=str(exc), look=look)
+            self.store.set_state(key, message=str(exc), look=look, wrote=self._written(item))
             log.info("%s: %s", key, exc)
             return 0
         except Exception as exc:  # one bad title shouldn't stop the rest
@@ -4002,7 +4021,7 @@ class Service:
         # The same status line as Send to Plex: where the notes came from and what this copy leaves out stay.
         self.store.set_state(key, status="ready" if shown else "empty", notes=shown, available=total, sync=stats,
                              sidecar=str(srt), unchecked=stats.get("unchecked", count_unchecked(bundle)), track_key=item.track_key, files=list(item.files),
-                             stamp=stamp, copies=self._copies(item), look=look,
+                             stamp=stamp, copies=self._copies(item), look=look, wrote=self._written(item),
                              message=showing(shown, total, s.notes_level, self.store.get_state(key).get("origin"),
                                              len(stats.get("hidden") or [])) + ("" if shown else self._none_chosen(bundle)))
         return 1

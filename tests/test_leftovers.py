@@ -2,6 +2,7 @@
 that are gone, under a code no longer used, or for a title that has no facts to show; and a change that was cut
 short (a restart, a community that didn't answer) is finished later."""
 
+import dataclasses
 import errno
 import json
 import shutil
@@ -1431,6 +1432,45 @@ def test_files_written_for_another_media_server_go_with_the_facts(home):
     assert appmod.run_scheduled(home.store, home.svc) == []
     assert home.state(1)["status"] == "missing"
     assert not [p for p in home.media.rglob("*.srt") if not p.name.endswith(".en.srt")]
+
+
+def test_files_written_for_another_title_under_the_same_names_are_put_right(home):
+    """Film 1 was picked as another film with Fix match in media folders. Plex, used for a while, took it for what its
+    name says and wrote those facts, under the same names. Back at the folders they stayed, for good."""
+    key = next(k for k, i in home.svc.items.items() if i.title.startswith("Film 1"))
+    assert home.c.post(f"/api/ui/items/{key}/match", json={"imdb": "tt0000002", "title": "Film 2"}).status_code == 200
+    home.idle()
+    track = home.film(1).with_name("Film 1.zxx.srt")
+    picked = track.read_bytes()
+    assert b"film 2" in picked
+    plex = dataclasses.replace(home.svc.items[key], imdb="tt0000001", source="plex")
+    home.svc.write_sidecars([home.film(1)], home.repo.bundles["movies/tt0000001"], None, None,
+                            cues=home.svc.bundle_for_item(plex, video=home.film(1))[1])
+    assert b"film 1" in track.read_bytes()
+    assert appmod.run_scheduled(home.store, home.svc) == [key]
+    home.idle()
+    assert track.read_bytes() == picked
+    assert appmod.run_scheduled(home.store, home.svc) == []
+
+
+def test_files_of_an_unlisted_title_go_also_from_a_folder_renamed_since(home):
+    """Its facts were another title's, written before the move to this media server, and nobody has any for this one."""
+    home.repo.bundles.clear()
+    home.svc.forget_community(None)
+    old = home.film(1).parent
+    old.rename(old.with_name("Film 1 (2001) again {imdb-tt0000001}"))
+    home.store.state.clear()
+    home.day()
+    assert home.state(1)["status"] == "missing"
+    assert not [p for p in home.film(1).parent.glob("*.srt") if not p.name.endswith(".en.srt")]
+
+
+def test_a_title_nobody_knows_any_more_while_its_job_runs_is_no_fault(home, caplog):
+    """Its folder lost its id just then."""
+    key = next(k for k, i in home.svc.items.items() if i.title.startswith("Film 1"))
+    home.svc.items[key] = dataclasses.replace(home.svc.items[key], imdb=None)
+    assert home.svc.publish(key, cues=[])["status"] != "error"
+    assert "Traceback" not in caplog.text
 
 
 def _meanwhile(monkeypatch, home, happens):
