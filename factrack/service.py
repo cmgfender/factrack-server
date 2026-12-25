@@ -28,7 +28,7 @@ from pathlib import Path
 import httpx
 
 from . import client as client_mod, llm as llm_mod
-from .config import UNFINISHED, Store, read_json, remove_if_old
+from .config import UNFINISHED, Settings, Store, read_json, remove_if_old
 from .generate import generate_notes
 from .media import (NoSubtitles, UnreadSubtitles, edition_name, embedded_text_streams, find_dialogue, glob_escape,
                     sidecar_candidates, stacked, unplaced_parts, video_duration_ms, VIDEO_EXTS)
@@ -3029,7 +3029,8 @@ class Service:
         try:
             if path.is_symlink() or not path.is_file():
                 return False
-            digest = hashlib.sha256(path.read_bytes()).hexdigest().encode()
+            data = path.read_bytes()
+            digest = hashlib.sha256(data).hexdigest().encode()
             try:
                 # One digest per line: while a file is being replaced its receipt names the old and the new content,
                 # so a full disk or a crash between the two writes never leaves a file of ours looking like someone
@@ -3040,9 +3041,28 @@ class Service:
                 # No receipt for this place, but these exact bytes are ours: the file moved here with its video (a
                 # renamed or moved folder, Radarr or Sonarr moving a title, a new media path or folder mapping).
                 # Without this, its title showed an error and kept its old notes once they changed.
-                return self._has_moved_receipt(digest)
+                # A dialogue + facts file with no fact to show has the same bytes as clean subtitles: under a name that
+                # isn't one of ours, that's the owner's own Film.srt. It was never read again, and cleared away.
+                return self._has_moved_receipt(digest) and (self._our_name(path) or self._shows_a_fact(data, digest))
         except OSError:
             return False
+
+    def _our_name(self, path: Path) -> bool:
+        """Does the name say it's Factrack's: the track's name, or one of its codes (an English one says nothing)?"""
+        if re.search(rf"\.({re.escape(FACTS_NAME)}|{re.escape(BOTH_NAME)})(\.[a-z0-9]+)?\.srt$", path.name):
+            return True
+        return any(path.name.endswith(f".{c}.srt") for c in self._all_codes() if c not in ("en", "eng"))
+
+    def _shows_a_fact(self, data: bytes, digest: bytes) -> bool:
+        """...or its words. With no sign before each fact (Settings), the record of the file says it: twice the same
+        digest for one without facts (write_sidecar). An empty file is nobody's dialogue."""
+        sign = self.store.settings.sub_prefix.strip()
+        if not data.strip() or Settings.sub_prefix.strip().encode() in data or sign and sign.encode() in data:
+            return True
+        if sign:
+            return False
+        with self._receipt_lock:
+            return any(len(p.read_bytes().split()) == 1 for p in (self._receipts_by_digest or {}).get(digest, ()) if p.is_file())
 
     @staticmethod
     def _committed_digest(receipt: Path) -> bytes | None:
@@ -3051,8 +3071,8 @@ class Service:
         try:
             if receipt.is_symlink() or not receipt.is_file():
                 return None
-            data = receipt.read_bytes().strip()
-            return data if re.fullmatch(rb"[0-9a-f]{64}", data) else None
+            said = set(receipt.read_bytes().split())
+            return data if len(said) == 1 and re.fullmatch(rb"[0-9a-f]{64}", data := said.pop()) else None
         except OSError:
             return None
 
@@ -3098,8 +3118,8 @@ class Service:
                 index[before].discard(receipt)
                 if not index[before]:
                     del index[before]
-            if text and re.fullmatch(r"[0-9a-f]{64}", text):
-                index.setdefault(text.encode(), set()).add(receipt)
+            if text and (now := self._committed_digest(receipt)):
+                index.setdefault(now, set()).add(receipt)
 
     def _write_receipt(self, path: Path, text: str) -> None:
         self._change_receipt(self._receipt(path), text)
@@ -3550,23 +3570,26 @@ class Service:
             self._receipt(dest).parent.mkdir(exist_ok=True)
             for path, content in outputs.items():
                 digest = hashlib.sha256(content.encode()).hexdigest()
+                record = digest if fitted.get("notes") else f"{digest}\n{digest}"  # (see _shows_a_fact)
                 if path.is_file():
                     self._refuse_to_replace(path)
                     old_digest = hashlib.sha256(path.read_bytes()).hexdigest()
                     receipt = self._receipt(path)
-                    if old_digest == digest and receipt.is_file() and receipt.read_bytes().split() == [digest.encode()]:
+                    if old_digest == digest and self._committed_digest(receipt) == digest.encode():
+                        if receipt.read_text() != record:
+                            self._write_receipt(path, record)
                         continue  # an upgrade needn't touch unchanged subtitles on a network share
                     # Either is ours meanwhile. Each step is on the disk before the next: after a power cut the file
                     # would match neither, and count as edited by hand for good.
                     self._write_receipt(path, f"{old_digest}\n{digest}")
                     write_replacing(path, content, durable=True)
-                    self._write_receipt(path, digest)
+                    self._write_receipt(path, record)
                 else:
                     # The record first: without one, a file whose record then can't be written (a full disk) or never
                     # was (the power went) would be refused as someone else's for good.
                     receipt = self._receipt(path)
                     was = receipt.read_text() if receipt.is_file() else None
-                    self._write_receipt(path, digest)
+                    self._write_receipt(path, record)
                     try:
                         # (new: dialogue that appeared under this name after the look above is never written over)
                         write_replacing(path, content, durable=True, new=True)
@@ -3638,6 +3661,17 @@ class Service:
                         or own and (self.store.load_track(item.track_key) or {}).get("notes"))):
                     self.enqueue(key, "community")
         return done
+
+    def show_restored(self, previous: dict) -> None:
+        """After a backup was put back (`previous`: the settings until then): what plays beside the videos is again what
+        the pages say. A fact hidden or corrected since stayed that way in the player for good, and a title that got its
+        facts since went on showing them while its page said it had none."""
+        self.settings_changed(previous)  # (noted on disk; done once the library is read, also when that is later)
+        self.scan()
+        for key, item in list(self.items.items()):
+            if (item.track_key and self.store.get_state(key).get("status") not in ("ready", "empty", "review", "queued", "working")
+                    and self.own_sidecars(item)):
+                self.enqueue(key, "community")
 
     def _display_file(self) -> Path:
         return self.store.root / "display-change.pending"

@@ -221,7 +221,8 @@ def restore(store: Store, files: dict[str, bytes], settings: dict) -> None:
         folder.mkdir(exist_ok=True)
         for name, digests in json.loads(files.get("subtitle-files.json", b"{}")).items():
             if (_DIGEST.fullmatch(name) and isinstance(digests, list) and digests
-                    and all(isinstance(d, str) and _DIGEST.fullmatch(d) for d in digests)):
+                    and all(isinstance(d, str) and _DIGEST.fullmatch(d) for d in digests)
+                    and not _says_something(folder / name)):
                 _write(folder / name, "\n".join(digests[:2]).encode())
         store._write_json(store.root / "settings.json", settings, private=True)
         store.settings = store._load_settings()
@@ -233,6 +234,15 @@ def restore(store: Store, files: dict[str, bytes], settings: dict) -> None:
         store._state_changed()
     log.info("Restored a backup: %d titles' facts, %d titles' status. What was here is kept in %s", len(wanted),
              len(store.state), kept)
+
+
+def _says_something(receipt: Path) -> bool:
+    """Is there a record here already? It is about the subtitle file as it is now. The backup's is about the file as it
+    was then: put in its place, every file written since counted as edited by hand and was never written again."""
+    try:
+        return bool(receipt.read_bytes().strip(b"\0 \n"))
+    except OSError:
+        return False
 
 
 def _write(path: Path, data: bytes) -> None:

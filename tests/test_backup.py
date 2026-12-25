@@ -111,7 +111,7 @@ def test_a_backup_without_keys_never_moves_a_saved_token(server):
     assert web.post("/api/ui/restore-backup", content=edited(sub_lang="../x")).status_code == 400
 
 
-@pytest.mark.parametrize("bad", ["text", "name", "json", "format", "bomb", "track", "surrogate"])
+@pytest.mark.parametrize("bad", ["text", "name", "json", "format", "bomb", "many", "track", "surrogate"])
 def test_a_bad_file_changes_nothing(server, bad, monkeypatch):
     store, _, web = full(server)
     out = io.BytesIO()
@@ -125,6 +125,9 @@ def test_a_bad_file_changes_nothing(server, bad, monkeypatch):
         if bad == "bomb":
             monkeypatch.setattr(backup, "MAX_OPEN_BYTES", 1000)
             z.writestr("state.json", "{" + " " * 5000 + "}")
+        if bad == "many":
+            monkeypatch.setattr(backup, "MAX_FILES", 2)
+            z.writestr("state.json", "{}")
     r = web.post("/api/ui/restore-backup", content=b"hello" if bad == "text" else out.getvalue())
     assert r.status_code == 400 and r.json()["detail"]
     assert store.settings.notes_level == "light" and store.load_track("movies/tt1")

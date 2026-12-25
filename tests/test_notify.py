@@ -141,3 +141,43 @@ def test_a_message_that_did_not_get_through_is_tried_again(world):
     clock[0] = 9999
     n.retry()
     assert len(sent) == 4
+
+
+def test_messages_that_wait_are_few_and_go_only_where_they_are_still_wanted(world):
+    store, n, sent, clock, state = world
+    state["status"] = 503
+    for i in range(30):  # a month offline: the newest twenty are worth sending
+        clock[0] += 100
+        n.title(f"Film {i}", "new", "ready")
+        clock[0] += 100
+        n.tick()
+    assert len(n._unsent) == 20 and "Film 29" in n._unsent[-1][2][2]
+    sent.clear()
+    store.update_settings(notify_facts=False)  # switched off meanwhile
+    clock[0] = 99_999
+    n.retry()
+    assert not sent and not n._unsent
+
+
+@pytest.mark.parametrize("code, said", [(401, "copy it again"), (403, "copy it again"), (404, "copy it again"), (429, "too many"),
+                                        (500, "(500)")])
+def test_why_a_message_was_refused_is_said(code, said):
+    request = httpx.Request("POST", DISCORD)
+    assert said in notify.trouble(httpx.HTTPStatusError("x", request=request, response=httpx.Response(code, request=request)))
+    assert "didn't answer" in notify.trouble(httpx.ConnectError("x", request=request))
+
+
+def test_the_waiting_message_is_sent_without_anyone_asking(tmp_path, monkeypatch):
+    """The thread that sends it starts by itself, and is gone when nothing waits."""
+    sent = []
+    store = Store(tmp_path / "config")
+    store.update_settings(notify_url=DISCORD)
+    monkeypatch.setattr(notify.time, "sleep", lambda s: None)
+    monkeypatch.setattr(notify, "QUIET_S", 0)
+    n = notify.Notifier(store, lambda: True, httpx.MockTransport(lambda r: sent.append(r) or httpx.Response(204)))
+    for i in (1, 2):
+        n.title(f"Film {i}", "new", "ready")
+        thread = n._thread
+        if thread:
+            thread.join(10)
+        assert len(sent) == i and n._thread is None

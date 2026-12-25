@@ -24,7 +24,12 @@ def test_each_step_is_on_the_disk_before_the_next(tmp_path, monkeypatch):
             (order.append(Path(b).name) if str(a) in flushed else unsafe.append(str(b)))
             return what(a, b, *rest, **how)
         return do
-    monkeypatch.setattr(os, "fsync", lambda fd: (flushed.add(os.readlink(f"/proc/self/fd/{fd}")), fsync(fd))[1])
+
+    def flush(fd):
+        if os.fstat(fd).st_size:  # (a flush before the words are handed over puts an empty file on the disk)
+            flushed.add(os.readlink(f"/proc/self/fd/{fd}"))
+        return fsync(fd)
+    monkeypatch.setattr(os, "fsync", flush)
     monkeypatch.setattr(os, "replace", named(replace))
     monkeypatch.setattr(os, "link", named(link))
     out, receipt = video.with_name("first.zxx.srt"), svc._receipt(video.with_name("first.zxx.srt"))

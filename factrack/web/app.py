@@ -1263,9 +1263,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
         def catch_up():
             try:
-                service.scan()
-                if any(getattr(store.settings, k) != v for k, v in before.items()):
-                    service.settings_changed(before)
+                service.show_restored(before)
             except Exception as e:  # noqa: BLE001 - the Library says why the media server didn't answer
                 log.warning("After the restore: couldn't read the libraries yet: %s", e)
         if store.settings.sources():

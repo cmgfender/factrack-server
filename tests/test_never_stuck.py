@@ -216,6 +216,29 @@ def test_fix_match_for_one_episode_leaves_the_others(office):
     assert keys(service) == ["tv/tt0000009/s01e01", "tv/tt0386676/s02e01"]
 
 
+def test_fix_match_for_a_show_takes_away_the_other_shows_facts(office):
+    """Every episode's file held facts about the wrong show. They are gone at once, also when nobody has any for the right one."""
+    store, service, queued, root, web = office
+    key, other = key_of(service, "The Office - S01E01"), key_of(service, "The Office - S02E01")
+    web.post(f"/api/ui/items/{key}/match", json={"imdb": "tt0000001", "show": True})
+    video = root / "The Office/Season 02/The Office - S02E01.mkv"
+    facts, _ = service.write_sidecar(video, {"format": "factrack/0.2", "notes": []}, [], rating_key=other)
+    store.set_state(other, status="ready", notes=3)
+    assert facts.is_file()
+    web.post(f"/api/ui/items/{key}/match", json={"imdb": "tt0386676", "show": True})
+    assert not facts.exists()
+    assert store.get_state(other)["status"] == "new" and store.get_state(other)["notes"] == 0
+
+
+def test_taking_back_a_match_the_show_never_had(office):
+    store, service, queued, root, web = office
+    key = key_of(service, "The Office - S02E01")
+    web.post(f"/api/ui/items/{key}/match", json={"imdb": "tt0386676", "season": 2, "episode": 1})
+    for _ in range(2):  # and once more, with nothing left to take back
+        assert web.post(f"/api/ui/items/{key}/match", json={"clear": True, "show": True}).status_code == 200
+        assert keys(service) == [] and store.settings.file_matches == {}
+
+
 def test_fix_match_on_the_second_episode_of_a_file(office):
     store, service, queued, root, web = office
     first = key_of(service, "S01E02-E03")
