@@ -206,7 +206,7 @@ def test_a_title_that_got_its_facts_after_the_backup_keeps_them(home):
 
 # ---- the owner's own subtitles ----
 
-@pytest.mark.parametrize("sign", ["\u24d8 ", ""])
+@pytest.mark.parametrize("sign", ["\u24d8 ", "", "- "])
 @pytest.mark.parametrize("name", ["Film 1.srt", "Film 1.en.srt", "Film 1.1.srt"])
 def test_the_owners_subtitles_are_never_taken_for_ours(home, name, sign):
     """With no fact to show, the dialogue + facts track has the same bytes as clean subtitles. The owner's own file was
@@ -227,7 +227,7 @@ def test_the_owners_subtitles_are_never_taken_for_ours(home, name, sign):
     assert own.with_name("Film 1.mis.srt").read_bytes() == said  # (what made it look like ours)
 
 
-@pytest.mark.parametrize("sign", ["\u24d8 ", ""])
+@pytest.mark.parametrize("sign", ["\u24d8 ", "", "- "])
 def test_the_owners_subtitles_after_an_update(home, sign):
     """Earlier versions kept no word on whether a file of theirs shows facts."""
     own = home.film(1).with_name("Film 1.srt")
@@ -247,7 +247,31 @@ def test_the_owners_subtitles_after_an_update(home, sign):
         assert home.state(1)["status"] == status and own.read_bytes() == said
 
 
-@pytest.mark.parametrize("sign", ["\u24d8 ", ""])
+@pytest.mark.parametrize("hide_first", [False, True])
+@pytest.mark.parametrize("code", ["en", "fra"])
+@pytest.mark.parametrize("which", ["sub_lang", "sub_combined_lang"])
+def test_a_track_code_that_is_a_language_never_costs_the_owner_a_file(home, which, code, hide_first):
+    """Some players only show a track of a language they know, so people choose en. A title without facts then had a
+    dialogue + facts track that was, byte for byte, the owner's own Film.en.srt: Factrack took that for its file, and
+    wrote facts into it or cleared it away."""
+    own = home.film(1).with_name(f"Film 1.{code}.srt")
+    said = home.film(1).with_name("Film 1.en.srt").read_bytes()
+    own.write_bytes(said)
+
+    def hide(ids):
+        home.store.save_layer("movies/tt0000001", {"hidden": ids})
+        home.svc.enqueue(_key(home, 1), "community")
+        home.idle()
+    steps = [lambda: home.set(**{which: code}), lambda: hide(["a"])]
+    for step in [*(reversed(steps) if hide_first else steps), home.day, lambda: hide([]), home.day]:
+        step()
+        assert own.read_bytes() == said
+    assert "already exists" in home.state(1)["message"]  # (says to choose another code)
+    home.set(sub_lang="zxx", sub_combined_lang="mis")
+    assert own.read_bytes() == said and home.state(1)["status"] == "ready"
+
+
+@pytest.mark.parametrize("sign", ["\u24d8 ", "", "- "])
 def test_a_file_of_ours_that_radarr_renamed_still_goes(home, sign):
     home.set(sub_prefix=sign)
     film = home.film(1)

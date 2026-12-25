@@ -70,6 +70,7 @@ RESUMED = ("bulk", "bulk-community", "new", "nightly", "community")  # jobs that
 # The tracks' names in Jellyfin and Emby. In this order by the alphabet: with its default settings, Jellyfin turns on
 # the first subtitle file beside a film by itself, and nobody asked for the whole film's captions.
 FACTS_NAME, BOTH_NAME = "Factrack", "Subtitles + Factrack"
+OWN_SIGN = Settings.sub_prefix.strip()  # what stands before each fact unless the owner chose something else
 SHORT_NAMES = 143  # bytes in a file name every drive takes; most take 255, encrypted folders (a Synology's) only this
 
 
@@ -3048,20 +3049,19 @@ class Service:
             return False
 
     def _our_name(self, path: Path) -> bool:
-        """Does the name say it's Factrack's: the track's name, or one of its codes (an English one says nothing)?"""
+        """Does the name say it's Factrack's: the track's name, or a code that is no language? One that is, chosen in
+        Settings for a player that asks for it, can be on the owner's own subtitles too, and so can und."""
         if re.search(rf"\.({re.escape(FACTS_NAME)}|{re.escape(BOTH_NAME)})(\.[a-z0-9]+)?\.srt$", path.name):
             return True
-        return any(path.name.endswith(f".{c}.srt") for c in self._all_codes() if c not in ("en", "eng"))
+        return any(path.name.endswith(f".{c}.srt") for c in self._all_codes() if c in ("zxx", "mis"))
 
     def _shows_a_fact(self, data: bytes, digest: bytes) -> bool:
-        """...or its words. With no sign before each fact (Settings), the record of the file says it: three times the
-        same digest, twice for one without facts (write_sidecar). Once, by an earlier version, says nothing. An empty
-        file is nobody's dialogue."""
-        sign = self.store.settings.sub_prefix.strip()
-        if not data.strip() or Settings.sub_prefix.strip().encode() in data or sign and sign.encode() in data:
+        """...or its words: no dialogue has Factrack's own sign in it. With another sign before each fact, or none
+        (Settings: a "-" or a "♪" is in most subtitles), the record of the file says it: three times the same digest,
+        twice for one without facts (write_sidecar). Once, by an earlier version, says nothing. An empty file is nobody's
+        dialogue."""
+        if not data.strip() or OWN_SIGN.encode() in data:
             return True
-        if sign:
-            return False
         with self._receipt_lock:
             return any(len(p.read_bytes().split()) == 3 for p in (self._receipts_by_digest or {}).get(digest, ()) if p.is_file())
 
@@ -3175,6 +3175,15 @@ class Service:
                 stream.write(data)
         if backup.read_bytes() == data:
             self._write_receipt(path, hashlib.sha256(data).hexdigest())
+
+    def _says_the_same(self, path: Path, content: str) -> bool:
+        """Dialogue without a fact, and the file there has exactly that: the owner's own subtitles, under the code
+        chosen in Settings (en) while the title shows no facts. There is nothing to write, and the file isn't ours."""
+        try:
+            return (path.is_file() and path.read_bytes() == content.encode("utf-8") and not self._our_name(path)
+                    and not self._owned(path))
+        except OSError:
+            return False
 
     def _take_over(self, path: Path, content: str, bundle: dict, cues) -> None:
         """Files an earlier install of Factrack wrote, when its settings folder is gone: a container made again, a new
@@ -3565,13 +3574,15 @@ class Service:
             for path in renamed:
                 if self._noted(path):
                     self._refuse_to_replace(path)  # edited by hand: it stays, and no second track beside it
+            if not fitted.get("notes"):
+                outputs = {p: text for p, text in outputs.items() if not self._says_the_same(p, text)}
             for path in outputs:
                 self._take_over(path, outputs[path], bundle, cues)
                 self._refuse_to_replace(path)
             self._receipt(dest).parent.mkdir(exist_ok=True)
             for path, content in outputs.items():
                 digest = hashlib.sha256(content.encode()).hexdigest()
-                times = 2 if not fitted.get("notes") else 1 if s.sub_prefix.strip() else 3  # (see _shows_a_fact)
+                times = 2 if not fitted.get("notes") else 1 if s.sub_prefix.strip() == OWN_SIGN else 3  # (see _shows_a_fact)
                 record = "\n".join([digest] * times)
                 if path.is_file():
                     self._refuse_to_replace(path)
