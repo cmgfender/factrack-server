@@ -139,6 +139,87 @@ def test_one_of_two_copies_that_lost_its_subtitles_keeps_its_times(home):
     assert home.state(1)["status"] == "ready"
 
 
+# ---- a title kept in several copies, one of them without subtitles ----
+
+@pytest.fixture
+def lengths(monkeypatch):
+    """How long each video runs, by its name."""
+    known = {}
+    monkeypatch.setattr(service_module, "video_duration_ms", lambda video: known.get(video.name))
+    return known
+
+
+def _second_copy(home, name="Film 1 - 4K.mkv", data=b"in 4K"):
+    video = home.film(1).with_name(name)
+    video.write_bytes(data)
+    return video.with_name(f"{video.stem}.zxx.srt")
+
+
+@pytest.mark.parametrize("length, borrows", [(100_000, True), (101_200, True), (112_000, False), (None, False)])
+def test_a_copy_without_subtitles_gets_the_times_of_one_as_long_or_no_facts(home, lengths, length, borrows):
+    """It got the community's own times, 12 seconds early here, and nothing said so."""
+    lengths |= {"Film 1.mkv": 100_000, "Film 1 - 4K.mkv": length}
+    track = _second_copy(home)
+    home.day()
+    state = home.state(1)
+    assert state["status"] == "ready" and _starts(home, 1) == [13_000]
+    if borrows:
+        assert [c.start_ms for c in read_srt(track)] == [13_000] and "shows none" not in state["message"]
+    else:
+        assert not track.exists()
+        assert "Film 1 - 4K.mkv shows none: it has no English subtitles to time them to" in state["message"]
+    home.set(sub_prefix="* ")
+    assert track.exists() == borrows and ("shows none" in home.state(1)["message"]) != borrows
+    assert appmod.run_scheduled(home.store, home.svc) == []
+    (track.parent / "Film 1 - 4K.en.srt").write_bytes(home.film(1).with_name("Film 1.en.srt").read_bytes())
+    home.day()
+    assert [c.start_ms for c in read_srt(track)] == [13_000] and "shows none" not in home.state(1)["message"]
+
+
+def test_a_copy_in_parts_without_subtitles_follows_the_same_rule(home, lengths):
+    lengths |= {"Film 1.mkv": 100_000, "Film 1 - cd1.mkv": 10_000, "Film 1 - cd2.mkv": 90_000}
+    tracks = [_second_copy(home, f"Film 1 - cd{n}.mkv") for n in (1, 2)]
+    home.day()
+    assert _starts(home, 1) == [13_000]
+    assert [c.start_ms for c in read_srt(tracks[1])] == [3_000]
+    lengths["Film 1 - cd2.mkv"] = 70_000  # another cut
+    tracks[1].with_name("Film 1 - cd2.mkv").write_bytes(b"another one")
+    home.day()
+    assert not any(t.exists() for t in tracks) and "Film 1 - cd1.mkv shows none" in home.state(1)["message"]
+
+
+def test_the_times_a_copy_was_given_before_the_update_go(home, lengths):
+    lengths |= {"Film 1.mkv": 100_000, "Film 1 - 4K.mkv": 112_000}
+    track = _second_copy(home)
+    home.day()
+    key = next(k for k, i in home.svc.items.items() if i.title.startswith("Film 1"))
+    home.svc.write_sidecar(track.with_name("Film 1 - 4K.mkv"), home.repo.bundles["movies/tt0000001"], [], rating_key=key)
+    assert [c.start_ms for c in read_srt(track)] == [1_000]  # as 0.6.1 did
+    home.store.state[key].pop("copies")
+    home.day()
+    assert not track.exists() and _starts(home, 1) == [13_000]
+    assert appmod.run_scheduled(home.store, home.svc) == []
+
+
+def test_a_copy_that_was_replaced_does_not_keep_the_times_of_the_one_before(home, lengths):
+    lengths |= {"Film 1.mkv": 100_000, "Film 1 - 4K.mkv": 105_000}
+    track = _second_copy(home)
+    dialogue = track.with_name("Film 1 - 4K.en.srt")
+    _subtitles(home, 1, 17)
+    home.film(1).with_name("Film 1.en.srt").rename(dialogue)
+    _subtitles(home, 1)
+    home.day()
+    starts = lambda: [c.start_ms for c in read_srt(track)] if track.exists() else None
+    assert starts() == [18_000]
+    dialogue.unlink()
+    home.day()
+    assert starts() == [18_000]  # its own, from when it had subtitles
+    lengths["Film 1 - 4K.mkv"] = 140_000
+    _second_copy(home, data=b"another copy altogether")
+    home.day()
+    assert starts() is None and _starts(home, 1) == [13_000]
+
+
 # ---- files that change while they are read: finding the subtitles inside a big video takes minutes ----
 
 def _while_reading(monkeypatch, home, n, change):

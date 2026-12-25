@@ -1371,8 +1371,8 @@ class Service:
         if was != now:
             log.info("%s: its video or subtitle files changed; fitting its notes again", item.label)
         elif "copies" not in self.store.get_state(key):  # written before 0.7, and still the same video
-            if self._timed_by_nothing(self.store.get_state(key)):
-                log.info("%s: its facts were written with no subtitles to time them to; looking again", item.label)
+            if self._timed_by_nothing(self.store.get_state(key)) or len(self.local_videos(item)) > 1:
+                log.info("%s: a copy of it may have facts with no subtitles to time them to; looking again", item.label)
                 return True
             self.store.set_state(key, copies=self._copies(item))
         return was != now
@@ -2949,16 +2949,20 @@ class Service:
     def _keeps_its_times(self, video: Path, item: PlexItem, track: dict, previous: dict | None) -> Path | None:
         """The facts file of a copy without dialogue (another copy of the title has some) that was timed to subtitles
         this copy had once. It stays, for the reason _keep_as_written gives. None for a file at the community's own
-        times, as such a copy gets when it never had any: writing that again moves nothing."""
+        times written before 0.7, as such a copy got when it never had any, and for one timed to another copy."""
         if len(cuts(track)) > 1 or self.picture_fit(track, track, video, item.rating_key):
             return None
+        place = self._video_id(video)
+        noted = any(isinstance(st, dict) and isinstance(st.get("copies"), dict) and place in st["copies"]
+                    for st in list(self.store.state.values()))
         codes = self._new_code_for(item, previous, video)
         facts, _ = self._track_codes(item, video)
         given = {n.get("start_ms") for n in track.get("notes") or []}
         for code in [facts, *(c for c, now in codes.items() if now == facts and c != facts)]:
             path = video.with_name(f"{video.stem}.{code}.srt")
             try:
-                if not self._owned(path) or not (lines := read_srt(path)) or lines[0].start_ms in given:
+                if (not self._owned(path) or not (lines := read_srt(path)) or not noted and lines[0].start_ms in given
+                        or self._another_copy(video, [path], False)):
                     continue
                 with self._sidecar_lock:
                     for was, now in codes.items():
@@ -2979,9 +2983,10 @@ class Service:
         log.info("%s: no subtitles to time its facts to now; its files stay as they are", item.label)
         return self.store.set_state(key, nosubs_stamp=None, **self._no_dialogue(key, item, why))
 
-    def _copies(self, item: PlexItem) -> dict[str, list]:
+    def _copies(self, item: PlexItem, sync: dict | None = None) -> dict[str, list]:
         """Which copy of each video a title's files are being written for: its size, its length where that has been
-        read, and when. Kept by the video's place, which stays the same under another media server."""
+        read, and when. Kept by the video's place, which stays the same under another media server. None for a copy
+        that got no files (`sync`: see write_sidecars)."""
         was = self.store.get_state(item.rating_key).get("copies")
         out = dict(list(was.items())[-8:]) if isinstance(was, dict) else {}  # (a part that is away just now keeps its files)
         for video in self.local_videos(item):
@@ -2989,6 +2994,8 @@ class Service:
                 out[self._video_id(video)] = [video.stat().st_size, known_duration_ms(video), int(time.time())]
             except OSError:
                 continue
+            if video.name in ((sync or {}).get("untimed") or ()):
+                del out[self._video_id(video)]
         return out
 
     @staticmethod
@@ -3106,6 +3113,7 @@ class Service:
             return self.store.set_state(rating_key, status="ready", progress=1, message=str(e),
                                         track_key=item.track_key, files=list(item.files), look=look, wrote=self._written(item),
                                         stamp=self._stamp_read(rating_key, item),
+                                        copies=self.store.get_state(rating_key).get("copies") or self._copies(item),
                                         community_print=print_, community_ids=ids)
         except FileExistsError as e:
             log.warning("%s: %s", item.label, e)
@@ -3127,8 +3135,7 @@ class Service:
         shown = sync["notes"]
         hidden = len(sync["hidden"])
         msg = showing(shown, total, s.notes_level, origin, hidden)
-        if not shown:
-            msg += self._none_chosen(track)
+        msg += self._says_untimed(sync) if shown else self._none_chosen(track)
         if not refreshed:
             msg += DIDNT_LOOK.format(app=item.app)
         log.info("%s: %s", item.label, msg)
@@ -3136,7 +3143,7 @@ class Service:
                       track_key=item.track_key,  # which title the files hold: a match fixed later is noticed
                       files=list(item.files),  # and beside which video files: an upgraded copy is noticed
                       stamp=self._stamp_read(rating_key, item),  # and what they were fitted to: one saved over the old is too
-                      copies=self._copies(item), look=look, wrote=self._written(item),
+                      copies=self._copies(item, sync), look=look, wrote=self._written(item),
                       unchecked=sync.get("unchecked", count_unchecked(track)),
                       community_print=print_, community_ids=ids, sidecar=str(srt), sync=sync, message=msg,
                       unread=None, tell_app=None if refreshed else True, finished=time.time(), progress=1)  # not the last step's 0.57 on a finished title
@@ -3385,13 +3392,30 @@ class Service:
         """Every copy of a title gets its own files: each version (4K, 1080p...) its own fit, and a film split into
         parts (pt1, pt2) one fit over all its parts, cut at the part boundaries. Returns the file and fit of the copy
         whose dialogue timed the facts (the first copy, unless that one has no subtitles and another has: the title
-        said "Showing 1 of 43 facts" for the copy without subtitles while the other showed 12)."""
+        said "Showing 1 of 43 facts" for the copy without subtitles while the other showed 12). A copy without
+        subtitles borrows those of one that runs exactly as long. Failing that it gets no facts, as a title with that
+        copy alone would: at the community's own times they came up seconds or whole scenes off."""
         known = self._known_parts(rating_key)
         first, unplaced, timed = None, unplaced_parts(videos, known), None
         item = self.items.get(rating_key) if rating_key else None
         if item and self._would_move_tracks(item, videos) and self.being_watched(item):
             raise BeingWatched
-        for group in stacked(videos, known):
+        # (copies are only held to this when one of them has times that something vouches for)
+        strict = bool(item and cue_video and len(videos) > 1 and len(cuts(bundle)) == 1
+                      and (cues or self.picture_fit(bundle, bundle, cue_video, rating_key)))
+        untimed: list[str] = []
+        groups = stacked(videos, known)
+        timers = [g[0] for g in groups if len(g) == 1 and g[0] not in unplaced] if strict else []
+        timers.sort(key=lambda v: v != cue_video)
+
+        def borrowed(video: Path, length: int | None) -> list:
+            for other in timers if length else ():
+                if other != video and abs((self._file_length(other) or 0) - length) <= self.OTHER_COPY_MS and (
+                        lines := cues if other == cue_video else self.bundle_for_item(item, video=other)[1]):
+                    return lines
+            return []
+
+        for group in groups:
             current = bundle
             dialogue = cues if group[0] == cue_video else None
             if item and cue_video and group[0] != cue_video and group[0] not in unplaced:
@@ -3400,7 +3424,11 @@ class Service:
                 if current is None:
                     raise OSError("The facts changed while writing subtitle files. Try again.")
             if len(group) > 1:
-                done = self.write_parts(group, current, rating_key, previous)
+                done = self.write_parts(group, current, rating_key, previous,
+                                        borrowed=borrowed if strict and cue_video not in group else None)
+                if done is None:
+                    untimed.append(group[0].name)
+                    continue
                 first = first or done
                 if cue_video in group and cues:
                     timed = done
@@ -3412,10 +3440,18 @@ class Service:
                                        fitted=(dict(track, notes=[]), {"notes": 0, "anchored": 0, "hidden": [], "speed": 1}))
                     continue
                 together = self._episodes_in(video, rating_key)
+                alone = strict and not dialogue and video != cue_video
+                if alone and (lines := borrowed(video, self._file_length(video))):
+                    current, dialogue = self.bundle_for_item(item, cues=lines, video=video)
+                    alone = False
                 if (item and not dialogue and video != cue_video and len(together) < 2
                         and (kept := self._keeps_its_times(video, item, current, previous))):
                     was = self.store.get_state(rating_key).get("sync")
                     done = kept, was or {"notes": 0, "anchored": 0, "hidden": [], "speed": 1}
+                elif alone and not self.picture_fit(current, current, video, rating_key):
+                    self._clear_untimed(video)
+                    untimed.append(video.name)
+                    continue
                 elif len(together) > 1:  # one file holding two episodes (S01E01-E02): both episodes' notes, in order
                     done = self.write_episodes(video, together, current, rating_key, previous, dialogue)
                 else:
@@ -3423,7 +3459,24 @@ class Service:
                 first = first or done
                 if video == cue_video and (cues or done[1].get("pictures")):
                     timed = done
-        return timed or first
+        path, stats = timed or first
+        return path, {**stats, "untimed": untimed} if untimed else stats
+
+    def _clear_untimed(self, video: Path) -> None:
+        """Nothing times the facts to this copy: files of ours beside it go."""
+        with self._sidecar_lock:
+            for code in self._all_codes(video):
+                if self._owned(path := video.with_name(f"{video.stem}.{code}.srt")):
+                    self._remove_own(path)
+
+    @staticmethod
+    def _says_untimed(sync: dict) -> str:
+        """For a title with several copies: which of them show nothing, and what helps."""
+        names = sync.get("untimed") or []
+        if not names:
+            return ""
+        return (f". {names[0]} shows none: it has no English subtitles to time them to" if len(names) == 1 else
+                f". {len(names)} other copies show none: they have no English subtitles to time them to")
 
     def _would_move_tracks(self, item: PlexItem, videos: list[Path]) -> bool:
         """Jellyfin numbers a title's tracks with the files beside it first: one more file there and the video goes
@@ -3642,10 +3695,11 @@ class Service:
         return to_cut(track, edition, sum(lengths) if lengths else None)
 
     def write_parts(self, parts: list[Path], bundle: dict, rating_key: str | None,
-                    previous: dict | None) -> tuple[Path, dict]:
+                    previous: dict | None, borrowed=None) -> tuple[Path, dict] | None:
         """A film in several files: fit the notes once to the whole film (the parts' dialogue end to end), then give
         each part the notes that fall in it, on its own clock. When a part before the last can't be measured, the
-        parts after it can't be placed: they get no notes rather than the first part's."""
+        parts after it can't be placed: they get no notes rather than the first part's. `borrowed`: gives the dialogue
+        of another copy as long as this one, for parts that have none; without any they get no files (None)."""
         own = []
         for part in parts:
             try:
@@ -3653,6 +3707,11 @@ class Service:
             except NoSubtitles:
                 own.append([])
         lengths = self.part_lengths(parts, rating_key, own)
+        lines = [] if borrowed is None or any(own) or lengths is None else borrowed(parts[0], sum(lengths))
+        if borrowed is not None and not any(own) and not lines:
+            for part in parts:
+                self._clear_untimed(part)
+            return None
         track = self.playable(bundle)
         if lengths is None:
             log.warning("%s: can't measure every part, so only the first part gets notes", parts[0].name)
@@ -3662,7 +3721,7 @@ class Service:
             for part, cues in zip(parts[1:], own[1:]):
                 self.write_sidecar(part, bundle, cues, rating_key=rating_key, previous=previous, fitted=empty)
             return done
-        whole = join_parts(own, lengths)
+        whole = lines or join_parts(own, lengths)
         fitted, stats = self.fit_for_video(track, whole, parts[0], rating_key, parts=parts)
         first, at, written = None, 0, set()
         for i, (part, length, cues) in enumerate(zip(parts, lengths, own)):
@@ -4021,9 +4080,10 @@ class Service:
         # The same status line as Send to Plex: where the notes came from and what this copy leaves out stay.
         self.store.set_state(key, status="ready" if shown else "empty", notes=shown, available=total, sync=stats,
                              sidecar=str(srt), unchecked=stats.get("unchecked", count_unchecked(bundle)), track_key=item.track_key, files=list(item.files),
-                             stamp=stamp, copies=self._copies(item), look=look, wrote=self._written(item),
+                             stamp=stamp, copies=self._copies(item, stats), look=look, wrote=self._written(item),
                              message=showing(shown, total, s.notes_level, self.store.get_state(key).get("origin"),
-                                             len(stats.get("hidden") or [])) + ("" if shown else self._none_chosen(bundle)))
+                                             len(stats.get("hidden") or []))
+                             + (self._says_untimed(stats) if shown else self._none_chosen(bundle)))
         return 1
 
     def _web_pages(self, item: PlexItem, wiki, model, st) -> list:

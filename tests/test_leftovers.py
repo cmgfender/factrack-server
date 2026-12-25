@@ -14,6 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from factrack import media
+from factrack import service as service_module
 from factrack.config import Store
 from factrack.service import Service
 from factrack.web import app as appmod
@@ -402,7 +403,8 @@ def test_the_count_is_the_copy_with_subtitles_not_a_copy_without(home):
     assert st["status"] == "ready" and st["notes"] == shown == 2
 
 
-def test_a_copy_without_subtitles_of_an_edited_title_gets_every_fact(home):
+def test_a_copy_without_subtitles_of_an_edited_title_gets_every_fact(home, monkeypatch):
+    monkeypatch.setattr(service_module, "video_duration_ms", lambda video: 100_000)
     more = dict(_note("b", "Another fact."), start_ms=60_000, anchor={"text": "Goodbye."})
     bundle = home.repo.bundles["movies/tt0000001"]
     bundle.update(notes=bundle["notes"] + [more], official=["a", "b"])
@@ -415,7 +417,7 @@ def test_a_copy_without_subtitles_of_an_edited_title_gets_every_fact(home):
     home.day()
     copy = (video.parent / "Film 1 - 4K.zxx.srt").read_text(encoding="utf-8")
     assert "My own fact." in copy and "Another fact." in copy  # it showed the edited fact alone
-    assert "00:01:00,000 -->" in copy  # the community's fact at the community's time
+    assert "00:01:00,000 -->" in copy
 
 
 # ---- the update's one-time rewrite ----
@@ -761,11 +763,12 @@ def test_a_folder_deleted_during_a_display_change_is_said_plainly_too(home, capl
     assert "moved or deleted" in home.store.get_state(key)["message"]
 
 
-def test_a_second_copy_added_and_removed_does_not_bring_back_what_the_title_said_before(home):
+def test_a_second_copy_added_and_removed_does_not_bring_back_what_the_title_said_before(home, monkeypatch):
     """Two copies in one folder are one title, known by whichever comes first. Adding "Film 1 - 4K.mkv" gave it a
     new id and left the old entry behind. With the 4K copy removed again, the old entry came back: Ready, with the
     facts it had before, and no files beside the video."""
     home.set(nightly_scan=False, community_updates=False)
+    monkeypatch.setattr(service_module, "video_duration_ms", lambda video: 100_000)  # both run as long
     video = home.film(1)
     (video.parent / "Film 1 - 4K.mkv").write_bytes(b"video in 4K")
     home.svc.scan()

@@ -880,6 +880,7 @@ def test_scheduled_checks_follow_the_settings(tmp_path):
     svc.enqueue = lambda key, trigger="manual": queued.append((key, trigger))
     store.update_settings(setup_complete=True)
     store.set_state("7", status="ready", community_ids=[])
+    svc.write_sidecars([video], {"notes": []}, "7", None)
     svc.community_ids = lambda key: ["c1"]
     assert run_scheduled(store, svc) == ["7"] and queued == [("7", "community")]
     store.update_settings(community_updates=False)

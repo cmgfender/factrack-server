@@ -530,7 +530,8 @@ def test_another_copy_with_only_pictures_has_them_read(home, monkeypatch):
 def test_a_start_goes_on_with_all_that_was_waiting(home, monkeypatch):
     ran = []
     for name in ("look_again", "owed_facts", "arrived_while_off"):
-        monkeypatch.setattr(appmod, name, lambda *a, name=name, **k: ran.append(name))
+        # (a server another test left running looks around too)
+        monkeypatch.setattr(appmod, name, lambda *a, name=name, **k: ran.append(name) if home.svc.store in a else None)
     monkeypatch.setattr(home.svc, "finish_lost", lambda: ran.append("finish_lost"))
     monkeypatch.setattr(appmod.time, "sleep", lambda s: None)
     started = []
