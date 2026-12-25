@@ -1,15 +1,23 @@
 """Things this server does that no other test noticed when they were broken on purpose. No network."""
 
+import errno
+import io
+import json
 import os
+import random
 import time
+import zipfile
 
 import httpx
 import pytest
 
-from factrack import media
+from factrack import backup, folders, media, mkvindex, notify, pictures
+from factrack.config import Store
+from factrack.plex import find_mapping
 from factrack.srt import read_srt
 from factrack.web import app as appmod
 from test_leftovers import Home
+from test_pictures import LINES, MIN, NOTES, RUNTIME, TRACK
 
 
 @pytest.fixture
@@ -237,3 +245,206 @@ def test_a_title_without_facts_whose_folder_moved_is_still_ours(home):
     home.store.save_layer("movies/tt0000001", {"hidden": []})
     home.day()
     assert home.state(1)["status"] == "ready" and len(home.srt()) == 4
+
+
+# ---- picture subtitles ----
+
+def test_facts_in_a_scene_that_was_replaced_are_left_out():
+    """The same length and the same clock around it, and ten minutes of another scene in the middle."""
+    other = random.Random(3)
+    start, end = 25 * MIN, 35 * MIN
+    lines = sorted([t for t in LINES if not start <= t < end] + other.sample(range(start, end, 700), 70))
+    track, stats = pictures.fit(TRACK, NOTES, [lines], RUNTIME, RUNTIME)
+    shown = {n["id"]: n["start_ms"] for n in track["notes"]}
+    inside = {n["id"] for n in NOTES if start <= n["start_ms"] < end}
+    assert len(inside) >= 3 and inside <= set(stats["hidden"])
+    assert len(shown) >= len(NOTES) - len(inside) - 2  # the ones beside it may go with it, no others
+    assert all(ms == n["start_ms"] for n in NOTES if (ms := shown.get(n["id"])) is not None)
+
+
+def test_a_fact_with_no_line_of_its_own_needs_lines_on_both_sides():
+    loose = [{**NOTES[0], "id": f"loose{at}", "start_ms": at * MIN, "anchor": None} for at in (0, 30, 59)]
+    track, stats = pictures.fit(dict(TRACK, notes=[*NOTES, *loose]), [*NOTES, *loose], [LINES], RUNTIME, RUNTIME)
+    assert set(stats["hidden"]) == {"loose0", "loose59"}  # before the first line and after the last nothing vouches for them
+    assert next(n for n in track["notes"] if n["id"] == "loose30")["start_ms"] == 30 * MIN
+
+
+def test_only_the_films_own_picture_tracks_are_read(monkeypatch, tmp_path):
+    def track(index, codec="hdmv_pgs_subtitle", lang="eng", title="", **disposition):
+        return {"index": index, "codec_name": codec, "tags": {"language": lang, "title": title}, "disposition": disposition}
+    rows = [track(2, lang="und"), track(3, lang="fre"), track(4, title="Director's commentary", comment=1), track(5, codec="subrip"),
+            track(6, forced=1), track(7), {"index": 8, "codec_name": "dvd_subtitle"}]
+    monkeypatch.setattr(pictures, "_subtitle_streams", lambda v: rows)
+    assert pictures.picture_streams(tmp_path / "Film.mkv") == [7, 2, 8]
+
+
+@pytest.mark.parametrize("indexed", [True, False])
+def test_picture_times_count_from_the_first_picture(monkeypatch, tmp_path, indexed):
+    """A recording's clock may start at any time. Clearing the screen is no line, nor is what came before the picture."""
+    rows = [(3_000, 500), (5_000, 500), (5_700, 40), (9_000, 500)]
+    monkeypatch.setattr(pictures, "clock_start_ms", lambda v: 4_000)
+    monkeypatch.setattr(pictures, "indexed_lines", lambda v, i: [mkvindex.Line(ms, None, n, None) for ms, n in rows] if indexed else None)
+    packets = [{"stream_index": 2, "pts_time": str(ms / 1000), "size": str(n)} for ms, n in rows]
+    packets += [{"stream_index": 3, "pts_time": "6.0", "size": "500"}, {"stream_index": 2, "size": "500"}, {"pts_time": "N/A"}]
+    monkeypatch.setattr(pictures.subprocess, "run", lambda *a, **k: type("Out", (), {"stdout": json.dumps({"packets": packets})}))
+    assert pictures.read_line_times(tmp_path / "Film.mkv", [2]) == [[1_000, 5_000]]
+
+
+@pytest.mark.parametrize("kept", ["{", "{}", "[1]", '[["a"]]', "[[1.5]]", "null", ""])
+def test_a_damaged_note_of_the_picture_times_is_read_again(monkeypatch, tmp_path, kept):
+    video, folder = tmp_path / "Film.mkv", tmp_path / "times"
+    video.write_bytes(b"x")
+    folder.mkdir()
+    monkeypatch.setattr(pictures.shutil, "which", lambda name: name)
+    monkeypatch.setattr(pictures, "picture_streams", lambda v: [2])
+    monkeypatch.setattr(pictures, "read_line_times", lambda v, i: [[1, 2]])
+    assert pictures.line_times(video, folder, read=True) == [[1, 2]]
+    note, = folder.iterdir()
+    note.write_text(kept)
+    assert pictures.line_times(video, folder) is None  # a page asking doesn't wait for it
+    assert pictures.line_times(video, folder, read=True) == [[1, 2]] == json.loads(note.read_text())
+
+
+# ---- the index inside an .mkv ----
+
+def _el(kind, body):
+    return bytes.fromhex(kind) + (0x10000000 | len(body)).to_bytes(4, "big") + body
+
+
+@pytest.mark.parametrize("how, readable", [
+    (b"", True), (_el("5034", b""), True), (_el("5034", _el("4254", b"\0")), True),
+    (_el("5034", _el("4254", b"\3") + _el("4255", b"ab")), True),
+    (_el("5034", _el("4254", b"\1")), False),                          # packed another way
+    (_el("5033", b"\1") + _el("5034", b""), False),                    # encrypted
+    (_el("5032", b"\3") + _el("5034", b""), False)])                   # more than the lines is packed
+def test_a_track_packed_in_a_way_it_cant_read_is_left_to_ffmpeg(how, readable):
+    lines = _el("d7", b"\1") + _el("83", b"\x11") + _el("86", b"S_TEXT/UTF8")
+    track = _el("ae", lines + (_el("6d80", _el("6240", how)) if how else b""))
+    (got,) = mkvindex._subtitle_tracks(track)
+    assert (got is not None) is readable
+    if readable:
+        assert (got.packed, got.prefix) == (("zlib", b"") if how and b"ab" not in how else (None, b"ab" if how else b""))
+
+
+# ---- Radarr and Sonarr ----
+
+def test_radarr_knows_a_film_whose_name_looks_like_an_episode(tmp_path):
+    video = tmp_path / "Film S01E02 (2020)" / "Film S01E02.mkv"
+    hit = {"kind": "movie", "ids": {"imdb": "tt1234567"}, "title": "Film", "year": 2020, "by": "arr"}
+    assert folders._identify(video, str(tmp_path), {}, {str(video): hit})["key"] == "movies/tt1234567"
+    assert folders._identify(video, str(tmp_path), {}, {str(video): {**hit, "by": "lookup"}})["key"] != "movies/tt1234567"
+
+
+def test_your_pick_for_a_show_names_it_too(tmp_path):
+    video = tmp_path / "Shw" / "Shw S02E03.mkv"
+    pick = {"show": "tt7654321", "called": folders.called(str(video), str(tmp_path)), "title": "The Show", "year": 1999}
+    got = folders._identify(video, str(tmp_path), {str(video.parent): pick})
+    assert (got["key"], got["title"], got["year"]) == ("tv/tt7654321/s02e03", "The Show", 1999)
+
+
+# ---- finding a library's folder ----
+
+def test_hidden_folders_are_not_a_library(tmp_path):
+    for folder in ("@eaDir", ".Trash", "#recycle", "tv"):
+        (tmp_path / folder / "Show").mkdir(parents=True)
+        (tmp_path / folder / "Show" / "a.mkv").write_bytes(b"x")
+    assert find_mapping("/data/tvshows", ["/data/tvshows/Show/a.mkv"], [str(tmp_path)]) == str(tmp_path / "tv")
+
+
+# ---- backups ----
+
+def test_what_a_restore_replaced_can_be_put_back(home):
+    """before-restore.zip is the way back when it was the wrong backup."""
+    store = home.svc.store
+    old = backup.make(store)
+    store.update_settings(plex_token="LATER", notes_level="light")
+    store.save_track("movies/tt0000099", {"title": "Later", "notes": []})
+    track = store.load_track("movies/tt0000099")
+    files = backup.read(old)
+    backup.restore(store, files, backup.merged_settings(store.settings, json.loads(files["settings.json"]), False, lambda p: True))
+    assert store.load_track("movies/tt0000099") is None and store.settings.notes_level != "light"
+    files = backup.read((store.root / "before-restore.zip").read_bytes())
+    backup.restore(store, files, backup.merged_settings(store.settings, json.loads(files["settings.json"]), True, lambda p: True))
+    assert store.load_track("movies/tt0000099") == track
+    assert (store.settings.notes_level, store.settings.plex_token) == ("light", "LATER")
+
+
+@pytest.mark.parametrize("name", ["edited-files/../settings.json", "edited-files/./a.srt", "tracks/movies/../../a.json",
+                                  "/etc/passwd", "sidecars/x", "settings.json/x", "tracks/movies/tt1.txt"])
+def test_a_backup_writes_nowhere_else(name):
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        z.writestr("factrack-backup.json", json.dumps({"format": backup.FORMAT}))
+        z.writestr("settings.json", "{}")
+        z.writestr(name, "{}")
+    with pytest.raises(backup.BadBackup):
+        backup.read(out.getvalue())
+
+
+# ---- notifications ----
+
+@pytest.mark.parametrize("url, kind", [
+    ("https://discord.com/api/webhooks/1/x", "discord"), ("https://ptb.discord.com/api/webhooks/1/x", "discord"),
+    ("https://discordapp.com/api/webhooks/1/x", "discord"), ("https://discord.com/channels/1", "json"),
+    ("https://notdiscord.com/api/webhooks/1/x", "json"), ("https://discord.com.example/api/webhooks/1/x", "json"),
+    ("https://ntfy.sh/films", "ntfy"), ("http://192.168.1.5/hook", "json")])
+def test_what_an_address_is_for(url, kind):
+    assert notify.kind_of(url) == kind
+
+
+@pytest.mark.parametrize("answer, again", [(429, True), (500, True), (400, False), (404, False), (302, False)])
+def test_a_refused_message_is_sent_again_only_when_that_can_help(tmp_path, answer, again):
+    store, sent = Store(tmp_path), []
+    store.update_settings(notify_url="https://example.org/hook")
+    n = notify.Notifier(store, lambda: True, httpx.MockTransport(lambda r: sent.append(r) or httpx.Response(answer)), clock=lambda: 0.0)
+    n._wake = lambda: None
+    n._send("facts", "Facts are ready", "Film", ["Film"])
+    assert len(sent) == 1 and bool(n._unsent) is again
+
+
+def test_the_queue_must_be_quiet_before_a_message_goes(tmp_path):
+    store, sent, clock, idle = Store(tmp_path), [], [1000.0], [True]
+    store.update_settings(notify_url="https://example.org/hook")
+    n = notify.Notifier(store, lambda: idle[0], httpx.MockTransport(lambda r: sent.append(json.loads(r.content)) or httpx.Response(200)),
+                        clock=lambda: clock[0])
+    n._wake = lambda: None
+    n.title("One", "new", "ready")
+    n.tick()
+    assert not sent  # another may finish in a moment
+    clock[0] += notify.QUIET_S
+    idle[0] = False
+    n.tick()
+    assert not sent  # still at work
+    clock[0] = 1000 + notify.WAIT_S
+    n.tick()
+    assert [m["titles"] for m in sent] == [["One"]]  # not for ever
+
+
+# ---- what runs by itself ----
+
+def test_every_minute_looks_after_all_that_waits(home, monkeypatch):
+    """One line lost here, and titles wait until the night without anything failing."""
+    class Enough(BaseException):
+        pass
+
+    def pause(seconds):
+        assert seconds <= 60
+        raise Enough
+    ran = []
+    for name in ("owed_facts", "answered_again", "community_watch"):
+        monkeypatch.setattr(appmod, name, lambda *a, name=name, **k: ran.append(name))
+    for name in ("after_viewing", "tell_apps"):
+        monkeypatch.setattr(home.svc, name, lambda *a, name=name: ran.append(name))
+    monkeypatch.setattr(appmod.time, "sleep", pause)
+    with pytest.raises(Enough):
+        appmod._community_watcher(home.svc.store, home.svc)
+    assert set(ran) == {"owed_facts", "answered_again", "community_watch", "after_viewing", "tell_apps"}
+
+
+def test_a_closed_folder_anywhere_in_the_library_is_said_in_setup(home, monkeypatch):
+    from factrack import service as servicemod
+    assert home.svc.write_trouble() is None
+    shut = home.svc.local_videos(home.svc.items[_key(home, 2)])[0].parent
+    monkeypatch.setattr(servicemod, "cannot_write",
+                        lambda folder, sure=False: OSError(errno.EROFS, "Read-only file system", str(folder)) if folder == shut else None)
+    assert "ead-only" in home.svc.write_trouble()
