@@ -169,10 +169,12 @@ def merged_settings(now: Settings, saved: dict, sign_ins: bool, inside) -> dict:
     new = {k: v for k, v in saved.items() if k in current and type(v) is type(current[k])}
     for k in (*NEVER, "media_roots"):
         new[k] = current[k]
-    # Subtitle files written here since the backup stay ours: they are found by the names they were given.
+    # Subtitle files written here since the backup stay ours: they are found by the names they were given, which can
+    # be codes the backup never heard of (the ones in use until now among them).
     new["sub_names_used"] = current["sub_names_used"] or new.get("sub_names_used", False)
     new["sub_codes_past"] = list(dict.fromkeys(
-        c for c in [*new.get("sub_codes_past", []), *current["sub_codes_past"]] if isinstance(c, str)))
+        c for c in [*new.get("sub_codes_past", []), *current["sub_codes_past"], current["sub_lang"], current["sub_combined_lang"]]
+        if isinstance(c, str)))[-12:]
     if not sign_ins:
         for k in (*TOKENS, "notify_kind", "webhook_key", "client_id"):
             new[k] = current[k]

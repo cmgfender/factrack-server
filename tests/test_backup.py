@@ -151,6 +151,11 @@ def test_files_written_since_the_backup_are_still_ours(server):
     assert web.post("/api/ui/restore-backup", content=data).status_code == 200
     s = store.settings
     assert s.sub_names_used and "qaa" in s.sub_codes_past
+    store.update_settings(sub_lang="art")
+    store.update_settings(sub_combined_lang="und")
+    assert web.post("/api/ui/restore-backup", content=data).status_code == 200
+    s = store.settings  # (a file still under a code chosen after the backup stayed beside its video for good)
+    assert (s.sub_lang, s.sub_combined_lang) == ("zxx", "mis") and {"qaa", "art", "und"} <= set(s.sub_codes_past)
     assert (s.notify_url, s.notify_kind) == ("https://ntfy.sh/mine", "ntfy")  # the two belong together
 
 
