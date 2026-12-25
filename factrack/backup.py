@@ -179,8 +179,10 @@ def merged_settings(now: Settings, saved: dict, sign_ins: bool, inside) -> dict:
         new["ai_api_keys"] = current["ai_api_keys"]
         # A collection's address that is here with its password goes on with it.
         here_now = {shown(e["url"]): e for e in current["community_extra"] if isinstance(e, dict) and isinstance(e.get("url"), str)}
-        new["community_extra"] = [{**e, "url": here_now[e["url"]]["url"]} if isinstance(e, dict) and e.get("url") in here_now
-                                  else e for e in new.get("community_extra", current["community_extra"])]
+        new["community_extra"] = [
+            {**e, "url": here_now[e["url"]]["url"]}
+            if isinstance(e, dict) and isinstance(e.get("url"), str) and e["url"] in here_now else e
+            for e in new.get("community_extra", current["community_extra"])]
         if new.get("community_url") == shown(current["community_url"]):
             new["community_url"] = current["community_url"]
         if current["ai_api_key"] or current["ai_api_keys"]:

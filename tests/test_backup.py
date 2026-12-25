@@ -109,6 +109,9 @@ def test_a_backup_without_keys_never_moves_a_saved_token(server):
     assert s.plex_url == "http://plex:32400" and "evil" not in json.dumps(vars(s))
     assert s.media_roots != ["/"] and s.media_folders == [] and s.ui_password_hash == ""
     assert web.post("/api/ui/restore-backup", content=edited(sub_lang="../x")).status_code == 400
+    odd = edited(community_extra=[{"name": "A", "url": ["https://example.org"]}, {"url": {}}, 5])
+    assert web.post("/api/ui/restore-backup", content=odd).status_code == 200  # (it answered with a bare error)
+    assert web.get("/settings").status_code == 200 and web.get("/api/ui/settings").status_code == 200
 
 
 @pytest.mark.parametrize("bad", ["text", "name", "json", "format", "bomb", "many", "track", "surrogate"])

@@ -76,3 +76,22 @@ def test_settings_highlights_and_icon_requests(tmp_path, monkeypatch, base, requ
             assert c.get(request_base + path, headers={"If-None-Match": r.headers["etag"]}).status_code == 304
             assert not c.head(request_base + path).content
         assert c.get(request_base + "/favicon.ico/other", follow_redirects=False).status_code == 303
+
+
+def test_an_update_with_the_same_version_number_loads_the_new_scripts(tmp_path, monkeypatch):
+    """Images of the main branch all carry one version number: the page must still ask for the new files."""
+    import re
+    import shutil
+    from factrack.config import Store
+    from factrack.web import app as appmod
+    here = tmp_path / "web"
+    shutil.copytree(appmod.HERE, here, ignore=shutil.ignore_patterns("__pycache__"))
+    monkeypatch.setattr(appmod, "HERE", here)
+
+    def links():
+        page = TestClient(appmod.create_app(Store(tmp_path / "config"), background=False)).get("/setup").text
+        return re.findall(r'/static/(?:app\.css|app\.js|media\.js)\?v=(\w+)', page)
+    first = links()
+    assert len(first) == 3 and len(set(first)) == 1 and links() == first
+    (here / "static" / "app.js").write_text("// new", encoding="utf-8")
+    assert set(links()).isdisjoint(first)

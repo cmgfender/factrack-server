@@ -988,6 +988,39 @@ def check_title_page_goes_on(browser):
     page.close()
 
 
+def check_editor_language(browser):
+    """What is typed here is saved in the language facts are shown in: as English it never showed for anyone else."""
+    page = browser.new_page(viewport={"width": 1200, "height": 900})
+    source = [{"name": "S", "url": "https://example.org", "quote": "A quote."}]
+    note = {"id": "one", "text": "The harbour was a set.", "lang": "en", "start_ms": 8125, "duration_ms": 10800, "sources": source,
+            "translations": {"fr": {"text": "Le port était un décor.", "origin": "human", "reviewed": True}}}
+    data = {"label": "Harbour", "app": "Plex", "send_label": "Send to Plex", "state": {"status": "ready"},
+            "track_key": "movies/tt9000001", "track_rev": "a", "levels": {}, "choice": {"source": "both", "level": "heavy", "lang": "fr"},
+            "from": {"one": "community", "two": "community"}, "track": {"official": [], "notes": [note, dict(note, id="two", start_ms=60000)]}}
+    puts = []
+
+    def in_french(route):
+        answer = route.fetch()
+        assert '"notes_lang": "en"' in answer.text()
+        route.fulfill(response=answer, body=answer.text().replace('"notes_lang": "en"', '"notes_lang": "fr"'))
+    page.route("**/title/101", in_french)
+    page.route("**/api/ui/items/101", lambda r: r.fulfill(json=data))
+    page.route("**/api/ui/items/101/subtitles", lambda r: r.fulfill(json=[{"text": "Hello.", "start_ms": t, "end_ms": t + 900}
+                                                                           for t in range(1000, 400000, 5000)]))
+    page.route("**/api/ui/items/101/backups", lambda r: r.fulfill(json=[]))
+    page.route("**/api/ui/items/101/track?*", lambda r: (puts.append(r.request.post_data_json), r.fulfill(json={"ok": True})))
+    page.goto(BASE + "/title/101")
+    open_facts(page)
+    page.locator("[data-text='0']").fill("Le port a été construit en studio.")
+    page.locator("#add").click()
+    page.locator("#save").click()
+    expect(page.locator("#savebar.done")).to_be_visible()
+    first, second, added = puts[0]["notes"]
+    assert first["lang"] == "fr" and "translations" not in first and second == data["track"]["notes"][1]
+    assert added["lang"] == "fr"
+    page.close()
+
+
 def check_rewind_history(browser):
     page = browser.new_page()
     current = {"id": "one", "item": "101", "title": "Example", "mine": True, "player": {"id": "tv"},
@@ -1619,6 +1652,8 @@ def main(root: Path) -> None:
         ok("the editor preserves drafts and timing across conflicting actions and failed saves")
         check_title_page_goes_on(browser)
         ok("a title's page goes on by itself when the server drops out while facts are being made")
+        check_editor_language(browser)
+        ok("facts typed on a title's page are saved in the language facts are shown in")
         check_rewind_history(browser)
         ok("rewound facts appear once and history survives a brief interruption on the same screen")
         check_screen_selection(browser)

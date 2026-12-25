@@ -451,7 +451,7 @@ function addNote(text = "", ms, quote = "", rejection = null) {
   const id = "n" + Date.now().toString(36);
   if (rejection) restored.set(rejection, id);
   T.notes.push({ id, start_ms: ms, duration_ms: 9000,
-    anchor: { text: l.text, cue_start_ms: l.start_ms }, lang: "en", text, category: "other",
+    anchor: { text: l.text, cue_start_ms: l.start_ms }, lang: SETTINGS.notes_lang || "en", text, category: "other",
     sources: [{ name: "", url: "", quote }], origin: "human", reviewed: false });
   T.notes.sort((a, b) => a.start_ms - b.start_ms); dirty(); render();
 }
@@ -480,9 +480,13 @@ $("#undo").onclick = titleAction(async () => {
 $("#add").onclick = () => addNote();
 $("#save").onclick = titleAction(async () => {
   if (!unsaved) return;
-  // Keep custom reading times for every note whose text did not change.
-  const notes = T.notes.map(n => savedText.get(n.id) === n.text ? n : {
-    ...n, duration_ms: Math.max(6000, Math.min(12000, Math.round(n.text.length * 1000 / 15)))
+  // Keep custom reading times for every note whose text did not change. Words typed here are in the language facts
+  // are shown in, and translations of the old words go: kept, they went on showing instead of what was typed.
+  const notes = T.notes.map(n => {
+    if (savedText.get(n.id) === n.text) return n;
+    const { translations, ...rest } = n;
+    return { ...rest, lang: SETTINGS.notes_lang || "en",
+             duration_ms: Math.max(6000, Math.min(12000, Math.round(n.text.length * 1000 / 15))) };
   });
   $("#dirty").textContent = "Saving…";
   let r;

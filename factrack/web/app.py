@@ -74,8 +74,8 @@ log = logging.getLogger("factrack")
 
 
 class _CachedStatic(StaticFiles):
-    """Icons, styles and scripts: the browser keeps them for an hour. Pages link app.css and app.js with
-    ?v=<version>, so an upgrade still loads the new ones straight away."""
+    """Icons, styles and scripts: the browser keeps them for an hour. Pages link the styles and scripts with
+    ?v=<their contents>, so an update still loads the new ones straight away."""
     async def get_response(self, path, scope):
         r = await super().get_response(path, scope)
         if r.status_code in (200, 304):
@@ -416,6 +416,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     app.mount("/static", _CachedStatic(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.globals["base"] = BASE  # every page, including ones rendered without page()
+    # What is in them, not the version: images of the main branch all carry the same one, so for an hour after an
+    # update a new page ran with the old scripts.
+    templates.env.globals["assets"] = hashlib.sha256(
+        b"".join(p.read_bytes() for p in sorted((HERE / "static").glob("*.[cj]s*")))).hexdigest()[:12]
 
     def page(request: Request, name: str, **ctx):
         return templates.TemplateResponse(request, name, {"settings": store.settings.public(), "version": _version(),
