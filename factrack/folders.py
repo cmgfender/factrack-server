@@ -213,25 +213,36 @@ def _episode_title(stem: str) -> str:
             return rest
         day = re.sub(r"[ ._]", "-", dated.group(0))
         return f"{day} · {rest}" if rest else day
-    rest = re.sub(r"^(?:[ ._-]?e\d{1,4})+", "", stem[m.end():], flags=re.I)  # S01E01E02
+    rest = re.sub(r"^(?:[ ._+&-]{0,3}(?:s\d{1,3}[ ._-]?e|\d{1,2}x(?=\d{2})|e)\d{1,4}(?![a-df-z0-9]))+", "", stem[m.end():],
+                  flags=re.I)  # S01E01E02, S01E01-S01E02
+    if (last_episode(stem, int(m.group(2))) or 0) > int(m.group(2)):
+        rest = re.sub(r"^(?:-\d{1,3}(?!\d))+", "", rest)  # S01E01-02
     rest = fk._clean_name(rest)
     r = fk._RELEASE.search(rest)
     return fk._tidy(rest[:r.start()] if r else rest)
 
 
 MAX_EPISODES_PER_FILE = 10  # a name that seems to hold more is taken as its first episode alone
-_MORE_EPISODES = re.compile(r"[ ._-]{0,3}e(\d{1,4})|-(\d{1,3})(?![\dp])", re.I)
+_MORE_EPISODES = re.compile(r"[ ._-]{0,3}e(\d{1,4})|-(\d{1,3})(?![\dp])| ?(?:\+ ?e?|& ?e)(\d{1,4})(?![\dp])", re.I)
+_SAME_SEASON = re.compile(r"([ ._-]{0,3}|(?: ?[+&] ?))(?:s(\d{1,3})(?=[ ._-]?e\d)|(\d{1,2})x(?=\d{2,3}(?![a-z0-9])))", re.I)
 
 
 def last_episode(stem: str, first: int | None) -> int | None:
-    """The last episode a file holds, from its name: S01E01-E02, S01E01E02 and S01E01-02 hold episodes 1 and 2
-    (identify() matches such a file to its first episode, SPEC Appendix D)."""
-    m = fk._SXXEXX.search(stem)
+    """The last episode a file holds, from its name: S01E01-E02, S01E01E02, S01E01-02, S01E01.S01E02 (one of Sonarr's
+    ways) and 1x01-1x02 hold episodes 1 and 2 (identify() matches such a file to its first episode, SPEC Appendix D)."""
+    m = fk._SXXEXX.search(stem) or fk._NXNN.search(stem)
     if first is None or not m or int(m.group(2)) != first:
         return first
     last, rest = first, stem[m.end():]
-    while (more := _MORE_EPISODES.match(rest)):
-        n = int(more.group(1) or more.group(2))
+    while True:
+        again = _SAME_SEASON.match(rest)  # "-S01E02": the season said again (another one isn't in this file)
+        if again and int(again.group(2) or again.group(3)) == int(m.group(1)):
+            rest = "e" + re.sub(r"^[ ._-]?e", "", rest[again.end():], flags=re.I)
+        elif m.re is fk._NXNN:
+            break  # (1x01-02: as likely a name that starts with a number)
+        if not (more := _MORE_EPISODES.match(rest)):
+            break
+        n = int(more.group(1) or more.group(2) or more.group(3))
         if not last < n < first + MAX_EPISODES_PER_FILE:
             break
         last, rest = n, rest[more.end():]

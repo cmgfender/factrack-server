@@ -12,6 +12,7 @@ from pathlib import Path
 
 import httpx
 
+from .addresses import shown
 from .plex import map_path, media_app
 from .service import PICTURES_INSIDE, friendly
 from .writing import cannot_write, disk_trouble, mount_help, not_mounted
@@ -186,7 +187,7 @@ def run(service, sample: int = 12) -> list[dict]:
             out.append(_check(f"Facts from {friendly(name)}", OK, f"{len(titles)} title{'' if len(titles) == 1 else 's'}"
                               + (f", {overlap} of them in your libraries" if titles else "")))
         except (httpx.HTTPError, ValueError) as e:
-            out.append(_check(f"Facts from {friendly(name)}", WARN, f"Couldn't read {url} ({type(e).__name__})",
+            out.append(_check(f"Facts from {friendly(name)}", WARN, f"Couldn't read {shown(url)} ({type(e).__name__})",
                               "Check the address in Settings, or this server's internet access"))
 
     # AI

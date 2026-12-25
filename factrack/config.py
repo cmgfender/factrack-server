@@ -14,6 +14,8 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from .addresses import sign_in
+
 TRACK_KEY = re.compile(r"(movies/(tt\d{1,12}|tmdb-\d{1,12})|tv/(tt\d{1,12}|tmdb-\d{1,12}|tvdb-\d{1,12})/s\d{2,4}e\d{2,5})")
 
 log = logging.getLogger("factrack")
@@ -121,7 +123,13 @@ class Settings:
 
     def secrets(self) -> list[str]:
         return [self.plex_token, self.ai_api_key, self.github_token, self.session_secret, self.webhook_key,
-                self.jellyfin_token, self.emby_token, self.opensubtitles_api_key, self.notify_url, *self.ai_api_keys.values()]
+                self.jellyfin_token, self.emby_token, self.opensubtitles_api_key, self.notify_url, *self.ai_api_keys.values(),
+                *(p for url in self._addresses() for p in sign_in(url))]
+
+    def _addresses(self) -> list[str]:
+        """Every address that may have a user name and password in it."""
+        extra = [e.get("url") for e in self.community_extra if isinstance(e, dict)]
+        return [self.plex_url, self.jellyfin_url, self.emby_url, self.ai_base_url, self.community_url, *extra]
 
     @staticmethod
     def media_profile(kind: str, url: str, server_id: str = "", user: str = "", previous: dict | None = None) -> dict:
@@ -206,6 +214,19 @@ class ConfigNotWritable(OSError):
             "that user (on Unraid: chown -R 99:100 /mnt/user/appdata/factrack), or set PUID=0 to run as root.")
 
 
+# The names _write_text and write_replacing (track.py) write under until a file is whole
+UNFINISHED = re.compile(r"\.(factrack-[0-9a-f]{24}|.+\.\d+\.\d+)\.tmp|\.factrack-write-test-[0-9a-f]{6}")
+
+
+def remove_if_old(path: Path, seconds: int = 600) -> None:
+    """Remove an unfinished file nobody can be writing any more."""
+    try:
+        if time.time() - path.lstat().st_mtime > seconds:
+            path.unlink()
+    except OSError:
+        pass
+
+
 class Store:
     disk_full = False  # started on a full disk (see __init__)
     _unreadable: set = set()  # damaged files no copy could be made of, so each is reported once
@@ -230,10 +251,19 @@ class Store:
         self._lock = threading.RLock()
         # Bound memory even in large libraries. Only the final disk operations need these locks.
         self._track_locks = [threading.RLock() for _ in range(128)]
+        self._clear_unfinished()
         self.settings = self._load_settings()
         self.load_state(self._read_json(self.root / "state.json", {}))
         self._state_dirty, self._state_wake, self._state_io = False, threading.Event(), threading.Lock()
         self._state_size, self._state_written = 0, 0.0  # of state.json, and when
+
+    def _clear_unfinished(self) -> None:
+        """Files that were being written when the power went or the container was killed. They stayed for good. Not a
+        recent one: a command (factrack doctor, a restore) may run beside the server."""
+        for folder, _, names in os.walk(self.root):
+            for name in names:
+                if UNFINISHED.fullmatch(name):
+                    remove_if_old(Path(folder, name))
 
     def load_state(self, state: dict) -> None:
         self.state: dict[str, dict] = {k: v for k, v in state.items() if isinstance(v, dict)}

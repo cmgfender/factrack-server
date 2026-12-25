@@ -106,3 +106,66 @@ def test_an_unchanged_answer_is_empty(world):
     assert "etag" not in web.get("/api/v1/tracks/movies/tt9999999").headers
     video = web.get("/api/v1/media/files/abc/stream", headers={"Range": "bytes=0-9"})
     assert video.status_code == 206 and len(video.content) == 10
+
+
+def answered(web, spec, method, path, code=200, **how):
+    """The answer to a call, held against what openapi.json says about that code."""
+    route = how.pop("route", path.split("?")[0])
+    r = web.request(method, path, **how)
+    assert r.status_code == code, (path, r.status_code, r.text)
+    said = spec["paths"][route][method.lower()]["responses"]
+    said = said.get(str(code)) or said[f"{code // 100}XX"]
+    kind = r.headers["content-type"].split(";")[0]
+    [(as_kind, how_said)] = said["content"].items()
+    assert kind == as_kind or as_kind.endswith("/*") and kind.startswith(as_kind[:-1]), (path, kind, as_kind)
+    if kind == "application/json":
+        check(r.json(), how_said["schema"], spec["components"]["schemas"], path)
+    return r
+
+
+def test_asking_for_only_some_facts_answers_as_described(world):
+    _, _, web = world
+    spec = web.get("/openapi.json").json()
+    for path in ("/api/v1/tracks/{track_id}", "/api/v1/media/{library}/{item}/notes"):
+        url = path.format(track_id="movies/tt0113277", library="files", item="abc")
+        picked = answered(web, spec, "GET", url + "?set=all&categories=production&spoilers=false&lang=fr", route=path).json()
+        assert picked["selection"]["spoilers"] is False and picked["selection"]["categories"] == ["production"]
+        assert picked["notes"][0]["text"] == "Un fait."
+
+
+def test_a_title_without_ids_still_answers_as_described(world):
+    """`ids` was null in answers that promise an object, for a title whose file has none: a strict app stopped reading
+    the whole list."""
+    store, _, web = world
+    spec = web.get("/openapi.json").json()
+    store.save_track("movies/tt0113277", {"format": "factrack-bundle/0.2", "title": "Heat", "episode": None,
+                                          "generated": {"by": "some-model"}, "reference": {"edition": None},
+                                          "official": ["n1"], "notes": [{**NOTE, "format": "factrack-note/0.2"}]})
+    for path in ("/api/v1/tracks", "/api/v1/tracks/{track_id}", "/api/v1/tracks/{track_id}/bundle", "/api/v1/media/{library}/{item}/notes"):
+        answered(web, spec, "GET", path.format(track_id="movies/tt0113277", library="files", item="abc"), route=path)
+
+
+def test_a_copy_of_another_cut_answers_as_described(world):
+    store, service, web = world
+    spec = web.get("/openapi.json").json()
+    service.items["file-abc"].extra["edition"] = "Director's Cut"
+    store.save_track("movies/tt0113277", {
+        "format": "factrack-bundle/0.2", "title": "Heat", "ids": {"imdb": "tt0113277"}, "official": ["n1"], "notes": [NOTE],
+        "reference": {"runtime_ms": 600000, "edition": "Theatrical Cut"},
+        "editions": [{"edition": "Director's Cut", "runtime_ms": 660000, "map": [[0, 600000, 60000]]}]})
+    path = "/api/v1/media/{library}/{item}/notes"
+    got = answered(web, spec, "GET", path.format(library="files", item="abc"), route=path).json()
+    assert got["notes"]
+
+
+def test_asking_for_facts_and_for_a_part_of_a_video_answer_as_described(world):
+    _, _, web = world
+    spec = web.get("/openapi.json").json()
+    make, video = "/api/v1/media/{library}/{item}/generate", "/api/v1/media/files/{item}/stream"
+    assert "started" in answered(web, spec, "POST", "/api/v1/media/files/abc/generate", route=make).json()
+    assert "started" in answered(web, spec, "POST", "/api/v1/tracks/movies/tt0113277/more", route="/api/v1/tracks/{track_id}/more").json()
+    for code, part in ((200, {}), (206, {"range": "bytes=0-9"}), (416, {"range": "bytes=99999-"})):
+        answered(web, spec, "GET", "/api/v1/media/files/abc/stream", code, route=video, headers=part)
+    for kind in ("srt", "vtt"):
+        answered(web, spec, "GET", "/api/v1/tracks/movies/tt0113277." + kind, route="/api/v1/tracks/{track_id}." + kind)
+    answered(web, spec, "GET", "/api/v1/media/files/zzz/notes", 404, route="/api/v1/media/{library}/{item}/notes")

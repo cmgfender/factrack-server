@@ -39,7 +39,7 @@ from .. import media as media_mod
 from ..llm import AI_DEFAULTS, ai_mismatch, explain as explain_ai_error, replacement_model
 from ..config import TRACK_KEY, Store
 from ..logs import version as _version
-from ..addresses import own_machine, tidy, usable
+from ..addresses import own_machine, shown, tidy, usable
 from ..service import CANT_SEE, NOT_KEPT, PICTURES_INSIDE, RESUMED, LibrarySelectionError, Service, count_unchecked, friendly, title_row
 from ..writing import cannot_write, disk_trouble
 from .. import client
@@ -268,17 +268,26 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     app.state.store, app.state.service = store, service
 
     @app.exception_handler(OSError)
-    async def disk_trouble(request: Request, exc: OSError):
+    async def couldnt_read_or_write(request: Request, exc: OSError):  # (as "disk_trouble" it hid the function of that name)
         """A full or read-only disk says so, instead of "Internal Server Error"."""
         import errno as _errno
         if exc.errno in (_errno.ENOSPC, _errno.EDQUOT):
             log.error("Disk full: %s", exc)
             return JSONResponse({"detail": "The disk is full, so that couldn't be saved. Free some space (on Unraid: "
                                            "the disk or pool holding appdata) and try again."}, 507)
-        if exc.errno in (_errno.EROFS, _errno.EACCES):
+        if exc.errno == _errno.EIO:
+            log.error("Disk error: %s", exc)
+            return JSONResponse({"detail": "The disk answered with an error (input/output error). The drive holding "
+                                           "Factrack's settings or your media may be failing: check it, then try "
+                                           "again."}, 500)
+        if exc.errno in (_errno.EROFS, _errno.EACCES, _errno.EPERM):
             log.error("Can't write: %s", exc)
             return JSONResponse({"detail": f"Factrack isn't allowed to write there ({exc.strerror}). Check the "
                                            "Config and Media paths and their owner (PUID/PGID)."}, 500)
+        if exc.errno in (_errno.ENOENT, _errno.ENOTDIR, _errno.ESTALE):  # (Radarr renaming the film's folder just now)
+            log.warning("A file went away meanwhile: %s", exc)
+            return JSONResponse({"detail": "A file or folder this needs was moved or renamed just now. Try again in a "
+                                           "moment."}, 409)
         log.exception("Unexpected error", exc_info=exc)
         return JSONResponse({"detail": "Something went wrong. Settings › Download diagnostics, and send the file."}, 500)
 
@@ -1166,7 +1175,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 n = len(r.json().get("titles", []))
                 lines.append(f"{name}: {n} title{'' if n == 1 else 's'}")
             except (httpx.HTTPError, ValueError) as e:
-                lines.append(f"{name}: couldn't read {url} ({type(e).__name__})")
+                lines.append(f"{name}: couldn't read {shown(url)} ({type(e).__name__})")
                 failed += 1
         if failed == len(sources):
             raise HTTPException(502, " · ".join(lines))
@@ -1581,6 +1590,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     def _publish_saved(key, **kwargs):
         """The edit is on disk even if the player's subtitle file cannot be updated."""
+        if kwargs.get("origin"):  # said now: files that wait (a full disk, someone watching) are written by a check
+            store.set_state(key, origin=kwargs["origin"])
         try:
             state = service.send(key, **kwargs)
         except OSError as e:
@@ -1908,7 +1919,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 "sources": list(SOURCES), "formats": ["json", "srt", "vtt"],
                 "generate": bool(store.settings.app_generate and store.settings.ai_provider != "none"),
                 "more": bool(store.settings.app_generate and store.settings.ai_provider != "none"),
-                "repositories": [{"name": n, "url": u} for n, u in service.community_sources()],
+                "repositories": [{"name": shown(n), "url": shown(u)} for n, u in service.community_sources()],
                 "libraries": _libraries(), "match": True, "quality": True, "highlights": True,
                 "now_playing": (store.settings.sources() or [None])[0] in ("plex", "jellyfin", "emby")}
 
@@ -2001,7 +2012,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                         (e := service.index_entry(key)) is not None:
                     if not (isinstance(e.get("notes"), int) and e["notes"] > 0):
                         continue
-                    row = {"id": key, "title": e.get("title"), "ids": e.get("ids"),
+                    row = {"id": key, "title": e.get("title"), "ids": e["ids"] if isinstance(e.get("ids"), dict) else {},
                            "languages": sorted(x for x in e.get("languages") or [] if isinstance(x, str)),
                            "notes": e["notes"], "official": e.get("official") if isinstance(e.get("official"), int)
                            else 0}
@@ -2259,7 +2270,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             for n in b.get("notes") or []:
                 if isinstance(n, dict) and isinstance(n.get("id"), str) and isinstance(n.get("text"), str):
                     theirs.setdefault(n["id"], (note_text(n, track["language"]) or {}).get("text"))
-        return {"key": it.track_key, "title": it.label, "ids": track.get("ids"), "language": track["language"],
+        return {"key": it.track_key, "title": it.label, "ids": track.get("ids") or {}, "language": track["language"],
                 "selection": track["selection"], "fitted_to_file": _has_fit(stats), "sync": stats,
                 "notes": [dict({k: v for k, v in n.items() if k != "sync"},
                                contribute_url=share_note_url(as_written[n["id"]], track, repo),
@@ -3241,8 +3252,37 @@ def next_run(now: datetime, every_h: int, hour: int) -> datetime:
     return anchor + step * (int((now - anchor) / step) + 1)
 
 
-def _scheduler(store: Store, service: Service):
+LAST_CHECK = "last-check"  # in the settings folder: when the scheduled check last ran
+CATCH_UP_S = 300  # a check missed while Factrack was off runs this long after the start
+
+
+def missed_check(store: Store, now: datetime) -> bool:
+    """Was a scheduled check due while Factrack was off? On a computer that is off at 3 AM it never ran at all, and
+    facts corrected or added while it was off never came."""
+    s = store.settings
+    try:
+        last = datetime.fromisoformat((store.root / LAST_CHECK).read_text(encoding="utf-8").strip())
+        if last <= now:
+            return next_run(last, s.schedule_every_h, s.schedule_hour) <= now
+    except (OSError, ValueError, TypeError):
+        pass
+    note_check(store, now)  # nothing known yet (or noted by a clock that was ahead): count from now
+    return False
+
+
+def note_check(store: Store, now: datetime) -> None:
+    try:
+        store._write_text(store.root / LAST_CHECK, now.replace(tzinfo=None).isoformat(timespec="seconds") + "\n")
+    except OSError as e:
+        log.warning("Couldn't note when the scheduled check ran: %s", e)
+
+
+def _scheduler(store: Store, service: Service, sleep=time.sleep):
     target, when = None, None
+    if missed_check(store, datetime.now()):
+        log.info("A scheduled check was missed while Factrack was off: running it in a few minutes")
+        sleep(CATCH_UP_S)
+        target, when = datetime.now(), (store.settings.schedule_every_h, store.settings.schedule_hour)
     while True:
         s = store.settings
         if (s.schedule_every_h, s.schedule_hour) != when or target is None:
@@ -3253,9 +3293,10 @@ def _scheduler(store: Store, service: Service):
         target = min(target, next_run(datetime.now(), *when))
         wait = (target - datetime.now()).total_seconds()
         if wait > 0:
-            time.sleep(min(300, max(1, wait)))  # wake often enough to notice a changed schedule
+            sleep(min(300, max(1, wait)))  # wake often enough to notice a changed schedule
             continue
         target = None
+        note_check(store, datetime.now())  # before it runs: one that stops the server must not do so at every start
         try:
             run_scheduled(store, service)
         except Exception:

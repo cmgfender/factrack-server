@@ -28,7 +28,7 @@ from pathlib import Path
 import httpx
 
 from . import client as client_mod, llm as llm_mod
-from .config import Store, read_json
+from .config import UNFINISHED, Store, read_json, remove_if_old
 from .generate import generate_notes
 from .media import (NoSubtitles, UnreadSubtitles, edition_name, embedded_text_streams, find_dialogue, glob_escape,
                     sidecar_candidates, stacked, unplaced_parts, video_duration_ms, VIDEO_EXTS)
@@ -106,7 +106,7 @@ def _unpack(data):
 def title_row(key: str, bundle: dict | None) -> dict | None:
     if not bundle or not bundle.get("notes"):
         return None
-    return {"id": key, "title": bundle.get("title"), "ids": bundle.get("ids"), "languages": languages(bundle),
+    return {"id": key, "title": bundle.get("title"), "ids": bundle.get("ids") or {}, "languages": languages(bundle),
             "notes": len(bundle["notes"]), "official": len(bundle.get("official", []))}
 
 
@@ -804,7 +804,11 @@ class Service:
                 if self._owned(p := video.with_name(f"{video.stem}.{lang}.srt"))]
 
     def _remove_own(self, path: Path) -> None:
-        path.unlink(missing_ok=True)
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            if not path.parent.is_dir():
+                return  # its folder was renamed this moment: the file is in the new one, and must still be known as ours
         self._change_receipt(self._receipt(path), None)
 
     def edited_files(self, item: PlexItem) -> list[Path]:
@@ -814,7 +818,7 @@ class Service:
             for code in self._all_codes(video):
                 path = video.with_name(f"{video.stem}.{code}.srt")
                 try:
-                    if (path.is_file() and not path.is_symlink() and self._receipt(path).is_file()
+                    if (path.is_file() and not path.is_symlink() and self._noted(path)
                             and not self._owned(path)):
                         out.append(path)
                 except OSError:
@@ -2538,14 +2542,18 @@ class Service:
                        if isinstance(n, dict) and isinstance(n.get("id"), str)})
 
     def community_print(self, track_key: str) -> str:
-        """A fingerprint of everything the switched-on repositories say about a title's notes. Ids alone miss the
-        changes that matter most once a note is in: a person checking it (reviewed), a corrected fact, a retimed
-        moment. A different print means the subtitles in Plex and the Library's counts are out of date."""
-        notes = sorted((n for b in self.community_bundles(track_key) for n in b.get("notes") or [] if isinstance(n, dict)),
-                       key=lambda n: str(n.get("id")))
-        if not notes:
+        """A fingerprint of everything the switched-on repositories say that decides what a title shows. Ids alone miss
+        the changes that matter most once a note is in: a person checking it (reviewed), a corrected fact, a retimed
+        moment. The ranking counts too: with Light or Medium, votes decide which facts show, and a server went on showing
+        the old choice for good. A different print means the subtitles in Plex and the Library's counts are out of date."""
+        said = []
+        for b in self.community_bundles(track_key):
+            notes = sorted((n for n in b.get("notes") or [] if isinstance(n, dict)), key=lambda n: str(n.get("id")))
+            if notes:
+                said.append([notes, *(b.get(k) for k in ("official", "reference", "editions"))])
+        if not said:
             return ""
-        return hashlib.sha256(json.dumps(notes, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()[:16]
+        return hashlib.sha256(json.dumps(said, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()[:16]
 
     def check_community(self, rating_key: str) -> dict:
         """Look at the community's notes for one title afresh and send them to Plex. Never asks the AI."""
@@ -3063,6 +3071,19 @@ class Service:
                 self._receipts_by_digest = index
             return any(self._committed_digest(p) == digest for p in self._receipts_by_digest.get(digest, ()))
 
+    def _noted(self, path: Path) -> bool:
+        """Is there a record of this file being ours? One that came out empty or cut off (the power went before it was on
+        the disk) is no record: its file counted as edited by hand, and was never written again."""
+        receipt = self._receipt(path)
+        try:
+            data = receipt.read_bytes()
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+        return (data.strip() == FROM_BEFORE.encode() or receipt.is_symlink()
+                or any(re.fullmatch(rb"[0-9a-f]{64}", d) for d in data.split()))
+
     def _change_receipt(self, receipt: Path, text: str | None) -> None:
         with self._receipt_lock:
             index = self._receipts_by_digest
@@ -3070,7 +3091,7 @@ class Service:
             if text is None:
                 receipt.unlink(missing_ok=True)
             else:
-                write_replacing(receipt, text)
+                write_replacing(receipt, text, durable=True)
             if index is None:
                 return
             if before is not None and before in index:
@@ -3090,8 +3111,8 @@ class Service:
             path.lstat()
         except FileNotFoundError:
             return
-        if not self._owned(path) and not (self._empty(path) and not self._receipt(path).exists()):
-            if path.is_file() and not path.is_symlink() and self._receipt(path).is_file():
+        if not self._owned(path) and not (self._empty(path) and not self._noted(path)):
+            if path.is_file() and not path.is_symlink() and self._noted(path):
                 if self._receipt(path).read_bytes().strip() == FROM_BEFORE.encode():
                     raise HandEdited(f"{path.name} is from an earlier install of Factrack or was edited by hand, and "
                                      "has words this one doesn't know, so it's left as it is. To replace it, open "
@@ -3116,7 +3137,7 @@ class Service:
         # before adopting an exact historical render, and never reset an
         # existing receipt (the viewer may have edited the file).
         receipt = self._receipt(path)
-        if receipt.exists() or path.is_symlink() or not path.is_file():
+        if self._noted(path) or path.is_symlink() or not path.is_file():
             return
         data = expected.encode("utf-8")
         if not data.strip() or path.read_bytes() != data:
@@ -3142,7 +3163,7 @@ class Service:
         have been edited by hand, or hold facts only that install had. It counts as edited: never written over, and
         the title's page offers to replace it."""
         try:
-            if path.is_symlink() or not path.is_file() or self._receipt(path).exists() or self._owned(path):
+            if path.is_symlink() or not path.is_file() or self._noted(path) or self._owned(path):
                 return
             if path.stat().st_size > 5_000_000:
                 return
@@ -3498,7 +3519,7 @@ class Service:
                         for c in cues]
             outputs[combined] = to_combined_srt(fitted, dialogue, s.sub_prefix)
         with self._sidecar_lock:
-            if previous and any(p.is_file() and not self._receipt(p).exists() for p in (dest, combined)):
+            if previous and any(p.is_file() and not self._noted(p) for p in (dest, combined)):
                 old = self.playable(bundle, which=previous["notes_set"], level=previous["notes_level"],
                                     lang=previous["notes_lang"], categories=previous["notes_categories"],
                                     spoilers=previous["notes_spoilers"])
@@ -3521,7 +3542,7 @@ class Service:
                        if c.rsplit(".", 1)[-1] in (s.sub_lang, s.sub_combined_lang)] if s.sub_names_used else []
             renamed = [p for p in renamed if p not in outputs and p != combined and p.is_file()]
             for path in renamed:
-                if self._receipt(path).is_file():
+                if self._noted(path):
                     self._refuse_to_replace(path)  # edited by hand: it stays, and no second track beside it
             for path in outputs:
                 self._take_over(path, outputs[path], bundle, cues)
@@ -3535,26 +3556,26 @@ class Service:
                     receipt = self._receipt(path)
                     if old_digest == digest and receipt.is_file() and receipt.read_bytes().split() == [digest.encode()]:
                         continue  # an upgrade needn't touch unchanged subtitles on a network share
-                    self._write_receipt(path, f"{old_digest}\n{digest}")  # either is ours meanwhile
-                    write_replacing(path, content)
+                    # Either is ours meanwhile. Each step is on the disk before the next: after a power cut the file
+                    # would match neither, and count as edited by hand for good.
+                    self._write_receipt(path, f"{old_digest}\n{digest}")
+                    write_replacing(path, content, durable=True)
+                    self._write_receipt(path, digest)
                 else:
-                    # Exclusive creation protects dialogue that appeared after preflight.
-                    created = False
+                    # The record first: without one, a file whose record then can't be written (a full disk) or never
+                    # was (the power went) would be refused as someone else's for good.
+                    receipt = self._receipt(path)
+                    was = receipt.read_text() if receipt.is_file() else None
+                    self._write_receipt(path, digest)
                     try:
-                        with path.open("x", encoding="utf-8", newline="\n") as stream:
-                            created = True
-                            stream.write(content)
+                        # (new: dialogue that appeared under this name after the look above is never written over)
+                        write_replacing(path, content, durable=True, new=True)
                     except OSError:
-                        if created:  # half a file of ours (a full disk): never leave it to look like someone else's
-                            path.unlink(missing_ok=True)
+                        try:  # (its folder may have been renamed this moment: the record still vouches for the file in it)
+                            self._change_receipt(receipt, was)
+                        except OSError as e:
+                            log.warning("Couldn't put back the record of %s: %s", path.name, e)
                         raise
-                    try:
-                        self._write_receipt(path, digest)
-                    except OSError:
-                        path.unlink(missing_ok=True)  # without its receipt it would be refused for good
-                        raise
-                    continue
-                self._write_receipt(path, digest)
             if previous:  # the track's code changed (Settings > Display): the files under the old code are ours, stale
                 for code in self._old_codes(previous) - {s.sub_lang, s.sub_combined_lang}:
                     if self._owned(stale := video.with_name(f"{video.stem}.{code}.srt")):
@@ -3570,11 +3591,20 @@ class Service:
     def _clear_renamed(self, video: Path) -> None:
         """Radarr and Sonarr rename the subtitle files beside a video along with it, and leave out a language code
         they don't know: Film.zxx.srt becomes Film.1.srt, Film.Factrack.zxx.srt becomes Film.Factrack.srt. Factrack
-        then wrote its files under the new name, and players listed the others too, as unknown subtitles, for good."""
+        then wrote its files under the new name, and players listed the others too, as unknown subtitles, for good.
+        Files that were being written when the power went go too."""
         named = "|".join(re.escape(n) for n in (FACTS_NAME, BOTH_NAME))
-        for p in video.parent.glob(f"{glob_escape(video.stem)}*.srt"):
-            if not re.fullmatch(rf"(\.({named}))?(\.\d+)?\.srt", p.name[len(video.stem):]):
-                continue  # any other name is one its owner chose (a copy of ours as Film.en.srt, for a player)
+        ours = re.compile(rf"{re.escape(video.stem)}(\.({named}))?(\.\d+)?\.srt")
+        try:
+            names = os.listdir(video.parent)
+        except OSError:
+            return
+        for name in names:
+            p = video.parent / name if ours.fullmatch(name) else None
+            if p is None:  # any other name is one its owner chose (a copy of ours as Film.en.srt, for a player)
+                if name.startswith(".factrack-") and UNFINISHED.fullmatch(name):
+                    remove_if_old(video.parent / name)
+                continue
             try:
                 if self._owned(p):
                     self._remove_own(p)
@@ -3627,7 +3657,7 @@ class Service:
             # old_codes from the second, and the change waited for the next scan)
             previous = {**previous, **kept, "old_codes": sorted(c for c in codes if isinstance(c, str))}
         try:
-            write_replacing(path, json.dumps(previous))
+            self.store._write_json(path, previous, private=True)  # (a collection's address can hold a password)
         except (OSError, TypeError, ValueError) as e:
             log.warning("Couldn't note the display change: %s", e)
         return previous

@@ -9,6 +9,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from factrack import folders
 from factrack.config import Store
 from factrack.plex import MediaItem
 from factrack.service import Service
@@ -865,6 +866,20 @@ def test_split_film_and_double_episode_from_jellyfin_and_emby(tmp_path, kind, mo
     store.set_state(f"{kind}-e9", status="ready")
     assert svc.publish(f"{kind}-e9-e2")["status"] == "ready"
     assert _starts(double.with_name(f"Twin Peaks - S01E01-E02.{name}zxx.srt")) == [100_000, 1_400_000]
+
+
+@pytest.mark.parametrize("name, last, title", [
+    ("Show S01E03-E04 - Cat", 4, "Cat"), ("Show S01E03E04E05 Cat", 5, "Cat"), ("Show S01E03-05 Cat", 5, "Cat"),
+    ("Show.S01E03.S01E04.Cat.1080p", 4, "Cat"), ("Show - S01E03-S01E04 - Cat", 4, "Cat"),  # two of Sonarr's ways
+    ("Show - S01E03 - S01E04 - Cat", 4, "Cat"), ("Show - 1x03-1x04-1x05 - Cat", 5, "Cat"),
+    ("Show S01E03+E04 Cat", 4, "Cat"), ("Show S01E03 & E04 - Cat", 4, "Cat"),
+    ("Show - S01E03 - Cat", 3, "Cat"), ("Show S01E03-S02E04", 3, None), ("Show S01E03 & 4 More", 3, "& 4 More"),
+    ("Show - S01E03-1080p", 3, ""), ("Show 1x03 - 10 Cats", 3, "10 Cats"), ("Show - S01E03 - 12 Cats", 3, "12 Cats"),
+    ("Show - S01E03 - S02 Recap", 3, "S02 Recap"), ("Show S01E03-S01E03", 3, None)])
+def test_the_episodes_a_file_holds_from_its_name(name, last, title):
+    """S01E03.S01E04 and 1x03-1x04 were taken as their first episode alone: the second one's facts never showed."""
+    assert folders.last_episode(name, 3) == last
+    assert title is None or folders._episode_title(name) == title
 
 
 def test_folders_file_holding_two_episodes_is_two_titles(tmp_path):

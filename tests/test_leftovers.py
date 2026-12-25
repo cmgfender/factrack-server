@@ -1233,3 +1233,60 @@ def test_another_subtitle_file_under_our_name_is_still_left_alone(home, words):
         "1\n00:00:01,000 --> 00:00:03,000\nHello there, and goodbye to all of you.\n", encoding="utf-8")
     _install_again(home, LONG, "“Hello there, and goodbye to all of you” was made up on the day.")
     assert home.state(1)["status"] == "error" and track.read_text(encoding="utf-8") == theirs
+
+
+# ---- everything at once: buttons pressed while a job runs and folders are renamed ----
+def test_an_edit_saved_on_a_full_disk_says_so(home, monkeypatch):
+    """The edit was kept, and the answer was a server error: the function that words it was hidden by another."""
+    key = next(k for k, i in home.svc.items.items() if i.title.startswith("Film 1"))
+    page = home.c.get(f"/api/ui/items/{key}").json()
+    notes = [dict(page["track"]["notes"][0], text="My own words.")]
+
+    def full(*a, **k):
+        raise OSError(errno.ENOSPC, "No space left on device", str(home.film(1).with_name("x.srt")))
+    with monkeypatch.context() as m:
+        m.setattr(home.svc, "write_sidecars", full)
+        said = home.c.put(f"/api/ui/items/{key}/track", params={"rev": page["track_rev"]},
+                          json=dict(page["track"], notes=notes))
+    assert said.status_code == 200 and "disk is full" in said.json()["warning"]
+    assert home.state(1)["status"] == "error"
+    home.svc.enqueue(key, trigger="nightly")  # there is room again
+    home.idle()
+    assert home.state(1)["message"].endswith("edited here")  # it said "from the community"
+
+
+def test_a_failing_drive_is_named_instead_of_something_went_wrong(home, monkeypatch):
+    def failing(*a, **k):
+        raise OSError(errno.EIO, "Input/output error", str(home.film(1).with_name("x.srt")))
+    c = TestClient(home.c.app, client=("192.168.1.50", 5000), raise_server_exceptions=False)
+    with monkeypatch.context() as m:
+        m.setattr(home.store, "update_settings", failing)
+        said = c.post("/api/ui/settings", json={"sub_lang": "qaa"})
+    assert said.status_code == 500 and "input/output error" in said.json()["detail"]
+    key = next(k for k, i in home.svc.items.items() if i.title.startswith("Film 1"))
+    with monkeypatch.context() as m:
+        m.setattr(home.svc, "write_sidecars", failing)
+        home.svc.enqueue(key)
+        home.idle()
+    assert "may be failing" in home.state(1)["message"] and home.state(1)["blocked"] == str(home.film(1).parent)
+    appmod.look_again(home.store, home.svc, {})  # the drive answers again
+    home.idle()
+    assert home.state(1)["status"] == "ready"
+
+
+def test_a_folder_renamed_while_its_files_are_written_is_said_to_have_moved(home, monkeypatch):
+    key = next(k for k, i in home.svc.items.items() if i.title.startswith("Film 1"))
+
+    def gone(*a, **k):
+        raise FileNotFoundError(errno.ENOENT, "No such file or directory", str(home.film(1)))
+    monkeypatch.setattr(home.svc, "write_sidecars", gone)
+    c = TestClient(home.c.app, client=("192.168.1.50", 5000), raise_server_exceptions=False)
+    said = c.post(f"/api/ui/items/{key}/publish")
+    assert said.status_code == 409 and "renamed" in said.json()["detail"]
+
+
+def test_a_file_whose_folder_is_renamed_as_it_is_removed_is_still_known_as_ours(home):
+    old = home.film(1).with_name("Film 1.zxx.srt")
+    folder = old.parent.rename(old.parent.with_name("Film 1 (2001) renamed {imdb-tt0000001}"))
+    home.svc._remove_own(old)
+    assert home.svc._owned(folder / old.name)

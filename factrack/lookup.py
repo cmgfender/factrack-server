@@ -61,6 +61,19 @@ def _int(v) -> int | None:
         return None
 
 
+def _answer(r: httpx.Response) -> dict:
+    """What a catalogue said. A page instead of data (a sign-in page of the network, an ad blocker's) counts as no
+    answer: it was a server error, and a title being looked up was given up on until the next scan."""
+    r.raise_for_status()
+    try:
+        body = r.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        raise httpx.RemoteProtocolError(f"{r.request.url.host} didn't answer like a catalogue", request=r.request)
+    return body
+
+
 def search(title: str, year: int | None = None, kind: str = "movie", client: httpx.Client | None = None) -> list[dict]:
     """Films (kind movie) or shows (kind episode) called this, best first: [{"title", "year", "ids", "description"}]."""
     if not (title or "").strip():
@@ -71,15 +84,13 @@ def search(title: str, year: int | None = None, kind: str = "movie", client: htt
         h = {"User-Agent": AGENT}
         r = client.get(WIKIDATA, headers=h, params={"action": "wbsearchentities", "search": title[:200], "language": "en",
                                                      "uselang": "en", "type": "item", "limit": 12, "format": "json"})
-        r.raise_for_status()
-        hits = [x for x in (r.json().get("search") or []) if isinstance(x, dict) and x.get("id")]
+        hits = [x for x in (_answer(r).get("search") or []) if isinstance(x, dict) and x.get("id")]
         if not hits:
             return []
         r = client.get(WIKIDATA, headers=h, params={"action": "wbgetentities", "ids": "|".join(x["id"] for x in hits),
                                                      "props": "claims|labels|descriptions", "languages": "en",
                                                      "format": "json"})
-        r.raise_for_status()
-        entities = r.json().get("entities") or {}
+        entities = _answer(r).get("entities") or {}
     finally:
         if own:
             client.close()
@@ -145,8 +156,7 @@ def by_hash(file_hash: str, size: int, api_key: str, client: httpx.Client | None
     try:
         r = client.get(f"{OPENSUBTITLES}/subtitles", params={"moviehash": file_hash},
                        headers={"Api-Key": api_key, "User-Agent": AGENT, "Accept": "application/json"})
-        r.raise_for_status()
-        rows = r.json().get("data") or []
+        rows = _answer(r).get("data") or []
     finally:
         if own:
             client.close()

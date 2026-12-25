@@ -39,37 +39,43 @@ _NOTE = dict(
                 cue_start_ms=whole(), near=rows(LINE)),
     origin=text("ai: written by an AI. Until reviewed is true, show \"AI, not checked\" with it (SPEC 5)"),
     reviewed=yes("A person has checked it"), spoiler=yes("It gives away something that comes later"),
-    sync=_obj("How it was placed on this copy", method=text()))
-_OPT = "category sources anchor origin reviewed spoiler sync"
-EPISODE = _obj("For an episode", "season episode", season=whole(null=True), episode=whole(null=True))
+    sync=_obj("How it was placed on this copy", method=text()),
+    translated_from=text("The language it was written in, when it is shown in another"))
+_OPT = "category sources anchor origin reviewed spoiler sync translated_from"
+EPISODE = {**_obj("For an episode; null or left out for a film", "season episode", season=whole(null=True), episode=whole(null=True)),
+           "type": ["object", "null"]}
 EDITIONS = rows(_obj(), "Maps to other cuts (SPEC 6.7)")
-SELECTION = _obj("What was picked", "set level", set=text(), level=text())
-SYNC = _obj("How the notes were fitted to this copy", "timing_matches pictures unchecked runtime_ms cut", notes=whole("Notes that fit"),
+SELECTION = _obj("What was picked", "set level categories spoilers", set=text(), level=text(),
+                 categories=rows(text(), "When only some were asked for"), spoilers=yes("False when spoilers were left out"))
+SYNC = _obj("How the notes were fitted to this copy", "timing_matches pictures unchecked runtime_ms cut edition", notes=whole("Notes that fit"),
             anchored=whole("Placed by their own line of dialogue"), hidden=rows(text(), "Notes left out: their scene may not be in this copy"),
             speed=_t("number", "1 for the same speed, about 0.96 for PAL"), timing_matches=whole("Placed by when lines appear, not by their words"),
-            pictures=yes("Timed by the copy's picture subtitles"))
+            pictures=yes("Timed by the copy's picture subtitles"),
+            edition=text("The cut the copy was found to be, when the title has facts for more than one (SPEC 6.7)", null=True))
 SCHEMAS = {
     "Error": _obj("Every answer that isn't 2xx", detail=text("One sentence, fit to show a person")),
     "Note": _obj("One fact (SPEC 4)", _OPT, **_NOTE),
     "ServedNote": _obj("One fact, fitted to the file", _OPT + " contribute_url from", **_NOTE,
                        contribute_url=text("Where a viewer can suggest a correction"),
                        **{"from": text("community, or server for one written or changed here")}),
-    "BundleNote": _obj("One fact with every language it has", _OPT + " lang translations author", **_NOTE, lang=text(), author=text(),
+    "BundleNote": _obj("One fact with every language it has", _OPT + " lang translations author format", **_NOTE, format=text(), lang=text(), author=text(),
                        translations=table(_obj("", "text", text=text()))),
     "Track": _obj("A title's notes, picked and ready to play, on the reference copy's clock (SPEC 3)",
                   "format title ids reference license language selection editions episode", format=text(), title=text(), ids=IDS,
                   reference=_obj("The copy the times were made on", "runtime_ms edition release hash size", runtime_ms=whole(),
-                                 edition=text(), release=text(), hash=text(), size=whole()),
+                                 edition=text(null=True), release=text(null=True), hash=text(), size=whole()),
                   license=text(), language=text(), selection=SELECTION, episode=EPISODE, editions=EDITIONS, notes=rows(ref("Note"))),
     "Bundle": _obj("Every note a title has, in every language, and its ranked master (SPEC 3.2)",
-                   "format title ids reference license editions episode checks", format=text(), title=text(), ids=IDS, reference=_obj(), license=text(),
+                   "format title ids reference license editions episode checks generated", format=text(), title=text(), ids=IDS, reference=_obj(), license=text(),
                    episode=EPISODE, editions=EDITIONS, checks=_obj("The repository's checks of this title"),
+                   generated=_obj("With facts this server's AI wrote: by what, and when"),
                    notes=rows(ref("BundleNote")), official=rows(text(), "Note ids, best first")),
     "ItemNotes": _obj("The notes for one file, already picked and timed to it: show each at start_ms", "ids", key=text("The title's Factrack id"), title=text(),
                       ids=IDS, language=text(), selection=SELECTION,
                       fitted_to_file=yes("True: timed to this file. False: the times are the reference copy's, and may be off"),
                       sync=SYNC, notes=rows(ref("ServedNote"))),
-    "Generation": _obj("How making facts for a title is going", title=text(),
+    "Generation": _obj("How making facts for a title is going", "started", title=text(),
+                       started=yes("POST only: this call started it"),
                        state=text("", enum=["idle", "queued", "working", "done", "failed", "unavailable"]), message=text("Fit to show a viewer"),
                        progress=_t("number", "0 to 1", null=True), notes=whole("Notes ready now"),
                        covered=rows(rows(whole()), "Stretches [from_ms, to_ms] already done"), unreviewed=yes("Some are AI-written and unchecked"),
@@ -142,7 +148,14 @@ def describe(spec: dict) -> dict:
             if method == "get" and has_etag(path):
                 answers["304"] = {"description": UNCHANGED}
             answers.pop("422", None)  # a bad value is a 400 here (SPEC 10)
-            answers["4XX"] = {"description": "Couldn't do it, and why", "content": {"application/json": {"schema": ref("Error")}}}
+            why = {"application/json": {"schema": ref("Error")}}
+            answers["4XX"] = {"description": "Couldn't do it, and why", "content": why}
+            answers["5XX"] = {"description": "Couldn't do it just now, and why: 503 for the moments after a start, 502 when the "
+                                             "media server doesn't answer. Try again", "content": why}
+            if path.endswith("/stream"):
+                answers["206"] = {"description": "The part a Range header asked for", "content": ok["content"]}
+                answers["416"] = {"description": "The file ends before the part a Range header asked for",
+                                  "content": {"text/plain": {"schema": {"type": "string"}}}}
     return spec
 
 

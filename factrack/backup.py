@@ -15,6 +15,7 @@ import zipfile
 from dataclasses import asdict
 from pathlib import Path
 
+from .addresses import shown
 from .config import TRACK_KEY, Settings, Store
 from .track import playable
 
@@ -40,6 +41,17 @@ class BadBackup(ValueError):
     pass
 
 
+def _without_passwords(settings: dict) -> dict:
+    """An address can hold a password too: https://me:secret@notes.example.org"""
+    out = {k: shown(v) if k.endswith("_url") and isinstance(v, str) else v for k, v in settings.items()}
+    out["ai_base_url"] = shown(settings["ai_base_url"])
+    out["ai_profiles"] = {k: {**p, "base_url": shown(str(p.get("base_url") or ""))} if isinstance(p, dict) else p
+                          for k, p in settings["ai_profiles"].items()}
+    out["community_extra"] = [{**e, "name": shown(str(e.get("name") or "")), "url": shown(str(e.get("url") or ""))}
+                              for e in settings["community_extra"] if isinstance(e, dict)]
+    return out
+
+
 def make(store: Store, with_secrets: bool = False) -> bytes:
     store.flush_state()
     buf = io.BytesIO()
@@ -50,6 +62,7 @@ def make(store: Store, with_secrets: bool = False) -> bytes:
         for k in (*TOKENS, "webhook_key", "client_id"):
             settings.pop(k, None)
         settings["ai_api_keys"] = {}
+        settings = _without_passwords(settings)
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("factrack-backup.json", json.dumps({"format": FORMAT, "made": int(time.time()), "sign_ins": with_secrets}))
         z.writestr("settings.json", json.dumps(settings, ensure_ascii=False))
@@ -164,6 +177,12 @@ def merged_settings(now: Settings, saved: dict, sign_ins: bool, inside) -> dict:
         for k in (*TOKENS, "notify_kind", "webhook_key", "client_id"):
             new[k] = current[k]
         new["ai_api_keys"] = current["ai_api_keys"]
+        # A collection's address that is here with its password goes on with it.
+        here_now = {shown(e["url"]): e for e in current["community_extra"] if isinstance(e, dict) and isinstance(e.get("url"), str)}
+        new["community_extra"] = [{**e, "url": here_now[e["url"]]["url"]} if isinstance(e, dict) and e.get("url") in here_now
+                                  else e for e in new.get("community_extra", current["community_extra"])]
+        if new.get("community_url") == shown(current["community_url"]):
+            new["community_url"] = current["community_url"]
         if current["ai_api_key"] or current["ai_api_keys"]:
             new.update({k: current[k] for k in AI})
         if any(current[f"{k}_token"] for k in MEDIA) or current["media_folders"]:

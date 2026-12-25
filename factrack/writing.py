@@ -16,6 +16,8 @@ _DISK_TROUBLE = {
     errno.EROFS: "{where} is read-only. Factrack writes a subtitle file next to each video: make the Media path "
                  "read/write (on Unraid, the template's Media path without :ro). " + _BY_ITSELF,
     errno.EACCES: "Factrack isn't allowed to write to {where}{owner} " + _BY_ITSELF,
+    errno.EIO: "The disk holding {where} answered with an error (input/output error). The drive or its connection may "
+               "be failing: check it, and that your backups are up to date. " + _BY_ITSELF,
     errno.ENAMETOOLONG: "A video's file name in {where} is too long to put a subtitle file beside it (a file name "
                         "can be at most 255 bytes, or 143 in an encrypted folder). Shorten the video's name, then press Get facts.",
 }

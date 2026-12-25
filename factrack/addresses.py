@@ -4,6 +4,7 @@ raises one of several unrelated errors, some of them only once it is used."""
 from __future__ import annotations
 
 import re
+from urllib.parse import unquote
 
 import httpx
 
@@ -21,6 +22,17 @@ def usable(url) -> bool:
         return u.port is None or 1 <= u.port <= 65535
     except (httpx.InvalidURL, ValueError, TypeError):
         return False
+
+
+def sign_in(url) -> list[str]:
+    """The password in an address ("https://me:secret@notes.example.org"), as it is written there and as it is meant."""
+    m = re.match(r"https?://[^/?#@:]*:([^/?#]*)@", url, re.I) if isinstance(url, str) else None
+    return sorted({m[1], unquote(m[1])}) if m and m[1] else []
+
+
+def shown(url: str) -> str:
+    """An address without its user name and password, for anyone to see."""
+    return re.sub(r"^(https?://)[^/?#]*@", r"\1", url, flags=re.I)
 
 
 def tidy(url) -> str:

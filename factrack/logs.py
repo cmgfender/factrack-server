@@ -19,7 +19,8 @@ log = logging.getLogger("factrack")
 FORMAT = "%(asctime)s %(levelname)-7s %(name)s: %(message)s"
 # A key in an address that isn't the saved one: usually the right one with a letter missing, or the one before.
 _QUERY_KEY = re.compile(r"([?&](?:key|token|x-plex-token|api_key)=)[^&\s]+", re.I)
-SECRET_KEYS = ("plex_token", "ai_api_key", "github_token")
+# The user name and password an address can have in it: https://me:secret@notes.example.org
+_SIGN_IN = re.compile(r"(https?://)[^/\s\"'@]*:[^/\s\"'@]*@", re.I)
 
 
 class _LogFile(logging.handlers.RotatingFileHandler):
@@ -151,36 +152,49 @@ def _ffmpeg() -> str:
         return "installed, but didn't answer"
 
 
+def _hide(text: str, secrets) -> str:
+    for s in secrets:
+        if s and len(s) >= 6:
+            text = text.replace(s, "[hidden]")
+    return _SIGN_IN.sub(r"\1[hidden]@", text)
+
+
 def diagnostics(store, service, checks: list[dict] | None) -> bytes:
     """A zip to send when something's wrong: logs, settings without secrets, the setup check, each title's state.
     Holds no tokens, keys or subtitle text."""
     buf = io.BytesIO()
+    secrets = store.settings.secrets()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        def write(name: str, data, **how) -> None:  # (addresses and messages can hold what the settings no longer show)
+            z.writestr(name, _hide(json.dumps(data, indent=2, **how), secrets))
         z.writestr("README.txt",
                    "Factrack diagnostics, made " + time.strftime("%Y-%m-%d %H:%M:%S %Z") + ".\n"
                    "Contains: logs, settings with every token and key removed, the setup check, and each title's status.\n"
                    "It does not contain tokens, API keys, subtitles or notes.\n")
         about = {"factrack_server": version(), "python": platform.python_version(),
                  "platform": platform.platform(), "ffmpeg": _ffmpeg(), "settings_folder": str(store.root)}
-        z.writestr("about.json", json.dumps(about, indent=2))
+        write("about.json", about)
         public = store.settings.public()
         if "webhook_path" in public:  # the key in the webhook address is a secret too: anyone with it starts scans
             public["webhook_path"] = public["webhook_path"].split("?", 1)[0] + "?key=[hidden]"
-        z.writestr("settings.json", json.dumps(public, indent=2, ensure_ascii=False))
+        write("settings.json", public, ensure_ascii=False)
         if checks is not None:
-            z.writestr("check-setup.json", json.dumps(checks, indent=2, ensure_ascii=False))
+            write("check-setup.json", checks, ensure_ascii=False)
         titles = []
         for key, item in service.items.items():
             st = dict(store.get_state(key))
             st.pop("sync", None)
             titles.append({"rating_key": key, "title": item.label, "kind": item.kind, "track_key": item.track_key,
                            "files": item.files, **st})
-        z.writestr("titles.json", json.dumps(titles, indent=2, ensure_ascii=False, default=str))
+        write("titles.json", titles, ensure_ascii=False, default=str)
         try:
-            z.writestr("usage.json", json.dumps(store.usage(), indent=2, default=str))
+            write("usage.json", store.usage(), default=str)
         except Exception:  # never let one part stop the download
             pass
         d = log_dir(store.root)
         for p in sorted(d.glob("factrack.log*")):
-            z.write(p, f"logs/{p.name}")
+            try:  # lines from before a key was saved here, or by an older version, aren't masked in the file itself
+                z.writestr(f"logs/{p.name}", _hide(p.read_text(encoding="utf-8", errors="replace"), secrets))
+            except OSError:  # put away for a new one just now
+                continue
     return buf.getvalue()
