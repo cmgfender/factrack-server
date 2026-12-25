@@ -1305,13 +1305,14 @@ class Service:
         """The files as they are, and this version: a later version may read subtitles this one can't."""
         from .logs import version
         stamp = self._stamp_read(item.rating_key, item)
-        return f"{version()} {stamp}" if stamp else None
+        return f"{version()} {stamp}" if stamp != "unseen" else None
 
-    def _stamp_read(self, key: str, item: PlexItem) -> str | None:
+    def _stamp_read(self, key: str, item: PlexItem) -> str:
         """copy_stamp as it was when the title's job began. Finding its subtitles can take minutes, and what came or
         changed meanwhile wasn't read: noted as read, a subtitle file Bazarr saved in those minutes was never noticed,
-        and a video that was still being copied kept the facts of its first half."""
-        return self._stamps.get(key) or self.copy_stamp(item)
+        and a video that was still being copied kept the facts of its first half. "unseen" for a title that had a
+        file missing just then (one part of a film being replaced): never the same as what is there next."""
+        return (self._stamps[key] if key in self._stamps else self.copy_stamp(item)) or "unseen"
 
     def _still_changing(self, key: str, item: PlexItem) -> bool:
         """The title's files changed while they were read, or were saved within the last minute (a video being copied
@@ -2957,7 +2958,8 @@ class Service:
     def _copies(self, item: PlexItem) -> dict[str, list]:
         """Which copy of each video a title's files are being written for: its size, its length where that has been
         read, and when. Kept by the video's place, which stays the same under another media server."""
-        out = {}
+        was = self.store.get_state(item.rating_key).get("copies")
+        out = dict(list(was.items())[-8:]) if isinstance(was, dict) else {}  # (a part that is away just now keeps its files)
         for video in self.local_videos(item):
             try:
                 out[self._video_id(video)] = [video.stat().st_size, known_duration_ms(video), int(time.time())]
@@ -3043,6 +3045,9 @@ class Service:
         if cue_video is None and videos:
             cue_video = videos[0]
         look = self._look()
+        # What the community says is noted as it was before its facts are read, like the files (_stamp_read): a
+        # correction, or a title withdrawn, while the files were being written counted as shown already, for good.
+        print_, ids = self.community_print(item.track_key), self.community_ids(item.track_key)
         track, cues = self.bundle_for_item(item, cues=cues, video=cue_video)
         if track is None:
             return self.store.set_state(rating_key, **self._no_facts(rating_key, item, "No facts to show yet."))
@@ -3063,8 +3068,7 @@ class Service:
             return self.store.set_state(rating_key, status="ready", progress=1, message=str(e),
                                         track_key=item.track_key, files=list(item.files), look=look,
                                         stamp=self._stamp_read(rating_key, item),
-                                        community_print=self.community_print(item.track_key),
-                                        community_ids=self.community_ids(item.track_key))
+                                        community_print=print_, community_ids=ids)
         except FileExistsError as e:
             log.warning("%s: %s", item.label, e)
             return self.store.set_state(rating_key, status="error", message=str(e))
@@ -3075,7 +3079,7 @@ class Service:
         origin = origin or self.store.get_state(rating_key).get("origin") or "saved"
         # Once every note shown is the community's own (ours gave way to their checked copies, or were removed), the
         # status line says so: "written by AI" over 28 checked community notes sent people looking for a problem.
-        theirs = set(self.community_ids(item.track_key))
+        theirs = set(ids)
         ours = {n.get("id") for n in checked_wins(self.store.load_track(item.track_key) or {},
                                                   self.community_bundles(item.track_key)).get("notes") or []}
         shown_ids = [n.get("id") for n in track.get("notes") or []]
@@ -3096,8 +3100,7 @@ class Service:
                       stamp=self._stamp_read(rating_key, item),  # and what they were fitted to: one saved over the old is too
                       copies=self._copies(item), look=look,
                       unchecked=sync.get("unchecked", count_unchecked(track)),
-                      community_print=self.community_print(item.track_key),
-                      community_ids=self.community_ids(item.track_key), sidecar=str(srt), sync=sync, message=msg,
+                      community_print=print_, community_ids=ids, sidecar=str(srt), sync=sync, message=msg,
                       unread=None, tell_app=None if refreshed else True, finished=time.time(), progress=1)  # not the last step's 0.57 on a finished title
         if where:
             fields["subtitles"] = where
@@ -3288,7 +3291,19 @@ class Service:
         except OSError:
             return False
 
-    def _take_over(self, path: Path, content: str, bundle: dict, cues) -> None:
+    def _every_fact(self, bundle: dict, key: str | None) -> list[dict]:
+        """Every fact known here that a title's files can hold: also those left out of `bundle` because this copy lacks
+        their scene, and those of the other episodes in the same file."""
+        item = self.items.get(key) if key else None
+        titles = {item.track_key} if item else set()
+        if item and item.kind == "episode":
+            titles |= {it.track_key for it in list(self.items.values()) if it.kind == "episode" and any(f in it.files for f in item.files)}
+        found = [bundle]
+        for track_key in titles - {None}:
+            found += [self.store.load_track(track_key) or {}, *self.community_bundles(track_key)]
+        return [n for b in found for n in b.get("notes") or [] if isinstance(n, dict)]
+
+    def _take_over(self, path: Path, content: str, bundle: dict, cues, key: str | None = None) -> None:
         """Files an earlier install of Factrack wrote, when its settings folder is gone: a container made again, a new
         machine, the Jellyfin plugin before. Every title of the library ended in an error, for good. A file counts as
         Factrack's when it is what would be written anyway, or when it shows this title's own facts, word for word: a
@@ -3305,7 +3320,7 @@ class Service:
             return
         if data != content.encode("utf-8"):
             plain = lambda t: " ".join(re.findall(r"[^\W_]+", t.casefold()))  # noqa: E731
-            texts = [plain(t) for n in bundle.get("notes") or [] if isinstance(n, dict) for t in _all_words(n)]
+            texts = [plain(t) for n in self._every_fact(bundle, key) for t in _all_words(n)]
             spoken = " ".join(plain(c.text) for c in cues or [])
             there = parse_srt(data.decode("utf-8-sig", "replace"))
             whole = " ".join(plain(c.text) for c in there)
@@ -3652,6 +3667,7 @@ class Service:
                         for c in cues]
             outputs[combined] = to_combined_srt(fitted, dialogue, s.sub_prefix)
         with self._sidecar_lock:
+            first = not self._receipt(dest).exists()
             if previous and any(p.is_file() and not self._noted(p) for p in (dest, combined)):
                 old = self.playable(bundle, which=previous["notes_set"], level=previous["notes_level"],
                                     lang=previous["notes_lang"], categories=previous["notes_categories"],
@@ -3670,17 +3686,26 @@ class Service:
                     for render in (to_combined_srt(old, old_dialogue, previous["sub_prefix"]),
                                    legacy_to_combined_srt(legacy, old_dialogue, previous["sub_prefix"])):
                         self._adopt_legacy(combined, render)
-            # The same track under its other name: Jellyfin's and Emby's before 0.7, or a named one after moving to Plex
-            renamed = [video.with_name(f"{video.stem}.{c}.srt") for c in self._all_codes(video)
-                       if c.rsplit(".", 1)[-1] in (s.sub_lang, s.sub_combined_lang)] if s.sub_names_used else []
-            renamed = [p for p in renamed if p not in outputs and p != combined and p.is_file()]
-            for path in renamed:
+            # The same track under its other name: Jellyfin's and Emby's before 0.7, or a named one after moving to
+            # Plex. An earlier install, its settings folder gone, may have used either (see _take_over).
+            codes = [c for c in (s.sub_lang, s.sub_combined_lang) if first or s.sub_names_used]
+            renamed = {video.with_name(f"{video.stem}.{name}{c}.srt"): c for c in codes
+                       for name in ("", f"{FACTS_NAME}.", f"{BOTH_NAME}.") if _name_fits(video, name + c)}
+            renamed = {p: c for p, c in renamed.items() if p not in outputs and p != combined and p.is_file()}
+            for path, code in renamed.items():
+                if first:
+                    self._take_over(path, outputs.get(dest if code == s.sub_lang else combined) or "",
+                                    bundle, cues, rating_key)
+                    if self._noted(path) and not s.sub_names_used and path.name.endswith(f"actrack.{code}.srt"):
+                        self.store.update_settings(sub_names_used=True)  # so its page finds one that was edited
                 if self._noted(path):
                     self._refuse_to_replace(path)  # edited by hand: it stays, and no second track beside it
+            if first and combined not in outputs:
+                self._take_over(combined, "", bundle, cues, rating_key)  # (removed below: that track is switched off now)
             if not fitted.get("notes"):
                 outputs = {p: text for p, text in outputs.items() if not self._says_the_same(p, text)}
             for path in outputs:
-                self._take_over(path, outputs[path], bundle, cues)
+                self._take_over(path, outputs[path], bundle, cues, rating_key)
                 self._refuse_to_replace(path)
             self._receipt(dest).parent.mkdir(exist_ok=True)
             for path, content in outputs.items():

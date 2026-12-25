@@ -1166,14 +1166,14 @@ def test_shows_named_by_date_or_by_number_alone_are_listed_as_shows(tmp_path):
 
 
 # ---- a new settings folder, and the files an earlier install wrote ----
-def _install_again(home, *facts):
+def _install_again(home, *facts, **choices):
     """Factrack removed and installed again without its settings folder. The community's facts changed since."""
     b = home.repo.bundles["movies/tt0000001"]
     b["notes"] = [_note(f"f{i}", t) for i, t in enumerate(facts)]
     b["official"] = [n["id"] for n in b["notes"]]
     shutil.rmtree(home.store.root)
     home.boot()
-    home.store.update_settings(media_roots=[str(home.media)])
+    home.store.update_settings(media_roots=[str(home.media)], **choices)
     assert home.c.post("/api/ui/folders", json={"folders": [str(home.media)]}).status_code == 200
     assert home.c.post("/api/ui/setup/finish?add_facts=true").status_code == 200
     home.idle()
@@ -1201,6 +1201,72 @@ def test_installing_again_goes_on_with_the_files_of_the_install_before(home):
     assert home.film(2).with_name("Film 2.zxx.srt").stat().st_mtime_ns == same  # the same content: not written again
     assert not (home.store.root / "edited-files").exists()  # nothing in them that isn't known
     assert home.srt() == ["Film 1.mis.srt", "Film 1.zxx.srt", "Film 2.mis.srt", "Film 2.zxx.srt"]
+
+
+NAMED = {"Film 1.zxx.srt": "Film 1.Factrack.zxx.srt", "Film 1.mis.srt": "Film 1.Subtitles + Factrack.mis.srt"}
+
+
+@pytest.mark.parametrize("now", ["named", "plain"])
+def test_installing_again_leaves_no_second_track_under_the_other_name(home, monkeypatch, now):
+    """The install before was 0.6.1 with Jellyfin: its Film.zxx.srt stayed beside the new Film.Factrack.zxx.srt, and
+    every title had each track twice. The same the other way round, after moving to Plex or media folders."""
+    track = _with_long_fact(home)
+    if now == "named":
+        monkeypatch.setattr(Service, "_track_codes", lambda self, item, video=None: ("Factrack.zxx", "Subtitles + Factrack.mis"))
+    else:
+        for old, new in NAMED.items():
+            track.with_name(old).rename(track.with_name(new))
+    _install_again(home, "The storm took three days to film with two boats.", LONG)
+    names = sorted(p.name for p in track.parent.glob("*.srt") if ".en." not in p.name)
+    assert names == sorted(NAMED.values() if now == "named" else NAMED)
+
+
+def test_installing_again_without_the_second_track_takes_the_old_one_away(home):
+    track = _with_long_fact(home)
+    _install_again(home, LONG, sub_combined=False)
+    assert track.exists() and not track.with_name("Film 1.mis.srt").exists()
+
+
+def test_installing_again_knows_the_facts_of_both_episodes_in_one_file(home):
+    """The first episode was looked at alone, and the second one's facts passed for words written by hand: the file was
+    left alone, for good."""
+    folder = home.media / "Show (2001) {imdb-tt0000009}" / "Season 01"
+    folder.mkdir(parents=True)
+    (folder / "Show - S01E01-E02.mkv").write_bytes(b"video")
+    (folder / "Show - S01E01-E02.en.srt").write_text(
+        "1\n00:00:01,000 --> 00:00:03,000\nHello there.\n\n2\n00:01:00,000 --> 00:01:02,000\nWelcome back.\n", encoding="utf-8")
+    facts = {1: "The pilot was filmed in a real town over two rainy weeks.", 2: "The second hour was written in one weekend by one person."}
+    for n, line in ((1, "Hello there."), (2, "Welcome back.")):
+        note = dict(_note("a", facts[n]), anchor={"text": line})
+        home.repo.bundles[f"tv/tt0000009/s01e0{n}"] = dict(
+            home.repo.bundles["movies/tt0000001"], title="Show", ids={"imdb": "tt0000009"},
+            episode={"season": 1, "episode": n}, reference={"runtime_ms": 50_000}, notes=[note])
+    home.svc.forget_community(None)
+    home.day()
+    track = folder / "Show - S01E01-E02.zxx.srt"
+    both = " ".join(track.read_text(encoding="utf-8").split())
+    assert "real town" in both and "one weekend" in both
+    _install_again(home, "A fact about film 1.", sub_prefix="* ")
+    home.day()
+    states = [home.store.get_state(k) for k, i in home.svc.items.items() if i.kind == "episode"]
+    assert [st["status"] for st in states] == ["ready", "ready"] and not any("by hand" in st["message"] for st in states)
+    both = " ".join(track.read_text(encoding="utf-8").split())
+    assert "* The pilot was filmed in a real town" in both and "* The second hour was written in one weekend" in both
+
+
+def test_a_track_under_the_other_name_with_unknown_words_is_offered_not_removed(home):
+    track = _with_long_fact(home)
+    named = track.with_name(NAMED[track.name])
+    track.rename(named)
+    named.write_text(named.read_text(encoding="utf-8") + "\n9\n00:01:10,000 --> 00:01:15,000\nWritten by the owner.\n",
+                     encoding="utf-8")
+    _install_again(home, LONG)
+    key = next(k for k, i in home.svc.items.items() if i.title.startswith("Film 1"))
+    assert "earlier install" in home.state(1)["message"] and named.exists()
+    assert home.c.get(f"/api/ui/items/{key}").json()["edited"] == [named.name]
+    assert home.c.post(f"/api/ui/items/{key}/unedit").status_code == 200
+    home.idle()
+    assert not named.exists() and track.exists()
 
 
 def test_words_this_install_does_not_know_are_never_written_over(home):
@@ -1365,3 +1431,57 @@ def test_files_written_for_another_media_server_go_with_the_facts(home):
     assert appmod.run_scheduled(home.store, home.svc) == []
     assert home.state(1)["status"] == "missing"
     assert not [p for p in home.media.rglob("*.srt") if not p.name.endswith(".en.srt")]
+
+
+def _meanwhile(monkeypatch, home, happens):
+    """`happens` just after the title's facts were read, while its files are being written."""
+    once, was = [happens], home.svc.write_sidecars
+
+    def write(*a, **k):
+        if once:
+            once.pop()()
+        return was(*a, **k)
+    monkeypatch.setattr(home.svc, "write_sidecars", write)
+    key = next(k for k, i in home.svc.items.items() if i.title.startswith("Film 1"))
+    home.svc.enqueue(key, "community")
+    home.idle()
+
+
+@pytest.mark.parametrize("what", ["corrected", "withdrawn"])
+def test_a_community_change_while_files_are_written_is_followed(home, monkeypatch, what):
+    """It was noted as shown already, so no check looked at the title again."""
+    def change():
+        if what == "withdrawn":
+            del home.repo.bundles["movies/tt0000001"]
+        else:
+            home.repo.bundles["movies/tt0000001"]["notes"][0]["text"] = "A corrected fact."
+        home.svc.forget_community(None)
+    _meanwhile(monkeypatch, home, change)
+    home.day()
+    track = home.film(1).with_name("Film 1.zxx.srt")
+    assert track.exists() == (what == "corrected")
+    assert what == "withdrawn" or "corrected" in track.read_text(encoding="utf-8")
+    assert appmod.run_scheduled(home.store, home.svc) == []
+
+
+def test_a_title_whose_file_was_away_when_its_job_began_is_read_again(home, monkeypatch):
+    """Radarr was putting another copy in place: what is there afterwards was noted as what the facts were timed to."""
+    was = home.svc.copy_stamp
+    monkeypatch.setattr(home.svc, "copy_stamp", lambda item: None)
+    _meanwhile(monkeypatch, home, lambda: monkeypatch.setattr(home.svc, "copy_stamp", was))
+    assert home.state(1)["stamp"] == "unseen"
+    assert len(appmod.run_scheduled(home.store, home.svc)) == 1
+    home.idle()
+    assert appmod.run_scheduled(home.store, home.svc) == []
+
+
+def test_a_display_change_while_a_file_is_away_does_not_hide_the_new_copy(home, monkeypatch):
+    """The same, when How many facts was changed just then: the new copy kept the old one's times for good."""
+    with monkeypatch.context() as m:
+        m.setattr(home.svc, "copy_stamp", lambda item: None)
+        home.set(sub_prefix="* ")
+    home.film(1).with_name("Film 1.en.srt").write_text(
+        "1\n00:00:09,000 --> 00:00:11,000\nHello there.\n\n2\n00:01:08,000 --> 00:01:10,000\nGoodbye.\n", encoding="utf-8")
+    home.day()
+    assert "00:00:09,000 -->" in home.film(1).with_name("Film 1.zxx.srt").read_text(encoding="utf-8")
+    assert appmod.run_scheduled(home.store, home.svc) == []
