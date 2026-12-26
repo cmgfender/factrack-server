@@ -1386,7 +1386,8 @@ def test_a_library_check_asks_the_disk_little(tmp_path, monkeypatch):
                               community_enabled=False)
     assert _questions(monkeypatch, media, svc.scan) < 100  # 40 titles in 22 folders
     assert len(svc.items) == 40
-    assert _questions(monkeypatch, media, lambda: [svc.copy_changed(k, i) for k, i in svc.items.items()]) < 130
+    names = svc.names_once()
+    assert _questions(monkeypatch, media, lambda: [svc.copy_changed(k, i, names) for k, i in svc.items.items()]) < 130
 
 
 @pytest.mark.parametrize("nfo", ["Film.nfo", "Film.NFO", "movie.nfo"])
@@ -1410,3 +1411,18 @@ def test_a_new_file_in_a_subs_folder_is_a_change(tmp_path, folder):
     assert svc.copy_stamp(item) == before
     (video.parent / folder / "English.srt").write_text(SRT)
     assert (svc.copy_stamp(item) != before) == (folder != "SUBS")
+
+
+def test_a_check_just_after_a_change_sees_it(tmp_path):
+    """What one check read of a folder isn't used by the next: a file renamed in between was looked for in vain."""
+    from factrack.config import Store
+    from factrack.service import Service
+    video = _video(tmp_path / "media", "Film (2001)/Film.mkv")
+    svc = Service(Store(tmp_path / "config"))
+    svc.store.update_settings(setup_complete=True, media_roots=[str(tmp_path / "media")],
+                              media_folders=[str(tmp_path / "media")], community_enabled=False)
+    svc.scan()
+    (key, item), = svc.items.items()
+    assert not svc.copy_changed(key, item, svc.names_once())  # noted
+    video.with_name("Film.en.srt").rename(video.with_name("Film.de.srt"))
+    assert svc.copy_changed(key, item, svc.names_once())

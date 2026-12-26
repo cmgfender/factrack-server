@@ -304,7 +304,6 @@ class Service:
                     store.set_state(key, status="new", message="Stopped by a restart. It runs again at the next "
                                     "scheduled check, or press Get facts.")
         self._stamps: dict[str, str | None] = {}  # title being worked on -> its files when that began (_stamp_read)
-        self._listed: tuple[float, Path | None, list[str] | None] = (0.0, None, None)  # see _names_again
         self._nothing_yet = 0  # titles this job looked at that have no facts, for one line in the log
         self._ahead: dict[str, threading.Thread] = {}  # track key -> its community facts being read (_read_ahead)
         self._place = 0  # counts the titles put in the queue, to keep their order over a restart
@@ -1413,19 +1412,23 @@ class Service:
             return None
         return hashlib.sha256(repr(sorted(seen)).encode("utf-8", "surrogateescape")).hexdigest()[:20]
 
-    def _names_again(self, folder: Path) -> list[str] | None:
-        """What a folder holds, remembered for a moment: a check of the whole library asks for a season's folder once
-        for each of its episodes."""
-        at, last, names = self._listed
-        if last != folder or not 0 <= time.monotonic() - at < 2:
-            self._listed = at, last, names = time.monotonic(), folder, self._names_in(folder)
-        return names
+    def names_once(self):
+        """What folders hold, for one check of the whole library (see copy_stamp): it comes to a season's folder once
+        for each of its episodes, one after the other, and this lists it once for them."""
+        at, last, names = 0.0, None, None
 
-    def copy_changed(self, key: str, item: PlexItem) -> bool:
+        def names_in(folder: Path) -> list[str] | None:
+            nonlocal at, last, names
+            if last != folder or time.monotonic() - at > 2:
+                at, last, names = time.monotonic(), folder, self._names_in(folder)
+            return names
+        return names_in
+
+    def copy_changed(self, key: str, item: PlexItem, names_in=None) -> bool:
         """The title's video or its subtitles changed since its notes were fitted, under the same names: a better copy
         saved over the old one (Radarr or Sonarr keeping the file name), or subtitles Bazarr replaced or re-synced.
         Its notes stayed timed to what was there before. A title written before this was noted only notes it now."""
-        now = self.copy_stamp(item, self._names_again)
+        now = self.copy_stamp(item, names_in)
         if now is None:
             return False
         was = self.store.get_state(key).get("stamp")
