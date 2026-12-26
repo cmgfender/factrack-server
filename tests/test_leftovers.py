@@ -1607,20 +1607,38 @@ def test_an_episode_without_facts_leaves_the_file_it_shares_alone(home):
     assert (before.st_ino, before.st_mtime_ns) == (after.st_ino, after.st_mtime_ns)
 
 
-def test_files_renamed_with_the_video_go_when_the_facts_do(home):
-    """Radarr renames our files to names without a code, and they stayed beside a title whose facts were gone."""
+def _renamed_by_radarr(home) -> Path:
+    """Film 1 and its files as Radarr renames them: ours lose their code. Returns the video."""
     video = home.film(1)
-    (video.parent / "Film 1 - 4K.srt").write_bytes(video.with_name("Film 1.zxx.srt").read_bytes())
     for old in list(video.parent.iterdir()):
-        if old.suffix == ".mkv" or old.name.endswith(".en.srt"):
-            old.rename(old.with_name(old.name.replace("Film 1", "Film 1 - 4K")))
-        elif "4K" not in old.name:
-            old.unlink()
+        rest = old.name[len("Film 1"):].replace(".zxx", "").replace(".mis", ".2")
+        old.rename(old.with_name("Film 1 - 4K" + rest))
+    return video.with_name("Film 1 - 4K.mkv")
+
+
+@pytest.mark.parametrize("by_index", [False, True])
+def test_files_renamed_with_the_video_go_when_the_facts_do(home, by_index):
+    """Radarr renames our files to names without a code, and they stayed beside a title whose facts were gone."""
+    video = _renamed_by_radarr(home)
     del home.repo.bundles["movies/tt0000001"]
     home.svc.forget_community(None)
-    for _ in range(2):
-        home.day()
+    if by_index:  # the scheduled check, which doesn't open the title
+        home.svc.scan()
+        assert home.svc.scheduled_index_miss(next(i for i in home.svc.items.values() if i.title.startswith("Film 1")))
+    else:
+        for _ in range(2):
+            home.day()
     assert sorted(p.name for p in video.parent.iterdir()) == ["Film 1 - 4K.en.srt", "Film 1 - 4K.mkv"]
+
+
+def test_a_title_whose_video_is_away_just_then_is_not_taken_for_cleared(home):
+    """Facts switched off a moment after Radarr renamed the video: there was nothing to remove under the old name, and
+    the title was noted as done."""
+    key, item = next((k, i) for k, i in home.svc.items.items() if i.title.startswith("Film 1"))
+    _renamed_by_radarr(home)
+    assert home.store.get_state(key)["sidecar"]
+    home.store.update_settings(notes_source="server")
+    assert home.svc.publish(key)["sidecar"]  # still known to have files somewhere
 
 
 def _twin(home) -> Path:

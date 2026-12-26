@@ -2346,9 +2346,11 @@ class Service:
                 for k in others:
                     self.enqueue(k, "community")
             return True
+        if not (videos := self.local_videos(item)):
+            return False  # renamed or moved this moment: its files are looked for once the library has been read
         try:
             removed = self.drop_sidecars(item)
-            for video in self.local_videos(item):
+            for video in videos:
                 self._clear_renamed(video)
             left = self.own_sidecars(item)
         except OSError as e:
@@ -2430,8 +2432,8 @@ class Service:
             if any(state.get(k) != v for k, v in fields.items()):
                 self.store.set_state(key, trigger="nightly", **fields)
         left = state.get("sidecar") or state.get("status", "new") == "new" and any(
-            self._receipt(p := v.with_name(f"{v.stem}.{code}.srt")).is_file() or self._owned(p)
-            for v in self._mapped(item) for code in self._all_codes(v))
+            any(self._receipt(p := v.with_name(f"{v.stem}.{code}.srt")).is_file() or self._owned(p)
+                for code in self._all_codes(v)) or self._renamed_beside(v) for v in self._mapped(item))
         if left and self._miss_confirmed(item) and self._withdraw_files(item):
             # files left by a version that kept them after a withdrawal (0.4.21 to 0.6.0), or written for this video
             # when another media server listed it
@@ -3921,29 +3923,33 @@ class Service:
             self._clear_renamed(video)
         return dest, stats
 
-    def _clear_renamed(self, video: Path) -> None:
-        """Radarr and Sonarr rename the subtitle files beside a video along with it, and leave out a language code
-        they don't know: Film.zxx.srt becomes Film.1.srt, Film.Factrack.zxx.srt becomes Film.Factrack.srt. Factrack
-        then wrote its files under the new name, and players listed the others too, as unknown subtitles, for good.
-        Files that were being written when the power went go too."""
+    def _renamed_beside(self, video: Path) -> list[Path]:
+        """Files of Factrack's beside a video under the names Radarr and Sonarr give them when they rename it. They
+        leave out a language code they don't know: Film.zxx.srt becomes Film.1.srt, Film.Factrack.zxx.srt becomes
+        Film.Factrack.srt. (Any other name is one its owner chose: a copy of ours as Film.en.srt, for a player.)"""
         named = "|".join(re.escape(n) for n in (FACTS_NAME, BOTH_NAME))
         ours = re.compile(rf"{re.escape(video.stem)}(\.({named}))?(\.\d+)?\.srt")
+        try:
+            return [p for name in os.listdir(video.parent) if ours.fullmatch(name) and self._owned(p := video.parent / name)]
+        except OSError:
+            return []
+
+    def _clear_renamed(self, video: Path) -> None:
+        """Factrack writes its files under the video's new name, and players listed the renamed ones too, as unknown
+        subtitles, for good. Files that were being written when the power went go too."""
+        for p in self._renamed_beside(video):
+            try:
+                self._remove_own(p)
+                log.info("Removed %s: a file of Factrack's that was renamed with its video", p.name)
+            except OSError as e:
+                log.warning("Couldn't remove %s: %s", p, e)
         try:
             names = os.listdir(video.parent)
         except OSError:
             return
         for name in names:
-            p = video.parent / name if ours.fullmatch(name) else None
-            if p is None:  # any other name is one its owner chose (a copy of ours as Film.en.srt, for a player)
-                if name.startswith(".factrack-") and UNFINISHED.fullmatch(name):
-                    remove_if_old(video.parent / name)
-                continue
-            try:
-                if self._owned(p):
-                    self._remove_own(p)
-                    log.info("Removed %s: a file of Factrack's that was renamed with its video", p.name)
-            except OSError as e:
-                log.warning("Couldn't remove %s: %s", p, e)
+            if name.startswith(".factrack-") and UNFINISHED.fullmatch(name):
+                remove_if_old(video.parent / name)
 
     def settings_changed(self, previous: dict) -> int:
         """After a setting that decides what titles show was saved: every title's files are written again, and when
