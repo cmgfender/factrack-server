@@ -68,6 +68,8 @@ def walk(browser, store, service, engine):
     for width in (320,360,390,768,1280):
         p.set_viewport_size({'width':width, 'height':844})
         observe(p,'library')
+        if width in (360,390):
+            assert p.locator('#groups [data-run]').first.bounding_box()['y'] + 44 <= 800
         if engine=='chromium' and width in (360,390,1280):
             if width==1280:
                 p.emulate_media(color_scheme='dark')

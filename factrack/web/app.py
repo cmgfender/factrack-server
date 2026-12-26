@@ -2341,6 +2341,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         event = str(payload.get("NotificationType") or payload.get("Event") or "")
         it = payload.get("Item") if isinstance(payload.get("Item"), dict) else {}
         item_id = str(payload.get("ItemId") or it.get("Id") or "")
+        # Handlebars formats Jellyfin GUIDs with hyphens. Its library endpoints use compact IDs.
+        if kind == "jellyfin" and re.fullmatch(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}", item_id):
+            item_id = item_id.replace("-", "").lower()
         key = jfmod.item_key(kind, item_id) if item_id else ""
         log.info("%s webhook: %s for %s", kind.title(), event, key or "nothing")
         if event in ("ItemAdded", "library.new") and store.settings.auto_new_media:
