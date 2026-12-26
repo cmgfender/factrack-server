@@ -23,13 +23,14 @@ jobs:
         run: dotnet build Factrack -c Release
       - name: Install on a temporary Jellyfin server
         run: |
+          docker pull jellyfin/jellyfin:12.4
           mkdir -p /tmp/jf/config/plugins/Factrack /tmp/jf/media
           cp Factrack/bin/Release/net10.0/Jellyfin.Plugin.Factrack.dll /tmp/jf/config/plugins/Factrack/
           docker run -d --name jf -p 127.0.0.1:18096:8096 -v /tmp/jf/config:/config -v /tmp/jf/media:/media jellyfin/jellyfin:12.4
           python -u verify.py
       - name: Plugin load diagnostics
         if: failure()
-        run: docker logs jf 2>&1 | grep -iE 'Factrack|error|exception|failed|\[ERR\]' | head -45 || true
+        run: docker logs jf 2>&1 | grep -iE 'Factrack|error|exception|failed|\[ERR\]' | head -20 || true
       - if: always()
         run: docker rm -f jf || true
       - uses: actions/upload-artifact@v6
