@@ -1323,3 +1323,28 @@ def test_a_video_replaced_while_its_facts_are_written_leaves_nothing_behind(tmp_
     monkeypatch.setattr(svc, "write_sidecars", write)
     svc.publish("jellyfin-m1")  # what that scan asked for
     assert [p.name for p in folder.glob("*.zxx.srt")] == ["Heat 2160p.Factrack.zxx.srt"]
+
+
+@pytest.mark.parametrize("kind", ["jellyfin", "emby"])
+def test_playing_a_file_with_two_episodes_asks_for_the_facts_of_both(tmp_path, kind):
+    """The media app names one episode of the file, and with "The first time someone plays it" the other's facts were
+    never written: nobody plays it by itself."""
+    from fastapi.testclient import TestClient
+    import factrack.web.app as appmod
+    store = Store(tmp_path / "config")
+    store.update_settings(community_enabled=False, ai_when="play",
+                          **{f"{kind}_url": "http://tower:8096", f"{kind}_token": "tok-123", f"{kind}_user_id": "u1",
+                             f"{kind}_libraries": ["lm", "lt"]})
+    svc = Service(store, media_transport=httpx.MockTransport(SplitFilesServer(kind)))
+    svc.scan()
+    asked = []
+    svc.enqueue = lambda key, trigger="manual", **_: asked.append((key, trigger))
+    client = TestClient(appmod.create_app(store, svc, background=False))
+    url = f"/api/v1/media/webhook?kind={kind}&key={store.settings.webhook_key}"
+    event = {"jellyfin": {"NotificationType": "PlaybackStart", "ItemId": "e9"},
+             "emby": {"Event": "playback.start", "Item": {"Id": "e9"}}}[kind]
+    assert client.post(url, json=event).json() == {"ok": True}
+    assert asked == [(f"{kind}-e9", "play"), (f"{kind}-e9-e2", "play")]
+    store.set_state(f"{kind}-e9", status="ready")
+    assert client.post(url, json=event).json() == {"ok": True}
+    assert asked[2:] == [(f"{kind}-e9-e2", "play")]

@@ -2706,11 +2706,15 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     def _webhook_play(key: str):
         """Someone started watching: write notes now if the title has none (and the limits allow), or look again for
-        subtitles that weren't there before (often picked in the player just now)."""
-        status = store.get_state(key).get("status") or "new"
-        if key in service.items and (status == "no-subs" or (store.settings.ai_when == "play"
-                                                              and status in ("new", "missing"))):
-            service.enqueue(key, "play")
+        subtitles that weren't there before (often picked in the player just now). A file holding two episodes plays
+        both, and the media app names only one of them."""
+        if key not in service.items:
+            return
+        files = set(service.items[key].files)
+        for k in [key] + [k for k, it in list(service.items.items()) if k != key and files & set(it.files)]:
+            status = store.get_state(k).get("status") or "new"
+            if status == "no-subs" or (store.settings.ai_when == "play" and status in ("new", "missing")):
+                service.enqueue(k, "play")
 
     new_lock, new_pending, new_busy = threading.Lock(), [], []
 
