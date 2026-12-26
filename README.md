@@ -398,6 +398,7 @@ makes it faster.
 **Do I need an AI key?**
 No. Community facts are free and need no key. An AI key (Claude, Gemini, any OpenAI-compatible API or Ollama) only
 lets the server write facts for titles the community hasn't covered, within daily and monthly limits you set.
+**Stop the AI**, in the Library while a long job runs, lets the rest of it go on without the AI.
 
 **Why can't I find the Factrack subtitle track?**
 Check that the server's media folder is the same share your media server uses, with read/write access, and that the
