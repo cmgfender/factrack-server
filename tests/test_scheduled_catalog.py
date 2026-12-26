@@ -175,7 +175,7 @@ def test_community_only_schedule_cannot_start_generation(tmp_path, status):
     store, service, _ = setup_library(tmp_path)
     store.update_settings(nightly_scan=False, community_updates=True, ai_when="new")
     store.set_state("2", status=status, community_ids=["removed"])
-    service.copy_changed = lambda key, item: False
+    service.copy_changed = lambda key, item, names=None: False
     assert run_scheduled(store, service) == ["2"]
     assert service._triggers == {"2": "community"}
 
@@ -184,7 +184,7 @@ def test_community_update_never_generates_when_the_last_note_is_removed(tmp_path
     store, service, _ = setup_library(tmp_path)
     store.update_settings(ai_when="new")
     store.set_state("2", status="ready", community_ids=["removed"])
-    service.copy_changed = lambda key, item: False
+    service.copy_changed = lambda key, item, names=None: False
     assert run_scheduled(store, service) == ["1", "2"]
     assert service._triggers == {"1": "nightly", "2": "community"}
 

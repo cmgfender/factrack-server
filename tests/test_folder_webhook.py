@@ -40,7 +40,7 @@ def test_only_the_new_title_is_queued(world):
     queued.clear()
     key = next(k for k, i in service.items.items() if i.title == "New Film")
     store.set_state(key, status="ready", files=[str(p)], stamp="other", track_key=service.items[key].track_key)
-    service.copy_changed = lambda k, item: True
+    service.copy_changed = lambda k, item, names=None: True
     look_in_folders(store, service, {"new film (2020)/new film (2020).mkv"})
     assert queued == ([("New Film", "community")] if service.items[key].track_key else [])
 
