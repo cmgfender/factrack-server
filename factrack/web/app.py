@@ -2308,6 +2308,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                            else f" {ai} written by AI and not yet checked by a person."))
         if status in ("error", "no-subs", "no-sources", "skipped"):
             out.update(state="failed", reason=out["message"])
+        if kept := service._own_not_shown(it.track_key):  # (it has facts: asking again would end the same way)
+            return dict(out, reason=kept)
         why = ("This server has no AI set up. Add one in the server's Settings." if s.ai_provider == "none"
                else service.ai_permission("app"))
         # Why it failed, and what stops another try (a limit reached, apps not allowed), both in words to show.
