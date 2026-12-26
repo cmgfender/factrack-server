@@ -4495,9 +4495,12 @@ class Service:
         episode_info = {"show": item.show_title or "", "title": item.title, "season": item.season,
                         "show_imdb": item.show_imdb, "imdb": item.imdb} if item.kind == "episode" else None
         st(message="Gathering sources", progress=0.1)
-        with self._http_client() as http:
-            wiki = fetch_wikipedia(item.imdb if item.kind == "movie" else None, item.title, client=http,
-                                   episode=episode_info)
+        try:
+            with self._http_client() as http:
+                wiki = fetch_wikipedia(item.imdb if item.kind == "movie" else None, item.title, client=http,
+                                       episode=episode_info)
+        except httpx.HTTPError as e:  # (its facts still show: the title ended as an error, with a link nobody can read)
+            return done(f"{task} failed: {e}")
         web = self._web_pages(item, wiki, model, st)
         if wiki is None and not web:
             if model.calls:
@@ -4668,6 +4671,14 @@ def friendly(name: str) -> str:
 def send_label(item: PlexItem) -> str:
     """The button that writes a title's subtitle files now."""
     return "Update subtitles" if item.source == "files" else f"Send to {item.app}"
+
+
+def listed_titles(index) -> list[dict]:
+    """The titles in a collection's index.json. ValueError when the address answers with something else."""
+    titles = index.get("titles", []) if isinstance(index, dict) else None
+    if not isinstance(titles, list):
+        raise ValueError("not a list of titles")
+    return [t for t in titles if isinstance(t, dict)]
 
 
 def no_subs_help(item: PlexItem) -> str:

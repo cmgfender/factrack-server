@@ -36,12 +36,12 @@ def test_schedule_skips_extraction_for_catalog_misses(tmp_path, policy):
     store.set_state("2", status="missing")
     store.set_state("3", status="new", message="Stopped by a restart.")
     store.save_track("movies/tt4", {"notes": []})
-    store.save_layer("movies/tt5", {})
+    store.save_layer("movies/tt5", {"hidden": ["a"]})  # (a community fact hidden here, of a title it no longer lists)
     store.set_state("6", status="no-subs")
     store.set_state("7", status="error")
-    assert run_scheduled(store, service) == ["1", "4", "5", "6", "7"]
+    assert run_scheduled(store, service) == ["1", "4", "6", "7"]
     assert requests == ["/notes/index.json"]
-    assert service.queue.qsize() == 5
+    assert service.queue.qsize() == 4
     for key in set(service.items) - set(service._triggers):
         state = store.get_state(key)
         assert state["status"] == "missing" and state["progress"] == 1
@@ -61,13 +61,19 @@ def test_schedule_does_not_rule_out_new_notes_or_other_repositories(tmp_path):
     assert run_scheduled(store, service) == ["2"]
 
 
-@pytest.mark.parametrize("case", ["automatic", "disabled", "offline", "unindexed", "unmatched", "local"])
+def test_schedule_opens_no_video_when_only_this_servers_own_facts_show(tmp_path):
+    store, service, requests = setup_library(tmp_path)
+    store.update_settings(community_enabled=False)
+    store.save_track("movies/tt2", {"notes": []})
+    assert run_scheduled(store, service) == ["2"] and not requests
+    assert store.get_state("1")["status"] == "missing"
+
+
+@pytest.mark.parametrize("case", ["automatic", "offline", "unindexed", "unmatched", "local"])
 def test_schedule_falls_back_to_the_worker(tmp_path, case):
     store, service, _ = setup_library(tmp_path)
     if case == "automatic":
         store.update_settings(ai_when="new")
-    elif case == "disabled":
-        store.update_settings(community_enabled=False)
     elif case == "offline":
         service.http_transport = httpx.MockTransport(lambda r: httpx.Response(503))
     elif case == "unindexed":

@@ -160,11 +160,11 @@ def by_hash(file_hash: str, size: int, api_key: str, client: httpx.Client | None
     finally:
         if own:
             client.close()
-    for row in rows:
-        a = (row or {}).get("attributes") or {}
-        if not a.get("moviehash_match"):
+    for row in rows if isinstance(rows, list) else []:
+        a = row.get("attributes") if isinstance(row, dict) else None
+        f = a.get("feature_details") if isinstance(a, dict) else None
+        if not isinstance(f, dict) or not a.get("moviehash_match"):
             continue
-        f = a.get("feature_details") or {}
         if f.get("feature_type") == "Episode" and _int(f.get("parent_imdb_id")):
             return {"kind": "episode", "ids": {"imdb": f"tt{int(f['parent_imdb_id']):07d}"}, "title": f.get("parent_title"),
                     "year": _int(f.get("year")), "season": _int(f.get("season_number")),

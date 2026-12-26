@@ -14,7 +14,7 @@ import httpx
 
 from .addresses import shown
 from .plex import map_path, media_app
-from .service import PICTURES_INSIDE, friendly
+from .service import PICTURES_INSIDE, friendly, listed_titles
 from .writing import cannot_write, disk_trouble, mount_help, not_mounted
 
 OK, WARN, FAIL = "ok", "warn", "fail"
@@ -181,7 +181,7 @@ def run(service, sample: int = 12) -> list[dict]:
                                   not s.github_token and "github" in url else ""))
                 continue
             r.raise_for_status()
-            titles = r.json().get("titles", [])
+            titles = listed_titles(r.json())
             ours = {it.track_key for it in items if it.track_key}
             overlap = sum(1 for t in titles if t.get("path") in ours or t.get("key") in ours)
             out.append(_check(f"Facts from {friendly(name)}", OK, f"{len(titles)} title{'' if len(titles) == 1 else 's'}"

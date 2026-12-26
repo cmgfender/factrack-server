@@ -40,7 +40,7 @@ from ..llm import AI_DEFAULTS, ai_mismatch, explain as explain_ai_error, replace
 from ..config import TRACK_KEY, Store
 from ..logs import version as _version
 from ..addresses import own_machine, shown, tidy, usable
-from ..service import CANT_SEE, NOT_KEPT, PICTURES_INSIDE, RESUMED, LibrarySelectionError, Service, count_unchecked, friendly, title_row
+from ..service import CANT_SEE, NOT_KEPT, PICTURES_INSIDE, RESUMED, LibrarySelectionError, Service, count_unchecked, friendly, listed_titles, title_row
 from ..writing import cannot_write, disk_trouble
 from .. import client
 from .. import highlights as highlights_mod
@@ -1184,7 +1184,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                     failed += 1
                     continue
                 r.raise_for_status()
-                n = len(r.json().get("titles", []))
+                n = len(listed_titles(r.json()))
                 lines.append(f"{name}: {n} title{'' if n == 1 else 's'}")
             except (httpx.HTTPError, ValueError) as e:
                 lines.append(f"{name}: couldn't read {shown(url)} ({type(e).__name__})")
@@ -3062,12 +3062,12 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         return {"ok": True}
 
     # The owner's pages: approve phones, and the Now Playing page (same sign-in as every other page).
-    people_cache: dict = {"at": float("-inf"), "people": {}}
+    people_cache: dict = {"at": float("-inf"), "of": None, "people": {}}
 
     def _people(w: np_mod.Watcher) -> list[dict]:
         """Who plays from this media server, for "whose playback" on each paired device: the media server's own
         accounts (Plex Home and friends' accounts, or Jellyfin and Emby users), plus anyone seen playing."""
-        if time.monotonic() - people_cache["at"] > 600:
+        if people_cache["of"] is not w or time.monotonic() - people_cache["at"] > 600:  # (another server: other people)
             got: dict[str, str] = {}
             try:
                 if w.library == "plex":
@@ -3080,7 +3080,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                             got[str(u["Id"]).replace("-", "").lower()] = u.get("Name") or ""
             except Exception as e:  # an older server or no rights: the people seen playing still show
                 log.debug("Couldn't list the media server's accounts: %s", e)
-            people_cache.update(at=time.monotonic(), people=got)
+            people_cache.update(at=time.monotonic(), of=w, people=got)
         people = {**w.people(), **people_cache["people"]}
         return sorted(({"id": k, "name": v or k} for k, v in people.items()), key=lambda p: p["name"].lower())
 
