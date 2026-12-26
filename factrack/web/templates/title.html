@@ -259,15 +259,18 @@ async function load() {
   for (const id of ["#more", "#regen", "#dl"]) $(id).hidden = !T;
   if (!T) {
     const ai = SETTINGS.ai_provider !== "none";
+    const own = SETTINGS.notes_source === "server";  // the community's facts aren't shown here
     const press = $("#get").textContent;
     if (D.state.status === "no-subs") show($("#msg"), "");  // the line under the title says what to do, step by step
     else if (D.state.status !== "missing" || ai)
-      show($("#msg"), ai ? `No facts yet. ${press} checks the community first, which is free, then asks your AI.` : `No facts yet. ${press} checks the community, which is free.`);
+      show($("#msg"), own ? `No facts yet, and community facts are switched off in Settings.${ai ? ` ${press} asks your AI.` : ""}`
+        : ai ? `No facts yet. ${press} checks the community first, which is free, then asks your AI.` : `No facts yet. ${press} checks the community, which is free.`);
     else {
       $("#meta").innerHTML = pill("missing");  // the box below says it, with links
       $("#watch").hidden = true;
       show($("#msg"), " ");
-      $("#msg").innerHTML = `Nobody has added this title to the community yet. ${SETTINGS.nightly_scan ? "Factrack checks again by itself. " : ""}To add the first ones, press <b>Import facts</b>, or read
+      $("#msg").innerHTML = `${own ? `This server has no facts of its own for this title, and community facts are switched off: see
+        <a href="{{ base }}/settings#facts">Where facts come from</a>.` : `Nobody has added this title to the community yet.${SETTINGS.nightly_scan ? " Factrack checks again by itself." : ""}`} To add the first ones, press <b>Import facts</b>, or read
         <a href="https://github.com/cmgfender/factrack/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">how to contribute</a>. An AI can also write them: <a href="{{ base }}/settings#ai">set one up in Settings</a>.`;
     }
     return;

@@ -2078,7 +2078,7 @@ def test_check_community_only_looks_at_the_community_and_never_asks_the_ai(tmp_p
     svc.llm_factory = lambda: NoAI()
     svc.community_bundle = lambda key, cues=None: None  # the community has nothing for it
     st = svc.check_community("7")
-    assert st["status"] == "missing" and "Nobody has added" in st["message"]
+    assert st["status"] == "missing" and "no facts of its own" in st["message"]  # (the community is off here)
 
     lines = ["Where were you on the night of the storm?", "I was fixing the old lighthouse lamp."]
     mine = {"format": "factrack-bundle/0.2", "title": "Film", "ids": {"imdb": "tt0000007"}, "license": "CC-BY-SA-4.0",

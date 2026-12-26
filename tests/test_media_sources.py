@@ -230,6 +230,7 @@ def test_a_file_without_subtitles_says_how_to_add_them(tmp_path):
     media, store, svc, c = folder_app(tmp_path)
     _video(media, "Movies/Fargo (1996) tt0116282.mkv", srt=False)
     c.post("/api/ui/folders", json={"folders": [str(media / "Movies")]})
+    store.save_track("movies/tt0116282", _bundle())  # (without facts to show it says that)
     st = svc.process(next(iter(svc.items)))
     assert st["status"] == "no-subs" and ".srt file next to the video" in st["message"] and "Plex" not in st["message"]
 

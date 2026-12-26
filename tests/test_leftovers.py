@@ -1231,9 +1231,8 @@ def test_installing_again_without_the_second_track_takes_the_old_one_away(home):
     assert track.exists() and not track.with_name("Film 1.mis.srt").exists()
 
 
-def test_installing_again_knows_the_facts_of_both_episodes_in_one_file(home):
-    """The first episode was looked at alone, and the second one's facts passed for words written by hand: the file was
-    left alone, for good."""
+def _with_two_episodes(home) -> Path:
+    """One file holding two episodes, each with a fact of its own. Returns the facts file."""
     folder = home.media / "Show (2001) {imdb-tt0000009}" / "Season 01"
     folder.mkdir(parents=True)
     (folder / "Show - S01E01-E02.mkv").write_bytes(b"video")
@@ -1248,6 +1247,14 @@ def test_installing_again_knows_the_facts_of_both_episodes_in_one_file(home):
     home.svc.forget_community(None)
     home.day()
     track = folder / "Show - S01E01-E02.zxx.srt"
+    assert track.is_file()
+    return track
+
+
+def test_installing_again_knows_the_facts_of_both_episodes_in_one_file(home):
+    """The first episode was looked at alone, and the second one's facts passed for words written by hand: the file was
+    left alone, for good."""
+    track = _with_two_episodes(home)
     both = " ".join(track.read_text(encoding="utf-8").split())
     assert "real town" in both and "one weekend" in both
     _install_again(home, "A fact about film 1.", sub_prefix="* ")
@@ -1545,3 +1552,72 @@ def test_a_title_kept_from_its_files_by_an_edited_one_is_not_written_again_at_ev
     assert appmod.run_scheduled(home.store, home.svc) == []
     home.idle()
     assert both.read_text(encoding="utf-8") == mine
+
+
+def _reads(home, monkeypatch) -> list:
+    """The videos whose subtitles are looked for from here on."""
+    seen, real = [], home.svc.dialogue
+    monkeypatch.setattr(home.svc, "dialogue", lambda video, *a, **k: seen.append(video.name) or real(video, *a, **k))
+    return seen
+
+
+def test_this_server_only_does_not_read_every_video_again_at_every_check(home, monkeypatch):
+    """Nothing can come from the community then, yet each check put every title without facts in the queue and read
+    its subtitles, out of the video itself where no file has them."""
+    home.set(notes_source="server")
+    seen = _reads(home, monkeypatch)
+    assert appmod.run_scheduled(home.store, home.svc) == []
+    home.day()
+    assert seen == [] and home.state(1)["status"] == "missing"
+    assert "community facts are switched off in Settings" in home.state(1)["message"]
+    home.set(notes_source="both")
+    assert home.state(1)["status"] == "ready"
+
+
+def test_with_this_server_only_the_ai_writes_for_a_title_the_community_has_when_asked(home, monkeypatch):
+    """Get facts said "No facts to show yet" for good. By itself the AI still leaves those titles alone: it costs
+    something, and was never asked to repeat what the community has."""
+    asked = []
+    monkeypatch.setattr(home.svc, "llm_factory", lambda: asked.append(1))  # (no model: it stops there)
+    home.set(notes_source="server", ai_provider="gemini", ai_api_key="k" * 20, ai_when="new")
+    seen = _reads(home, monkeypatch)
+    home.day()
+    assert asked == [] and seen == [] and home.state(1)["status"] == "missing"
+    assert "Press Get facts to have the AI write some." in home.state(1)["message"]
+    home.svc.process(next(k for k, i in home.svc.items.items() if i.title.startswith("Film 1")))
+    assert asked == [1]
+
+
+def test_an_episode_without_facts_leaves_the_file_it_shares_alone(home):
+    """Two episodes in one file: each look at the one without facts deleted the file and had it written again, with a
+    word to the media app each time."""
+    track = _with_two_episodes(home)
+    first, second = (next(k for k, i in home.svc.items.items() if i.episode == n) for n in (1, 2))
+    del home.repo.bundles["tv/tt0000009/s01e02"]
+    home.svc.forget_community(None)
+    for _ in range(2):
+        home.day()
+    words = " ".join(track.read_text(encoding="utf-8").split())
+    assert "real town" in words and "one weekend" not in words  # the withdrawn one went
+    assert home.store.get_state(second)["status"] == "missing" and home.store.get_state(first)["status"] == "ready"
+    before = track.stat()
+    home.svc.process(second)
+    home.idle()
+    after = track.stat()
+    assert (before.st_ino, before.st_mtime_ns) == (after.st_ino, after.st_mtime_ns)
+
+
+def test_files_renamed_with_the_video_go_when_the_facts_do(home):
+    """Radarr renames our files to names without a code, and they stayed beside a title whose facts were gone."""
+    video = home.film(1)
+    (video.parent / "Film 1 - 4K.srt").write_bytes(video.with_name("Film 1.zxx.srt").read_bytes())
+    for old in list(video.parent.iterdir()):
+        if old.suffix == ".mkv" or old.name.endswith(".en.srt"):
+            old.rename(old.with_name(old.name.replace("Film 1", "Film 1 - 4K")))
+        elif "4K" not in old.name:
+            old.unlink()
+    del home.repo.bundles["movies/tt0000001"]
+    home.svc.forget_community(None)
+    for _ in range(2):
+        home.day()
+    assert sorted(p.name for p in video.parent.iterdir()) == ["Film 1 - 4K.en.srt", "Film 1 - 4K.mkv"]

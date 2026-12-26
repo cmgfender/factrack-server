@@ -2339,8 +2339,18 @@ class Service:
 
     def _withdraw_files(self, item: PlexItem) -> bool:
         """Remove our files beside a title that has no facts left. True when none of its fact files are left."""
+        key = item.rating_key
+        others = [k for k, it in list(self.items.items()) if k != key and it.track_key and set(it.files) & set(item.files)
+                  and self.store.get_state(k).get("status") in ("ready", "empty")]
+        if others:  # the other episode of a double episode: the file is its as well, and is written without these facts
+            if self.store.get_state(key).get("sidecar"):
+                for k in others:
+                    self.enqueue(k, "community")
+            return True
         try:
             removed = self.drop_sidecars(item)
+            for video in self.local_videos(item):
+                self._clear_renamed(video)
             left = self.own_sidecars(item)
         except OSError as e:
             log.warning("%s: couldn't remove its subtitle files: %s", item.label, disk_trouble(e) or e)
@@ -2358,13 +2368,31 @@ class Service:
         return [video.with_name(f"{video.stem}.{code}.srt") for video in self.local_videos(item)
                 for code in dict.fromkeys(self._track_codes(item, video))]
 
+    def _own_facts_only(self) -> bool:
+        """The community's facts aren't shown: Where facts come from is this server only, or every collection is off."""
+        return self.store.settings.notes_source == "server" or not self.community_sources()
+
+    def _says_nothing_yet(self) -> str:
+        """Why a title shows no facts when there is no AI to write some, and what helps."""
+        return NOTHING_YET if not self._own_facts_only() else (NOTHING_HERE + " You can add the first ones yourself, "
+                                                               "or set up an AI in Settings to write them.")
+
+    def _covered_elsewhere(self, item: PlexItem, trigger: str) -> bool:
+        """With "This server only": the community has facts for the title, so the AI doesn't write (and cost
+        something) by itself. It does when someone asks for this title."""
+        return (self.store.settings.notes_source == "server" and trigger != "manual"
+                and self.store.load_track(item.track_key) is None and self.may_have_community_notes(item.track_key))
+
     def _nothing_known(self, track_key: str | None) -> bool:
         """Every switched-on repository's current index was read and none lists this title, and nothing is saved for
-        it here. False whenever that isn't certain (an outage, a repository without an index, or none switched on)."""
-        sources = self.community_sources()
-        if not track_key or not sources:
+        it here. False whenever that isn't certain (an outage, a repository without an index). Repositories that
+        aren't shown don't count: with "This server only", every check read the subtitles of every video without
+        facts again, for nothing."""
+        if not track_key:
             return False
-        for _, url in sources:
+        if self._own_facts_only():
+            return self.store.load_track(track_key) is None
+        for _, url in self.community_sources():
             paths = self.index_paths(url)
             cached = self._community.get((url, track_key))
             if (paths is None or track_key in paths or self._repo_resting(url) or url in self._stale_indexes
@@ -2384,7 +2412,7 @@ class Service:
         sources = self.community_sources()
         # (no AI is the free setup, whatever "When the AI writes facts" still says: its default is every new title)
         waits = s.ai_provider == "none" or s.ai_when in ("ask", "play")
-        if not waits or not self._nothing_known(track):
+        if not track or not (waits or self._covered_elsewhere(item, "nightly")) or not self._nothing_known(track):
             return False
         # Index reads can block. Never hold the media lock for them, or undo a request or switch made meanwhile.
         key = item.rating_key
@@ -2393,11 +2421,10 @@ class Service:
             if (self.items.get(key) is not item or key in self._triggers or self.current == key
                     or state.get("status", "new") not in ("new", "missing")):
                 return True
-            if (track != item.track_key or not (s.ai_provider == "none" or s.ai_when in ("ask", "play"))
+            if (track != item.track_key or waits != (s.ai_provider == "none" or s.ai_when in ("ask", "play"))
                     or sources != self.community_sources()):
                 return False
-            message = (NOTHING_YET
-                       if s.ai_provider == "none" else self.ai_permission("nightly"))
+            message = self._why_no_facts(item, "nightly")
             if not message:
                 return False
             message += " Subtitles will be checked when facts are available or requested."
@@ -2653,15 +2680,18 @@ class Service:
         s = self.store.settings
         if trigger == "manual":
             return None  # you pressed the button for this title
+        own = self._own_facts_only()
+        none = NOTHING_HERE if own else "No community facts yet."
         if trigger == "community":
             if s.ai_provider == "none":
-                return NOTHING_YET
-            return "The community has no facts for this title yet. Press Get facts to have the AI write some."
+                return self._says_nothing_yet()
+            return ((none if own else "The community has no facts for this title yet.")
+                    + " Press Get facts to have the AI write some.")
         if trigger in ("new", "nightly") and s.ai_when != "new":
-            return ("No community facts yet. The AI writes some the first time someone plays it."
-                    if s.ai_when == "play" else "No community facts yet. Press Get facts to have the AI write some.")
+            return none + (" The AI writes some the first time someone plays it." if s.ai_when == "play"
+                           else " Press Get facts to have the AI write some.")
         if trigger == "play" and s.ai_when == "ask":
-            return "No community facts yet. Press Get facts to have the AI write some."
+            return f"{none} Press Get facts to have the AI write some."
         if trigger == "fill" and s.ai_when == "ask":
             return "Maximalist fills empty stretches on its own only when the AI may write facts by itself. Press Fill the gaps."
         if trigger in ("app", "app-fill", "app-more") and not s.app_generate:
@@ -2673,6 +2703,14 @@ class Service:
         if s.ai_monthly_limit and u["auto_month"] >= s.ai_monthly_limit:
             return f"Waiting: the AI has written {s.ai_monthly_limit} titles this month, your monthly limit."
         return None
+
+    def _why_no_facts(self, item: PlexItem, trigger: str) -> str | None:
+        """What a title without facts says; None when the AI may write some now."""
+        if self.store.settings.ai_provider == "none":
+            return self._says_nothing_yet()
+        if self._covered_elsewhere(item, trigger):
+            return f"{NOTHING_HERE} Press Get facts to have the AI write some."
+        return self.ai_permission(trigger)
 
     def _newer_notes(self, rating_key: str) -> dict:
         """Keep a newer save and any publish result it already produced."""
@@ -2724,7 +2762,7 @@ class Service:
         # No facts anywhere for this title and no AI to write some: say so before looking for subtitles. Reading
         # them from inside a video reads the whole file, many gigabytes, and a title without any was told to add
         # subtitles when there was nothing to show with them.
-        why_not = NOTHING_YET if s.ai_provider == "none" else self.ai_permission(trigger)
+        why_not = self._why_no_facts(item, trigger)
         if why_not and self._nothing_known(item.track_key):
             return st(rating_key, trigger=trigger, **self._no_facts(rating_key, item, why_not))
         if trigger in ("community", "bulk-community") and (closed := cannot_write(video.parent)):
@@ -2767,7 +2805,7 @@ class Service:
             # even once shared: checked_wins only changes which copy is shown (they may be all a title has when
             # the community is switched off, set aside, or drops them later).
             track = original = self.drop_old_copies(item.track_key)
-        if track is None and not force_generate:
+        if track is None and not force_generate and not self._own_facts_only():
             st(rating_key, message="Checking the community")
             asked = time.time()
             if self.community_bundle(item.track_key, cues) is not None:
@@ -2777,14 +2815,12 @@ class Service:
                 return st(rating_key, status="missing", unanswered=True, message="Couldn't reach the community facts "
                           "just now. Factrack tries again by itself.")
         if track is None:
-            why_not = self.ai_permission(trigger)
+            why_not = self._why_no_facts(item, trigger)
             if why_not:
-                if s.ai_provider == "none":
-                    why_not = NOTHING_YET
                 return st(rating_key, **self._no_facts(rating_key, item, why_not))
             model = self.llm_factory()
             if model is None:
-                return st(rating_key, **self._no_facts(rating_key, item, NOTHING_YET))
+                return st(rating_key, **self._no_facts(rating_key, item, self._says_nothing_yet()))
             model = _Metered(model)
             st(rating_key, message="Gathering sources", progress=0.1)
             title = item.show_title if item.kind == "episode" else item.title
@@ -4695,6 +4731,7 @@ LOOK_UP_LATER = ("This title couldn't be looked up by its name just now. The nex
                  "use Fix match below.")
 NOTHING_YET = ("Nobody has added this title to the community yet. You can add the first ones yourself, or "
                "set up an AI in Settings to write them.")
+NOTHING_HERE = "This server has no facts of its own for this title, and community facts are switched off in Settings."
 
 # How a title's status line says where its notes came from.
 ORIGIN_WORDS = {"community": "from the community", "generated": "written by AI", "edited": "edited here",
