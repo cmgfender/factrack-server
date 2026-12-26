@@ -322,7 +322,7 @@ def test_a_media_app_that_was_away_is_told_once_it_is_back(make):
     for k in "12":
         store.set_state(k, status="ready", tell_app=True, message="Showing 3 of 9 facts" + DIDNT_LOOK.format(app="Plex"))
     asked, up = [], [False]
-    service.refresh_in_app = lambda item: asked.append(item.rating_key) or up[0]
+    service.refresh_in_app = lambda item, now=False: asked.append(item.rating_key) or up[0]
     assert service.tell_apps() == 0 and asked == ["1"]
     up[0] = True
     assert service.tell_apps() == 2 and store.get_state("2")["message"] == "Showing 3 of 9 facts"

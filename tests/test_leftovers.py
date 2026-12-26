@@ -659,7 +659,7 @@ def test_the_status_line_reads_as_two_sentences_when_plex_does_not_answer(plex_h
     plex_home.refresh_fails = True
     plex_home.set(community_enabled=True)
     message = plex_home.state(1)["message"]
-    assert "from the community. Plex didn't answer" in message
+    assert "from the community. Plex hasn't looked for the new subtitles yet" in message
 
 
 def test_a_title_that_leaves_while_it_waits_is_skipped_without_an_error(home, caplog):

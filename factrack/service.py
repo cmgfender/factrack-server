@@ -160,7 +160,7 @@ class BeingWatched(Exception):
     """New subtitle files wait until nobody has the title open in Jellyfin (see _would_move_tracks)."""
 
 
-DIDNT_LOOK = ". {app} didn't answer when asked to look for the new subtitles. Factrack asks again by itself."
+DIDNT_LOOK = ". {app} hasn't looked for the new subtitles yet. Factrack asks again by itself."
 WAITS_FOR_VIEWER = "Someone is watching this now. Its facts go on in your player once they've finished."
 SESSIONS_S = 10  # how long one look at who is watching serves: a long job asks for every title
 
@@ -314,6 +314,7 @@ class Service:
         self._display_thread: threading.Thread | None = None
         self._display_change: tuple[int, dict | None] = (0, None)  # (how many display changes, settings before the last)
         self._triggers: dict[str, str] = {}  # queued key -> what asked for it (manual, bulk, new, nightly, play, app)
+        self._app_rests = 0.0  # until when a media app that answers slowly isn't asked for each title
         self._ai_stops = 0  # how many times Stop the AI was pressed
         self._from_ms: dict[str, int] = {}  # queued by an app: where the viewer starts watching
 
@@ -1545,9 +1546,17 @@ class Service:
                         return disk_trouble(e) or f"Can't write in {video.parent}: {e.strerror}"
         return None if looked else next((mount_help(r) for r in s.media_roots if not_mounted(r)), None)
 
-    def refresh_in_app(self, item: PlexItem) -> bool:
+    APP_SLOW_S, APP_REST_S, TELL_S = 2, 60, 30
+
+    def refresh_in_app(self, item: PlexItem, now: bool = False) -> bool:
         """Ask the media app to pick up the new subtitle files. Players reading plain folders find them anyway.
-        False when the app didn't take the request: it shows the new files only after its own next scan."""
+        False when the app didn't take the request: it shows the new files only after its own next scan, or once
+        tell_apps got through. One that is very busy, or a computer that is off, took up to half a minute for each title
+        of a long job: while others wait, such an app is left alone for a minute (unless `now`)."""
+        began = time.monotonic()
+        if not now and began < self._app_rests and (self._rendering or not self.queue.empty()):
+            self._tell_later(item)
+            return False
         try:
             if item.source == "plex":
                 self.plex().refresh(item.rating_key)
@@ -1555,8 +1564,16 @@ class Service:
                 self.media_server(item.source).refresh(item.extra.get("id") or item.rating_key.split("-", 1)[-1])
         except Exception as e:  # noqa: BLE001 - only a nudge: the files are written either way
             log.warning("%s: couldn't ask %s to refresh: %s", item.label, item.app, e)
+            self._tell_later(item)
             return False
+        finally:
+            ended = time.monotonic()
+            self._app_rests = ended + self.APP_REST_S if ended - began > self.APP_SLOW_S else 0
         return True
+
+    def _tell_later(self, item: PlexItem) -> None:
+        if item.rating_key in self.items:
+            self.store.set_state(item.rating_key, tell_app=True)
 
     def turn_on_in_plex(self, rating_key: str, track: str = "facts", whole_show: bool = False) -> dict:
         """Pick this title's facts track in Plex for the account signed in here, only when asked: Plex then shows it on
@@ -3757,15 +3774,16 @@ class Service:
 
     def being_watched(self, item: PlexItem) -> bool:
         """Whether anyone has this title open in the media server, also paused. False when it doesn't say."""
-        read, rows = self._playing.get(item.source, (float("-inf"), []))
-        if time.monotonic() - read >= SESSIONS_S:
+        until, rows = self._playing.get(item.source, (float("-inf"), []))
+        if (began := time.monotonic()) >= until:
             try:
                 got = self.media_server(item.source)._get("/Sessions")
                 rows = [r for r in got if isinstance(r, dict) and isinstance(r.get("NowPlayingItem"), dict)]
             except Exception as e:  # noqa: BLE001 - facts never wait for an answer that doesn't come
                 log.info("Couldn't ask %s who is watching: %s", item.app, type(e).__name__)
                 rows = []
-            self._playing[item.source] = (time.monotonic(), rows)
+            ended = time.monotonic()  # (a slow one is asked less often: the job waits for each answer)
+            self._playing[item.source] = (ended + max(SESSIONS_S, 3 * (ended - began)), rows)
         ours = str(item.extra.get("id") or item.rating_key.split("-", 1)[-1]).replace("-", "").lower()
         for r in rows:
             now = r["NowPlayingItem"]
@@ -3777,12 +3795,14 @@ class Service:
     def tell_apps(self) -> int:
         """Ask the media app again about files it wasn't there to hear of (it was restarting or updating while they were
         written). They showed only after its own next scan, which can be a day away."""
-        told = 0
+        told, began = 0, time.monotonic()
         for key, item in list(self.items.items()):
             state = self.store.get_state(key)
             if not state.get("tell_app") or state.get("status") in ("queued", "working"):
                 continue
-            if not self.refresh_in_app(item):
+            if time.monotonic() - began > self.TELL_S:
+                break  # a slow one: the rest at the next look, a minute from now
+            if not self.refresh_in_app(item, now=True):
                 break  # still not there: no use asking for each title
             message = str(state.get("message") or "").replace(DIDNT_LOOK.format(app=item.app), "")
             self.store.set_state(key, tell_app=None, message=message)
