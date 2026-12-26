@@ -446,7 +446,8 @@
           : "In Emby, open Settings › Webhooks, add this address, and tick New media added."}</div></div>`).join("")
       + (kinds.includes("files") ? `<div><label>Radarr and Sonarr webhook (optional)</label>
         <input type="text" readonly aria-label="Radarr and Sonarr webhook" value="${esc(hook.replace("/api/v1/plex/webhook?", "/api/v1/files/webhook?"))}">
-        <div class="hint">In each, open Settings › Connect, add a Webhook with this address, and tick On File Import, On File Upgrade and On Rename. New titles get facts within a minute, and Factrack knows exactly which film or episode each file is.</div></div>` : "");
+        <div class="hint">In each, open Settings › Connect, add a Webhook with this address, and tick On File Import, On File Upgrade and On Rename. New titles get facts within a minute, and Factrack knows exactly which film or episode each file is.</div></div>` : "")
+      + (ONLY_HERE && kinds.length ? `<div class="hint">${onlyHere("another container or computer", "in the webhook")}</div>` : "");
     return true;
   }
   showSources();

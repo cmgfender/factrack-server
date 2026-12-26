@@ -1,7 +1,13 @@
 {% extends "base.html" %}{% set nav = "library" %}
-{% block title %}Title not found · Factrack{% endblock %}
+{% block title %}{{ "Page" if page else "Title" }} not found · Factrack{% endblock %}
 {% block body %}
+{% if page %}
+<h1>There's no page here</h1>
+<p class="sub">The address may be typed wrong, or come from an older version of Factrack.</p>
+<p><a class="btn primary" href="{{ base }}/">Go to the Library</a></p>
+{% else %}
 <h1>This title isn't here</h1>
 <p class="sub">It may have been removed from your media server or folders, or its library isn't one Factrack looks at. Your facts for it, if it had any, are still saved.</p>
 <p><a class="btn primary" href="{{ base }}/">Back to the Library</a> <a class="btn" href="{{ base }}/setup">Choose libraries</a></p>
+{% endif %}
 {% endblock %}

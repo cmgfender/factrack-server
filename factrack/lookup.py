@@ -11,9 +11,10 @@ import unicodedata
 
 import httpx
 
+from .sources import USER_AGENT as AGENT
+
 WIKIDATA = "https://www.wikidata.org/w/api.php"
 OPENSUBTITLES = "https://api.opensubtitles.com/api/v1"
-AGENT = "Factrack-server/0.3 (https://github.com/cmgfender/factrack-server)"
 FILM_WORDS = ("film", "movie")
 TV_WORDS = ("series", "television", "tv show", "sitcom", "anime", "miniseries", "web series", "soap opera")
 # Things whose description says "series" or "television" without being a show: "2003 video game based on the original

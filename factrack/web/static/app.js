@@ -1,5 +1,9 @@
 // window.BASE is the sub-path the pages are served under behind a reverse proxy (FACTRACK_BASE_PATH), or "".
 const BASE = window.BASE || "";
+// This page is open on the computer Factrack runs on. Another device, or another container, can't use this address.
+const ONLY_HERE = /^(localhost|127\.|\[::1\])/.test(location.hostname);
+const onlyHere = (who, use) => `This page is open as ${location.hostname}, which ${who} can't reach. Use this computer's network address
+  ${use}, like <code>http://192.168.1.10${location.port ? ":" + location.port : ""}</code>.`;
 async function api(path, opts = {}) {
   const o = { headers: {}, ...opts };
   if (o.body && typeof o.body !== "string" && !o.raw) { o.body = JSON.stringify(o.body); o.headers["Content-Type"] = "application/json"; }

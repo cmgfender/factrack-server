@@ -98,7 +98,7 @@
       </div>
       <label class="choice"><input type="checkbox" id="spoilers"><div><b>Show facts that give away the story</b><span>Leave this off if anyone here will be watching something for the first time. You can change it in Settings.</span></div></label>
       <label class="choice"><input type="checkbox" id="combined"><div><b>Also make a "dialogue + facts" track</b><span>One track with the dialogue subtitles and the facts together, so you don't have to choose.</span></div></label>
-      <label class="choice"><input type="checkbox" id="auto-new"><div><b>Get facts for new titles automatically</b><span>Plex, Jellyfin and Emby are asked every 10 minutes whether a title arrived; media folders are looked at once a day at 3 AM (change when in Settings).</span></div></label>
+      <label class="choice"><input type="checkbox" id="auto-new"><div><b>Get facts for new titles automatically</b><span id="auto-new-when">Factrack looks for new titles by itself.</span></div></label>
       <div class="msg" id="display-msg" role="alert" hidden></div>
       <div class="step-actions"><button class="btn ghost" data-back>Back</button><button class="btn primary" id="next-3">Continue</button></div>
     </section>
@@ -147,7 +147,13 @@ function go(n) {
   $all(".step").forEach(s => s.classList.toggle("on", +s.dataset.s === n));
   $all("#steps li").forEach(li => { const i = +li.dataset.s; li.classList.toggle("on", i === n); li.classList.toggle("done", i < n); });
   if (n === 1) loadLibs();
-  if (n === 3) { window.WATCH.kind = S.sources?.[0]?.kind || ""; displayOptions(); updatePreview(); }
+  if (n === 3) {
+    const kind = window.WATCH.kind = S.sources?.[0]?.kind || "";
+    displayOptions(); updatePreview();
+    $("#auto-new-when").textContent = kind === "files"
+      ? `Factrack looks through your folders for new titles ${S.schedule_every_h === 24 ? `every day at ${checkedAt()}` : "by itself"}. You can change when in Settings.`
+      : `Factrack asks ${mediaName(kind)} every 10 minutes whether a title arrived.`;
+  }
   const heading = $(".step.on h1");
   heading.tabIndex = -1;
   heading.focus({ preventScroll: true });
@@ -399,6 +405,8 @@ async function loadSuggestions() {
     if (id === catalogId) hint.textContent = "Community lists unavailable. You can still search your library.";
   }
 }
+const checkedAt = () => { const h = S.schedule_hour ?? 3; return `${h % 12 || 12} ${h < 12 ? "AM" : "PM"}`; };
+
 // Without this, titles already in the library sit empty until the first scheduled check, with nothing to say so.
 function offerAll(n, later) {
   $("#add-all-row").hidden = !n && !later;
@@ -408,10 +416,9 @@ function offerAll(n, later) {
     $("#add-all-help").textContent = "Free. Factrack keeps trying by itself, also after you finish.";
     return;
   }
-  const h = S.schedule_hour ?? 3, at = `${h % 12 || 12} ${h < 12 ? "AM" : "PM"}`;
   $("#add-all-title").textContent = n === 1 ? "Add facts to 1 matching title when I finish" : `Add facts to all ${n} matching titles when I finish`;
   $("#add-all-help").textContent = "Free, and runs in the background. " + (S.nightly_scan
-    ? `If you leave this off, Factrack adds them at its next check (${S.schedule_every_h === 24 ? `every day at ${at}` : "see Schedule in Settings"}).`
+    ? `If you leave this off, Factrack adds them at its next check (${S.schedule_every_h === 24 ? `every day at ${checkedAt()}` : "see Schedule in Settings"}).`
     : "If you leave this off, add them yourself from the Library.");
 }
 $("#try-q").oninput = () => {

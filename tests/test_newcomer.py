@@ -141,3 +141,17 @@ def test_the_api_page_needs_nothing_from_the_internet_and_names_nothing_to_stran
     c.cookies.clear()
     r = c.get("/api/docs")
     assert r.status_code == 200 and "Media folders" not in r.text and 'aria-label="Pages"' not in r.text
+
+
+def test_an_address_typed_wrong_gets_a_page_with_the_way_back(tmp_path):
+    """/now-playing in a browser answered with one line of JSON. Apps still get the JSON."""
+    from fastapi.testclient import TestClient
+
+    from factrack.config import Store
+    from factrack.web.app import create_app
+    c = TestClient(create_app(store=Store(tmp_path), background=False), base_url="http://127.0.0.1:8642")
+    r = c.get("/now-playing", headers={"accept": "text/html,application/xhtml+xml,*/*;q=0.8"})
+    assert r.status_code == 404 and "There's no page here" in r.text and "Go to the Library" in r.text
+    for path, accept in (("/now-playing", "*/*"), ("/api/v1/nothing", "text/html"), ("/static/gone.js", "text/html")):
+        r = c.get(path, headers={"accept": accept})
+        assert r.status_code == 404 and r.json() == {"detail": "Not Found"}, path

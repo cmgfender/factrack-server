@@ -157,8 +157,10 @@ function foldersConnect(el, onDone) {
     }
   }
   function chips() {
+    const all = here || only;  // what Use these folders takes when nothing was added
     x("picked").innerHTML = picked.map((f, i) => `<span class="chip"><code>${esc(f)}</code> <a href="#" data-rm="${i}" aria-label="Remove">✕</a></span>`).join("")
-      || `<span class="hint">None yet. Open a folder above and press Add this folder.</span>`;
+      || `<span class="hint">${all ? `<code>${esc(all)}</code> and everything in it. To read only some of its folders,
+          open them above and press Add this folder.` : "None yet. Open a folder above and press Add this folder."}</span>`;
     $all("[data-rm]", el).forEach(a => a.onclick = e => { e.preventDefault(); picked.splice(+a.dataset.rm, 1); chips(); });
   }
   async function open(path) {
@@ -175,6 +177,7 @@ function foldersConnect(el, onDone) {
         + (!r.path && !r.folders.length ? `<div class="hint">No media mounted. Map your media share to /media in the container
             (for example <code>-v /mnt/user/media:/media</code>), then come back.</div>` : "");
       $all("[data-open]", el).forEach(a => a.onclick = e => { e.preventDefault(); open(a.dataset.open); });
+      chips();
     } catch (e) {
       if (!el.contains(panel) || id !== request) return;
       msg(e.message, "bad");

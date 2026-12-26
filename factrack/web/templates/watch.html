@@ -12,7 +12,7 @@
   {% if media_kind != "files" %}
   <section class="card stack"><h2>On your phone, while you watch on TV</h2>
     <div class="watchhow"><ol>
-      <li><b>Open this address on your phone</b>, on the same network: <code id="now-url"></code></li>
+      <li><b>Open this address on your phone</b>, on the same network: <code id="now-url"></code><div class="hint" id="now-only" hidden></div></li>
       <li><b>Play the title on your TV.</b> You don’t need to turn on any subtitles.</li>
       <li><b>Read along.</b> Each fact shows up on the phone at the right moment.</li>
     </ol></div>
@@ -23,5 +23,8 @@
 {% endblock %}
 {% block scripts %}<script>
 const nowUrl = $("#now-url");
-if (nowUrl) nowUrl.textContent = location.origin + BASE + "/now";
+if (nowUrl) {
+  nowUrl.textContent = location.origin + BASE + "/now";
+  if (ONLY_HERE) { $("#now-only").innerHTML = onlyHere("your phone", "in its place"); $("#now-only").hidden = false; }
+}
 </script>{% endblock %}

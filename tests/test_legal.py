@@ -1,7 +1,7 @@
 """Rules from the 2026-12-04 legal scan: robots.txt, an identifying User-Agent, and no trivia-site sources."""
 import httpx
 
-from factrack import importer, sources, web_sources
+from factrack import importer, lookup, sources, web_sources
 
 
 def _client(robots: str | None, status: int = 200):
@@ -30,6 +30,7 @@ def test_robots_txt_is_honoured():
 def test_user_agent_names_this_project():
     assert sources.USER_AGENT.startswith("factrack-server/")
     assert "github.com/cmgfender/factrack-server" in sources.USER_AGENT
+    assert lookup.AGENT == sources.USER_AGENT  # Wikidata is asked with the version that's really running
 
 
 def test_wikipedia_copies_count_as_trivia_sites():

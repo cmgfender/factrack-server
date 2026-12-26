@@ -23,6 +23,7 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, HTMLResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import GZipMiddleware
 from fastapi.templating import Jinja2Templates
 
@@ -405,6 +406,15 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     async def log_http_errors(request: Request, exc: HTTPException):
         if exc.status_code >= 400 and exc.status_code != 404:  # 404s are ordinary for apps asking about any title
             log.warning("%s %s -> %s: %s", request.method, request.url.path, exc.status_code, exc.detail)
+        return await http_exception_handler(request, exc)
+
+    @app.exception_handler(StarletteHTTPException)
+    async def no_such_page(request: Request, exc: StarletteHTTPException):
+        """An address typed wrong in a browser gets a page with the way back, not a line of JSON. Apps get the JSON."""
+        if (exc.status_code == 404 and request.method == "GET" and "text/html" in request.headers.get("accept", "")
+                and not request.url.path.startswith(("/api/", "/static/"))):
+            return HTMLResponse(templates.get_template("missing.html").render(
+                settings=store.settings.public(), version=_version(), request=request, page=True), status_code=404)
         return await http_exception_handler(request, exc)
     # Web players on any site may read the public API and send dialogue to /fit (it computes, never saves).
     app.add_middleware(_Unchanged)

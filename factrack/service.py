@@ -752,8 +752,9 @@ class Service:
                 asked = e.response.headers.get("retry-after", "") if code else ""
                 pause = min(max(pause, int(asked)), self.LOOKUP_PAUSES_S[-1]) if asked.isdecimal() else pause
                 failed += 1
-                log.info("Wikidata didn't answer (%s). %d title%s waiting to be looked up; trying again in %d minutes",
-                         code or type(e).__name__, left, "" if left == 1 else "s", -(-pause // 60))
+                minutes = -(-pause // 60)
+                log.info("Wikidata didn't answer (%s). %d title%s waiting to be looked up; trying again in %d minute%s",
+                         code or type(e).__name__, left, "" if left == 1 else "s", minutes, "" if minutes == 1 else "s")
                 self._lookup_wait(pause)
                 continue
             failed = 0
