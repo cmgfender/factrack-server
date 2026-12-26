@@ -2990,10 +2990,12 @@ class Service:
         tries = (self.store.get_state(key).get("unread") or 0) + 1 if isinstance(why, UnreadSubtitles) else None
         again = tries is not None and tries < self.UNREAD_TRIES
         near = next(((v, p) for v in self.local_videos(item) if (p := named_otherwise(v, self._ours))), None)
-        there = "" if not near else (f"{near[1].name} is in the same folder, but its name doesn't match the video's. If it's "
-                                     f"the English subtitles of this copy, rename it to {near[0].stem}.en{near[1].suffix}. ")
+        help_ = no_subs_help(item) if not near else (
+            f"{near[1].name} is in the same folder, but its name doesn't match the video's. If it's the English subtitles "
+            f"of this copy, rename it to {near[0].stem}.en{near[1].suffix}.")
         return dict(status="no-subs", progress=1, unread=tries, message=(
-            f"{why} {there}" + ("Factrack tries again by itself. " if again else "") + no_subs_help(item)
+            f"{str(why).removesuffix(' Add an .srt next to it.') if near else why} "
+            + ("Factrack tries again by itself. " if again else "") + help_
             + self._still_showing(item)))
 
     def _timed_copy(self, key: str, item: PlexItem, videos: list[Path]) -> tuple[Path | None, dict | None, list]:

@@ -123,6 +123,19 @@ def test_a_better_copy_from_radarr_is_fitted_again(home):
     assert [c.start_ms for c in read_srt(film.with_name("Film 1.zxx.srt"))] == [9_000]
 
 
+def test_the_same_copy_imported_again_gets_its_facts_back(home):
+    """Sonarr and Radarr delete the subtitle files with the video they replace. When the new video was the same file as
+    before (same size and time), the title went on saying it shows facts, with no file, until the next nightly check."""
+    film = home.film(1)
+    named = {f"{film.parent.name}/{film.name}".lower()}
+    assert appmod.look_in_folders(home.store, home.svc, named) == []
+    for _ in range(2):
+        film.with_name("Film 1.zxx.srt").unlink()
+        assert appmod.look_in_folders(home.store, home.svc, named) == [_key(home, 1)]
+        home.idle()
+        assert film.with_name("Film 1.zxx.srt").exists()
+
+
 # ---- a restored backup ----
 
 def test_a_restored_backup_shows_in_the_subtitle_files(home):

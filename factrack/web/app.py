@@ -3703,8 +3703,11 @@ def look_in_folders(store: Store, service: Service, names: set[str]) -> list[str
         status = store.get_state(key).get("status") or "new"
         if status in ("new", "missing", "no-subs", "error"):
             trigger = "new"
-        elif status in ("ready", "empty") and item.track_key and service.copy_changed(key, item):
-            trigger = "community"  # a better copy saved over the old one: fit again, never asking the AI
+        elif status in ("ready", "empty") and item.track_key and (service.copy_changed(key, item)
+                                                                  or service.file_deleted(key, item)):
+            # a better copy saved over the old one, or the same one again (Sonarr and Radarr delete the subtitle files
+            # with the video they replace): fit again, never asking the AI
+            trigger = "community"
         else:
             continue
         service.enqueue(key, trigger)
