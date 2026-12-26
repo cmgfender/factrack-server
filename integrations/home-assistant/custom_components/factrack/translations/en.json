@@ -1,0 +1,43 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Your Factrack server",
+        "description": "The address you open Factrack at in your browser.",
+        "data": {"url": "Address", "follow": "Also show what is playing and the fact on screen"},
+        "data_description": {"url": "For example http://192.168.1.20:8642", "follow": "Needs Plex, Jellyfin or Emby. You approve a code in Factrack next."}
+      },
+      "pair": {
+        "title": "Approve this code in Factrack",
+        "description": "Open [Factrack's Settings]({settings}) and find **Phones and tablets**. A request from Home Assistant with the code **{code}** is waiting there. Press Approve, then come back and press Submit."
+      }
+    },
+    "error": {
+      "cannot_connect": "No Factrack server answers at that address. Check it, and that Home Assistant can reach it.",
+      "not_approved": "Not approved yet. Press Approve beside this code in Factrack's Settings, then Submit again.",
+      "code_over": "That code ran out or was refused. Here is a new one."
+    },
+    "abort": {
+      "already_configured": "This Factrack server is already set up.",
+      "cannot_pair": "Factrack didn't give out a code. Too many devices may be waiting: try again in a few minutes.",
+      "reauth_successful": "Paired again."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "with_facts": {"name": "Titles with facts", "unit_of_measurement": "titles"},
+      "facts": {"name": "Facts", "unit_of_measurement": "facts"},
+      "titles": {"name": "Titles", "unit_of_measurement": "titles"},
+      "to_review": {"name": "Waiting for review", "unit_of_measurement": "titles"},
+      "need_subtitles": {"name": "Need subtitles", "unit_of_measurement": "titles"},
+      "failed": {"name": "Failed", "unit_of_measurement": "titles"},
+      "in_progress": {"name": "In progress", "unit_of_measurement": "titles"},
+      "unchecked": {"name": "AI facts not checked", "unit_of_measurement": "facts"},
+      "now_playing": {"name": "Now playing"},
+      "fact": {"name": "Fact on screen"}
+    },
+    "binary_sensor": {
+      "media_server": {"name": "Media server"}
+    }
+  }
+}
