@@ -1,10 +1,21 @@
 # Factrack Server interface review
 
-26 December 2026 · 0.6.1 · `47207341` · Findings open
+26 December 2026 · 0.6.1 · `47207341` · Baseline findings and fixes for 0.7.0
 
 This review used disposable instances and synthetic libraries. No production setting, media file or shipped code changed. The screen captures use Chromium. WebKit repeated the interaction checks. These are desktop browser engines at mobile and desktop widths, not physical devices.
 
-## Fix first
+## Verification on the review branch
+
+The [follow-up run](https://github.com/cmgfender/factrack-server/actions/runs/52027695248) passed both new server tests and the Chromium and WebKit walkthroughs. The original observations below describe 0.6.1.
+
+- **1** Expansion, remembered state and both stages of a show request use the library and available series ID. The same example now previews one title and names TV. A changed series or library invalidates confirmation.
+- **2–3** Settings measures the header, scrolls again when the form settles and opens Community facts directly. At 390 px the Amount selector now starts 41 px below the header. At 320 px the Facts heading clears it by 29 px.
+- **4–5** Phone search moved up, counts and tips take less room, and the global tip disappears during search. The first action at 390 px moved from y=859 to y=658 in Chromium and y=659 in WebKit. At 360 px it now fits fully within 800 px. At 320 px a short scroll can still be necessary.
+- **6–8** A selected collection now says “Listed by” and explains which collections will be checked. Library buttons keep focus after navigation and refresh. The phone Update button is 44 px high. Field borders are stronger.
+- **9–10** Failed loads clear the initial placeholders, offer a retry and distinguish stale results. Plain folders offer subtitle guidance without a pairing prompt.
+- **11** The optional Webhook instructions now supply the two-field JSON template. A receiver test verifies a templated, hyphenated Jellyfin ID reaches the expected queue entry. The third-party plugin itself was not installed in this test.
+
+## Original observations · Library scope and settings
 
 1. **A show can reach across libraries.** Add one episode of The Crossing to TV and another to TV 4K. In Everything, expand the first group. Its one-episode heading contains two rows. Select TV and click Get facts for this show. The preview says two titles. We canceled the preview. The UI keys open groups and matches episodes by name alone and sends only `show` to `run-missing`. Use a library and stable series ID throughout expansion, remembered state, preview and confirmation. Show the library and episode count in the dialog. Test remakes, renamed libraries and search subsets too. See `library.html` lines 182–203, 359–365 and 493–511, plus `web/app.py` lines 1195–1218.
 2. **Playback settings can land behind the header.** Follow Change playback settings from a title to `#amount`, then reload. At 390 px both engines placed the selector 63 px above the bottom of the sticky header. At 320 and 360 px, tapping Facts in Settings put the heading 6 px into the header. Use the measured header height as a scroll offset on every target. Resolve the initial hash after settings and update notices finish laying out. Check every anchor with release notes open and dismissed. See `title.html` line 302 and `app.css` lines 416–438.

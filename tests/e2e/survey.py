@@ -1,4 +1,4 @@
-"""Read-only browser observations using the server's synthetic media fixtures."""
+"""Exercise narrow settings links, library scope and recovery with synthetic local media."""
 from pathlib import Path
 import tempfile
 import threading
@@ -11,8 +11,8 @@ from playwright.sync_api import expect, sync_playwright
 from run_e2e import BASE, PORT, World, Store, Service, create_app, wait_until
 from factrack.plex import PlexItem
 
-out = Path('/tmp/factrack-ui')
-out.mkdir(exist_ok=True)
+out = Path('/tmp/e2e/shots')
+out.mkdir(parents=True, exist_ok=True)
 
 
 def capture(page, name):
@@ -33,7 +33,8 @@ def observe(page, label):
 def walk(browser, store, service, engine):
     p = browser.new_page(viewport={'width': 390, 'height': 844}, color_scheme='light')
     p.set_default_timeout(4500)
-    p.on('pageerror', lambda e: print('ERROR', str(e)))
+    errors = []
+    p.on('pageerror', lambda e: errors.append(str(e)))
     p.route('**/*', lambda r: r.continue_() if r.request.url.startswith(BASE + '/') else r.abort())
     print('OBS browser', engine, browser.version)
     if engine == 'chromium':
@@ -153,7 +154,8 @@ def walk(browser, store, service, engine):
         if width==390 and engine=='chromium':
             capture(p,'settings')
         p.locator('#jump [href="#facts"]').click()
-        print('OBS facts jump clearance',width,p.evaluate("""() => document.querySelector('#facts h2').getBoundingClientRect().top-document.querySelector('.top').getBoundingClientRect().bottom"""))
+        assert p.evaluate("""() => document.querySelector('#facts h2').getBoundingClientRect().top >=
+                          document.querySelector('.top').getBoundingClientRect().bottom"""), width
     p.set_viewport_size({'width':390,'height':844})
     p.set_viewport_size({'width':390,'height':844})
     notes = [{'id':f'f{i}','text':text,'start_ms':60000*i,'duration_ms':12000,'origin':'human',
@@ -178,10 +180,10 @@ def walk(browser, store, service, engine):
         p.reload()
         expect(p.locator('#settings-status')).to_contain_text('Changes save')
         p.wait_for_timeout(400)
-        print('OBS amount landing',width,p.evaluate("""() => {
+        assert p.evaluate("""() => {
           const top=document.querySelector('.top').getBoundingClientRect().bottom
-          return ['#amount','#setting-notes-level'].map(s=>document.querySelector(s).getBoundingClientRect().top-top)
-        }"""))
+          return ['#amount','#setting-notes-level'].every(s=>document.querySelector(s).getBoundingClientRect().top>=top)
+        }"""), width
         if engine=='chromium' and width==390:
             capture(p,'amount')
     p.set_viewport_size({'width':390,'height':844})
@@ -215,10 +217,16 @@ def walk(browser, store, service, engine):
     expect(p.locator('#mediaerr')).to_be_visible()
     expect(p.locator('#groups .skelrow')).to_have_count(0)
     expect(p.locator('#mediaerr button')).to_be_visible()
-    print('OBS failure',p.locator('#summary').inner_text(),p.locator('#mediaerr').inner_text(),p.locator('#groups').inner_text()[:75])
+    expect(p.locator('#summary')).to_be_empty()
     if engine=='chromium':
         capture(p,'error')
+    p.route('**/api/ui/items?*',lambda r:r.fulfill(json={'items':items, 'queue':0,'media_errors':[]}))
+    p.locator('#mediaerr button').click()
+    expect(p.locator('#mediaerr')).to_be_hidden()
+    expect(p.locator('#counts strong').first).to_have_text('6')
+    assert not errors, errors
     p.close()
+    print('PASS library scope, focus, layout, settings links and recovery in', engine)
 
 
 with tempfile.TemporaryDirectory() as tmp, sync_playwright() as pw:
