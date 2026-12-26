@@ -52,7 +52,6 @@ print('PASS install, default off, save')
 
 import subprocess
 from pathlib import Path
-from urllib.parse import quote
 
 def binary(path):
     with urllib.request.urlopen(urllib.request.Request(base + path, headers={'Authorization':auth}),timeout=20) as r:
@@ -85,10 +84,7 @@ def install_check():
     assert b'ftSource' in html and b'updatePluginConfiguration' in js
     print('PASS embedded settings page and controller')
 
-try:
-    install_check()
-except HTTPError as exc:
-    print('OBS page check',exc.code)
+install_check()
 en = sample('films','Harbour (1994)',8265,'<movie><title>Harbour</title><year>1994</year><id>tt0111161</id><uniqueid type="imdb" default="true">tt0111161</uniqueid></movie>')
 original = en.read_bytes()
 sample('tv/Beacon/Season 01','Beacon S01E08',1405,'<episodedetails><title>Night</title><season>1</season><episode>8</episode></episodedetails>')
@@ -117,3 +113,62 @@ for key in (movie,episode['Id']):
     srt = binary('/Providers/Subtitles/Subtitles/'+matches[0]['Id'])
     assert b' --> ' in srt and 'ⓘ' in srt.decode()
 print('PASS standalone community movie and episode including subtitle preview')
+
+# Run the actual Factrack Server API on the Docker bridge. No real accounts or files.
+import sys
+from tempfile import TemporaryDirectory
+from threading import Thread
+
+import uvicorn
+
+root = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(root / 'tests'))
+from test_media_sources import Store, Service, appmod, _bundle
+
+with TemporaryDirectory() as temp:
+    store = Store(Path(temp))
+    store.update_settings(media_roots=['/tmp/jf/media'], setup_complete=True, community_enabled=False,
+                          notes_source='server', auto_new_media=False, nightly_scan=False)
+    service = Service(store)
+    # Exercise the production Jellyfin client against this fresh instance.
+    from factrack.jellyfin import MediaServer
+    client = MediaServer('jellyfin', base)
+    account = client.sign_in('tester', password)
+    store.update_settings(jellyfin_url=base,jellyfin_token=account['token'],jellyfin_user_id=account['user_id'])
+    jf = MediaServer('jellyfin', base, account['token'],account['user_id'])
+    libs = jf.libraries()
+    assert {lib['title'] for lib in libs} >= {'Films','TV'}
+    store.update_settings(jellyfin_libraries=[lib['key'] for lib in libs],
+                          path_mappings={'/media':'/tmp/jf/media'})
+    service.scan()
+    assert 'jellyfin-'+movie in service.items
+    store.save_track('movies/tt0111161',_bundle('tt0111161','Harbour'))
+    gateway = subprocess.check_output(['docker','inspect','-f','{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}','jf'],text=True).strip()
+    api = uvicorn.Server(uvicorn.Config(appmod.create_app(store,service,background=False),
+                                        host=gateway, port=18642,log_level='warning'))
+    Thread(target=api.run,daemon=True).start()
+    poll(lambda:api.started,10)
+    endpoint='http://'+gateway+':18642'
+    config('Server',endpoint)
+    rows=search(movie)
+    print('OBS server matches',[r['Name'] for r in rows])
+    assert len(rows)==1
+    ident=rows[0]['Id']
+    payload=binary('/Providers/Subtitles/Subtitles/'+ident)
+    assert b'The lighthouse is real.' in payload
+    assert not search(episode['Id']), 'No community fallback permitted'
+    print('PASS server lookup against a real Jellyfin library and no fallback on missing track')
+    call('/Items/'+movie+'/RemoteSearch/Subtitles/'+ident,{})
+    def tracks():
+        return [s for s in info(movie)['MediaStreams'] if s['Type']=='Subtitle']
+    def trivia():
+        return next((s for s in tracks() if s.get('Language')=='zxx' or 'factrack' in str(s.get('Title')).lower()),None)
+    time.sleep(3)
+    print('OBS subtitle list',[(s.get('DisplayTitle'),s.get('Language'),s.get('Title')) for s in tracks()])
+    stream=poll(trivia,15)
+    assert en.read_bytes()==original
+    assert any(s.get('Language')=='eng' for s in tracks())
+    source=info(movie)['MediaSources'][0]['Id']
+    assert b'The lighthouse is real.' in binary(f"/Videos/{movie}/{source}/Subtitles/{stream['Index']}/Stream.srt")
+    print('PASS Jellyfin lists and streams trivia separately, original English subtitle unchanged')
+    api.should_exit=True
