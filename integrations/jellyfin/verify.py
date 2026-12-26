@@ -175,6 +175,18 @@ with TemporaryDirectory() as temp:
     source=(info(movie).get('MediaSources') or [{'Id':movie}])[0]['Id']
     assert b'The lighthouse is real.' in binary(f"/Videos/{movie}/{source}/Subtitles/{stream['Index']}/Stream.srt")
     print('PASS Jellyfin lists and streams trivia separately, original English subtitle unchanged')
+    assert not search(movie), 'Repeated searches should not duplicate Factrack subtitles'
+    print('PASS prevents a second copy')
     api.should_exit=True
+    poll(lambda: not api.started or not getattr(api, 'servers', []) or not any(s.is_serving() for s in api.servers), 10)
+    assert not search(episode['Id']), 'Offline server must not switch to Community'
+    print('PASS offline server does not change source')
+    subprocess.run(['docker','restart','jf'],check=True)
+    poll(lambda:(call('/System/Info/Public') or {}).get('Version'),90)
+    assert poll(lambda:call(settings).get('Source'))=='Server'
+    assert call(settings)['Server']==endpoint
+    assert poll(trivia,15)
+    assert en.read_bytes()==original
+    print('PASS restart preserved source, address, trivia and dialogue')
 
 assert not unavailable, 'Community search did not return both titles'

@@ -45,6 +45,10 @@ public sealed class Provider(ILibraryManager library, IHttpClientFactory factory
             return [];
 
         if (library.FindByPath(request.MediaPath, false) is not Video video || video.IsStacked) return [];
+        // A manual search is also how people find dialogue. Avoid adding another copy of our own track.
+        if (video.GetMediaStreams().Any(stream => stream.IsExternal &&
+            stream.Path?.EndsWith(".factrack.zxx.srt", StringComparison.OrdinalIgnoreCase) == true))
+            return [];
         if (video is Episode ep && (ep.ParentIndexNumber is null or < 0 || ep.IndexNumber is null or < 0 ||
             (ep.IndexNumberEnd.HasValue && ep.IndexNumberEnd != ep.IndexNumber))) return [];
         var episode = video as Episode;
@@ -100,7 +104,7 @@ public sealed class Provider(ILibraryManager library, IHttpClientFactory factory
             throw new FileNotFoundException("Factrack search expired. Search again to refresh the results.");
         return Task.FromResult(new SubtitleResponse
         {
-            Language = "factrack.zxx", Format = "srt", Stream = new MemoryStream(hit.Track.Data, writable: false)
+            Language = "Factrack.zxx", Format = "srt", Stream = new MemoryStream(hit.Track.Data, writable: false)
         });
     }
 
