@@ -1351,6 +1351,39 @@ def test_playing_a_file_with_two_episodes_asks_for_the_facts_of_both(tmp_path, k
     assert asked[2:] == [(f"{kind}-e9-e2", "play")]
 
 
+@pytest.mark.parametrize("kind", ["jellyfin", "emby"])
+def test_a_title_added_in_jellyfin_or_emby_is_looked_at_within_the_minute(tmp_path, monkeypatch, kind):
+    """Their webhook names one item of a file holding two episodes: both get facts."""
+    import time
+    from fastapi.testclient import TestClient
+    import factrack.web.app as appmod
+    store = Store(tmp_path / "config")
+    store.update_settings(community_enabled=False, auto_new_media=False,
+                          **{f"{kind}_url": "http://tower:8096", f"{kind}_token": "tok-123", f"{kind}_user_id": "u1",
+                             f"{kind}_libraries": ["lm", "lt"]})
+    svc = Service(store, media_transport=httpx.MockTransport(SplitFilesServer(kind)))
+    asked, real = [], time.sleep
+    svc.enqueue = lambda key, trigger="manual", **_: asked.append((key, trigger))
+    monkeypatch.setattr(appmod.time, "sleep", lambda s: real(0.01))
+    client = TestClient(appmod.create_app(store, svc, background=False))
+    url = f"/api/v1/media/webhook?kind={kind}&key={store.settings.webhook_key}"
+    event = {"jellyfin": {"NotificationType": "ItemAdded", "ItemId": "e9"},
+             "emby": {"Event": "library.new", "Item": {"Id": "e9"}}}[kind]
+    assert client.post(url, json=event).json() == {"ok": True}
+    real(0.2)
+    assert not svc.items and not asked  # "Get facts for new titles automatically" is off
+    store.update_settings(auto_new_media=True)
+    for _ in range(2):  # and the second event, once the first is done with, is still listened to
+        asked.clear()
+        assert client.post(url, json=event).json() == {"ok": True}
+        for _ in range(300):
+            if len(asked) == 2:
+                break
+            real(0.01)
+        assert asked == [(f"{kind}-e9", "new"), (f"{kind}-e9-e2", "new")]
+        real(0.1)
+
+
 # ---------- a whole library's check, asked of the disk ----------
 
 def _questions(monkeypatch, root: Path, f) -> int:
