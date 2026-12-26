@@ -154,6 +154,33 @@ _LANGUAGE_NAMES = {"english": "en", "spanish": "es", "french": "fr", "german": "
 _NOT_LANGUAGE = {"sdh", "cc", "hi", "forced", "default", "full", "signs", "songs"}
 
 
+_LANGUAGE_CODES = {*_LANGUAGE_NAMES.values(), *"spa fre fra ger deu ita por dut nld swe dan fin nor nob rus chi zho jpn kor pol "
+                   "cze ces gre ell heb hun tur ara hin tha vie ind rum ron ukr".split()} - {"en"}
+
+
+def named_otherwise(video: Path, skip=None) -> Path | None:
+    """A subtitle file in the video's folder whose name fits none of its videos: Heat.1995.BluRay.srt beside
+    Heat (1995).mkv, as it was downloaded. It isn't used, as it may well be for another copy or another film, but
+    "Add an .srt next to it" is no help to someone who sees one there. With several videos in the folder, only one that
+    names the same episode."""
+    number = lambda s: (m := re.search(r"s(\d{1,3})[ ._-]?e(\d{1,4})(?!\d)", s, re.I)) and (int(m[1]), int(m[2]))  # noqa: E731
+    try:
+        files = [p for p in video.parent.iterdir() if not p.name.startswith(".")]
+        stems = {p.stem for p in files if p.suffix.lower() in VIDEO_EXTS and p.is_file()}
+        found = []
+        for p in files:
+            last = re.split(r"[._ -]", p.stem.lower())[-1]
+            if (p.suffix.lower().lstrip(".") not in VIEWER_EXTS or any(p.name.startswith(s + ".") for s in stems)
+                    or len(stems) > 1 and (not number(p.stem) or number(p.stem) != number(video.stem))
+                    or last in _LANGUAGE_CODES or last in _LANGUAGE_NAMES and last != "english" or last in SKIP_TAGS
+                    or partial_track(p.stem, video.stem) or not p.is_file() or skip and skip(p) or _written_by_factrack(p)):
+                continue
+            found.append((not _is_english(last), p.name, p))
+        return min(found)[-1] if found else None
+    except OSError:
+        return None
+
+
 def _language(tags: list[str]) -> str | None:
     """en, eng, en-US, pt-BR or English: the first tag that names a language. Never sdh/cc/hi/forced."""
     for t in tags:

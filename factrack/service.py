@@ -31,7 +31,8 @@ from . import client as client_mod, llm as llm_mod
 from .config import UNFINISHED, Settings, Store, read_json, remove_if_old
 from .generate import generate_notes
 from .media import (NoSubtitles, UnreadSubtitles, edition_name, embedded_text_streams, find_dialogue, glob_escape,
-                    sidecar_candidates, stacked, unplaced_parts, video_duration_ms, known_duration_ms, VIDEO_EXTS)
+                    named_otherwise, sidecar_candidates, stacked, unplaced_parts, video_duration_ms, known_duration_ms,
+                    VIDEO_EXTS)
 from .notify import Notifier
 from .pictures import WHERE as PICTURES_WHERE, fit as fit_pictures, line_times, picture_streams
 from .plex import PlexItem, PlexServer, _files, _rows, map_path, media_app, optimized_copy, own_subtitle_streams, plex_subtitle_streams
@@ -2988,8 +2989,11 @@ class Service:
         otherwise looks again only once the title's files change."""
         tries = (self.store.get_state(key).get("unread") or 0) + 1 if isinstance(why, UnreadSubtitles) else None
         again = tries is not None and tries < self.UNREAD_TRIES
+        near = next(((v, p) for v in self.local_videos(item) if (p := named_otherwise(v, self._ours))), None)
+        there = "" if not near else (f"{near[1].name} is in the same folder, but its name doesn't match the video's. If it's "
+                                     f"the English subtitles of this copy, rename it to {near[0].stem}.en{near[1].suffix}. ")
         return dict(status="no-subs", progress=1, unread=tries, message=(
-            f"{why} " + ("Factrack tries again by itself. " if again else "") + no_subs_help(item)
+            f"{why} {there}" + ("Factrack tries again by itself. " if again else "") + no_subs_help(item)
             + self._still_showing(item)))
 
     def _timed_copy(self, key: str, item: PlexItem, videos: list[Path]) -> tuple[Path | None, dict | None, list]:

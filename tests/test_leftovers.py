@@ -1781,3 +1781,32 @@ def test_a_container_started_again_during_setup_still_offers_the_facts(home):
     home.store.update_settings(media_folders=[])  # nothing chosen yet: nothing is read
     home.svc.items.clear()
     assert home.c.get("/api/ui/items?limit=6").json()["matching"] == 0
+
+
+@pytest.mark.parametrize("name, said", [
+    ("Film.1.2001.1080p.BluRay.srt", True), ("English.srt", True), ("film-one-eng.srt", True), ("Film 1 (2001).en.ass", True),
+    ("Film.1.2001.spa.srt", False), ("Spanish.srt", False), ("Film.1.2001.forced.srt", False), ("._Film.1.srt", False)])
+def test_a_subtitle_file_under_another_name_is_pointed_out(home, name, said):
+    """"Add an .srt next to it" was all it said, to someone who had put one there as it was downloaded."""
+    video = home.film(1)
+    video.with_name("Film 1.en.srt").rename(video.with_name(name))
+    home.svc.enqueue(next(k for k, i in home.svc.items.items() if i.title.startswith("Film 1")), "manual")
+    home.idle()
+    message = home.state(1)["message"]
+    assert home.state(1)["status"] == "no-subs"
+    if said:
+        assert f"{name} is in the same folder" in message and f"rename it to Film 1.en.{name.rsplit('.', 1)[1]}." in message
+        video.with_name(name).rename(video.with_name("Film 1.en.srt"))
+        home.day()
+        assert home.state(1)["status"] == "ready"
+    else:
+        assert "same folder" not in message
+
+
+def test_only_the_same_episode_is_pointed_out_in_a_season_folder(tmp_path):
+    for n in (1, 2):
+        (tmp_path / f"Show - S01E0{n}.mkv").write_bytes(b"v")
+    (tmp_path / "show.s01e02.web.srt").write_text("1\n00:00:01,000 --> 00:00:02,000\nHi.\n")
+    (tmp_path / "Show - S01E01.fr.srt").write_text("1\n00:00:01,000 --> 00:00:02,000\nSalut.\n")
+    assert media.named_otherwise(tmp_path / "Show - S01E01.mkv") is None
+    assert media.named_otherwise(tmp_path / "Show - S01E02.mkv") == tmp_path / "show.s01e02.web.srt"
