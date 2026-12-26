@@ -30,6 +30,7 @@ from fastapi.templating import Jinja2Templates
 from . import apischema, auth
 from .updates import HIGHLIGHTS
 
+from .. import arrivals
 from .. import backup as backup_mod
 from .. import plex as plexmod
 from .. import folders as folders_mod
@@ -508,7 +509,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     @app.get("/settings", response_class=HTMLResponse)
     def settings_page(request: Request):
-        return page(request, "settings.html", highlights=HIGHLIGHTS)
+        return page(request, "settings.html", highlights=HIGHLIGHTS, tautulli_data=arrivals.TAUTULLI)
 
     @app.get("/watch", response_class=HTMLResponse)
     def watch_page(request: Request):
@@ -2654,27 +2655,30 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     folder_lock, folder_news, folder_busy = threading.Lock(), {"files": set(), "last": 0.0, "first": 0.0}, []
 
-    @app.post("/api/v1/files/webhook")
-    async def files_webhook(request: Request):
-        """Radarr's and Sonarr's Connect > Webhook (Settings shows the address), for plain media folders: a film or
-        episode they import, upgrade, rename or delete is looked at within a minute, not at the next scheduled check."""
+    @app.post("/api/v1/files/webhook", include_in_schema=False)  # (its name when only Radarr and Sonarr had it)
+    @app.post("/api/v1/apps/webhook")
+    async def apps_webhook(request: Request):
+        """The programs around your media server (Settings shows the address and what to do in each): Radarr and Sonarr
+        when they import, upgrade, rename or delete a file, Seerr when a request is available, Tautulli when something is
+        added or played, Bazarr when it saved subtitles. Looked at within minutes, not at the next scheduled check."""
         if not auth.same(request.query_params.get("key", ""), store.settings.webhook_key):
-            _wrong_webhook_key("Radarr or Sonarr")
+            _wrong_webhook_key("Radarr, Sonarr, Seerr, Tautulli or Bazarr")
             raise HTTPException(403, "This webhook address needs its key. Copy it from Factrack's Settings page.")
-        try:
-            payload = await request.json()
-        except (ValueError, RecursionError):
-            payload = None
-        if not isinstance(payload, dict):
+        news = arrivals.read(await request.body())
+        if not news.app:
             return {"ok": False}
-        event = str(payload.get("eventType") or "")[:40]
-        log.info("%s webhook: %s", str(payload.get("instanceName") or "Radarr/Sonarr")[:60], event or "no event")
-        if event not in FOLDER_EVENTS or not store.settings.auto_new_media or "files" not in store.settings.sources():
+        log.info("%s webhook: %s", news.app, news.event or "no event")
+        source = (store.settings.sources() or [""])[0]
+        if news.playing and source == "plex":
+            _webhook_play(news.playing)
+        if not news.look or not store.settings.auto_new_media or not source:
             return {"ok": True}
-        told = folders_mod.told(payload)
-        names = set(told)
+        names = set(news.files)
+        if source != "files":  # it may not have read the new file yet, and is the one that says what it is
+            service.arrivals.tell(names)
+            return {"ok": True}
         if len(service._told) < 5000:
-            service._told.update({name: hit for name, hit in told.items() if hit["ids"]})
+            service._told.update({name: hit for name, hit in news.files.items() if hit["ids"]})
         with folder_lock:
             now = time.monotonic()
             folder_news["files"] |= names if len(folder_news["files"]) < 5000 else set()
@@ -3493,11 +3497,11 @@ UNMATCHED_S = 2 * 3600  # how long a new title with no match yet is looked at ag
 HOUSEKEEPING_S = 86400
 
 
-def _library_watcher(store: Store, service: Service, sleep=time.sleep):
+def _library_watcher(store: Store, service: Service, sleep=None):
     """New titles get notes within minutes without a webhook (Plex's needs Plex Pass, Jellyfin's a plugin), and the
     cache is kept in check once a day."""
     last: dict = {}
-    housekept = float("-inf")
+    housekept, early = float("-inf"), False
     while True:
         if time.monotonic() - housekept >= HOUSEKEEPING_S:
             housekept = time.monotonic()
@@ -3507,11 +3511,13 @@ def _library_watcher(store: Store, service: Service, sleep=time.sleep):
         except Exception as e:  # the media server is off or busy: try again at the next look
             log.info("Couldn't check the libraries for new titles just now: %s", e)
         try:
+            look_for_named(store, service)
             look_again(store, service, last.setdefault("again", {}))
         except Exception:
             log.exception("Couldn't look again at titles that were waiting for a file")
-        service.notifier.sources(service.scan_errors)
-        sleep(LIBRARY_WATCH_S)
+        if not early:  # (two looks a minute apart can both meet one restart of the media server: not worth a message)
+            service.notifier.sources(service.scan_errors)
+        early = (sleep or service.arrivals.wait)(LIBRARY_WATCH_S)
 
 
 LOOK_AGAIN_FOR_S = 12 * 3600
@@ -3712,8 +3718,6 @@ def arrived_while_off(store: Store, service: Service) -> list[str]:
     return queued
 
 
-FOLDER_EVENTS = {"Download", "ImportComplete", "Rename", "MovieFileDelete", "EpisodeFileDelete", "MovieDelete",
-                 "SeriesDelete"}  # what Radarr and Sonarr call an import or upgrade ("Download"), and the rest
 FOLDER_QUIET_S, FOLDER_WAIT_S = 20, 180
 
 
@@ -3726,20 +3730,49 @@ def look_in_folders(store: Store, service: Service, names: set[str]) -> list[str
         named = any(folders_mod.tail(f) in names for f in item.files)
         if not named and (key in known or not known):  # (nothing known yet: everything would look new)
             continue
-        status = store.get_state(key).get("status") or "new"
-        if status in ("new", "missing", "no-subs", "error"):
-            trigger = "new"
-        elif status in ("ready", "empty") and item.track_key and (service.copy_changed(key, item)
-                                                                  or service.file_deleted(key, item)):
-            # a better copy saved over the old one, or the same one again (Sonarr and Radarr delete the subtitle files
-            # with the video they replace): fit again, never asking the AI
-            trigger = "community"
-        else:
-            continue
-        service.enqueue(key, trigger)
-        queued.append(key)
+        if trigger := _file_news(store, service, key, item):
+            service.enqueue(key, trigger)
+            queued.append(key)
     if queued:
         log.info("Radarr/Sonarr: %d title%s queued", len(queued), "" if len(queued) == 1 else "s")
+    return queued
+
+
+def _file_news(store: Store, service: Service, key: str, item) -> str | None:
+    """Someone said this title's file is new or changed: how to look at it again, if that can bring anything."""
+    status = store.get_state(key).get("status") or "new"
+    if status in ("new", "missing", "no-subs", "error"):
+        return "new"
+    if status in ("ready", "empty") and item.track_key and (service.copy_changed(key, item)
+                                                            or service.file_deleted(key, item)):
+        # a better copy saved over the old one, or the same one again (Sonarr and Radarr delete the subtitle files
+        # with the video they replace): fit again, never asking the AI
+        return "community"
+    return None
+
+
+def look_for_named(store: Store, service: Service) -> list[str]:
+    """The files Radarr, Sonarr or Bazarr named, among the titles of Plex, Jellyfin or Emby: an upgraded film is fitted
+    again and one that waited for subtitles gets its facts, without waiting for the nightly check. A file the media
+    server hasn't read yet is looked for again next time."""
+    names = service.arrivals.names()
+    s = store.settings
+    if not names or not (s.setup_complete and s.auto_new_media) or "files" in s.sources():
+        return []
+    queued, found = [], set()
+    for key, item in list(service.items.items()):
+        mine = {folders_mod.tail(f) for f in item.files} & names
+        if not mine or not item.track_key:
+            continue
+        if store.get_state(key).get("status") == "no-subs" and service.scheduled_no_subs_same(key, item):
+            continue  # nothing has come yet
+        trigger = _file_news(store, service, key, item)
+        if trigger and service.enqueue_if_current(item, trigger):
+            queued.append(key)
+            found |= mine
+    service.arrivals.found(found)
+    if queued:
+        log.info("New files: %d title%s queued", len(queued), "" if len(queued) == 1 else "s")
     return queued
 
 

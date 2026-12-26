@@ -381,6 +381,23 @@
       return;
     }
   }
+  // The programs around the media server that can say when something came. One address: Factrack tells them apart.
+  const otherApps = (folders, plex, address) => {
+    const box = (label, value) => `<label>${label}</label><input type="text" readonly aria-label="${label}" value="${esc(value)}">`;
+    const app = (name, steps) => `<li><b>${name}</b><div class="hint">${steps}</div></li>`;
+    return `<details id="other-apps"><summary class="btn">Radarr, Sonarr, Seerr${plex ? ", Tautulli" : ""} or Bazarr (optional)</summary>
+      <div class="stack" style="margin-top:12px"><p class="hint" style="margin:0">They can tell Factrack about new films, better copies and subtitles as they arrive. ${folders
+        ? "New titles get facts within a minute." : "Facts then come within minutes, and a film Radarr replaced doesn’t wait for the nightly check."} All of them use the same address:</p>
+      <div>${box("Address for other apps", address)}<div class="hint">Keep it private. If the app runs in a container, it must be able to open this address.</div></div>
+      <ul class="stack" style="margin:0;padding-left:20px">
+      ${app("Radarr and Sonarr", `Settings › Connect › Webhook. Paste the address and tick On File Import, On File Upgrade and On Rename.${folders ? " Factrack then also knows exactly which film or episode each file is." : ""}`)}
+      ${app("Seerr, Overseerr or Jellyseerr", "Settings › Notifications › Webhook. Turn on the agent, paste the address, leave the JSON as it is, and tick Request Available.")}
+      ${plex ? app("Tautulli", `Does what Plex’s own webhook does, without a Plex Pass. Settings › Notification Agents › add a Webhook. Paste the address, leave the method at POST, and under Triggers tick Playback Start and Recently Added. Under Data, paste this as the JSON Data of both:`)
+        + `<div>${box("Tautulli JSON data", {{ tautulli_data | tojson }})}</div>` : ""}
+      ${app("Bazarr", "Settings › Subtitles › Custom Post-Processing. Turn it on and paste this command. A film that waited for subtitles gets its facts as soon as they are there.")}
+      <div>${box("Bazarr command", `curl -s "${address}" --data-raw {{ '{{episode}}' }}`)}</div>
+      </ul></div></details>`;
+  };
   async function showSources() {
     const box = $("#sources");
     let M;
@@ -448,9 +465,7 @@
         <input type="text" readonly aria-label="${mediaName(k)} webhook" value="${esc(hook.replace("/api/v1/plex/webhook?", `/api/v1/media/webhook?kind=${k}&`))}">
         <div class="hint">${k === "jellyfin" ? "Install the Webhook plugin in Jellyfin, add a Generic destination with this address, and tick Item Added."
           : "In Emby, open Settings › Webhooks, add this address, and tick New media added."}</div></div>`).join("")
-      + (kinds.includes("files") ? `<div><label>Radarr and Sonarr webhook (optional)</label>
-        <input type="text" readonly aria-label="Radarr and Sonarr webhook" value="${esc(hook.replace("/api/v1/plex/webhook?", "/api/v1/files/webhook?"))}">
-        <div class="hint">In each, open Settings › Connect, add a Webhook with this address, and tick On File Import, On File Upgrade and On Rename. New titles get facts within a minute, and Factrack knows exactly which film or episode each file is.</div></div>` : "");
+      + (kinds.length ? otherApps(kinds.includes("files"), kinds.includes("plex"), hook.replace("/api/v1/plex/webhook?", "/api/v1/apps/webhook?")) : "");
     return true;
   }
   showSources();

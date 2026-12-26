@@ -34,6 +34,7 @@ from .generate import generate_notes
 from .media import (NoSubtitles, UnreadSubtitles, edition_name, embedded_text_streams, find_dialogue, glob_escape,
                     named_otherwise, sidecar_candidates, stacked, unplaced_parts, video_duration_ms, known_duration_ms,
                     VIDEO_EXTS)
+from .arrivals import Soon
 from .notify import Notifier
 from .pictures import WHERE as PICTURES_WHERE, fit as fit_pictures, line_times, picture_streams
 from .plex import PlexItem, PlexServer, _files, _rows, map_path, media_app, optimized_copy, own_subtitle_streams, plex_subtitle_streams
@@ -231,6 +232,7 @@ class Service:
         self.index_loaded = False  # A successful scan can legitimately return no titles.
         self.libraries: list[dict] = []
         self.queue: _Queue = _Queue()
+        self.arrivals = Soon()
         self.notifier = Notifier(store, lambda: self.queue.empty() and self.current is None, http_transport)
         self.current: str | None = None
         self._worker: threading.Thread | None = None
