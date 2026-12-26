@@ -1,7 +1,6 @@
-name: Jellyfin plugin review
+name: Jellyfin plugin
 on:
-  push:
-    branches: [review/jellyfin-plugin-20261226]
+  pull_request:
     paths: ['integrations/jellyfin/**', '.github/workflows/jellyfin-review.yml']
 permissions:
   contents: read
@@ -38,12 +37,6 @@ jobs:
         run: docker logs jf 2>&1 | grep -iE 'Factrack|error|exception|failed|\[ERR\]' | head -20 || true
       - if: always()
         run: docker rm -f jf || true
-      - name: Capture verified plugin binary
-        run: |
-          echo BEGIN-DLL
-          base64 -w 2048 Factrack/bin/Release/net10.0/Jellyfin.Plugin.Factrack.dll
-          echo
-          echo END-DLL
       - uses: actions/upload-artifact@v6
         with:
           name: Factrack-Jellyfin-12
