@@ -3782,8 +3782,9 @@ class Service:
             except Exception as e:  # noqa: BLE001 - facts never wait for an answer that doesn't come
                 log.info("Couldn't ask %s who is watching: %s", item.app, type(e).__name__)
                 rows = []
-            ended = time.monotonic()  # (a slow one is asked less often: the job waits for each answer)
-            self._playing[item.source] = (ended + max(SESSIONS_S, 3 * (ended - began)), rows)
+            ended = time.monotonic()
+            took = ended - began  # (a slow one is asked less often: the job waits for each answer)
+            self._playing[item.source] = (ended + max(SESSIONS_S, 3 * took if took > self.APP_SLOW_S else 0), rows)
         ours = str(item.extra.get("id") or item.rating_key.split("-", 1)[-1]).replace("-", "").lower()
         for r in rows:
             now = r["NowPlayingItem"]
