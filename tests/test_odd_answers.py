@@ -341,3 +341,16 @@ def test_the_second_episode_in_a_file_can_be_matched_to_any_number(home, picked,
     assert sorted(i.episode for i in home.svc.items.values() if i.kind == "episode") == now
     home.svc.scan()  # (and it stays)
     assert home.svc.items[r.json()["rating_key"]].track_key == f"tv/tt0000009/s02e{picked:02}"
+
+
+# ---- digits that aren't numbers ----
+
+def test_a_raised_two_is_not_a_number(home):
+    """'²'.isdigit() is true and int('²') fails: a cookie or an id with one ended in a server error."""
+    key = next(iter(home.svc.items))
+    assert home.c.post(f"/api/ui/items/{key}/match", json={"ids": {"tmdb": "²"}}).status_code == 400
+    assert home.c.post(f"/api/ui/items/{key}/match", json={"ids": {"tvdb": "9" * 5000}}).status_code == 400
+    assert home.c.post("/api/ui/password", json={"new": "correct horse"}).status_code == 200
+    for cookie in ("²", "9" * 5000):
+        r = home.c.get("/", headers={"cookie": f"factrack_session={cookie}.abc".encode("latin-1")}, follow_redirects=False)
+        assert r.status_code < 500

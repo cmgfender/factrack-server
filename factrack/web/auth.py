@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import ipaddress
 import os
+import re
 import secrets
 
 COOKIE = "factrack_session"
@@ -51,7 +52,7 @@ def session_token(stored_hash: str, secret: str, issued: int | None = None) -> s
 def session_ok(cookie: str, stored_hash: str, secret: str) -> bool:
     import time
     issued, _, _ = (cookie or "").partition(".")
-    if not issued.isdigit() or not 0 <= time.time() - int(issued) <= SESSION_DAYS * 86400:
+    if not re.fullmatch(r"[0-9]{1,15}", issued) or not 0 <= time.time() - int(issued) <= SESSION_DAYS * 86400:
         return False
     return same(cookie, session_token(stored_hash, secret, int(issued)))
 

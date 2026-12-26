@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import hmac
 import html
 import ipaddress
 import json
@@ -49,7 +48,7 @@ from ..client import identify as client_identify
 from ..client import (CATEGORIES, CATEGORY_GROUPS, COMMUNITY_REPO, SOURCES, TS_ZERO, note_text,
                       expand_categories, fitting_cues, parse_srt, sync)
 from ..compile import LEVELS, SETS
-from ..fill import AMOUNTS, MAXIMALIST, pick
+from ..fill import AMOUNTS, pick
 from ..importer import SHARE_QUOTE_MAX, SHARE_URL_MAX, share_batches, share_note_url, share_proof
 from ..posters import Busy, Posters, kind_of, version as poster_version
 from ..render import to_srt, to_vtt
@@ -178,7 +177,7 @@ class _BodyLimit:
             else self.limit
         too_big = JSONResponse({"detail": f"That request is too big: send at most {limit // 1_000_000} MB."}, 413)
         length = dict(scope.get("headers") or []).get(b"content-length", b"").strip()
-        if length.isdigit() and int(length) > limit:
+        if re.fullmatch(rb"[0-9]{1,18}", length) and int(length) > limit:
             return await too_big(scope, receive, send)
         body = bytearray()
         while True:
@@ -1153,8 +1152,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         ids = body.get("ids") if isinstance(body.get("ids"), dict) else {}
         imdb = str(body.get("imdb") or ids.get("imdb") or "").strip()
         m = re.search(r"tt\d{7,9}", imdb)
-        show = m.group(0) if m else (f"tmdb-{int(ids['tmdb'])}" if str(ids.get("tmdb") or "").isdigit()
-                                       else f"tvdb-{int(ids['tvdb'])}" if str(ids.get("tvdb") or "").isdigit() else None)
+        show = m.group(0) if m else next((f"{k}-{int(ids[k])}" for k in ("tmdb", "tvdb")
+                                          if re.fullmatch(r"[0-9]{1,12}", str(ids.get(k) or ""))), None)
         if body.get("clear"):
             track_key = None
         elif not show:

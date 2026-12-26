@@ -33,8 +33,7 @@ from . import client as client_mod, llm as llm_mod
 from .addresses import shown
 from .config import UNFINISHED, Settings, Store, read_json, remove_if_old
 from .generate import generate_notes
-from .media import (NoSubtitles, UnreadSubtitles, edition_name, embedded_text_streams, find_dialogue, glob_escape,
-                    named_otherwise, sidecar_candidates, stacked, unplaced_parts, video_duration_ms, known_duration_ms,
+from .media import (NoSubtitles, UnreadSubtitles, edition_name, embedded_text_streams, find_dialogue, named_otherwise, sidecar_candidates, stacked, unplaced_parts, video_duration_ms, known_duration_ms,
                     VIDEO_EXTS)
 from .notify import Notifier
 from .pictures import WHERE as PICTURES_WHERE, fit as fit_pictures, line_times, picture_streams

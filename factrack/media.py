@@ -509,7 +509,7 @@ def extract_stream(video: Path, stream_index: int, dest: Path, progress=None,
     try:
         for line in proc.stdout:
             key, _, value = line.strip().partition("=")
-            if key == "out_time_us" and total and value.isdigit():
+            if key == "out_time_us" and total and value.isdecimal():
                 pct = min(99, int(value) // 1000 * 100 // total)
                 if pct >= last + 5:  # every 5%, so the log stays readable
                     last = pct
@@ -707,7 +707,7 @@ def stream_start_times(video: Path, index: int, image: bool = True, timeout_s: i
             ms = round(float(parts[0]) * 1000)
         except (ValueError, IndexError, OverflowError):
             continue
-        size = int(parts[1]) if len(parts) > 1 and parts[1].strip().isdigit() else None
+        size = int(parts[1]) if len(parts) > 1 and parts[1].strip().isdecimal() else None
         if not image or size is None or size > 64:  # a PGS "clear the screen" packet is a few dozen bytes
             times.append(ms)
     return sorted(times)
