@@ -14,6 +14,10 @@ you would rather have a card than a subtitle line, or when you have no server.
    allow add-ons from unknown sources the first time.
 3. Play something. Facts appear by themselves.
 
+If a Factrack server has written its subtitle files beside a video, Kodi turns the **Factrack** subtitle track on by
+itself and the facts show as subtitles. The add-on then stays quiet, so you never see a fact twice. Pick another
+subtitle track, or turn subtitles off, to get the card.
+
 ## Which title is playing
 
 Kodi's own library says which film or episode it is. For a file that isn't in the library, the add-on reads the

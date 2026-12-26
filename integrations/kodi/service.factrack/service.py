@@ -1,5 +1,7 @@
 """Factrack for Kodi: shows a title's facts over the video while it plays."""
+import json
 import threading
+import time
 
 import xbmc
 import xbmcaddon
@@ -28,6 +30,19 @@ def read(path):
         return bytes(data).decode("utf-8", "replace") if data else None
     except Exception:  # noqa: BLE001 - a share that went away: no file
         return None
+
+
+def facts_in_subtitles():
+    """Is the subtitle track that is on one a Factrack server wrote beside the video? Kodi turns that one on by itself,
+    and then the facts are on screen already."""
+    try:
+        got = json.loads(xbmc.executeJSONRPC(json.dumps({
+            "jsonrpc": "2.0", "id": 1, "method": "Player.GetProperties",
+            "params": {"playerid": 1, "properties": ["currentsubtitle", "subtitleenabled"]}}))).get("result") or {}
+    except ValueError:
+        return False
+    track = got.get("currentsubtitle") or {}
+    return bool(got.get("subtitleenabled")) and (track.get("language") in ("zxx", "mis") or "factrack" in str(track.get("name")).lower())
 
 
 class Card:
@@ -130,6 +145,7 @@ class Player(xbmc.Player):
 def main():
     monitor, player, card = xbmc.Monitor(), Player(), Card()
     log("started")
+    in_subtitles, asked = False, 0.0
     while not monitor.abortRequested():
         note = None
         with player.lock:
@@ -140,7 +156,9 @@ def main():
             except RuntimeError:  # stopped just now
                 note = None
         # (only over the video itself: not on top of the menus, the seek bar's own dialogs keep theirs)
-        if note and xbmcgui.getCurrentWindowId() == VIDEO_WINDOW and not xbmc.getCondVisibility("Player.Paused"):
+        if note and time.monotonic() - asked > 2:  # (asked while a fact is due, not all through the film)
+            in_subtitles, asked = facts_in_subtitles(), time.monotonic()
+        if note and not in_subtitles and xbmcgui.getCurrentWindowId() == VIDEO_WINDOW and not xbmc.getCondVisibility("Player.Paused"):
             card.show(note, title_mod.words(note, ADDON.getLocalizedString(32020)))
         else:
             card.hide()
