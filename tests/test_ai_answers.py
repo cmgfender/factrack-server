@@ -96,3 +96,12 @@ def test_a_switched_off_ai_computer_is_noticed_soon(monkeypatch):
 def test_a_title_the_ai_found_nothing_for_says_so():
     assert showing(0, 0, "medium", "generated", 0) == NONE_PROVED
     assert showing(0, 4, "medium", "generated", 0).startswith("Showing 0 of 4")
+
+
+@pytest.mark.parametrize("status, starts", [(400, "The provider turned the request down (error 400)"),
+                                            (422, "The provider turned the request down (error 422)"),
+                                            (408, "The AI took too long to answer")])
+def test_a_refused_request_is_said_in_words(status, starts):
+    """The page said "ProviderError: Bad Request"."""
+    said = llm.explain(llm.ProviderError(status, "", "context length exceeded"))
+    assert said.startswith(starts) and "context length exceeded" in said and "ProviderError" not in said

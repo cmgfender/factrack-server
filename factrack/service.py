@@ -7,6 +7,7 @@ import ctypes
 import errno
 import gc
 import hashlib
+import itertools
 import json
 import logging
 import queue
@@ -140,6 +141,11 @@ class _Queue(queue.Queue):
             self.queue.appendleft(item)
             self.not_empty.notify()
 
+    def next(self, n: int) -> list:
+        """The first n waiting, left where they are."""
+        with self.mutex:
+            return list(itertools.islice(self.queue, n))
+
     def position(self, item) -> int | None:
         """1 for the next title to run, None when it isn't waiting."""
         with self.mutex:
@@ -228,6 +234,7 @@ class Service:
         self.items: dict[str, PlexItem] = {}
         # Reuse one lookup across the many titles in a list. Keep all copies in scan order.
         self._title_groups = None
+        self._files_of: tuple | None = None  # (see titles_with)
         self._match_revision = 0
         self.index_loaded = False  # A successful scan can legitimately return no titles.
         self.libraries: list[dict] = []
@@ -299,6 +306,7 @@ class Service:
         self._stamps: dict[str, str | None] = {}  # title being worked on -> its files when that began (_stamp_read)
         self._listed: tuple[float, Path | None, list[str] | None] = (0.0, None, None)  # see _names_again
         self._nothing_yet = 0  # titles this job looked at that have no facts, for one line in the log
+        self._ahead: dict[str, threading.Thread] = {}  # track key -> its community facts being read (_read_ahead)
         self._place = 0  # counts the titles put in the queue, to keep their order over a restart
         self._display_lock = threading.Lock()  # one whole-library rewrite for a display change at a time
         self._display_resuming = False
@@ -768,7 +776,7 @@ class Service:
     def _unmatched(self, path: str, before: dict) -> None:
         """An earlier lookup matched this file by name to a title it can't surely be (more than one has the name): the
         subtitle files beside it hold that title's notes. They go, and the owner picks the title on its page."""
-        owners = [k for k, it in list(self.items.items()) if path in it.files]  # with S01E01-E02, each episode's title
+        owners = [k for k, _ in self.titles_with([path])]  # with S01E01-E02, each episode's title
         if any(self.store.get_state(k).get("status") in ("queued", "working") for k in owners):
             return  # being written right now: the next scan's lookup decides
         for k in owners:
@@ -881,8 +889,8 @@ class Service:
             for p in gone:
                 self._remove_own(p)
         if gone:
-            for k, other in list(self.items.items()):
-                if (k != item.rating_key and set(other.files) & set(item.files) and other.track_key
+            for k, other in self.titles_with(item.files):
+                if (k != item.rating_key and other.track_key
                         and self.store.get_state(k).get("status") in ("ready", "empty")):
                     self.enqueue(k, "community")
         return len(gone)
@@ -1465,8 +1473,7 @@ class Service:
         # Under the same names, for what the other one took this video for: a film picked with Fix match in media
         # folders showed the other film's facts once Plex had been used. Two titles of one library can also share a
         # file (S01E01-E02), and the one written last wrote for both.
-        return not any(self.store.get_state(k).get("wrote") == now for k, it in list(self.items.items())
-                       if k != key and any(f in it.files for f in item.files))
+        return not any(self.store.get_state(k).get("wrote") == now for k, _ in self.titles_with(item.files) if k != key)
 
     def _written(self, item: PlexItem) -> str:
         """What Factrack last wrote beside a title's videos, told by its receipts."""
@@ -2334,6 +2341,21 @@ class Service:
             self._title_groups = (items, len(snapshot), revision, groups)
         return groups
 
+    def titles_with(self, files: list[str]) -> list[tuple[str, PlexItem]]:
+        """The titles that have one of these video files: the episodes of S01E01-E02, a film in two libraries. Kept
+        like title_groups(): looking through the whole library for each title of a long job took most of the time
+        of the thousands of titles that have no facts."""
+        items, revision = self.items, self._match_revision
+        kept = self._files_of
+        if kept is None or kept[0] is not items or kept[1] != len(items) or kept[2] != revision:
+            of: dict[str, list[tuple[str, PlexItem]]] = {}
+            snapshot = tuple(items.items())
+            for key, item in snapshot:
+                for f in item.files:
+                    of.setdefault(f, []).append((key, item))
+            kept = self._files_of = (items, len(snapshot), revision, of)
+        return list({k: (k, it) for f in files for k, it in kept[3].get(f, ())}.values())
+
     def dialogue_for(self, track_key: str) -> list:
         """Representative dialogue for title-only requests. Never use it for a known item or file."""
         for item in self.title_groups().get(track_key, ()):
@@ -2476,7 +2498,7 @@ class Service:
     def _withdraw_files(self, item: PlexItem) -> bool:
         """Remove our files beside a title that has no facts left. True when none of its fact files are left."""
         key = item.rating_key
-        others = [k for k, it in list(self.items.items()) if k != key and it.track_key and set(it.files) & set(item.files)
+        others = [k for k, it in self.titles_with(item.files) if k != key and it.track_key
                   and self.store.get_state(k).get("status") in ("ready", "empty")]
         if others:  # the other episode of a double episode: the file is its as well, and is written without these facts
             if self.store.get_state(key).get("sidecar"):
@@ -3372,8 +3394,8 @@ class Service:
         edited, hidden or written by the AI on one title's page never reached the player for the other."""
         if self.store.get_state(item.rating_key).get("own", "") == own or self.store.settings.notes_source == "community":
             return
-        for key, other in list(self.items.items()):
-            if key != item.rating_key and other.track_key == item.track_key:
+        for other in self.title_groups().get(item.track_key, ()):
+            if (key := other.rating_key) != item.rating_key:
                 state = self.store.get_state(key)
                 if state.get("own", "") != own and state.get("status") in ("ready", "empty", "missing"):
                     self.enqueue(key, "community")
@@ -3572,7 +3594,7 @@ class Service:
         item = self.items.get(key) if key else None
         titles = {item.track_key} if item else set()
         if item and item.kind == "episode":
-            titles |= {it.track_key for it in list(self.items.values()) if it.kind == "episode" and any(f in it.files for f in item.files)}
+            titles |= {it.track_key for _, it in self.titles_with(item.files) if it.kind == "episode"}
         found = [bundle]
         for track_key in titles - {None}:
             found += [self.store.load_track(track_key) or {}, *self.community_bundles(track_key)]
@@ -3800,8 +3822,8 @@ class Service:
         if mine is None:
             return []
         found = []
-        for key, other in list(self.items.items()):
-            if other.kind != "episode" or other.source != item.source or mine not in other.files or not other.track_key:
+        for key, other in self.titles_with([mine]):
+            if other.kind != "episode" or other.source != item.source or not other.track_key:
                 continue
             if key != rating_key and self.store.get_state(key).get("status") not in ("ready", "empty"):
                 continue
@@ -4402,6 +4424,36 @@ class Service:
         self._worker = threading.Thread(target=self._run, daemon=True, name="factrack-worker")
         self._worker.start()
 
+    READ_AHEAD, LOOK_AHEAD = 4, 100  # titles read at once, out of this many next in the queue
+
+    def _read_ahead(self, key: str) -> None:
+        """In a long job most of each title's time went on waiting for its facts to come from the community. Those of
+        the next few titles are read while this one is worked on; the queue itself still goes one title at a time."""
+        track = self.items[key].track_key
+        mine = self._ahead.pop(track, None)
+        for k in [k for k, t in self._ahead.items() if not t.is_alive()]:
+            del self._ahead[k]
+        listed = [] if self.store.settings.notes_source == "server" else [
+            (url, hit[1]) for _, url in self.community_sources() if (hit := self._index.get(url)) and hit[1]]
+        for k in self.queue.next(self.LOOK_AHEAD) if listed else ():
+            if len(self._ahead) >= self.READ_AHEAD:
+                break
+            item = self.items.get(k)
+            t = item and item.track_key
+            if not t or t == track or t in self._ahead or self._triggers.get(k) in (None, "manual", "regenerate", "community"):
+                continue  # (a pressed button reads its title's facts afresh)
+            if any(t in paths and (url, t) not in self._community for url, paths in listed):
+                self._ahead[t] = threading.Thread(target=self._read_one_ahead, args=(t,), daemon=True, name="read-ahead")
+                self._ahead[t].start()
+        if mine:
+            mine.join(40)  # (not asked for a second time)
+
+    def _read_one_ahead(self, track_key: str) -> None:
+        try:
+            self.community_bundles(track_key)
+        except Exception:  # noqa: BLE001 - its own turn asks again, and says what is wrong
+            log.debug("Reading %s ahead failed", track_key, exc_info=True)
+
     def _run(self) -> None:
         worked = False
         while True:
@@ -4424,6 +4476,7 @@ class Service:
                     self._left_library(key)
                     continue
                 self._stamps[key] = self.copy_stamp(self.items[key])
+                self._read_ahead(key)
                 if trigger in ("manual", "regenerate"):  # you pressed a button: look at the community afresh
                     item = self.items.get(key)
                     if item and item.track_key:

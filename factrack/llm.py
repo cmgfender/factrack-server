@@ -252,6 +252,11 @@ def explain(e: Exception) -> str:
         hint = "The provider is limiting how fast this account can make requests. Wait a minute and try again."
     elif status and int(status) >= 500:
         hint = "The provider is having trouble right now. Try again in a few minutes."
+    elif status == 408:
+        hint = "The AI took too long to answer. Try again."
+    elif status:
+        hint = (f"The provider turned the request down (error {status}). If it does so again, pick another model in "
+                "Settings.")
     else:
         return f"{type(e).__name__}: {text[:300]}"
     return f"{hint} (The provider said: {text[:200]})"
