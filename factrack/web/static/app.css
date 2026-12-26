@@ -25,7 +25,7 @@ a { color: inherit; }
 .top .spacer { flex: 1; }
 .top .server { color: var(--muted); font-size: 13px; }
 main { max-width: 1100px; margin: 0 auto; padding: 28px 24px 80px; }
-h1 { font-size: 26px; margin: 0 0 6px; letter-spacing: -.01em; }
+h1 { font-size: 26px; margin: 0 0 6px; letter-spacing: -.01em; overflow-wrap: anywhere; }
 h2 { font-size: 18px; margin: 0 0 4px; }
 .sub { color: var(--muted); margin: 0 0 22px; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px;
