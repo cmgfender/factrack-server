@@ -23,6 +23,17 @@ async function api(path, opts = {}) {
 function $(sel, el = document) { return el.querySelector(sel); }
 function $all(sel, el = document) { return [...el.querySelectorAll(sel)]; }
 function esc(s) { return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+// A list is drawn again while a job runs, or when a box in it is ticked. The keyboard goes back to the control it was on.
+const spot = el => el.tagName + JSON.stringify(el.dataset) + (el.getAttribute("href") || el.id);
+function keepFocus(draw) {
+  const at = document.activeElement, was = at && at !== document.body && spot(at);
+  draw();
+  if (was && !at.isConnected) $all(at.tagName).find(el => spot(el) === was)?.focus({ preventScroll: true });
+}
+// And a click is lost when what's under it is drawn again between the press and the release: `await pressed` first.
+let pressed = null, letGo = () => {};
+addEventListener("pointerdown", () => { pressed = new Promise(ok => { letGo = ok; setTimeout(ok, 3000); }); }, true);
+for (const type of ["pointerup", "pointercancel"]) addEventListener(type, () => setTimeout(letGo), true);
 function show(el, text, kind = "") { el.className = "msg " + kind; el.textContent = text; el.hidden = !text; }
 function fmt(ms) { const s = Math.max(0, Math.round(ms / 1000)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60;
   return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0"); }

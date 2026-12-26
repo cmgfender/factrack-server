@@ -119,6 +119,8 @@ function fits(it, f) {
   if (f === "unchecked") return (it.state.unchecked || 0) > 0;
   return !f || BUCKET[status(it)] === f;
 }
+// The same show can be in two libraries, such as TV and TV 4K. Each opens, and gets its facts, by itself.
+const showOf = it => it.show_title || it.title, showKey = it => libOf(it) + "\n" + showOf(it);
 const libOf = it => it.extra.library || (it.kind === "episode" ? "TV shows" : "Movies");
 const matches = (it, q) => !q || it.label.toLowerCase().includes(q) || (it.show_title || "").toLowerCase().includes(q);
 
@@ -185,25 +187,25 @@ function moviesHTML(list) {
 }
 function showsHTML(list, all, autoOpen) {
   const shows = Object.create(null);
-  for (const it of list) (shows[it.show_title || it.title] ||= []).push(it);
+  for (const it of list) (shows[showOf(it)] ||= []).push(it);
   const names = Object.keys(shows);
   const totals = Object.create(null);  // a show's whole count, not just what this filter shows
-  for (const it of all) if (it.kind === "episode") (totals[it.show_title || it.title] ||= []).push(it);
+  for (const it of all) if (it.kind === "episode") (totals[showOf(it)] ||= []).push(it);
   const rows = names.map(n => ({ n, eps: shows[n], whole: totals[n] || shows[n] }));
   sortList(rows, r => ({ name: r.n, rank: Math.max(...r.eps.map(priority)), year: Math.max(...r.whole.map(e => e.year || 0)), notes: noteSum(r.whole), attention: attention(r.whole) }));
   return rows.map(({ n, eps, whole }) => {
     const withNotes = whole.filter(e => BUCKET[status(e)] === "has").length, un = whole.reduce((a, e) => a + (e.state.unchecked || 0), 0);
     const bad = attentionText(whole), busy = whole.filter(e => BUCKET[status(e)] === "progress").length;
     const matches = whole.filter(covered).length;
-    const isOpen = open.has(n) || (autoOpen && !closed.has(n));
-    return `<div class="show${isOpen ? " open" : ""}" data-show="${esc(n)}"><div class="showhead">
-      <button type="button" class="showtoggle" aria-expanded="${isOpen}">${poster(whole.find(e => e.poster) || whole[0])}<span class="showtext"><span class="sname">${esc(n)}</span>
+    const key = showKey(whole[0]), isOpen = open.has(key) || (autoOpen && !closed.has(key));
+    return `<div class="show${isOpen ? " open" : ""}" data-show="${esc(key)}"><div class="showhead">
+      <button type="button" class="showtoggle" data-toggle="${esc(key)}" aria-expanded="${isOpen}">${poster(whole.find(e => e.poster) || whole[0])}<span class="showtext"><span class="sname">${esc(n)}</span>
       <span class="m">${eps.length < whole.length ? `<b>${eps.length} of ${whole.length} episodes match</b>` : `${whole.length} episode${whole.length === 1 ? "" : "s"}`} · ${withNotes} with facts` +
       (matches ? ` · <span class="match-count">${matches} community match${matches === 1 ? "" : "es"}</span>` : "") +
       (un ? ` · <span class="badge warn">${un} AI, not checked</span>` : "") + (bad ? ` · ${bad}` : "") +
       (busy ? ` · ${busy} in progress` : "") + `</span></span></button>
       ` + (withNotes + busy < whole.length ?  // (every episode has facts or is getting them: nothing to offer)
-      `<button class="btn small" data-show-run="${esc(n)}" title="Get facts for every episode of this show that has none yet">Get facts for this show</button>` : "") + `
+      `<button class="btn small" data-show-run="${esc(n)}" data-lib="${esc(whole[0].extra.library || "")}" title="Get facts for every episode of this show that has none yet">Get facts for this show</button>` : "") + `
       </div><div class="eps" ${isOpen ? "" : "hidden"}>${isOpen ? episodesHTML(eps) : ""}</div></div>`;
   }).join("");
 }
@@ -285,11 +287,11 @@ function overview(scope) {
 }
 
 // Until it's dismissed, say the one next step: add facts to a title, or where to find the facts it has.
-function showNext() {
+function showNext(searching) {
   const box = $("#watchnext"), ready = ITEMS.some(it => status(it) === "ready");
   const step = ready ? "watch" : ITEMS.some(it => fits(it, "available")) ? "add" : "";
   // Someone narrowing the list has found their way: keep the titles in view.
-  box.hidden = !step || Boolean(filter) || pref("next-" + step, "") === "done";
+  box.hidden = !step || searching || Boolean(filter) || pref("next-" + step, "") === "done";
   if (box.hidden || box.dataset.step === step) return;
   box.dataset.step = step;
   box.innerHTML = step === "watch"
@@ -299,18 +301,19 @@ function showNext() {
       <div class="row"><a class="btn small" href="{{ base }}/watch">How to watch</a><button type="button" class="btn small ghost">Got it</button></div>`;
   $("button", box).onclick = () => { keep("next-" + step, "done"); box.hidden = true; };
 }
-function render() {
+const render = () => keepFocus(drawList);
+function drawList() {
   if (!itemsLoaded) return;  // Typing during the first scan must not show an empty library.
-  showNext();
   const q = $("#q").value.trim().toLowerCase();
+  showNext(Boolean(q));
   const libs = Object.create(null);
   for (const it of ITEMS) (libs[libOf(it)] ||= []).push(it);
   if (tab && !libs[tab]) tab = "";
   const showCount = its => new Set(its.filter(i => i.kind === "episode").map(i => i.show_title || i.title)).size;
   const tabLabel = (name, its) => { const s = showCount(its), m = its.length - its.filter(i => i.kind === "episode").length;
     return `${esc(name)} <span class="n">${[m ? `${m} title${m === 1 ? "" : "s"}` : "", s ? `${s} show${s === 1 ? "" : "s"}` : ""].filter(Boolean).join(", ")}</span>`; };
-  $("#libtabs").innerHTML = Object.keys(libs).length > 1 ? [`<button role="tab" class="libtab ${tab ? "" : "on"}" data-tab="">Everything</button>`]
-    .concat(Object.entries(libs).map(([n, its]) => `<button role="tab" class="libtab ${tab === n ? "on" : ""}" data-tab="${esc(n)}">${tabLabel(n, its)}</button>`)).join("") : "";
+  $("#libtabs").innerHTML = Object.keys(libs).length > 1 ? [`<button role="tab" aria-selected="${!tab}" class="libtab ${tab ? "" : "on"}" data-tab="">Everything</button>`]
+    .concat(Object.entries(libs).map(([n, its]) => `<button role="tab" aria-selected="${tab === n}" class="libtab ${tab === n ? "on" : ""}" data-tab="${esc(n)}">${tabLabel(n, its)}</button>`)).join("") : "";
   $all("[data-tab]").forEach(b => b.onclick = () => { tab = b.dataset.tab; keep("tab", tab); shown = PAGE; render(); });
 
   const scope = tab ? libs[tab] : ITEMS;
@@ -345,6 +348,7 @@ function render() {
 function bind(list) {
   $all("[data-run]").forEach(b => b.onclick = async () => {
     if (!b.hasAttribute("data-community") && !allowProvider({{ settings.ai_provider | tojson }}, b.closest("tr").querySelector(".t a").textContent)) return;
+    if (document.activeElement === b) $("a", b.closest("tr")).focus({ preventScroll: true });  // (the button goes)
     b.disabled = true;
     jobMessage("");
     try {
@@ -365,7 +369,7 @@ function bind(list) {
     const box = b.closest(".show"), n = box.dataset.show, eps = $(".eps", box), opening = eps.hidden;
     if (opening) {
       open.add(n); closed.delete(n);
-      eps.innerHTML = episodesHTML(list.filter(e => e.kind === "episode" && (e.show_title || e.title) === n));
+      eps.innerHTML = episodesHTML(list.filter(e => e.kind === "episode" && showKey(e) === n));
       bind(list);
     } else { open.delete(n); closed.add(n); }
     eps.hidden = !opening; box.classList.toggle("open", opening); b.setAttribute("aria-expanded", String(opening));
@@ -407,12 +411,15 @@ async function load(force = false) {
   } catch (e) {
     if (id !== loadId) return;
     $("#mediaerr").hidden = false;
-    $("#mediaerr").textContent = "Couldn’t load the library. Trying again shortly.";
+    // Still reading it after a start is no failure: the server says so, and so does the page.
+    $("#mediaerr").textContent = e.status === 503 ? e.message : "Couldn’t load the library. Trying again shortly.";
+    if (!itemsLoaded && e.status !== 503) $("#summary").textContent = $("#groups").textContent = "";
     clearTimeout(timer); timer = setTimeout(tick, 10000);
     return;
   }
-  if (id !== loadId) return;
   const took = performance.now() - asked;
+  await pressed;
+  if (id !== loadId) return;
   mark = r.mark || "";
   if (r.changed) {  // only what changed since the last answer
     const news = new Map(r.changed.map(it => [it.rating_key, it]));
@@ -511,7 +518,7 @@ async function startBulk(button) {
   if (busy) return;
   const name = button.dataset.showRun;
   const what = name ? "in " + name : "in your library";
-  const params = new URLSearchParams(name ? { show: name } : {});
+  const params = new URLSearchParams(name ? { show: name, library: button.dataset.lib } : {});
   $("#lib-actions").open = false;
   lockJobs(true);
   let submitted = false;
@@ -541,7 +548,7 @@ async function startBulk(button) {
   } finally {
     lockJobs(false);
     if (document.activeElement === document.body)
-      (name && button.isConnected ? button : $("#lib-actions summary")).focus({ preventScroll: true });
+      (name && $all("[data-show-run]").find(b => spot(b) === spot(button)) || $("#lib-actions summary")).focus({ preventScroll: true });
   }
 }
 $("#stop-ai").onclick = async () => {

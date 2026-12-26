@@ -518,6 +518,68 @@ def check_library_jobs(browser, shots):
     page.close()
 
 
+def check_keeping_the_place(browser):
+    """The Library is drawn again every few seconds while a job runs, and links into Settings stop below the top bar."""
+    from urllib.parse import parse_qs, urlsplit
+
+    page = browser.new_page(viewport={"width": 1100, "height": 800})
+    page.set_default_timeout(5_000)
+    page.goto(BASE + "/settings")
+    for width in (320, 390, 1100):
+        page.set_viewport_size({"width": width, "height": 800})
+        for name in ("amount", "ai", "advanced", "notify"):
+            page.goto(BASE + "/watch")
+            page.goto(BASE + "/settings#" + name)
+            page.wait_for_timeout(250)
+            top, bar = page.evaluate("""id => [document.getElementById(id).getBoundingClientRect().top,
+                document.querySelector(".top").getBoundingClientRect().bottom]""", name)
+            assert bar <= top < 800, f"#{name} is behind the top bar at {width} px: {top} < {bar}"
+
+    def episode(key, library, n):
+        return {"rating_key": key, "track_key": "x" + key, "kind": "episode", "show_title": "The Crossing", "season": 1,
+                "episode": n, "title": f"Part {n}", "label": f"Part {n}", "state": {}, "extra": {"library": library}}
+    items = [episode("1", "TV", 1), episode("2", "TV", 2), episode("3", "TV 4K", 1)]
+    page.route("**/api/ui/community-matches", lambda r: r.fulfill(json={"sources": [], "matches": {}}))
+    page.route("**/api/ui/items?*", lambda r: r.fulfill(json={"items": items, "queue": 0}))
+    asked = []
+    page.route("**/api/ui/run-missing*", lambda r: asked.append(parse_qs(urlsplit(r.request.url).query)) or r.abort())
+    page.route("**/api/ui/items/*/run*", lambda r: asked.append(r.request.url) or r.fulfill(json={"status": "queued"}))
+    page.goto(BASE + "/")
+    # The same show in two libraries: each keeps its own episodes, and gets facts by itself.
+    page.locator(".showtoggle").first.click()
+    expect(page.locator(".show .eps tr td.t")).to_have_count(2)
+    expect(page.locator(".show.open")).to_have_count(1)
+    page.locator("[data-show-run]").nth(1).click()
+    expect(page.locator("#job-status")).to_contain_text("Nothing was queued")
+    assert asked == [{"preview": ["true"], "show": ["The Crossing"], "library": ["TV 4K"]}], asked
+    # The keyboard stays on the control it was on.
+    for control in ("[data-tab='TV']", "[data-run='2']", ".show:nth-of-type(1) .showtoggle", "[data-f='ready']"):
+        page.locator(control).first.focus()
+        page.evaluate("render()")
+        expect(page.locator(control).first).to_be_focused()
+    # A click counts when the list is drawn again between the press and the release.
+    asked.clear()
+    page.on("dialog", lambda d: d.accept())  # (the AI is asked about first)
+    page.locator("[data-run='2']").hover()
+    page.mouse.down()
+    page.evaluate("void load()")
+    page.wait_for_timeout(300)
+    page.mouse.up()
+    expect(page.locator("#last-request")).to_be_visible()
+    assert len(asked) == 1 and "/items/2/run" in asked[0], asked
+    page.locator("#q").fill("nothing like it")
+    expect(page.locator("#groups .empty")).to_be_visible()
+    # The server is still reading the library after a start: said so, not called a failure.
+    page.route("**/api/ui/items?*", lambda r: r.fulfill(status=503, json={"detail": "Still reading your libraries."}))
+    page.reload()
+    expect(page.locator("#mediaerr")).to_have_text("Still reading your libraries.")
+    page.route("**/api/ui/items?*", lambda r: r.abort())
+    page.reload()
+    expect(page.locator("#mediaerr")).to_contain_text("Couldn’t load the library")
+    expect(page.locator("#summary")).to_have_text("")
+    page.close()
+
+
 def check_first_open(browser, root, shots):
     """Exercise first paint with a pending scan, then browse a large library without opening any files."""
     from factrack.plex import PlexItem
@@ -1669,6 +1731,8 @@ def main(root: Path) -> None:
         ok("community tiers show as a small medal in the Library and on the title page, with what the next tier needs")
         check_library_jobs(browser, shots)
         ok("library scans, duplicate clicks, changed usage limits and interrupted submissions")
+        check_keeping_the_place(browser)
+        ok("the keyboard and clicks keep their place while the Library is drawn again; links into Settings stop in view")
         check_settings_saves(browser, shots)
         ok("Settings keeps limits and saved choices through invalid entries and interrupted saves")
         check_settings_updates(browser, shots)

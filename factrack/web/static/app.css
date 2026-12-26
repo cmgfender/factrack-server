@@ -59,7 +59,12 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 .msg { padding: 10px 14px; border-radius: 9px; background: var(--panel-2); border: 1px solid var(--line); }
 .save-status { margin: 6px 0 0; color: var(--muted); overflow-wrap: anywhere; font-size: 14px; }
 .save-status.bad { padding: 8px 10px; border-left: 3px solid var(--bad); background: var(--panel-2); color: var(--text); }
-#settings-form :is(input, select, button, summary), .step h1 { scroll-margin-block: 96px 24px; }
+/* The bar at the top stays in view, so what a link or the Tab key goes to stops below it, not behind it. It takes two
+   lines on a phone and three on a narrow one. */
+html { scroll-padding-top: 80px; }
+@media (max-width: 760px) { html { scroll-padding-top: 106px; } }
+@media (max-width: 380px) { html { scroll-padding-top: 147px; } }
+#settings-form :is(input, select, button, summary), .step h1 { scroll-margin-bottom: 24px; }
 #settings-form :is(button, summary, input[type=radio], input[type=checkbox]):focus-visible,
 .wizard :is(button, summary, input[type=radio], input[type=checkbox]):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .msg.ok { border-color: color-mix(in srgb, var(--ok) 50%, var(--line)); }
@@ -198,7 +203,7 @@ table.items .m { color: var(--muted); font-size: 13px; }
 #title-actions .menu .btn { flex-direction: column; align-items: flex-start; text-align: left; gap: 2px; min-height: 44px; }
 #title-actions .menu small { color: var(--muted); font-weight: 400; line-height: 1.35; }
 #title-actions .menu #regen { border-top: 1px solid var(--line); }
-#imp { scroll-margin-top: 90px; overflow-wrap: anywhere; }
+#imp { overflow-wrap: anywhere; }
 #imp textarea { display: block; }
 #imp-out:empty { display: none; }
 #imp-advanced { margin-top: 16px; }
@@ -429,13 +434,11 @@ details.quality .q-body ul { margin: 6px 0 0; padding-left: 18px; }
 .jump { position: sticky; top: 90px; display: grid; gap: 2px; }
 .jump a { padding: 7px 12px; border-radius: 8px; color: var(--muted); text-decoration: none; font-size: 14px; }
 .jump a:hover, .jump a[aria-current] { color: var(--text); background: var(--panel-2); }
-#settings-form > * { scroll-margin-top: 84px; }
 @media (max-width: 900px) {
   .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 14px; }
   .jump { position: static; display: flex; flex-wrap: wrap; gap: 6px; }
   .jump a { border: 1px solid var(--line); background: var(--panel); }
   .jump a[aria-current] { background: var(--panel); color: var(--muted); }
-  #settings-form > * { scroll-margin-top: 110px; }
 }
 #wn-older > summary { cursor: pointer; }
 #wn-older > div { margin-top: 12px; }

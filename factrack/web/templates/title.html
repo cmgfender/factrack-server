@@ -300,7 +300,8 @@ function noteTime(ms) {
   const fraction = ms % 1000;
   return fmt(ms - fraction) + (fraction ? "." + String(fraction).padStart(3, "0") : "");
 }
-function render() {
+function render() { keepFocus(drawFacts); }
+function drawFacts() {
   $("#editor").hidden = false;
   T.official = T.official || [];
   T.notes.forEach(n => { if (!T.official.includes(n.id)) T.official.push(n.id); });
