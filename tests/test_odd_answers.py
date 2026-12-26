@@ -289,6 +289,21 @@ def test_a_big_library_stops_asking_a_collection_that_is_gone(home):
     assert len(asked) < 40
 
 
+def test_a_collection_published_nearly_empty_takes_no_facts_away(home):
+    """One mistake in publishing would have emptied every library that reads it, by the next morning."""
+    films = {f"movies/tt{i:07}": home.repo.bundles["movies/tt0000001"] for i in range(100, 150)}
+    home.repo.bundles.update(films)
+    _nights(home, 1)
+    full, home.repo.bundles = home.repo.bundles, {}
+    _nights(home)
+    home.restart()
+    _nights(home)
+    assert home.srt() == ALL
+    home.repo.bundles = {k: b for k, b in full.items() if k != "movies/tt0000001"}  # (put right, less one title)
+    _nights(home)
+    assert home.srt() == ["Film 2.mis.srt", "Film 2.zxx.srt"]
+
+
 def test_one_damaged_file_costs_that_title_nothing(home):
     real = home.repo.handler
     home.svc.http_transport = httpx.MockTransport(

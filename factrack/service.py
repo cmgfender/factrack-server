@@ -251,7 +251,9 @@ class Service:
         self._repo_down_until: dict[str, float] = {}
         # Repositories whose index was read here before (kept over restarts, as fingerprints: an address can hold a
         # password), and those of them without one now -> titles in a row that weren't there either.
-        self._repos_known = {x for x in store._read_json(store.root / REPOS_KNOWN, []) if isinstance(x, str)}
+        known = store._read_json(store.root / REPOS_KNOWN, {})
+        self._repos_known: dict[str, int] = {k: n for k, n in known.items() if type(n) is int  # -> titles it listed
+                                             } if isinstance(known, dict) else {}
         self._repos_gone: dict[str, int] = {}
         self._odd: dict[tuple[str, str], float] = {}  # (repository, title) -> when its file couldn't be made sense of
         self._token_refused: tuple[str, float] | None = None  # the GitHub token GitHub said it doesn't know, and when
@@ -1804,7 +1806,8 @@ class Service:
             paths, answered = None, False
         except (ValueError, RecursionError):
             paths = None
-        self._note_repo(url, paths is not None, answered)
+        if not self._note_repo(url, paths, answered):
+            paths = None
         with self._cache_lock:
             current = self._index.get(url)
             if epoch != self._index_epoch or current is not hit:
@@ -1834,22 +1837,28 @@ class Service:
         return ("nothing there any more. Its facts stay in your library, and if it's gone for good you can take it out"
                 if hashlib.sha256(url.encode()).hexdigest()[:32] in self._repos_known else "nothing published there yet")
 
-    def _note_repo(self, url: str, there: bool, answered: bool) -> None:
+    EMPTIED = 20, 10  # a collection of at least so many titles that lists less than one in so many of them now
+
+    def _note_repo(self, url: str, paths: frozenset | None, answered: bool) -> bool:
         """Remember which repositories have had an index, to tell one that never held anything from one that is gone
-        (renamed, made private, a sign-in page in front of it now): its facts must not go from the library with it."""
+        (renamed, made private, a sign-in page in front of it now) or was published nearly empty by mistake: its facts
+        must not go from every library with it. False when what it lists now can't be all it has."""
         mark = hashlib.sha256(url.encode()).hexdigest()[:32]
+        before = self._repos_known.get(mark)
+        there = paths is not None and not (before and before >= self.EMPTIED[0] and len(paths) * self.EMPTIED[1] < before)
         if there:
             self._repos_gone.pop(url, None)
-            if mark not in self._repos_known:
-                self._repos_known.add(mark)
+            if before != len(paths):
+                self._repos_known[mark] = len(paths)
                 try:
-                    self.store._write_json(self.store.root / REPOS_KNOWN, sorted(self._repos_known))
+                    self.store._write_json(self.store.root / REPOS_KNOWN, self._repos_known)
                 except OSError as e:
                     log.warning("Couldn't note a fact collection: %s", e)
-        elif answered and url not in self._repos_gone and (mark in self._repos_known or self._token_refused):
+        elif answered and url not in self._repos_gone and (before is not None or self._token_refused):
             self._repos_gone[url] = 0
-            log.warning("There are no facts at %s any more. The facts from there stay in your library. If it's gone for "
-                        "good, take it out of Settings", shown(url))
+            log.warning("The facts that were at %s aren't there any more. Those in your library stay. If they're gone for "
+                        "good, take that collection out of Settings", shown(url))
+        return there
 
     # ---- Quality tiers (SPEC 3.8) ----
     MAX_SMALL_BYTES = 1 << 20
