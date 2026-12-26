@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<settings version="1">
+  <section id="service.factrack">
+    <category id="facts" label="32001">
+      <group id="1">
+        <setting id="enabled" type="boolean" label="32002"><level>0</level><default>true</default><control type="toggle"/></setting>
+        <setting id="level" type="string" label="32003"><level>0</level><default>medium</default>
+          <constraints><options><option label="32011">light</option><option label="32012">medium</option><option label="32013">heavy</option></options></constraints>
+          <control type="spinner" format="string"/></setting>
+        <setting id="spoilers" type="boolean" label="32004"><level>0</level><default>false</default><control type="toggle"/></setting>
+        <setting id="position" type="string" label="32005"><level>0</level><default>top</default>
+          <constraints><options><option label="32014">top</option><option label="32015">bottom</option></options></constraints>
+          <control type="spinner" format="string"/></setting>
+      </group>
+    </category>
+    <category id="server" label="32006">
+      <group id="1">
+        <setting id="server" type="string" label="32007" help="32008"><level>0</level><default/>
+          <constraints><allowempty>true</allowempty></constraints><control type="edit" format="string"><heading>32007</heading></control></setting>
+      </group>
+    </category>
+  </section>
+</settings>

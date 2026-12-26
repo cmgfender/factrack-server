@@ -155,10 +155,26 @@ With an OpenSubtitles API key in settings (`opensubtitles_api_key`), a file's ha
 plain folders the server also plays the files to apps on your own network (`/api/v1/media/files/{id}/stream`); it
 refuses anything from outside your network, even behind a reverse proxy.
 
-### On your dashboard, and messages when something happens
+## Works with the apps you already run
 
-`http://your-server:8642/api/v1/status` gives this server's counts, with no titles in it and no sign-in. For
-[Homepage](https://gethomepage.dev), add to `services.yaml`:
+Everything here is optional. **Settings** shows each address to copy and the steps for each app.
+
+| App | What it adds |
+| --- | --- |
+| **Radarr, Sonarr** | Tell Factrack the moment a film or episode is imported, upgraded, renamed or deleted, whatever your media server. With media folders they also say exactly which title each file is |
+| **Seerr, Overseerr, Jellyseerr** | A request that becomes available gets its facts within minutes |
+| **Tautulli** | Does what Plex's own webhook does, without a Plex Pass: new titles, and facts the first time someone plays a title |
+| **Bazarr** | A film that waited for subtitles gets its facts as soon as Bazarr saves them |
+| **Plex, Jellyfin, Emby webhooks** | New titles right away (Plex's needs a Plex Pass, Jellyfin's the Webhook plugin) |
+| **Kodi** | [An add-on](integrations/kodi) that shows the facts in a card over the video. It needs no server, and uses yours if you have one. Kodi also shows the subtitle files Factrack writes, like any player |
+| **Home Assistant** | [An integration](integrations/home-assistant): your library in numbers, what is playing, and the fact on screen right now, for dashboards and automations |
+| **Homepage and other dashboards** | `/api/v1/status` gives this server's counts, with no titles in it and no sign-in (example below) |
+| **Discord, Slack, Telegram, Pushover, ntfy, Gotify, Apprise** | One message a batch when new facts are ready, when AI facts wait for your review, or when your media server stops answering. Apprise passes it on to more than 100 other services, email included. Any program that takes JSON works too |
+
+Radarr, Sonarr, Seerr, Tautulli and Bazarr all use one address, `/api/v1/apps/webhook?key=…`: Factrack tells them apart by
+what they send. The older `/api/v1/files/webhook` keeps working.
+
+For [Homepage](https://gethomepage.dev), add to `services.yaml`:
 
 ```yaml
 - Factrack:
@@ -171,12 +187,6 @@ refuses anything from outside your network, even behind a reverse proxy.
         - { field: facts, label: Facts, format: number }
         - { field: need_subtitles, label: Need subtitles, format: number }
 ```
-
-In Home Assistant, a [RESTful sensor](https://www.home-assistant.io/integrations/sensor.rest/) with the same address and
-`value_template: "{{ value_json.with_facts }}"` does it.
-
-**Settings > Advanced > Notifications** sends one message a batch to Discord, ntfy or any program that takes JSON when new
-facts are ready, when AI facts wait for your review, or when your media server stops answering.
 
 ## For app developers
 
@@ -243,9 +253,8 @@ When Plex reports a unique active Media ID for a title with multiple copies, Now
 
 Interactive docs at `/api/docs`. The `…/generate` endpoints above also live at `/api/v1/media/{library}/{item}/generate`.
 Jellyfin (Webhook plugin) and Emby can call `/api/v1/media/webhook?kind=jellyfin|emby&key=…` (Settings shows it)
-for new titles. With plain media folders, Radarr and Sonarr can call `/api/v1/files/webhook?key=…` (Settings > Connect >
-Webhook, with On File Import, On File Upgrade and On Rename ticked). They also say which film or episode each file is, so its
-name doesn't have to. Plex Pass owners can add a Plex webhook to get tracks for new titles right away:
+for new titles. Radarr, Sonarr, Seerr, Tautulli and Bazarr call `/api/v1/apps/webhook?key=…`
+([what each adds](#works-with-the-apps-you-already-run)). Plex Pass owners can add a Plex webhook to get tracks for new titles right away:
 copy its address from **Settings** (it ends in a secret `?key=…`, so strangers can't trigger work) into Plex under
 Settings > Webhooks. Upgrading from 0.3.1 or earlier? Copy the address again, because the old one without a key is
 now refused.

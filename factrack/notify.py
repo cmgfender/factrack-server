@@ -263,6 +263,7 @@ _REFUSED = {("telegram", 400): "Telegram doesn't know that chat. Send your bot a
             ("gotify", 401): "Gotify doesn't know that token. Use one from Apps, not from Clients",
             ("gotify", 403): "that token may not send messages. Use one from Apps, not from Clients",
             ("apprise", 204): "Apprise has nothing saved under that key",
+            ("apprise", 404): "Apprise has nothing saved under that key",
             ("apprise", 424): "Apprise couldn't pass it on to one of its services"}
 
 
