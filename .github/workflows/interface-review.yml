@@ -1,0 +1,38 @@
+name: Server interface review
+on:
+  push:
+    branches: [review/server-ui-20261226]
+    paths: ['tests/e2e/survey.py', '.github/workflows/interface-review.yml']
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install -q -e '.[dev]' -c constraints.txt
+      - run: python -m playwright install --with-deps chromium webkit > /tmp/install.log || (tail -40 /tmp/install.log && exit 1)
+      - run: pytest -q tests/test_series_scope.py
+      - run: python -u tests/e2e/survey.py
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: server-ui
+          path: /tmp/factrack-ui/*.jpg
+          retention-days: 7
+      - name: Inline previews of synthetic examples
+        if: always()
+        run: |
+          for file in /tmp/factrack-ui/*.jpg; do
+            test -f "$file" || exit 1
+            echo "SHOT $(basename "$file")"
+            base64 -w 3072 "$file"
+            echo
+            echo ENDSHOT
+          done

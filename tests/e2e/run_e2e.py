@@ -468,7 +468,7 @@ def check_library_jobs(browser, shots):
         page.locator("#cw-go").click()
         expect(message).to_contain_text(outcome)
         expect(show).to_be_enabled()
-    assert commits == [{"show": [name], "confirmation": ["scope1"]}] * 3
+    assert commits == [{"show": [name], "library": ["TV shows"], "confirmation": ["scope1"]}] * 3
     result.update(ai_on=True, provider="ollama", ai_left=0)
     page.locator("#lib-actions summary").click()
     page.locator("#run-missing").click()

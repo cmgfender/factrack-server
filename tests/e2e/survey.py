@@ -74,6 +74,7 @@ def walk(browser, store, service, engine):
             capture(p,'library-'+str(width))
     p.locator('#q').fill('Night Shift')
     expect(p.locator('#groups .t a')).to_have_count(1)
+    expect(p.locator("#watchnext")).to_be_hidden()
     print('OBS search banner',p.locator('#watchnext').is_visible(),p.locator('#groups .t a').inner_text())
     if engine=='chromium':
         capture(p,'search')
@@ -88,6 +89,7 @@ def walk(browser, store, service, engine):
     p.locator('#clear-filters').click()
     p.set_viewport_size({'width':1280, 'height':844})
     p.locator('.showtoggle').first.click()
+    expect(p.locator('.show').first.locator('tbody tr')).to_have_count(1)
     print('OBS episodes in first group', p.locator('.show').first.inner_text().splitlines())
     if engine=='chromium':
         p.evaluate('window.scrollTo(0,document.body.scrollHeight)')
@@ -95,18 +97,23 @@ def walk(browser, store, service, engine):
     p.locator('[data-tab="TV"]').focus()
     p.keyboard.press('Enter')
     expect(p.locator('.showtoggle')).to_have_count(1)
-    print('OBS active tab',p.locator('.libtab.on').inner_text(), 'aria-selected',p.locator('.libtab.on').get_attribute('aria-selected'), 'focus',p.evaluate('document.activeElement.tagName'))
+    expect(p.locator('.libtab.on')).to_be_focused()
+    expect(p.locator('.libtab.on')).to_have_attribute("aria-pressed","true")
+    print('OBS active tab',p.locator('.libtab.on').inner_text(), 'aria-pressed',p.locator('.libtab.on').get_attribute('aria-pressed'), 'focus',p.evaluate('document.activeElement.tagName'))
     with p.expect_response('**/api/ui/run-missing?preview*') as resp:
         p.locator('[data-show-run]').click()
+    assert resp.value.json()['titles']==1
     print('OBS bulk', urlsplit(resp.value.url).query,resp.value.json().get('titles'))
     expect(p.locator('#costwarn')).to_be_visible()
     if engine=='chromium':
         capture(p,'scope')
     p.locator('#costwarn [value=cancel]').click()
     p.locator('#clear-filters').click()
-    p.locator('[data-f="community"]').click()
+    p.locator('[data-f="community"]').focus()
+    p.locator('[data-f="community"]').press('Enter')
     print('OBS focus before refresh',p.evaluate('document.activeElement.tagName'))
     p.evaluate('load(true)')
+    expect(p.locator('[data-f="community"]')).to_be_focused()
     print('OBS focus after refresh',p.evaluate('document.activeElement.tagName'))
     p.locator('#clear-filters').click()
     p.set_viewport_size({'width':390,'height':844})
@@ -130,9 +137,10 @@ def walk(browser, store, service, engine):
     observe(p,'now')
     if engine=='chromium':
         capture(p,'idle')
-    p.goto(BASE+'/settings#advanced')
+    p.goto(BASE+'/settings#community')
     expect(p.locator('#settings-status')).to_contain_text('Changes save')
     p.wait_for_timeout(300)
+    expect(p.locator('#setting-community-repo')).to_be_visible()
     print('OBS community deep link',p.locator('#advanced').get_attribute('open'),p.locator('#setting-community-repo').is_visible())
     if engine=='chromium':
         capture(p,'community')
@@ -189,6 +197,7 @@ def walk(browser, store, service, engine):
     p.goto(BASE+'/settings#phones')
     expect(p.locator('#pair-list')).to_contain_text('plain folders')
     p.wait_for_timeout(300)
+    expect(p.locator('#phone-help')).to_be_hidden()
     print('OBS folders',p.locator('#phones').inner_text().splitlines())
     if engine=='chromium':
         capture(p,'folders')
@@ -202,6 +211,8 @@ def walk(browser, store, service, engine):
     p.route('**/api/ui/items?*',lambda r:r.fulfill(status=503,json={'detail':'Still scanning'}))
     p.goto(BASE+'/')
     expect(p.locator('#mediaerr')).to_be_visible()
+    expect(p.locator('#groups .skelrow')).to_have_count(0)
+    expect(p.locator('#mediaerr button')).to_be_visible()
     print('OBS failure',p.locator('#summary').inner_text(),p.locator('#mediaerr').inner_text(),p.locator('#groups').inner_text()[:75])
     if engine=='chromium':
         capture(p,'error')

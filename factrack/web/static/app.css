@@ -328,9 +328,10 @@ table.items .t a { display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orie
   .library-card #clear-filters { order: 2; }
   .library-card .libhead { margin-top: 12px; }
   .library-tools > select { max-width: 100%; flex: 1 1 140px; }
-  .mobile-notes { display: inline; color: var(--muted); font-size: 12px; }
+  .mobile-notes { color: var(--muted); font-size: 12px; }
 }
 @media (max-width: 640px) {
+  .mobile-notes { display: inline; }
   table.items, table.items tbody { display: block; }
   table.items thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
   table.items tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 5px 10px;
@@ -428,13 +429,12 @@ details.quality .q-body ul { margin: 6px 0 0; padding-left: 18px; }
 .jump { position: sticky; top: 90px; display: grid; gap: 2px; }
 .jump a { padding: 7px 12px; border-radius: 8px; color: var(--muted); text-decoration: none; font-size: 14px; }
 .jump a:hover, .jump a[aria-current] { color: var(--text); background: var(--panel-2); }
-#settings-form > * { scroll-margin-top: 84px; }
+#settings-form > *, #amount, #community { scroll-margin-top: var(--header-gap, 100px); }
 @media (max-width: 900px) {
   .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 14px; }
   .jump { position: static; display: flex; flex-wrap: wrap; gap: 6px; }
   .jump a { border: 1px solid var(--line); background: var(--panel); }
   .jump a[aria-current] { background: var(--panel); color: var(--muted); }
-  #settings-form > * { scroll-margin-top: 110px; }
 }
 #wn-older > summary { cursor: pointer; }
 #wn-older > div { margin-top: 12px; }
@@ -524,3 +524,22 @@ h1 .skel { margin: .2em 0; }
 .api-params .hint { font-weight: 400; }
 .api-out .hint { margin: 12px 0 6px; overflow-wrap: anywhere; }
 .api-out pre { margin: 0; padding: 12px; max-height: 420px; overflow: auto; border-radius: 9px; background: var(--panel-2); border: 1px solid var(--line); font-size: 12.5px; }
+
+/* Keep a full title action within reach on first use. */
+.library-tools :is(input, select), #settings-form :is(input[type=text], input[type=url], input[type=password], select) {
+  border-color: color-mix(in srgb, var(--text) 48%, var(--panel-2));
+}
+@media (max-width: 760px) {
+  .library-card { display: flex; flex-direction: column; }
+  .library-card .library-tools { order: -1; margin-bottom: 12px; }
+  .library-card .btn.small, .watchnext .btn.small, #settings-form .btn.small { min-height: 44px; }
+  .watchnext { gap: 8px; padding: 7px 12px; margin-bottom: 12px; }
+  .watchnext .grow { flex: 1 1 115px; }
+  .watchnext .row { gap: 6px; }
+  .watchnext h2 { font-size: 14px; }
+  .watchnext p { display: none; }
+  .library-card .overview button { padding: 6px 8px; }
+  .library-card .overview strong { display: inline; margin-right: 6px; font-size: 18px; }
+  .top nav { justify-content: space-between; }
+  .top nav a { padding: 11px 4px; font-size: 13px; }
+}
