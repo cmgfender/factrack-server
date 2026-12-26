@@ -1588,6 +1588,42 @@ def test_with_this_server_only_the_ai_writes_for_a_title_the_community_has_when_
     assert asked == [1]
 
 
+def test_with_community_only_the_ai_writes_nothing_by_itself(home, monkeypatch):
+    """Its facts are this server's own: each one cost something, and no player ever showed it."""
+    del home.repo.bundles["movies/tt0000001"]
+    home.svc.forget_community(None)
+    asked = []
+    monkeypatch.setattr(home.svc, "llm_factory", lambda: asked.append(1))  # (no model: it stops there)
+    home.set(notes_source="community", ai_provider="gemini", ai_api_key="k" * 20, ai_when="new")
+    seen = _reads(home, monkeypatch)
+    home.day()
+    key = next(k for k, i in home.svc.items.items() if i.title.startswith("Film 1"))
+    assert home.c.post("/api/ui/run-missing?preview=true").json()["ai_most"] == 0
+    for trigger in ("new", "play", "bulk"):
+        home.svc.process(key, trigger=trigger)
+    assert asked == [] and seen == [] and home.state(1)["status"] == "missing"
+    assert "Community only" in home.state(1)["message"]
+    home.svc.process(key)  # Get facts on the title itself: asked for, and its page shows them
+    assert asked == [1]
+
+
+def test_own_facts_not_shown_are_said_so_and_their_videos_left_alone(home, monkeypatch):
+    """Community only, and a title only this server has facts for: every check read its subtitles again, and the title
+    said "No facts to show yet"."""
+    home.store.save_track("movies/tt0000001", home.repo.bundles.pop("movies/tt0000001"))
+    home.svc.forget_community(None)
+    home.day()
+    assert home.state(1)["status"] == "ready"
+    home.set(notes_source="community")
+    seen = _reads(home, monkeypatch)
+    for _ in range(2):
+        home.day()
+    assert seen == [] and home.state(1)["status"] == "missing"
+    assert home.state(1)["message"].startswith("This server has facts of its own for this title")
+    home.set(notes_source="both")
+    assert home.state(1)["status"] == "ready"
+
+
 def test_an_episode_without_facts_leaves_the_file_it_shares_alone(home):
     """Two episodes in one file: each look at the one without facts deleted the file and had it written again, with a
     word to the media app each time."""

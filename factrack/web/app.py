@@ -1437,7 +1437,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         left = [lim - used for lim, used in ((s.ai_daily_limit, u["auto_today"]), (s.ai_monthly_limit, u["auto_month"]))
                 if lim]
         ai_left = max(0, min(left)) if left else None
-        ai_on = s.ai_provider != "none"
+        ai_on = s.ai_provider != "none" and s.notes_source != "community"  # (what it writes wouldn't be shown)
         most = 0 if not ai_on else len(items) if ai_left is None else min(len(items), ai_left)
         if preview or confirmation is not None:
             # Equal totals can hide a different title or a different provider. No credentials in this revision.
