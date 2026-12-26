@@ -3719,7 +3719,7 @@ def run_scheduled(store: Store, service: Service) -> list[str]:
     for key, item in list(service.items.items()):
         state = store.get_state(key)
         status = state.get("status") or "new"
-        trigger = None
+        trigger, gone = None, False
         if s.nightly_scan and status in ("new", "missing"):
             if not service.scheduled_index_miss(item):
                 trigger = "nightly"
@@ -3731,7 +3731,7 @@ def run_scheduled(store: Store, service: Service) -> list[str]:
         elif status == "no-sources" and item.track_key and service.may_have_community_notes(item.track_key):
             trigger = "community"  # nothing for the AI to read, but the community has facts for it now
         elif status in ("ready", "empty") and item.track_key and (
-                service.copy_changed(key, item) or service.file_deleted(key, item)
+                service.copy_changed(key, item) or (gone := service.file_deleted(key, item)) or service.own_changed(key, item)
                 or service.looks_old(key) or service.written_elsewhere(key, item) and service.local_videos(item)):
             # a better copy saved over the old one, new or re-synced subtitles, a file of ours that something
             # deleted, or one written under other display settings: fit again, never asking the AI
@@ -3747,6 +3747,8 @@ def run_scheduled(store: Store, service: Service) -> list[str]:
                 log.warning("Community check failed for %s", key, exc_info=True)
         if trigger and service.enqueue_if_current(item, trigger):
             queued.append(key)
+            if gone:  # (noted before it was sure to be queued, a library read again just then left it deleted for good)
+                store.set_state(key, put_back=True)
     log.info("Scheduled check: %d titles queued", len(queued))
     return queued
 

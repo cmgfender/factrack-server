@@ -1434,7 +1434,6 @@ class Service:
                 path = video.with_name(f"{video.stem}.{code}.srt")
                 if self._receipt(path).is_file() and not path.exists():
                     log.info("%s: its subtitle file was deleted; writing it again", item.label)
-                    self.store.set_state(key, put_back=True)
                     return True
         return False
 
@@ -2399,8 +2398,7 @@ class Service:
                     or (cached and cached[1] is not None)):
                 return False
         try:
-            path = self.store.track_path(track_key)
-            return not (path.exists() or path.with_suffix(".layer").exists())
+            return not self.store.track_path(track_key).exists()  # (facts hidden here are the community's own)
         except (KeyError, OSError):
             return False
 
@@ -3133,9 +3131,11 @@ class Service:
         # What the community says is noted as it was before its facts are read, like the files (_stamp_read): a
         # correction, or a title withdrawn, while the files were being written counted as shown already, for good.
         print_, ids = (self.community_print(item.track_key), self.community_ids(item.track_key)) if item.track_key else ("", [])
+        own = self.own_print(item.track_key)
+        self._tell_same_title(item, own)
         track, cues = self.bundle_for_item(item, cues=cues, video=cue_video)
         if track is None:
-            return self.store.set_state(rating_key, **self._no_facts(rating_key, item, "No facts to show yet."))
+            return self.store.set_state(rating_key, own=own, **self._no_facts(rating_key, item, "No facts to show yet."))
         if not videos:
             return self.store.set_state(rating_key, status="error", message=self.no_video_message(item))
         try:
@@ -3154,7 +3154,7 @@ class Service:
                                         track_key=item.track_key, files=list(item.files), look=look, wrote=self._written(item),
                                         stamp=self._stamp_read(rating_key, item),
                                         copies=self.store.get_state(rating_key).get("copies") or self._copies(item),
-                                        community_print=print_, community_ids=ids)
+                                        community_print=print_, community_ids=ids, own=own)
         except FileExistsError as e:
             log.warning("%s: %s", item.label, e)
             return self.store.set_state(rating_key, status="error", message=str(e))
@@ -3185,11 +3185,36 @@ class Service:
                       stamp=self._stamp_read(rating_key, item),  # and what they were fitted to: one saved over the old is too
                       copies=self._copies(item, sync), look=look, wrote=self._written(item),
                       unchecked=sync.get("unchecked", count_unchecked(track)),
-                      community_print=print_, community_ids=ids, sidecar=str(srt), sync=sync, message=msg,
+                      community_print=print_, community_ids=ids, own=own, sidecar=str(srt), sync=sync, message=msg,
                       unread=None, tell_app=None if refreshed else True, finished=time.time(), progress=1)  # not the last step's 0.57 on a finished title
         if where:
             fields["subtitles"] = where
         return self.store.set_state(rating_key, **fields)
+
+    def own_print(self, track_key: str | None) -> str:
+        """This server's own facts for a title and those hidden here, told by file time. Empty when it has neither."""
+        try:
+            path = self.store.track_path(track_key) if track_key else None
+        except KeyError:
+            path = None
+        stamps = (self._stamp(path), self._stamp(path.with_suffix(".layer"))) if path else (0, 0)
+        return "{}-{}".format(*stamps) if any(stamps) else ""
+
+    def own_changed(self, key: str, item: PlexItem) -> bool:
+        """This server's own facts were changed since the title's files were written."""
+        return (self.store.settings.notes_source != "community"
+                and self.store.get_state(key).get("own", now := self.own_print(item.track_key)) != now)
+
+    def _tell_same_title(self, item: PlexItem, own: str) -> None:
+        """The same film in two libraries (4K beside 1080p) is two titles to the media app and shares its facts. One
+        edited, hidden or written by the AI on one title's page never reached the player for the other."""
+        if self.store.get_state(item.rating_key).get("own", "") == own or self.store.settings.notes_source == "community":
+            return
+        for key, other in list(self.items.items()):
+            if key != item.rating_key and other.track_key == item.track_key:
+                state = self.store.get_state(key)
+                if state.get("own", "") != own and state.get("status") in ("ready", "empty", "missing"):
+                    self.enqueue(key, "community")
 
     def _none_chosen(self, bundle: dict) -> str:
         """For a title that has facts and shows none: which choice in Settings leaves them all out, if one does."""
@@ -3872,6 +3897,8 @@ class Service:
                     # was (the power went) would be refused as someone else's for good.
                     receipt = self._receipt(path)
                     was = receipt.read_text() if receipt.is_file() else None
+                    if was and not video.exists():  # Radarr is renaming it: the record is how the old files are known
+                        raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(video))
                     self._write_receipt(path, record)
                     try:
                         # (new: dialogue that appeared under this name after the look above is never written over)

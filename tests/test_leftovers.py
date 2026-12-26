@@ -1621,3 +1621,92 @@ def test_files_renamed_with_the_video_go_when_the_facts_do(home):
     for _ in range(2):
         home.day()
     assert sorted(p.name for p in video.parent.iterdir()) == ["Film 1 - 4K.en.srt", "Film 1 - 4K.mkv"]
+
+
+def _twin(home) -> Path:
+    """Film 1 once more, in a folder of its own (a 4K library beside the usual one). Returns its facts file."""
+    folder = home.media / "4K" / "Film 1 (2001) {imdb-tt0000001}"
+    folder.mkdir(parents=True)
+    (folder / "Film 1 4K.mkv").write_bytes(b"video in 4K")
+    (folder / "Film 1 4K.en.srt").write_bytes(home.film(1).with_name("Film 1.en.srt").read_bytes())
+    home.day()
+    track = folder / "Film 1 4K.zxx.srt"
+    assert track.is_file()
+    return track
+
+
+def test_a_fact_changed_on_one_title_changes_for_the_same_film_in_another_library(home):
+    """Each is a title of its own to the media app, and only the one whose page it was got the change."""
+    track = _twin(home)
+    key = next(k for k, i in home.svc.items.items() if i.files[0].endswith("Film 1.mkv"))
+    page = home.c.get(f"/api/ui/items/{key}").json()
+    page["track"]["notes"][0]["text"] = "Corrected here."
+    assert home.c.put(f"/api/ui/items/{key}/track?rev={page['track_rev']}", json=page["track"]).status_code == 200
+    home.idle()
+    assert "Corrected here." in track.read_text(encoding="utf-8")
+    page = home.c.get(f"/api/ui/items/{key}").json()
+    page["track"]["notes"] = []
+    assert home.c.put(f"/api/ui/items/{key}/track?rev={page['track_rev']}", json=page["track"]).status_code == 200
+    home.idle()
+    assert not track.exists() or "Corrected here." not in track.read_text(encoding="utf-8")
+    assert appmod.run_scheduled(home.store, home.svc) == []
+
+
+def test_facts_changed_while_nobody_was_told_are_written_at_the_next_check(home):
+    """The facts are there and the files aren't: the server was stopped between the two."""
+    key = next(k for k, i in home.svc.items.items() if i.title.startswith("Film 1"))
+    page = home.c.get(f"/api/ui/items/{key}").json()
+    note = dict(page["track"]["notes"][0], text="Corrected here.")
+    home.store.save_track("movies/tt0000001", dict(home.repo.bundles["movies/tt0000001"], notes=[note], official=[note["id"]]))
+    home.restart()
+    home.day()
+    assert "Corrected here." in home.film(1).with_name("Film 1.zxx.srt").read_text(encoding="utf-8")
+    assert appmod.run_scheduled(home.store, home.svc) == []
+
+
+def test_a_deleted_file_comes_back_also_when_the_library_was_read_just_then(home, monkeypatch):
+    """It was noted as put back before the title was sure to be queued, and stayed away for good."""
+    track = home.film(1).with_name("Film 1.zxx.srt")
+    track.unlink()
+    real = home.svc.enqueue_if_current
+    monkeypatch.setattr(home.svc, "enqueue_if_current", lambda item, trigger: False)  # (a scan has replaced the item)
+    appmod.run_scheduled(home.store, home.svc)
+    monkeypatch.setattr(home.svc, "enqueue_if_current", real)
+    home.day()
+    assert track.is_file()
+    track.unlink()
+    home.day()
+    assert not track.exists()  # deleted a second time: not wanted
+
+
+def test_facts_hidden_here_do_not_keep_a_title_nobody_has_facts_for_busy(home, monkeypatch):
+    home.store.save_layer("movies/tt0000001", {"hidden": ["a"]})
+    del home.repo.bundles["movies/tt0000001"]
+    home.svc.forget_community(None)
+    for _ in range(2):
+        home.day()
+    seen = _reads(home, monkeypatch)
+    assert home.state(1)["status"] == "missing" and appmod.run_scheduled(home.store, home.svc) == [] and seen == []
+
+
+def test_a_video_renamed_while_its_files_are_written_keeps_them_known(home, monkeypatch):
+    """Radarr renamed the video and our files a moment before the new ones were written: written under the old name,
+    they took the record of the renamed ones with them, which then stayed for good."""
+    video, svc = home.film(1), home.svc
+    renamed = video.with_name("Film 1 - 4K.mkv")
+
+    def rename(*_):  # called just before the files are written
+        if video.exists():
+            for old in sorted(video.parent.iterdir(), key=lambda p: p != video):
+                rest = old.name[len("Film 1"):].replace(".zxx", "").replace(".mis", ".2")
+                old.rename(old.with_name("Film 1 - 4K" + rest))
+    monkeypatch.setattr(svc, "_take_over", rename)
+    home.repo.bundles["movies/tt0000001"]["notes"][0]["text"] = "Another fact."
+    svc.forget_community(None)
+    home.day()
+    monkeypatch.undo()
+    for _ in range(2):
+        home.day()
+    assert renamed.is_file()
+    assert sorted(p.name for p in video.parent.iterdir()) == [
+        "Film 1 - 4K.en.srt", "Film 1 - 4K.mis.srt", "Film 1 - 4K.mkv", "Film 1 - 4K.zxx.srt"]
