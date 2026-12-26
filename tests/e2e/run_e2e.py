@@ -1270,10 +1270,14 @@ def main(root: Path) -> None:
         assert not store.settings.libraries and not store.settings.path_mappings
         page.locator("#retry-libs").click()
         expect(page.locator("#next-1")).to_be_enabled()
+        service.connection_revision = "as after a restart of the container"
+        page.locator("#next-1").click()
+        expect(page.locator("#lib-msg")).to_contain_text("read again")
+        expect(page.locator("#next-1")).to_be_enabled()
         page.locator("#next-1").click()
         expect(page.get_by_role("heading", name="Where facts come from")).to_be_visible()
         assert store.settings.libraries == ["1"] and store.settings.path_mappings["/movies"] == mapped
-        ok("a timed-out library save stays on the selection step and succeeds on retry")
+        ok("a timed-out library save stays on the selection step and succeeds on retry, and a list read before a restart is read again")
 
         # 4. AI provider
         expect(page.get_by_role("heading", name="Where facts come from")).to_be_visible()

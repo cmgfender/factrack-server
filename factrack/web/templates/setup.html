@@ -294,6 +294,12 @@ submitStep("#next-1", "#lib-msg", async () => {
       const saved = await saveLibrary();
       if (saved.warning) throw new Error(saved.warning);
     } catch (e) {
+      if (e.status === 409) {
+        // Most often the container was started again, to map the folder this page couldn't find.
+        S.sources = (await api("/api/ui/media")).sources;
+        await loadLibs();
+        return show($("#lib-msg"), "Something changed since this list was read, so it was read again. Check it, then press Continue.");
+      }
       $("#retry-libs").textContent = "Reload libraries";
       $("#retry-libs").hidden = false;
       throw e;

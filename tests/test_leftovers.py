@@ -1767,3 +1767,17 @@ def test_a_video_renamed_while_its_files_are_written_keeps_them_known(home, monk
     assert renamed.is_file()
     assert sorted(p.name for p in video.parent.iterdir()) == [
         "Film 1 - 4K.en.srt", "Film 1 - 4K.mis.srt", "Film 1 - 4K.mkv", "Film 1 - 4K.zxx.srt"]
+
+
+def test_a_container_started_again_during_setup_still_offers_the_facts(home):
+    """Setup names a folder it can't write to, and what helps is outside its pages: the container is started again with
+    another user. The page, still open, went on with an empty library and offered no facts at the end."""
+    home.store.update_settings(setup_complete=False)
+    home.restart()
+    assert not home.svc.items
+    assert home.c.get("/api/ui/setup/trouble").json() == {"trouble": None}
+    assert home.c.get("/api/ui/items?limit=6").json()["matching"] == 2
+    assert home.c.get("/api/ui/community-matches?suggest=true").json()["suggestions"]
+    home.store.update_settings(media_folders=[])  # nothing chosen yet: nothing is read
+    home.svc.items.clear()
+    assert home.c.get("/api/ui/items?limit=6").json()["matching"] == 0

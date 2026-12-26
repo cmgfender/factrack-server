@@ -349,7 +349,12 @@ class Service:
             for lib in libs:
                 lib["source"] = source
                 if lib["key"] in wanted:
-                    for it in srv.items(lib):
+                    try:
+                        rows = srv.items(lib)
+                    except httpx.HTTPError as e:
+                        e.library = lib["title"]  # (setup says which one, so it can be left out)
+                        raise
+                    for it in rows:
                         it.extra["library"] = lib["title"]
                         items[it.rating_key] = it
             return libs, items

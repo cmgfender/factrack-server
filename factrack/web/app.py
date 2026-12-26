@@ -454,6 +454,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     scan_lock, last_scan_try = threading.Lock(), [float("-inf")]
 
+    def library_chosen() -> bool:
+        s = store.settings
+        return any(k == "files" or (s.libraries if k == "plex" else getattr(s, f"{k}_libraries")) for k in s.sources())
+
     def ensure_scanned(wait: bool = True, patience: float | None = SCAN_PATIENCE_S):
         """Read the libraries on first use. With nothing found (the media server is off, or the library is empty)
         this is tried again at most every RESCAN_EVERY_S, by one request at a time: every app request used to
@@ -461,8 +465,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         wait=False: read them in the background instead, and don't wait for a reading already under way.
         patience: how long a request waits for a reading already under way (a big library after a start can take
         minutes) before it is answered 503 "try again", instead of holding one of the server's request threads
-        and answering "not in your libraries" for a title that is. None: wait for it (background work)."""
-        if not store.settings.setup_complete or service.items:
+        and answering "not in your libraries" for a title that is. None: wait for it (background work).
+        Also during setup, once the libraries are chosen: a container started again halfway, to put right the
+        permissions or the folder that setup named, showed an empty library and offered no facts at the end."""
+        if service.items or not (store.settings.setup_complete or library_chosen()):
             return
         if not wait:
             if not scan_lock.locked():
@@ -878,6 +884,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             name = plexmod.media_app(kind)
             if isinstance(e, httpx.HTTPStatusError) and e.response.status_code in (401, 403):
                 raise HTTPException(502, f"{name} denied access. Sign in again and retry the library selection.")
+            if library := getattr(e, "library", None):
+                raise HTTPException(502, f"{name} didn't list what's in {library}, so your selection wasn't saved. "
+                                         f"Try again, or go on without {library} and add it later in Settings.")
             raise HTTPException(502, f"Couldn't read all selected libraries from {name}. "
                                      "Your selection wasn't saved. Check the connection and try again.")
 
@@ -1866,11 +1875,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         """add_facts also queues every title the community covers. It never calls an AI provider."""
         s = store.settings
         if not s.setup_complete:
-            sources = s.sources()
-            if not sources:
+            if not s.sources():
                 raise HTTPException(400, "Go back to step 1 and choose where your media is.")
-            source = sources[0]
-            if source != "files" and not (s.libraries if source == "plex" else getattr(s, f"{source}_libraries")):
+            if not library_chosen():
                 raise HTTPException(400, "Go back to step 2 and pick at least one library.")
             store.update_settings(setup_complete=True, first_version=HIGHLIGHTS[0][0])
         queued = len(owed_facts(store, service, set(), asked=True)) if add_facts else 0
