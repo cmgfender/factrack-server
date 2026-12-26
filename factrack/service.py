@@ -515,7 +515,7 @@ class Service:
                 errors[source] = media_trouble(source, e)
                 first_error = first_error or e
                 log.warning("Couldn't read the titles from %s: %s", media_app(source) if source != "files" else "the media folders", e)
-                got = {k: it for k, it in self.items.items() if it.source == source}
+                got = {k: it for k, it in list(self.items.items()) if it.source == source}
                 libs = [lib for lib in self.libraries if lib.get("source") == source]
             libraries += libs
             items.update(got)
@@ -766,7 +766,7 @@ class Service:
     def _unmatched(self, path: str, before: dict) -> None:
         """An earlier lookup matched this file by name to a title it can't surely be (more than one has the name): the
         subtitle files beside it hold that title's notes. They go, and the owner picks the title on its page."""
-        owners = [k for k, it in self.items.items() if path in it.files]  # with S01E01-E02, each episode's title
+        owners = [k for k, it in list(self.items.items()) if path in it.files]  # with S01E01-E02, each episode's title
         if any(self.store.get_state(k).get("status") in ("queued", "working") for k in owners):
             return  # being written right now: the next scan's lookup decides
         for k in owners:
@@ -821,7 +821,7 @@ class Service:
             new.files = old.files
         self.items[key] = new
         # and the other episodes a file holding several has (S01E01-E02), each a title of its own
-        for k in [k for k in self.items if k.startswith(key + "-e")]:
+        for k in [k for k in list(self.items) if k.startswith(key + "-e")]:
             del self.items[k]
         first = found.get("episode")
         if found.get("kind") == "episode" and isinstance(first, int):
@@ -1163,7 +1163,7 @@ class Service:
         were written beside those, where Jellyfin never looks. Not one that is a title's own video too."""
         held = getattr(self, "_held", None)
         if held is None or held[0] is not self.items:
-            held = self._held = (self.items, {f for i in self.items.values() for f in i.files})
+            held = self._held = (self.items, {f for i in list(self.items.values()) for f in i.files})
         was = [p for f, p in zip(old.files, self._mapped(old)) if f not in held[1] and p.is_file()]
         if not was:
             return []
@@ -1215,6 +1215,7 @@ class Service:
         if track_key and not folders_mod.from_key(track_key):
             raise ValueError("That isn't a title Factrack knows how to find")
         first = self.items.get(re.sub(r"^(file-[0-9a-f]+)-e\d+$", r"\1", key))
+        wanted = int(track_key.rpartition("e")[2]) if track_key and track_key.startswith("tv/") else None
         if track_key and first is not None and first is not item and item.episode is not None and first.episode is not None:
             # a later episode of a file holding several (S01E01-E02): the pick is kept for the file, by its first one
             show_part, _, number = track_key.rpartition("e")
@@ -1245,6 +1246,11 @@ class Service:
         before = {k: self.items[k].track_key for k in others}
         for path in dict.fromkeys([item.files[0]] + [self.items[k].files[0] for k in others]):
             self._refresh_file(path)
+        if key not in self.items:
+            # The second episode in a file, and the file turned out to hold others (S02E05-E06, named S01E01-E02): each
+            # is a title of its own, under another key. This one is the one that was picked.
+            now = [it for it in list(self.items.values()) if it.files and it.files[0] == item.files[0]]
+            key = next((it for it in now if track_key and it.kind == "episode" and it.episode == wanted), now[0]).rating_key
         fresh = dict(status="new", origin=None, track_key=None, notes=0, sidecar=None, community_ids=[], community_print="")
         self.store.set_state(key, message="Matched by hand. Press Get facts.", **fresh)
         for k in others:

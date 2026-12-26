@@ -181,7 +181,7 @@ def diagnostics(store, service, checks: list[dict] | None) -> bytes:
         if checks is not None:
             write("check-setup.json", checks, ensure_ascii=False)
         titles = []
-        for key, item in service.items.items():
+        for key, item in list(service.items.items()):
             st = dict(store.get_state(key))
             st.pop("sync", None)
             titles.append({"rating_key": key, "title": item.label, "kind": item.kind, "track_key": item.track_key,
