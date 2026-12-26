@@ -90,6 +90,7 @@ def _name_fits(video: Path, code: str) -> bool:
 # first (this long), saves those notes so the player can show them, then writes the rest of the title.
 LIVE_FIRST_MS = 20 * 60_000
 FILL_TRIGGERS = ("fill", "fill-manual", "app-fill")  # Maximalist: write notes for the empty stretches
+ASKS_AI = ("bulk", "new", "nightly", "play", "manual", "regenerate", "fill", "fill-manual", "more-manual")  # (stop_ai)
 MORE_TRIGGERS = ("more-manual", "app-more")  # Find more: new facts anywhere, for a title that already has notes
 MORE_NOTES = 15  # the most notes one Find more adds
 
@@ -313,6 +314,7 @@ class Service:
         self._display_thread: threading.Thread | None = None
         self._display_change: tuple[int, dict | None] = (0, None)  # (how many display changes, settings before the last)
         self._triggers: dict[str, str] = {}  # queued key -> what asked for it (manual, bulk, new, nightly, play, app)
+        self._ai_stops = 0  # how many times Stop the AI was pressed
         self._from_ms: dict[str, int] = {}  # queued by an app: where the viewer starts watching
 
     # ---- Plex ----
@@ -416,7 +418,8 @@ class Service:
 
             reset = kind in active if disconnect else not same
             if reset and (self._triggers or self.current or self._rendering):
-                raise LibrarySelectionError("Factrack is still updating titles. Wait for it to finish and try again.")
+                raise LibrarySelectionError("Factrack is still updating titles. Wait for it to finish and try again." + (
+                    " Stop the AI, in the Library, makes that sooner." if self.ai_waiting() else ""))
             clear = {kind} if disconnect else {"plex", "files", *SERVER_KINDS} - {kind}
             if "plex" in clear:
                 updates.update(plex_url="", plex_token="", plex_name="", libraries=[])
@@ -4423,6 +4426,25 @@ class Service:
             self.queue.put(rating_key)
         self._ensure_worker()
 
+    def ai_waiting(self) -> int:
+        """How many titles in the queue may use the AI once it's their turn."""
+        s = self.store.settings
+        if s.ai_provider == "none" or s.notes_source == "community":
+            return 0
+        return sum(t in ASKS_AI for t in list(self._triggers.values()))
+
+    def stop_ai(self) -> int:
+        """The titles still waiting get what the community has, without the AI. One an app asked for goes on: someone is
+        about to watch it. Returns how many were changed; the title being worked on now is finished first."""
+        with self._media_lock:
+            keys = [k for k, t in self._triggers.items() if t in ASKS_AI]
+            for key in keys:
+                known = self.store.get_state(key).get("before") in ("ready", "empty", "review")
+                self._triggers[key] = trigger = "community" if known else "bulk-community"
+                self.store.set_state(key, queued_by=trigger)  # (a restart goes on the same way)
+            self._ai_stops += 1
+        return len(keys)
+
     def _ensure_worker(self) -> None:
         if self._worker and self._worker.is_alive():
             return
@@ -4471,9 +4493,10 @@ class Service:
             key = self.queue.get()
             self.current, worked = key, True
             trigger = before = None
-            changes = self._display_change[0]
+            changes, stops = self._display_change[0], self._ai_stops
             try:
-                trigger = self._triggers.pop(key, None)
+                with self._media_lock:  # (never between a look at what waits and a change to it: it waited for good)
+                    trigger = self._triggers.pop(key, None)
                 before = self.store.get_state(key).get("before")
                 if trigger is None:  # a stale entry: never treat it as a press of the button (no AI limits)
                     continue
@@ -4498,7 +4521,8 @@ class Service:
                     self.fill(key, trigger=trigger)
                 else:
                     self.process(key, trigger=trigger)
-                    self._maybe_fill(key)
+                    if self._ai_stops == stops:
+                        self._maybe_fill(key)
                 if self._display_change[0] != changes and key in self.items:  # a display setting changed meanwhile
                     self._rerender(key, self.items[key], self._display_change[1] or vars(self.store.settings).copy())
                 if key in self.items:

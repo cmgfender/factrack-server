@@ -3,6 +3,7 @@
 {% block body %}
 <div class="row lib-top">
   <div class="grow"><h1>Library</h1><p class="sub" style="margin:0" id="summary">Loading…</p>
+    <button class="btn small" id="stop-ai" title="The title it's writing now is finished. The others still get community facts." style="margin-top:8px" hidden>Stop the AI</button>
   </div>
   <details class="more" id="lib-actions"><summary class="btn">Library actions</summary><div class="menu">
   <button class="btn" id="rescan" title="Added something? This picks it up now instead of at the next scheduled check.">Find new titles</button>
@@ -426,6 +427,7 @@ async function load(force = false) {
   const episodes = ITEMS.filter(it => it.kind === "episode").length, movies = ITEMS.length - episodes;
   $("#summary").textContent = [movies && `${number(movies)} movie${movies === 1 ? "" : "s"}`,
     episodes && `${number(episodes)} episode${episodes === 1 ? "" : "s"}`].filter(Boolean).join(" · ") + (r.queue || r.current ? ` · ${r.queue + (r.current ? 1 : 0)} in progress` : "");
+  $("#stop-ai").hidden = !r.ai_waiting;
   if (!same) render();
   returnToPlace();
   // Check often only while something is being made; otherwise once a minute, and not while the tab is hidden. A slow
@@ -493,7 +495,7 @@ function confirmBulk(p, what) {
       ${noLimit ? "You have no daily or monthly limit." : "Limits apply as each job starts and may reset while titles wait."}</p>
       ${tok ? `<p>This month, each title has used about ${number(tok)} tokens on average.</p>` : ""}
       ${p.research_web ? "<p>Web research is on and can increase usage.</p>" : ""}
-      <p class="hint">${noLimit ? "" : `Current limits are ${limits.join(" and ")}. `}<a href="{{ base }}/settings#ai">${noLimit ? "Set" : "Change"} limits in Settings</a>.</p></div>`;
+      <p class="hint">${noLimit ? "" : `Current limits are ${limits.join(" and ")}. `}<a href="{{ base }}/settings#ai">${noLimit ? "Set" : "Change"} limits in Settings</a>. You can stop the AI at any time, here in the Library.</p></div>`;
   }
   $("#cw-body").innerHTML = body;
   $("#cw-go").textContent = !p.ai_most ? (community ? "Get community facts" : "Check saved facts")
@@ -542,6 +544,17 @@ async function startBulk(button) {
       (name && button.isConnected ? button : $("#lib-actions summary")).focus({ preventScroll: true });
   }
 }
+$("#stop-ai").onclick = async () => {
+  $("#stop-ai").disabled = true;
+  try {
+    const r = await api("/api/ui/stop-ai", { method: "POST" });
+    jobMessage("The AI stops after the title it’s on. The others still get community facts.", "ok");
+    if (r.by_itself) feedback.insertAdjacentHTML("beforeend", ` It starts again by itself for titles without facts. <a href="{{ base }}/settings#ai">Change when it writes</a>`);
+    await load();
+  } catch (e) {
+    jobMessage("Couldn’t stop the AI. Check your connection and try again.", "bad");
+  } finally { $("#stop-ai").disabled = false; }
+};
 $("#run-missing").onclick = e => startBulk(e.currentTarget);
 if (location.hash === "#check") {
   filter = ""; tab = ""; keep("tab", ""); keep("filter", ""); $("#sort").value = "matches";

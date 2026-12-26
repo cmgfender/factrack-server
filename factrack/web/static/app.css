@@ -380,7 +380,7 @@ dialog.costwarn::backdrop { background: rgba(0, 0, 0, .45); }
 .warnbox p { margin: 6px 0 0; }
 .warnbox.big { border-width: 2px; border-color: var(--bad, #c0392b); background: color-mix(in srgb, #c0392b 10%, transparent); }
 .warnbox.big > b { color: var(--bad, #c0392b); font-size: 17px; }
-.btn.danger.primary, .btn.primary.danger { background: var(--bad, #c0392b); border-color: var(--bad, #c0392b); }
+.btn.danger.primary, .btn.primary.danger { color: var(--accent-ink); background: var(--bad, #c0392b); border-color: var(--bad, #c0392b); }
 
 /* Where the media is (setup and Settings) */
 .choice b .pill { margin-left: 6px; vertical-align: 1px; }

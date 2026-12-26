@@ -1424,7 +1424,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             mark, changed = _changed_rows({it.rating_key: service.library_row(it) for it in list(service.items.values())}, since)
             if changed is not None:
                 return JSONResponse({"changed": changed, "mark": mark, "queue": service.queue.qsize(), "current": service.current,
-                                     "media_errors": sorted(set(service.scan_errors.values()))})
+                                     "ai_waiting": service.ai_waiting(), "media_errors": sorted(set(service.scan_errors.values()))})
         lang = store.settings.notes_lang or "en"
         for it in list(service.items.values()):
             d = service.library_row(it) if compact else service.item_dict(it)
@@ -1447,7 +1447,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if limit > 0:
             out = out[:limit]
         result = {"items": out, "matching": matching, "counts": counts, "queue": service.queue.qsize(),
-                  "current": service.current, "media_errors": sorted(set(service.scan_errors.values()))}
+                  "current": service.current, "ai_waiting": service.ai_waiting(),
+                  "media_errors": sorted(set(service.scan_errors.values()))}
         if mark:
             result["mark"] = mark
         return JSONResponse(result)  # (plain values already: FastAPI's own check of each took most of the time)
@@ -1500,6 +1501,13 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         items.sort(key=lambda it: it.rating_key not in listed)
         queued = sum(service.enqueue_if_current(it, trigger) for it in items)
         return {"queued": queued, "ai_left": ai_left}
+
+    @app.post("/api/ui/stop-ai")
+    def stop_ai():
+        """A long job was started by mistake, or costs more than expected: the rest goes on without the AI."""
+        stopped = service.stop_ai()
+        log.info("Stop the AI: %d waiting titles go on without it", stopped)
+        return {"stopped": stopped, "by_itself": store.settings.ai_when == "new"}
 
     @app.get("/api/ui/usage")
     def usage():

@@ -400,6 +400,15 @@ def check_library_filters(browser, shots):
     page.close()
 
 
+def readable(button) -> float:
+    """The contrast between a button's words and its own colour, as WCAG counts it."""
+    return button.evaluate("""b => {
+      const light = c => { const [r, g, b] = c.match(/[0-9.]+/g).map(v => v / 255)
+        .map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4); return .2126 * r + .7152 * g + .0722 * b; };
+      const s = getComputedStyle(b), [x, y] = [light(s.color), light(s.backgroundColor)].sort((p, q) => q - p);
+      return (x + .05) / (y + .05); }""")
+
+
 def check_library_jobs(browser, shots):
     """A preview never starts work. Keep failed, uncertain and successful outcomes distinct."""
     from urllib.parse import parse_qs, urlsplit
@@ -483,8 +492,28 @@ def check_library_jobs(browser, shots):
     expect(dialog).to_contain_text("may charge")
     expect(dialog.locator("[value=cancel]")).to_be_focused()
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+    for scheme in ("light", "dark"):  # (the red button had red words on it: it looked empty)
+        page.emulate_media(color_scheme=scheme)
+        page.wait_for_timeout(250)
+        assert readable(page.locator("#cw-go")) >= 4.5, scheme
+    page.screenshot(path=str(shots / "16-no-limits.png"))
     page.keyboard.press("Enter")
     expect(dialog).to_be_hidden()
+    stop = page.locator("#stop-ai")
+    expect(stop).to_be_hidden()
+    waiting = [2]
+    page.route("**/api/ui/items?*", lambda r: r.fulfill(json={"items": items, "queue": 3, "ai_waiting": waiting[0]}))
+    page.route("**/api/ui/stop-ai", lambda r: waiting.clear() or waiting.append(0) or r.fulfill(
+        json={"stopped": 2, "by_itself": True}))
+    page.route("**/api/ui/stop-ai", lambda r: r.abort(), times=1)
+    page.reload()
+    stop.click()
+    expect(message).to_contain_text("Couldn’t stop the AI")
+    stop.click()
+    expect(message).to_contain_text("The AI stops after the title it’s on")
+    expect(message.locator("a")).to_have_attribute("href", "/settings#ai")
+    expect(stop).to_be_hidden()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
     assert len(commits) == 3 and not errors, (commits, errors)
     page.close()
 
