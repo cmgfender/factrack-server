@@ -22,6 +22,7 @@ jobs:
       - name: Release build
         run: dotnet build Factrack -c Release
       - run: dotnet run --project Checks -c Release
+      - run: node check-settings.mjs
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'

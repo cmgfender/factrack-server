@@ -106,13 +106,17 @@ assert not search(movie,'fra')
 config('Off')
 assert not search(movie)
 config('Community')
+unavailable=[]
 for key in (movie,episode['Id']):
     matches = search(key)
     print('OBS matches',key,[r['Name'] for r in matches])
+    if not matches:
+        unavailable.append(key)
+        continue
     assert len(matches)==1
     srt = binary('/Providers/Subtitles/Subtitles/'+matches[0]['Id'])
     assert b' --> ' in srt and 'ⓘ' in srt.decode()
-print('PASS standalone community movie and episode including subtitle preview')
+if not unavailable: print('PASS standalone community movie and episode including subtitle preview')
 
 # Run the actual Factrack Server API on the Docker bridge. No real accounts or files.
 import sys
@@ -172,3 +176,5 @@ with TemporaryDirectory() as temp:
     assert b'The lighthouse is real.' in binary(f"/Videos/{movie}/{source}/Subtitles/{stream['Index']}/Stream.srt")
     print('PASS Jellyfin lists and streams trivia separately, original English subtitle unchanged')
     api.should_exit=True
+
+assert not unavailable, 'Community search did not return both titles'

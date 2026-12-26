@@ -19,6 +19,23 @@ public sealed class Provider(ILibraryManager library, IHttpClientFactory factory
     public string Name => "Factrack";
     public IEnumerable<VideoContentType> SupportedMediaTypes => [VideoContentType.Movie, VideoContentType.Episode];
 
+    private static async Task<HttpResponseMessage> Lookup(HttpClient client, Uri url, CancellationToken token)
+    {
+        // Retry a transient service or transport failure once within the same time budget.
+        try
+        {
+            var response = await client.GetAsync(url, token).ConfigureAwait(false);
+            if ((int)response.StatusCode < 500) return response;
+            response.Dispose();
+        }
+        catch (HttpRequestException e) when (e.HttpRequestError is HttpRequestError.ConnectionError
+            or HttpRequestError.NameResolutionError or HttpRequestError.ResponseEnded)
+        {
+        }
+        await Task.Delay(300, token).ConfigureAwait(false);
+        return await client.GetAsync(url, token).ConfigureAwait(false);
+    }
+
     public async Task<IEnumerable<RemoteSubtitleInfo>> Search(SubtitleSearchRequest request, CancellationToken cancellationToken)
     {
         var config = Plugin.Instance?.Configuration;
@@ -43,7 +60,9 @@ public sealed class Provider(ILibraryManager library, IHttpClientFactory factory
         try
         {
             using var client = factory.CreateClient(Name);
-            using var response = await client.GetAsync(url, cancellationToken).ConfigureAwait(false);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(7));
+            using var response = await Lookup(client, url, timeout.Token).ConfigureAwait(false);
             if (response.StatusCode == System.Net.HttpStatusCode.NotFound) return [];
             response.EnsureSuccessStatusCode();
             using var document = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false));
@@ -66,7 +85,8 @@ public sealed class Provider(ILibraryManager library, IHttpClientFactory factory
         catch (Exception e) when (e is HttpRequestException or JsonException or IOException ||
                                    (e is OperationCanceledException && !cancellationToken.IsCancellationRequested))
         {
-            log.LogWarning("Factrack {Source} lookup failed ({Reason}). Try again later.", source, e.GetType().Name);
+            var reason = e is HttpRequestException http ? http.StatusCode?.ToString() ?? http.HttpRequestError.ToString() : e.GetType().Name;
+            log.LogWarning("Factrack {Source} lookup failed ({Reason}). Try again later.", source, reason);
             return [];
         }
     }
