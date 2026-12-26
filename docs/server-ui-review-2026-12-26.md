@@ -15,6 +15,8 @@ The [follow-up run](https://github.com/cmgfender/factrack-server/actions/runs/52
 - **9–10** Failed loads clear the initial placeholders, offer a retry and distinguish stale results. Plain folders offer subtitle guidance without a pairing prompt.
 - **11** The optional Webhook instructions now supply the two-field JSON template. A receiver test verifies a templated, hyphenated Jellyfin ID reaches the expected queue entry. The third-party plugin itself was not installed in this test.
 
+The [full walkthrough](https://github.com/cmgfender/factrack-server/actions/runs/52027698995) initially stopped at a selector for the former TV tab. The test now activates the library button with Enter and verifies both the pressed state and retained focus before continuing the search and history checks.
+
 ## Original observations · Library scope and settings
 
 1. **A show can reach across libraries.** Add one episode of The Crossing to TV and another to TV 4K. In Everything, expand the first group. Its one-episode heading contains two rows. Select TV and click Get facts for this show. The preview says two titles. We canceled the preview. The UI keys open groups and matches episodes by name alone and sends only `show` to `run-missing`. Use a library and stable series ID throughout expansion, remembered state, preview and confirmation. Show the library and episode count in the dialog. Test remakes, renamed libraries and search subsets too. See `library.html` lines 182–203, 359–365 and 493–511, plus `web/app.py` lines 1195–1218.
@@ -37,6 +39,6 @@ The [follow-up run](https://github.com/cmgfender/factrack-server/actions/runs/52
 
 ## Checks
 
-- [Browser observations](https://github.com/cmgfender/factrack-server/actions/runs/52025477737) and [expanded run](https://github.com/cmgfender/factrack-server/actions/runs/52025672139) completed. Success means the probes ran. The issues above remain open.
+- [Browser observations](https://github.com/cmgfender/factrack-server/actions/runs/52025477737) and [expanded run](https://github.com/cmgfender/factrack-server/actions/runs/52025672139) completed. Success means the probes ran. The branch fixes and retests are recorded above.
 - Chromium 161 and WebKit 27.2 checked the Library and Settings at 320, 360, 390, 768 and 1280 CSS px. No page-level horizontal overflow in those cases. Setup, title details, Now playing, a folder-only library, empty/error states and How to watch were also sampled.
 - [Existing release tests](https://github.com/cmgfender/factrack-server/actions/runs/51347276121) had passed 1,006 tests, 10 subtests and 60 walkthrough checks before this review.
