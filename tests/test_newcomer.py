@@ -155,3 +155,23 @@ def test_an_address_typed_wrong_gets_a_page_with_the_way_back(tmp_path):
     for path, accept in (("/now-playing", "*/*"), ("/api/v1/nothing", "text/html"), ("/static/gone.js", "text/html")):
         r = c.get(path, headers={"accept": accept})
         assert r.status_code == 404 and r.json() == {"detail": "Not Found"}, path
+
+
+def test_a_media_server_that_is_still_starting_is_said_so(tmp_path):
+    """Everything started at once, as after a reboot: Jellyfin, Emby and Plex answer 503 for a while. Setup said "it
+    answered with an error, 503", and at a localhost address that the address was wrong, which it wasn't."""
+    import httpx
+    from fastapi.testclient import TestClient
+
+    from factrack.config import Store
+    from factrack.service import Service
+    from factrack.web.app import create_app
+    store, starting = Store(tmp_path), httpx.MockTransport(lambda r: httpx.Response(503))
+    c = TestClient(create_app(store=store, service=Service(store, media_transport=starting, plex_transport=starting),
+                              background=False), base_url="http://127.0.0.1:8642")
+    for r in (c.post("/api/ui/jellyfin/check", json={"url": "http://localhost:8096"}),
+              c.post("/api/ui/emby/signin", json={"url": "http://192.168.1.5:8096", "username": "a", "password": "b"}),
+              c.post("/api/ui/plex/connect", json={"urls": ["http://127.0.0.1:32400"], "token": "x" * 20})):
+        said = r.json()["detail"]
+        assert r.status_code == 502 and "still starting" in said and "in a minute" in said, said
+        assert "503" not in said and "own container" not in said, said

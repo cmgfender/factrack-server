@@ -785,7 +785,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             token = matches[0]["token"]
         if not token:
             raise HTTPException(400, "Sign in with Plex or paste a token first")
-        errors = []
+        errors, silent = [], False
         for url in [tidy(u) for u in urls if u and u.strip()]:
             if not usable(url):
                 errors.append(f"{url} (not an address: it looks like http://192.168.1.10:32400)")
@@ -801,12 +801,13 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 ident = px.identity()
             except httpx.HTTPError as e:
                 errors.append(f"{url} ({trouble(e)})")
+                silent = silent or own_machine(url) and isinstance(e, httpx.TransportError)
                 continue
             switched = _change_media("plex", server_id=ident.pop("machine_id", ""), plex_url=url,
                                      plex_token=token, plex_name=ident.get("name") or "")
             return {"ok": True, "url": url, **ident, **switched}
         raise HTTPException(502, "Couldn't reach the server. Tried: " + "; ".join(errors) + (
-            ". " + LOCALHOST_HELP.format("Plex", 32400) if any(own_machine(tidy(u)) for u in urls) else ""))
+            ". " + LOCALHOST_HELP.format("Plex", 32400) if silent else ""))
 
     def _token_may_go(url: str) -> bool:
         try:
@@ -985,7 +986,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 to, asked, _ = str(e.response.headers.get("location") or "").partition("/System/Info/Public")
                 if asked and usable(to):  # (http:// to https://, most often; not to a sign-in page in front of it)
                     raise HTTPException(400, f"That address sends visitors on to {to}. Use that one.")
-            if own_machine(url):
+            if isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 503:
+                raise HTTPException(502, media_trouble(kind, e, "Try again in a minute."))
+            if own_machine(url) and isinstance(e, httpx.TransportError):  # (an answer means the address is right)
                 raise HTTPException(502, f"Couldn't reach {srv.name} there. {LOCALHOST_HELP.format(srv.name, 8096)}")
             raise HTTPException(502, f"Couldn't reach {srv.name} at that address ({trouble(e)}). Check the "
                                 "address and port (Jellyfin and Emby usually use 8096).")

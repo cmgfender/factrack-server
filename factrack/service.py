@@ -181,6 +181,8 @@ def media_trouble(source: str, e: Exception, again: str = "Factrack tries again 
     if isinstance(e, httpx.HTTPStatusError) and e.response.is_redirect:
         return (f"The address in Settings isn't {name} itself: it sends visitors on to another one. "
                 f"Is there a sign-in page in front of {name}? {again}")
+    if isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 503:  # (while it starts, all three say this)
+        return f"{name} is still starting, or busy. {again}"
     if isinstance(e, httpx.HTTPStatusError):
         return f"{name} answered with an error ({e.response.status_code}). {again}"
     if isinstance(e, (httpx.TransportError, httpx.DecodingError, httpx.TooManyRedirects)):

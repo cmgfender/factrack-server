@@ -79,7 +79,8 @@ def trouble(e: Exception) -> str:
         if e.response.is_redirect:
             return "it sends visitors on to another address"
         return {401: "it wants a sign-in", 403: "it didn't let Factrack in", 404: "it has nothing there",
-                429: "it's getting too many requests just now"}.get(
+                429: "it's getting too many requests just now",
+                503: "it's still starting, or busy: try again in a minute"}.get(
                     e.response.status_code, f"it answered with an error, {e.response.status_code}")
     said = str(e)
     if isinstance(e, httpx.TimeoutException):
