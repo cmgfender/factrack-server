@@ -1438,7 +1438,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                   "current": service.current, "media_errors": sorted(set(service.scan_errors.values()))}
         if mark:
             result["mark"] = mark
-        return JSONResponse(result) if compact else result
+        return JSONResponse(result)  # (plain values already: FastAPI's own check of each took most of the time)
 
     @app.post("/api/ui/items/{key}/run")
     def run_item(key: str, regenerate: bool = False, fill: bool = False, more: bool = False, community: bool = False):

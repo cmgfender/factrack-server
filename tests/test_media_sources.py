@@ -1349,3 +1349,64 @@ def test_playing_a_file_with_two_episodes_asks_for_the_facts_of_both(tmp_path, k
     store.set_state(f"{kind}-e9", status="ready")
     assert client.post(url, json=event).json() == {"ok": True}
     assert asked[2:] == [(f"{kind}-e9-e2", "play")]
+
+
+# ---------- a whole library's check, asked of the disk ----------
+
+def _questions(monkeypatch, root: Path, f) -> int:
+    """How often f asked for something under this folder: over a network share, each one is a trip."""
+    import os
+    n = 0
+
+    def counted(name):
+        real = getattr(os, name)
+
+        def ask(path=".", *a, **k):
+            nonlocal n
+            n += isinstance(path, (str, Path)) and str(path).startswith(str(root))
+            return real(path, *a, **k)
+        return ask
+    with monkeypatch.context() as m:
+        for name in ("stat", "lstat", "scandir", "listdir"):
+            m.setattr(os, name, counted(name))
+        f()
+    return n
+
+
+def test_a_library_check_asks_the_disk_little(tmp_path, monkeypatch):
+    """Four .nfo files and eight Subs folders were looked for beside every title, on each scan and nightly check."""
+    from factrack.config import Store
+    from factrack.service import Service
+    media = tmp_path / "media"
+    for n in range(20):
+        _video(media, f"Film {n} (2001) {{imdb-tt00000{n:02}}}/Film {n}.mkv")
+        _video(media, f"A Show {{tvdb-1}}/Season 01/A Show - S01E{n + 1:02}.mkv")
+    svc = Service(Store(tmp_path / "config"))
+    svc.store.update_settings(setup_complete=True, media_roots=[str(media)], media_folders=[str(media)],
+                              community_enabled=False)
+    assert _questions(monkeypatch, media, svc.scan) < 100  # 40 titles in 22 folders
+    assert len(svc.items) == 40
+    assert _questions(monkeypatch, media, lambda: [svc.copy_changed(k, i) for k, i in svc.items.items()]) < 130
+
+
+@pytest.mark.parametrize("nfo", ["Film.nfo", "Film.NFO", "movie.nfo"])
+def test_an_nfo_is_still_read_when_the_folder_lists_one(tmp_path, nfo):
+    _video(tmp_path, "Somebody/Film.mkv").with_name(nfo).write_text("https://www.imdb.com/title/tt0000005/")
+    _video(tmp_path, "Shows/Season 1/S01E02.mkv")
+    (tmp_path / "Shows/tvshow.nfo").write_text('<tvshow><title>Shows</title><uniqueid type="imdb">tt0000006</uniqueid></tvshow>')
+    found = {i.track_key for i in folders.scan([str(tmp_path)])[0]}
+    assert found == {"tv/tt0000006/s01e02", None if nfo == "Film.NFO" else "movies/tt0000005"}
+
+
+@pytest.mark.parametrize("folder", ["Subs", "subs", "Subtitles", "subtitles", "Subs/Film", "SUBS"])
+def test_a_new_file_in_a_subs_folder_is_a_change(tmp_path, folder):
+    from factrack.config import Store
+    from factrack.service import Service
+    video = _video(tmp_path, "Film [1080p]/Film [1080p].mkv" if folder != "Subs/Film" else "Film/Film.mkv")
+    svc = Service(Store(tmp_path / "config"))
+    item = folders.scan([str(tmp_path)])[0][0]
+    before = svc.copy_stamp(item)
+    (video.parent / folder).mkdir(parents=True)
+    assert svc.copy_stamp(item) == before
+    (video.parent / folder / "English.srt").write_text(SRT)
+    assert (svc.copy_stamp(item) != before) == (folder != "SUBS")

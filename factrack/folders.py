@@ -118,11 +118,12 @@ def _learn(found_videos: list[Path], told: dict[str, dict], looked_up: dict, roo
 
 
 def videos(roots: list[str], extras: list[Path] | None = None, strays: list[Path] | None = None,
-           codes: tuple[str, ...] = ()) -> list[Path]:
+           codes: tuple[str, ...] = (), listed: dict[str, set[str]] | None = None) -> list[Path]:
     """Every video file under the folders, in a stable order. Hidden files and folders, extras and samples are not
     titles (SPEC Appendix D); the extras beside a title (Heat (1995)-trailer.mkv) go in `extras`, if given. Doesn't
     follow links to folders, so a loop can't trap it. Subtitle files in one of `codes` (Film.zxx.srt) with no video
-    of that name beside them go in `strays`, if given: whose they are is for the caller to say."""
+    of that name beside them go in `strays`, if given: whose they are is for the caller to say. The .nfo files of each
+    folder read go in `listed`, if given (see nfo_for)."""
     out: list[Path] = []
     bad: list[str] = []
     discs: list[str] = []
@@ -133,6 +134,8 @@ def videos(roots: list[str], extras: list[Path] | None = None, strays: list[Path
             log.warning("Media folder %s isn't there (is it mounted into the container?)", root)
             continue
         for dirpath, dirnames, filenames in os.walk(base, onerror=lambda e: log.warning("Can't read %s", e.filename)):
+            if listed is not None:
+                listed[dirpath] = {f.lower() for f in filenames if f[-4:].lower() == ".nfo"}
             discs += [_shown(dirpath) for d in dirnames if d.lower() in DISC_DIRS]
             dirnames[:] = sorted(d for d in dirnames
                                  if not d.startswith(".") and d.lower() not in SKIP_DIRS | DISC_DIRS)
@@ -191,10 +194,17 @@ def _read_small(p: Path, limit: int = 256 * 1024) -> str | None:
     return None
 
 
-def nfo_for(video: Path) -> tuple[str | None, str | None]:
-    """The .nfo beside the video (or movie.nfo in its folder), and tvshow.nfo in the show's folder."""
-    nfo = _read_small(video.with_suffix(".nfo")) or _read_small(video.parent / "movie.nfo")
-    show = _read_small(video.parent / "tvshow.nfo") or _read_small(video.parent.parent / "tvshow.nfo")
+def nfo_for(video: Path, listed: dict[str, set[str]] | None = None) -> tuple[str | None, str | None]:
+    """The .nfo beside the video (or movie.nfo in its folder), and tvshow.nfo in the show's folder. With `listed` (the
+    .nfo files in each folder, from videos()), a file it doesn't have isn't asked for: four questions a title that
+    were nearly always "no", each one a trip over a network share."""
+    def read(p: Path) -> str | None:
+        there = (listed or {}).get(str(p.parent))
+        if there is not None and p.name.lower() not in there and p.name.isascii():
+            return None
+        return _read_small(p)
+    nfo = read(video.with_suffix(".nfo")) or read(video.parent / "movie.nfo")
+    show = read(video.parent / "tvshow.nfo") or read(video.parent.parent / "tvshow.nfo")
     return nfo, show
 
 
@@ -302,11 +312,12 @@ def from_key(key: str | None) -> dict:
     return {}
 
 
-def identify(video: Path, root: str = "", matches: dict | None = None, looked_up: dict | None = None) -> dict:
+def identify(video: Path, root: str = "", matches: dict | None = None, looked_up: dict | None = None,
+             listed: dict[str, set[str]] | None = None) -> dict:
     """What a file is (see _identify), with a part's number taken off a film's name: "Some Film cd1.avi" and
     "Some Film cd2.avi" with no year in their names were two films called "Some Film cd1" and "Some Film cd2",
     looked up by those names, and never joined as the two halves of one film."""
-    found = _identify(video, root, matches, looked_up)
+    found = _identify(video, root, matches, looked_up, listed)
     title = found.get("title")
     m = _PART.search(title) if found.get("kind") == "movie" and isinstance(title, str) and _PART.search(video.stem) else None
     # ("Part 1" is left alone: with no year to go by, "Deathly Hallows Part 1" and "Part 2" are two films.)
@@ -332,10 +343,11 @@ def called(video: str, root: str) -> str:
     return lookup_mod.norm(fk.identify(str(Path(video).relative_to(root)) if inside else video, None, None).get("title") or "")
 
 
-def _identify(video: Path, root: str = "", matches: dict | None = None, looked_up: dict | None = None) -> dict:
+def _identify(video: Path, root: str = "", matches: dict | None = None, looked_up: dict | None = None,
+              listed: dict[str, set[str]] | None = None) -> dict:
     """What a file is: the owner's own pick first, then names and .nfo files, then an earlier lookup."""
     rel = str(video.relative_to(root)) if root and str(video).startswith(str(Path(root)) + os.sep) else video.name
-    nfo, show_nfo = nfo_for(video)
+    nfo, show_nfo = nfo_for(video, listed)
     found = fk.identify(rel if root else str(video), nfo, show_nfo)
     picked = (matches or {}).get(str(video))
     if isinstance(picked, dict) and picked.get("key"):
@@ -408,7 +420,8 @@ def scan(roots: list[str], matches: dict | None = None, looked_up: dict | None =
     beside titles go in `extras`, and the owner's picks that followed their file to a new place in `moved` ({old
     path: new path}), if given. `told`: what Radarr and Sonarr said (see told()); what that settles goes in `learned`."""
     items, todo, seen = [], [], {}
-    found_videos = list(videos(roots, extras, strays, codes))
+    listed: dict[str, set[str]] = {}
+    found_videos = list(videos(roots, extras, strays, codes, listed))
     matches = dict(matches or {})
     for old, new in follow_moves(found_videos, matches).items():
         matches[new] = matches.pop(old)
@@ -427,10 +440,10 @@ def scan(roots: list[str], matches: dict | None = None, looked_up: dict | None =
         looked_up = {**(looked_up or {}), **news}
         if learned is not None:
             learned.update(news)
-    ids = {v: identify(v, root_of[v], matches, looked_up) for v in found_videos}
+    ids = {v: identify(v, root_of[v], matches, looked_up, listed) for v in found_videos}
 
     def same(v: Path) -> tuple:  # what the file's own name, tags and .nfo say (a lookup or a fix names only one part)
-        found = identify(v, root_of[v])
+        found = identify(v, root_of[v], listed=listed)
         return (found["key"], found.get("title"), found.get("year"), found.get("season"), found.get("episode"))
     # A film split into parts (Movie - pt1.mkv, Movie - pt2.mkv) is one title, as in Plex: its later parts join the
     # first part's title instead of becoming titles of their own. Only files the names say are the same title:
@@ -463,7 +476,7 @@ def scan(roots: list[str], matches: dict | None = None, looked_up: dict | None =
         if found["key"] is None and found.get("title") and found.get("by") != "viewer":
             todo.append({"path": str(video), "title": found["title"], "year": found.get("year"), "kind": found["kind"]})
         elif found.get("by") == "name" and lookup_mod.outdated((looked_up or {}).get(str(video))):
-            own = identify(video, root)  # looked up again by what its own name says
+            own = identify(video, root, listed=listed)  # looked up again by what its own name says
             if own["key"] is None and own.get("title"):
                 todo.append({"path": str(video), "title": own["title"], "year": own.get("year"), "kind": own["kind"]})
     for part, first in later.items():

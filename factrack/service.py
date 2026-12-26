@@ -14,6 +14,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import subprocess
 import tempfile
 import threading
@@ -296,6 +297,7 @@ class Service:
                     store.set_state(key, status="new", message="Stopped by a restart. It runs again at the next "
                                     "scheduled check, or press Get facts.")
         self._stamps: dict[str, str | None] = {}  # title being worked on -> its files when that began (_stamp_read)
+        self._listed: tuple[float, Path | None, list[str] | None] = (0.0, None, None)  # see _names_again
         self._nothing_yet = 0  # titles this job looked at that have no facts, for one line in the log
         self._place = 0  # counts the titles put in the queue, to keep their order over a restart
         self._display_lock = threading.Lock()  # one whole-library rewrite for a display change at a time
@@ -1357,22 +1359,36 @@ class Service:
         return (key in self._stamps and self.copy_stamp(item) not in (None, self._stamps[key])
                 or min(map(saved, self._mapped(item)), default=float("inf")) < 60)
 
-    def copy_stamp(self, item: PlexItem) -> str | None:
+    SUB_FOLDERS = ("subs", "subtitles", "Subs", "Subtitles")
+
+    @staticmethod
+    def _names_in(folder: Path) -> list[str] | None:
+        try:
+            return os.listdir(folder)
+        except OSError:
+            return None
+
+    def copy_stamp(self, item: PlexItem, names_in=None) -> str | None:
         """What a title's notes were fitted to: each video file (its size and time) and the subtitle files beside it
         and in its Subs folder, other than ours. None while a video can't be seen (a sleeping share): nothing to
-        compare then."""
+        compare then. `names_in` lists a folder; a check of the whole library passes one that remembers."""
         seen = []
         for video in self._mapped(item):
             try:
                 st = video.stat()
             except OSError:
                 return None
-            if not video.is_file():  # a DVD or Blu-ray folder gets no notes
+            if not stat.S_ISREG(st.st_mode):  # a DVD or Blu-ray folder gets no notes
                 continue
             seen.append((str(video), st.st_size, st.st_mtime_ns))
-            # Only names and file times, never contents: this runs over a whole library on each scheduled check
-            subs = list(video.parent.glob(f"{glob_escape(video.stem)}.*"))
-            for name in ("subs", "subtitles", "Subs", "Subtitles"):
+            # Only names and file times, never contents: this runs over a whole library on each scheduled check. The
+            # folder is read once and only what it lists is asked for: over a network share every question is a trip.
+            names = (names_in or self._names_in)(video.parent)
+            subs = [video.parent / n for n in names or () if n.startswith(f"{video.stem}.")]
+            lower = None if names is None else {n.lower() for n in names}
+            for name in self.SUB_FOLDERS:
+                if lower is not None and name.lower() not in lower:
+                    continue
                 for folder in (video.parent / name / video.stem, video.parent / name):
                     if folder.is_dir():
                         subs += folder.iterdir()
@@ -1389,11 +1405,19 @@ class Service:
             return None
         return hashlib.sha256(repr(sorted(seen)).encode("utf-8", "surrogateescape")).hexdigest()[:20]
 
+    def _names_again(self, folder: Path) -> list[str] | None:
+        """What a folder holds, remembered for a moment: a check of the whole library asks for a season's folder once
+        for each of its episodes."""
+        at, last, names = self._listed
+        if last != folder or not 0 <= time.monotonic() - at < 2:
+            self._listed = at, last, names = time.monotonic(), folder, self._names_in(folder)
+        return names
+
     def copy_changed(self, key: str, item: PlexItem) -> bool:
         """The title's video or its subtitles changed since its notes were fitted, under the same names: a better copy
         saved over the old one (Radarr or Sonarr keeping the file name), or subtitles Bazarr replaced or re-synced.
         Its notes stayed timed to what was there before. A title written before this was noted only notes it now."""
-        now = self.copy_stamp(item)
+        now = self.copy_stamp(item, self._names_again)
         if now is None:
             return False
         was = self.store.get_state(key).get("stamp")
