@@ -165,6 +165,7 @@ const useMatch = titleAction(async body => {
   try {
     const got = await api(`/api/ui/items/${KEY}/match`, { method: "POST", body });
     show($("#fix-msg"), !got.track_key ? "Back to guessing from the name." : body.show ? "Matched the whole show. Getting its facts now." : "Matched. Getting its facts now.", "ok");
+    if (got.rating_key !== KEY) { location.replace(BASE + "/title/" + encodeURIComponent(got.rating_key)); return; }
     await load();
   }
   catch (e) { show($("#fix-msg"), e.message, "bad"); }

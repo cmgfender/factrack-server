@@ -231,11 +231,14 @@ _SAME_SEASON = re.compile(r"([ ._-]{0,3}|(?: ?[+&] ?))(?:s(\d{1,3})(?=[ ._-]?e\d
 
 def last_episode(stem: str, first: int | None) -> int | None:
     """The last episode a file holds, from its name: S01E01-E02, S01E01E02, S01E01-02, S01E01.S01E02 (one of Sonarr's
-    ways) and 1x01-1x02 hold episodes 1 and 2 (identify() matches such a file to its first episode, SPEC Appendix D)."""
+    ways) and 1x01-1x02 hold episodes 1 and 2 (identify() matches such a file to its first episode, SPEC Appendix D).
+    `first` is the file's first one: with another than its name says (it was matched by hand, to episode 5), it still
+    holds as many (5 and 6)."""
     m = fk._SXXEXX.search(stem) or fk._NXNN.search(stem)
-    if first is None or not m or int(m.group(2)) != first:
+    if first is None or not m:
         return first
-    last, rest = first, stem[m.end():]
+    named = int(m.group(2))
+    last, rest = named, stem[m.end():]
     while True:
         again = _SAME_SEASON.match(rest)  # "-S01E02": the season said again (another one isn't in this file)
         if again and int(again.group(2) or again.group(3)) == int(m.group(1)):
@@ -245,10 +248,10 @@ def last_episode(stem: str, first: int | None) -> int | None:
         if not (more := _MORE_EPISODES.match(rest)):
             break
         n = int(more.group(1) or more.group(2) or more.group(3))
-        if not last < n < first + MAX_EPISODES_PER_FILE:
+        if not last < n < named + MAX_EPISODES_PER_FILE:
             break
         last, rest = n, rest[more.end():]
-    return last
+    return first + last - named
 
 
 _FOLDER_TAGS = re.compile(r"\{[^}]*\}|\[[^\]]*\]|\((?:19|20)\d\d\)")

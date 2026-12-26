@@ -251,7 +251,9 @@ class Service:
         self._repo_down_until: dict[str, float] = {}
         # Repositories whose index was read here before (kept over restarts, as fingerprints: an address can hold a
         # password), and those of them without one now -> titles in a row that weren't there either.
-        self._repos_known = {x for x in store._read_json(store.root / REPOS_KNOWN, []) if isinstance(x, str)}
+        known = store._read_json(store.root / REPOS_KNOWN, {})
+        self._repos_known: dict[str, int] = {k: n for k, n in known.items() if type(n) is int  # -> titles it listed
+                                             } if isinstance(known, dict) else {}
         self._repos_gone: dict[str, int] = {}
         self._odd: dict[tuple[str, str], float] = {}  # (repository, title) -> when its file couldn't be made sense of
         self._token_refused: tuple[str, float] | None = None  # the GitHub token GitHub said it doesn't know, and when
@@ -513,7 +515,7 @@ class Service:
                 errors[source] = media_trouble(source, e)
                 first_error = first_error or e
                 log.warning("Couldn't read the titles from %s: %s", media_app(source) if source != "files" else "the media folders", e)
-                got = {k: it for k, it in self.items.items() if it.source == source}
+                got = {k: it for k, it in list(self.items.items()) if it.source == source}
                 libs = [lib for lib in self.libraries if lib.get("source") == source]
             libraries += libs
             items.update(got)
@@ -764,7 +766,7 @@ class Service:
     def _unmatched(self, path: str, before: dict) -> None:
         """An earlier lookup matched this file by name to a title it can't surely be (more than one has the name): the
         subtitle files beside it hold that title's notes. They go, and the owner picks the title on its page."""
-        owners = [k for k, it in self.items.items() if path in it.files]  # with S01E01-E02, each episode's title
+        owners = [k for k, it in list(self.items.items()) if path in it.files]  # with S01E01-E02, each episode's title
         if any(self.store.get_state(k).get("status") in ("queued", "working") for k in owners):
             return  # being written right now: the next scan's lookup decides
         for k in owners:
@@ -819,7 +821,7 @@ class Service:
             new.files = old.files
         self.items[key] = new
         # and the other episodes a file holding several has (S01E01-E02), each a title of its own
-        for k in [k for k in self.items if k.startswith(key + "-e")]:
+        for k in [k for k in list(self.items) if k.startswith(key + "-e")]:
             del self.items[k]
         first = found.get("episode")
         if found.get("kind") == "episode" and isinstance(first, int):
@@ -1161,7 +1163,7 @@ class Service:
         were written beside those, where Jellyfin never looks. Not one that is a title's own video too."""
         held = getattr(self, "_held", None)
         if held is None or held[0] is not self.items:
-            held = self._held = (self.items, {f for i in self.items.values() for f in i.files})
+            held = self._held = (self.items, {f for i in list(self.items.values()) for f in i.files})
         was = [p for f, p in zip(old.files, self._mapped(old)) if f not in held[1] and p.is_file()]
         if not was:
             return []
@@ -1213,6 +1215,7 @@ class Service:
         if track_key and not folders_mod.from_key(track_key):
             raise ValueError("That isn't a title Factrack knows how to find")
         first = self.items.get(re.sub(r"^(file-[0-9a-f]+)-e\d+$", r"\1", key))
+        wanted = int(track_key.rpartition("e")[2]) if track_key and track_key.startswith("tv/") else None
         if track_key and first is not None and first is not item and item.episode is not None and first.episode is not None:
             # a later episode of a file holding several (S01E01-E02): the pick is kept for the file, by its first one
             show_part, _, number = track_key.rpartition("e")
@@ -1243,6 +1246,11 @@ class Service:
         before = {k: self.items[k].track_key for k in others}
         for path in dict.fromkeys([item.files[0]] + [self.items[k].files[0] for k in others]):
             self._refresh_file(path)
+        if key not in self.items:
+            # The second episode in a file, and the file turned out to hold others (S02E05-E06, named S01E01-E02): each
+            # is a title of its own, under another key. This one is the one that was picked.
+            now = [it for it in list(self.items.values()) if it.files and it.files[0] == item.files[0]]
+            key = next((it for it in now if track_key and it.kind == "episode" and it.episode == wanted), now[0]).rating_key
         fresh = dict(status="new", origin=None, track_key=None, notes=0, sidecar=None, community_ids=[], community_print="")
         self.store.set_state(key, message="Matched by hand. Press Get facts.", **fresh)
         for k in others:
@@ -1804,7 +1812,8 @@ class Service:
             paths, answered = None, False
         except (ValueError, RecursionError):
             paths = None
-        self._note_repo(url, paths is not None, answered)
+        if not self._note_repo(url, paths, answered):
+            paths = None
         with self._cache_lock:
             current = self._index.get(url)
             if epoch != self._index_epoch or current is not hit:
@@ -1834,22 +1843,28 @@ class Service:
         return ("nothing there any more. Its facts stay in your library, and if it's gone for good you can take it out"
                 if hashlib.sha256(url.encode()).hexdigest()[:32] in self._repos_known else "nothing published there yet")
 
-    def _note_repo(self, url: str, there: bool, answered: bool) -> None:
+    EMPTIED = 20, 10  # a collection of at least so many titles that lists less than one in so many of them now
+
+    def _note_repo(self, url: str, paths: frozenset | None, answered: bool) -> bool:
         """Remember which repositories have had an index, to tell one that never held anything from one that is gone
-        (renamed, made private, a sign-in page in front of it now): its facts must not go from the library with it."""
+        (renamed, made private, a sign-in page in front of it now) or was published nearly empty by mistake: its facts
+        must not go from every library with it. False when what it lists now can't be all it has."""
         mark = hashlib.sha256(url.encode()).hexdigest()[:32]
+        before = self._repos_known.get(mark)
+        there = paths is not None and not (before and before >= self.EMPTIED[0] and len(paths) * self.EMPTIED[1] < before)
         if there:
             self._repos_gone.pop(url, None)
-            if mark not in self._repos_known:
-                self._repos_known.add(mark)
+            if before != len(paths):
+                self._repos_known[mark] = len(paths)
                 try:
-                    self.store._write_json(self.store.root / REPOS_KNOWN, sorted(self._repos_known))
+                    self.store._write_json(self.store.root / REPOS_KNOWN, self._repos_known)
                 except OSError as e:
                     log.warning("Couldn't note a fact collection: %s", e)
-        elif answered and url not in self._repos_gone and (mark in self._repos_known or self._token_refused):
+        elif answered and url not in self._repos_gone and (before is not None or self._token_refused):
             self._repos_gone[url] = 0
-            log.warning("There are no facts at %s any more. The facts from there stay in your library. If it's gone for "
-                        "good, take it out of Settings", shown(url))
+            log.warning("The facts that were at %s aren't there any more. Those in your library stay. If they're gone for "
+                        "good, take that collection out of Settings", shown(url))
+        return there
 
     # ---- Quality tiers (SPEC 3.8) ----
     MAX_SMALL_BYTES = 1 << 20

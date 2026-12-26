@@ -289,6 +289,21 @@ def test_a_big_library_stops_asking_a_collection_that_is_gone(home):
     assert len(asked) < 40
 
 
+def test_a_collection_published_nearly_empty_takes_no_facts_away(home):
+    """One mistake in publishing would have emptied every library that reads it, by the next morning."""
+    films = {f"movies/tt{i:07}": home.repo.bundles["movies/tt0000001"] for i in range(100, 150)}
+    home.repo.bundles.update(films)
+    _nights(home, 1)
+    full, home.repo.bundles = home.repo.bundles, {}
+    _nights(home)
+    home.restart()
+    _nights(home)
+    assert home.srt() == ALL
+    home.repo.bundles = {k: b for k, b in full.items() if k != "movies/tt0000001"}  # (put right, less one title)
+    _nights(home)
+    assert home.srt() == ["Film 2.mis.srt", "Film 2.zxx.srt"]
+
+
 def test_one_damaged_file_costs_that_title_nothing(home):
     real = home.repo.handler
     home.svc.http_transport = httpx.MockTransport(
@@ -307,3 +322,22 @@ def test_an_empty_collection_doesnt_hold_up_the_others(home):
     _nights(home)
     assert home.state(1)["status"] == "missing" and home.srt() == ["Film 2.mis.srt", "Film 2.zxx.srt"]
     assert "nothing published there yet" in home.c.post("/api/ui/community/test").text
+
+
+# ---- one file, two episodes, named as the wrong ones ----
+
+@pytest.mark.parametrize("picked, now", [(6, [5, 6]), (2, [1, 2]), (1, [0, 1]), (0, [0, 1])])
+def test_the_second_episode_in_a_file_can_be_matched_to_any_number(home, picked, now):
+    """S02E05-E06 named S01E01-E02: the pick was kept, but the page answered with a server error and stayed on a title
+    that wasn't there any more."""
+    folder = home.media / "A Show {tvdb-1}"
+    folder.mkdir()
+    (folder / "A Show - S01E01-E02.mkv").write_bytes(b"video")
+    home.svc.scan()
+    second = next(k for k, i in home.svc.items.items() if i.kind == "episode" and i.episode == 2)
+    r = home.c.post(f"/api/ui/items/{second}/match", json={"imdb": "tt0000009", "season": 2, "episode": picked})
+    assert r.status_code == 200 and r.json()["track_key"] == f"tv/tt0000009/s02e{picked:02}"
+    assert home.c.get(f"/title/{r.json()['rating_key']}").status_code == 200
+    assert sorted(i.episode for i in home.svc.items.values() if i.kind == "episode") == now
+    home.svc.scan()  # (and it stays)
+    assert home.svc.items[r.json()["rating_key"]].track_key == f"tv/tt0000009/s02e{picked:02}"

@@ -580,7 +580,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             try:
                 expand_categories(list(changes["notes_categories"] or []))
             except (TypeError, ValueError) as e:
-                raise HTTPException(400, f"notes_categories: {e}")
+                raise HTTPException(400, f"notes_categories: {e}" if isinstance(e, ValueError) else
+                                    "notes_categories must be a list of names")
         if "schedule_every_h" in changes and changes["schedule_every_h"] not in SCHEDULE_STEPS:
             raise HTTPException(400, "Check every must be 1, 6, 12, 24 or 168 hours")
         if "schedule_hour" in changes and (not isinstance(changes["schedule_hour"], int)
@@ -618,7 +619,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if "community_extra" in changes:  # more note repositories, read after the default one
             extras = []
             for e in changes["community_extra"] or []:
-                if not isinstance(e, dict):
+                if not isinstance(e, dict) or any(not isinstance(e.get(k) or "", str) for k in ("repo", "url", "name")):
                     raise HTTPException(400, "community_extra must be a list of repositories")
                 repo = (e.get("repo") or "").strip().strip("/")
                 url = (e.get("url") or "").strip().rstrip("/")
@@ -920,7 +921,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         s = store.settings
         revision, loaded = service.connection_revision, service.index_loaded
         counts: dict[str, int] = {}
-        for it in service.items.values():
+        for it in list(service.items.values()):
             counts[it.source] = counts.get(it.source, 0) + 1
         out = []
         for src in s.sources():
@@ -1128,7 +1129,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             picked.append(p)
         switched = _change_media("files", disconnect=not picked, media_folders=[str(p) for p in picked])
         got = {**_rescan_after_change(), **switched}
-        files = [it for it in service.items.values() if it.source == "files"]
+        files = [it for it in list(service.items.values()) if it.source == "files"]
         return {**got, "videos": len(files), "matched": sum(1 for it in files if it.track_key),
                 "looking_up": sum(1 for it in files if not it.track_key and it.extra.get("by") == "name")}
 
@@ -1176,7 +1177,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         except ValueError as e:
             raise HTTPException(400, str(e))
         if new.track_key:  # what the community has comes at once; the AI only as Settings allow for a new title
-            service.enqueue(key, "new")
+            service.enqueue(new.rating_key, "new")
         return service.item_dict(new)
 
     # ---------------- UI API: AI ----------------
@@ -1404,7 +1405,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         ensure_scanned()
         # Titles made before the Library counted unchecked AI notes: count once from the saved notes and remember it.
         store.set_states({it.rating_key: {"unchecked": count_unchecked(store.load_track(it.track_key))}
-                          for it in service.items.values() if it.track_key
+                          for it in list(service.items.values()) if it.track_key
                           and "unchecked" not in store.get_state(it.rating_key)
                           and store.get_state(it.rating_key).get("status") in ("ready", "review", "empty")})
         out = []
@@ -1429,7 +1430,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             out.append(d)
         out.sort(key=lambda d: (d["kind"], (d["show_title"] or d["title"]).lower(), d["season"] or 0, d["episode"] or 0))
         counts: dict[str, int] = {}
-        for it in service.items:
+        for it in list(service.items):
             s = store.get_state(it).get("status") or "new"
             counts[s] = counts.get(s, 0) + 1
         matching = len(out)
@@ -1456,7 +1457,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         import hashlib
         from copy import copy
 
-        items = [it for key, it in service.items.items()
+        items = [it for key, it in list(service.items.items())
                  if not (library and it.extra.get("library") != library or show and it.show_title != show)
                  and ((status := store.get_state(key).get("status") or "new") in ("new", "missing", "error")
                       or status == "no-sources" and it.track_key and service.may_have_community_notes(it.track_key))]
@@ -2215,7 +2216,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     def _item_for_track(track_id: str) -> str:
         """The Plex item a track belongs to (the copy with a video this server can read, when there are several)."""
-        keys = [k for k, it in service.items.items() if it.track_key == track_id.strip("/")]
+        keys = [k for k, it in list(service.items.items()) if it.track_key == track_id.strip("/")]
         if not keys:
             raise HTTPException(404, "No title in this server's libraries has that track")
         return next((k for k in keys if service.local_video(service.items[k])), keys[0])
@@ -2426,7 +2427,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         ensure_scanned()
         ql = q.lower().strip()
         out = []
-        for key, it in service.items.items():
+        for key, it in list(service.items.items()):
             if it.source != "files" or (ql and ql not in it.label.lower()):
                 continue
             out.append({"id": key.split("-", 1)[1], "title": it.label, "kind": it.kind, "year": it.year,
@@ -2566,7 +2567,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         # (Show A/S01E01.mkv, Show B/S01E01.mkv) is settled by its folder's name, else it settles nothing.
         asked = PurePosixPath(name.replace("\\", "/")) if name else None
         hits = []
-        for key, it in service.items.items():
+        for key, it in list(service.items.items()):
             if it.source != "files" or not it.track_key or hash and hits:  # the same copy: sure, look no further
                 continue
             for f in it.files:
@@ -2771,12 +2772,12 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         meta = meta or {}
         if key in service.items:
             # and the other episodes of a file holding several (Jellyfin and Emby send one item for S01E01-E02)
-            keys = [key] + [k for k in service.items if k.startswith(key + "-e")]
+            keys = [key] + [k for k in list(service.items) if k.startswith(key + "-e")]
         else:  # several episodes at once: Plex sends one event for the show (or season), not one per episode
             show = meta.get("title") if meta.get("type") == "show" else meta.get("parentTitle") \
                 if meta.get("type") == "season" else None
             season = meta.get("index") if meta.get("type") == "season" else None
-            keys = [k for k, it in service.items.items() if show and it.kind == "episode" and it.show_title == show
+            keys = [k for k, it in list(service.items.items()) if show and it.kind == "episode" and it.show_title == show
                     and (season is None or it.season == season)]
         for k in keys:
             if (store.get_state(k).get("status") or "new") in ("new", "missing"):
@@ -3654,7 +3655,7 @@ def library_watch(store: Store, service: Service, last: dict) -> list[str]:
     last["known"] = set(service.items)
     elsewhere |= unread - last["known"]
     queued = list(arrived)
-    for key in service.items:
+    for key in list(service.items):
         if key in had and (store.get_state(key).get("status") or "new") != "new":
             continue  # looked at already since the last look (a webhook, or you)
         if key not in known and (store.get_state(key).get("status") or "new") in ("new", "missing"):
