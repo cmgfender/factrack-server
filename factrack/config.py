@@ -23,6 +23,11 @@ log = logging.getLogger("factrack")
 DEFAULT_COMMUNITY = "https://raw.githubusercontent.com/cmgfender/factrack/dist"  # built from main by CI
 
 
+def _in_address(url: str) -> list[str]:
+    """The keys a notification address holds: a bot's token, an app's token, a user key (see notify.address)."""
+    return [m for pair in re.findall(r"/bot([^/?]+)/|[?&](?:token|user)=([^&]+)", url) for m in pair if m] + sign_in(url)
+
+
 @dataclass
 class Settings:
     setup_complete: bool = False
@@ -89,7 +94,7 @@ class Settings:
     sub_prefix: str = "ⓘ "
     # Notifications (notify.py): one address, set with its own button in Settings. It works like a password.
     notify_url: str = ""
-    notify_kind: str = ""  # discord, ntfy or json; empty: told from the address
+    notify_kind: str = ""  # one of notify.KINDS; empty: told from the address
     notify_facts: bool = True
     notify_problems: bool = True
     auto_new_media: bool = True
@@ -123,7 +128,7 @@ class Settings:
 
     def secrets(self) -> list[str]:
         return [self.plex_token, self.ai_api_key, self.github_token, self.session_secret, self.webhook_key,
-                self.jellyfin_token, self.emby_token, self.opensubtitles_api_key, self.notify_url, *self.ai_api_keys.values(),
+                self.jellyfin_token, self.emby_token, self.opensubtitles_api_key, self.notify_url, *_in_address(self.notify_url), *self.ai_api_keys.values(),
                 *(p for url in self._addresses() for p in sign_in(url))]
 
     def _addresses(self) -> list[str]:

@@ -682,25 +682,27 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         all tests the saved one."""
         from .. import notify
         s = store.settings
-        if body.get("url") == "":
+        if body.get("url") == "" and not body.get("token"):
             store.update_settings(notify_url="", notify_kind="")
             return {**store.settings.public(), "message": "Notifications are off."}
         kind = str(body.get("kind") or "")
         if kind and kind not in notify.KINDS:
-            raise HTTPException(400, "kind must be discord, ntfy or json")
+            raise HTTPException(400, "kind must be one of " + ", ".join(notify.KINDS))
         try:
-            url = s.notify_url if "url" not in body else notify.check_url(body["url"]) if str(body["url"] or "").strip() else ""
+            given = {k: str(body.get(k) or "").strip() for k in ("url", "token", "to")}
+            new = any(k in body for k in given)
+            url = s.notify_url if not new else notify.address(kind or notify.kind_of(given["url"]), **given) if any(given.values()) else ""
         except ValueError as e:
             raise HTTPException(400, str(e))
         if not url:
             raise HTTPException(400, "Paste an address first.")
-        kind = kind or ("" if "url" in body else s.notify_kind) or notify.kind_of(url)
+        kind = kind or ("" if new else s.notify_kind) or notify.kind_of(url)
         try:
             notify.send(url, kind, "test", "Factrack notifications work", "You'll hear here about new facts, and about "
                         "problems only you can fix.", transport=service.notifier.transport)
         except (httpx.HTTPError, ValueError, UnicodeError) as e:
-            raise HTTPException(502, f"The test message didn't arrive: {notify.trouble(e)}. Nothing was saved."
-                                if "url" in body else f"The test message didn't arrive: {notify.trouble(e)}.")
+            raise HTTPException(502, f"The test message didn't arrive: {notify.trouble(e, kind)}. Nothing was saved."
+                                if new else f"The test message didn't arrive: {notify.trouble(e, kind)}.")
         store.update_settings(notify_url=url, notify_kind=kind)
         return {**store.settings.public(), "message": f"{notify.NAMES[kind]} took the test message."}
 

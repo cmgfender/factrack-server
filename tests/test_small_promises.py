@@ -463,7 +463,9 @@ def test_a_backup_writes_nowhere_else(name):
     ("https://discord.com/api/webhooks/1/x", "discord"), ("https://ptb.discord.com/api/webhooks/1/x", "discord"),
     ("https://discordapp.com/api/webhooks/1/x", "discord"), ("https://discord.com/channels/1", "json"),
     ("https://notdiscord.com/api/webhooks/1/x", "json"), ("https://discord.com.example/api/webhooks/1/x", "json"),
-    ("https://ntfy.sh/films", "ntfy"), ("http://192.168.1.5/hook", "json")])
+    ("https://ntfy.sh/films", "ntfy"), ("http://192.168.1.5/hook", "json"),
+    ("https://hooks.slack.com/services/T/B/x", "slack"), ("http://nas:8080/message?token=x", "gotify"),
+    ("http://nas:8080/message", "json"), ("http://nas:8000/notify/films", "apprise"), ("http://ha:8123/api/webhook/x", "json")])
 def test_what_an_address_is_for(url, kind):
     assert notify.kind_of(url) == kind
 

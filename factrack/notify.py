@@ -1,7 +1,8 @@
 """Tell the owner what happened while they were away: new facts, and trouble only they can fix.
 
 One message per batch, never one per title: the first look at a library adds hundreds at once. A message goes to the one
-address in Settings (Discord, ntfy, or any program that takes JSON), and nothing is sent until one is set.
+address in Settings (a chat, a push service, or any program that takes JSON), and nothing is sent until one is set.
+What a service needs besides an address (Gotify's app token, Telegram's chat) is kept inside it, so there is one secret.
 """
 from __future__ import annotations
 
@@ -9,27 +10,41 @@ import logging
 import re
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, quote, urlencode, urlsplit, urlunsplit
 
 import httpx
 
-from .addresses import trouble as no_answer, usable
+from .addresses import pasted, trouble as no_answer, usable
 
 log = logging.getLogger("factrack")
 
-KINDS = ("discord", "ntfy", "json")
-NAMES = {"discord": "Discord", "ntfy": "ntfy", "json": "The address"}
+NAMES = {"discord": "Discord", "slack": "Slack", "telegram": "Telegram", "pushover": "Pushover", "ntfy": "ntfy",
+         "gotify": "Gotify", "apprise": "Apprise", "json": "The address"}
+KINDS = tuple(NAMES)
+PUSHOVER = "https://api.pushover.net/1/messages.json"
+TELEGRAM = "https://api.telegram.org"
 QUIET_S = 30          # after the last title, once nothing else is waiting
 WAIT_S = 6 * 3600     # a first run over a big library can take days: say how it's going this often
 RETRY_S = (60, 600, 3600, 6 * 3600)  # after a message didn't get through
 SHOWN = 5             # titles named in one message
 SAME_S = 24 * 3600    # a media server that comes and goes is reported once a day, not each time it goes
-DISCORD_MAX = 2000
+DISCORD_MAX, TELEGRAM_MAX, PUSHOVER_MAX = 2000, 4096, 1024
 
 
 def kind_of(url: str) -> str:
     """What an address is for, from the address itself."""
-    host = (urlsplit(url).hostname or "").lower()
+    parts = urlsplit(url)
+    host, path = (parts.hostname or "").lower(), parts.path.rstrip("/")
+    if host == "hooks.slack.com":
+        return "slack"
+    if host == "api.telegram.org":
+        return "telegram"
+    if host == "api.pushover.net":
+        return "pushover"
+    if path.endswith("/message") and "token" in parse_qs(parts.query):
+        return "gotify"
+    if re.search(r"/notify/[^/]+$", path):
+        return "apprise"
     if (host == "discord.com" or host.endswith(".discord.com") or host == "discordapp.com") and "/api/webhooks/" in url:
         return "discord"
     return "ntfy" if host.startswith("ntfy.") else "json"
@@ -51,6 +66,41 @@ def check_url(url: str) -> str:
     return url
 
 
+def _key(value, what: str) -> str:
+    try:
+        key = pasted(value)
+    except ValueError:
+        key = ""
+    if not key or len(key) > 300 or re.search(r"[/?#]", key):
+        raise ValueError(f"Paste {what}.")
+    return key
+
+
+def address(kind: str, url: str = "", token: str = "", to: str = "") -> str:
+    """The one address to keep, out of what each service's own page gives you. ValueError says what is missing."""
+    if kind == "pushover":
+        return PUSHOVER + "?" + urlencode({"token": _key(token, "the API token of your Pushover application"),
+                                           "user": _key(to, "your Pushover user key")})
+    if kind == "telegram":
+        bot, chat = _key(token, "the token BotFather gave your bot"), _key(to, "the chat's ID")
+        if not re.fullmatch(r"\d+:[\w-]+", bot):
+            raise ValueError("That isn't a bot token. BotFather's look like 123456789:AAE…")
+        return f"{TELEGRAM}/bot{bot}/sendMessage?" + urlencode({"chat_id": chat})
+    url = check_url(url)
+    if kind == "gotify" and token:
+        parts = urlsplit(url)
+        path = re.sub(r"/message$", "", parts.path.rstrip("/"))
+        return urlunsplit((parts.scheme, parts.netloc, path + "/message",
+                           urlencode({"token": _key(token, "the token of your Gotify application")}), ""))
+    if kind == "gotify" and kind_of(url) != "gotify":
+        raise ValueError("Paste the token of your Gotify application too (Gotify › Apps).")
+    if kind == "ntfy" and token:  # ntfy takes an access token as a password with no user name
+        parts = urlsplit(url)
+        return urlunsplit(parts._replace(netloc=f":{quote(_key(token, 'the access token'), safe='')}@"
+                                                + parts.netloc.rpartition("@")[2]))
+    return url
+
+
 def send(url: str, kind: str, event: str, title: str, text: str, titles: list[str] = (), count: int = 0,
          transport: httpx.BaseTransport | None = None) -> None:
     """One message. Raises httpx.HTTPError when it wasn't taken."""
@@ -61,11 +111,32 @@ def send(url: str, kind: str, event: str, title: str, text: str, titles: list[st
         elif kind == "ntfy":
             r = c.post(url, content=text.encode(), headers={"Title": title.encode("ascii", "replace").decode(),
                                                             "Tags": "warning" if event == "problem" else "clapper"})
+        elif kind == "slack":  # (only these three mean something to Slack; <!channel> in a title must not ring everyone)
+            plain = [x.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") for x in (title, text)]
+            r = c.post(url, json={"text": f"*{plain[0]}*\n{plain[1]}"})
+        elif kind == "telegram":
+            parts = urlsplit(url)
+            r = c.post(urlunsplit(parts._replace(query="")), json={
+                "chat_id": parse_qs(parts.query).get("chat_id", [""])[0], "text": f"{title}\n{text}"[:TELEGRAM_MAX],
+                "link_preview_options": {"is_disabled": True}})
+        elif kind == "pushover":
+            parts = urlsplit(url)
+            r = c.post(urlunsplit(parts._replace(query="")), data={
+                **{k: v[0] for k, v in parse_qs(parts.query).items()}, "title": title, "message": text[:PUSHOVER_MAX]})
+        elif kind == "gotify":  # (its token goes in a header: an address is written in the logs of every proxy on the way)
+            parts = urlsplit(url)
+            r = c.post(urlunsplit(parts._replace(query="")), json={"title": title, "message": text,
+                                                                   "priority": 7 if event == "problem" else 4},
+                       headers={"X-Gotify-Key": parse_qs(parts.query).get("token", [""])[0]})
+        elif kind == "apprise":
+            r = c.post(url, json={"title": title, "body": text, "type": "warning" if event == "problem" else "info"})
         else:
             r = c.post(url, json={"event": event, "title": title, "message": text, "count": count or len(titles),
                                   "titles": list(titles)[:50]})
         if r.is_redirect:
             raise httpx.HTTPStatusError(f"The address answered {r.status_code}, a redirect", request=r.request, response=r)
+        if kind == "apprise" and r.status_code == 204:  # nobody was told, and it isn't an error to Apprise
+            raise httpx.HTTPStatusError("Apprise has nothing saved under that key", request=r.request, response=r)
         r.raise_for_status()
 
 
@@ -169,12 +240,13 @@ class Notifier:
 
     def _send(self, event: str, head: str, text: str, titles: list[str] = (), tries: int = 0) -> None:
         s = self.store.settings
+        kind = s.notify_kind or kind_of(s.notify_url)
         try:
-            send(s.notify_url, s.notify_kind or kind_of(s.notify_url), event, head, text, titles, transport=self.transport)
+            send(s.notify_url, kind, event, head, text, titles, transport=self.transport)
         except (httpx.HTTPError, ValueError, UnicodeError) as e:
             gone = isinstance(e, httpx.HTTPStatusError) and e.response.status_code < 500 and e.response.status_code != 429
             again = not gone and isinstance(e, httpx.HTTPError) and tries < len(RETRY_S)
-            log.warning("Couldn't send a notification: %s%s", trouble(e),  # never the address: whoever has it can post
+            log.warning("Couldn't send a notification: %s%s", trouble(e, kind),  # never the address: whoever has it can post
                         ". Trying again later" if again else "")
             if again:
                 with self._lock:
@@ -182,9 +254,23 @@ class Notifier:
                     self._wake()
 
 
-def trouble(e: Exception) -> str:
+# What a refusal means where the service has its own way of saying it
+_REFUSED = {("telegram", 400): "Telegram doesn't know that chat. Send your bot a message first, then check the chat's ID",
+            ("telegram", 403): "your bot isn't allowed to write there. Send it a message first, or add it to the group",
+            ("pushover", 400): "Pushover doesn't know that token or user key",
+            ("ntfy", 401): "that topic needs an access token, or the one given isn't right",
+            ("ntfy", 403): "that topic needs an access token, or the one given may not write there",
+            ("gotify", 401): "Gotify doesn't know that token. Use one from Apps, not from Clients",
+            ("gotify", 403): "that token may not send messages. Use one from Apps, not from Clients",
+            ("apprise", 204): "Apprise has nothing saved under that key",
+            ("apprise", 424): "Apprise couldn't pass it on to one of its services"}
+
+
+def trouble(e: Exception, kind: str = "") -> str:
     if isinstance(e, httpx.HTTPStatusError):
         code = e.response.status_code
+        if (kind, code) in _REFUSED:
+            return _REFUSED[kind, code]
         return ("the address no longer works, copy it again" if code in (401, 403, 404, 410) else
                 "too many messages just now" if code == 429 else f"it answered with an error ({code})")
     return no_answer(e)

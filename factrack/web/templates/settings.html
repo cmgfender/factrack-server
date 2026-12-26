@@ -242,11 +242,15 @@
   <section class="card stack" id="notify"><h2>Notifications</h2>
     <p class="hint" style="margin:0">A message when new facts are ready or something needs you. One for each batch of titles, not one per title.</p>
     <div class="grid2">
-      <div><label for="notify-url">Webhook address</label><input type="password" id="notify-url" autocomplete="off">
-        <div class="hint">Discord: channel settings › Integrations › Webhooks › Copy URL. ntfy: <code>https://ntfy.sh/your-topic</code>. Keep it private: anyone who has it can post there.</div></div>
-      <div><label for="notify-kind">It is for</label><select id="notify-kind"><option value="">Tell from the address</option>
-        <option value="discord">Discord</option><option value="ntfy">ntfy</option><option value="json">Another program (JSON)</option></select></div>
+      <div><label for="notify-kind">Send them to</label><select id="notify-kind"><option value="">Tell from the address</option>
+        <option value="discord">Discord</option><option value="slack">Slack</option><option value="telegram">Telegram</option>
+        <option value="pushover">Pushover</option><option value="ntfy">ntfy</option><option value="gotify">Gotify</option>
+        <option value="apprise">Apprise</option><option value="json">Another program (JSON)</option></select></div>
+      <div data-notify="url"><label for="notify-url">Webhook address</label><input type="password" id="notify-url" autocomplete="off"></div>
+      <div data-notify="token" hidden><label for="notify-token">Token</label><input type="password" id="notify-token" autocomplete="off"></div>
+      <div data-notify="to" hidden><label for="notify-to">Chat ID</label><input type="text" id="notify-to" autocomplete="off"></div>
     </div>
+    <p class="hint" id="notify-how" style="margin:0"></p>
     <div class="row"><button class="btn" id="notify-save">Save and send a test</button><button class="btn ghost" id="notify-off" hidden>Turn off</button></div>
     <div class="msg" id="notify-msg" role="status" hidden></div>
     <label class="choice"><input type="checkbox" data-k="notify_facts"><div><b>New facts</b><span>Titles that now show facts, and AI facts waiting for your review.</span></div></label>
@@ -451,10 +455,33 @@
   }
   showSources();
   {
-    const url = $("#notify-url"), kind = $("#notify-kind"), msg = $("#notify-msg"), buttons = [$("#notify-save"), $("#notify-off")];
+    const kind = $("#notify-kind"), msg = $("#notify-msg"), buttons = [$("#notify-save"), $("#notify-off")];
+    const boxes = { url: $("#notify-url"), token: $("#notify-token"), to: $("#notify-to") }, PRIVATE = " Keep it private: anyone who has it can post there.";
+    // What each service calls the things it needs, and where its own pages show them. The rest need only an address.
+    const ASKS = {
+      "": { how: "Paste a webhook address, or pick the service for the steps." + PRIVATE },
+      discord: { how: "In Discord: channel settings › Integrations › Webhooks › Copy URL." + PRIVATE },
+      slack: { how: "At api.slack.com/apps, make an app, turn on Incoming Webhooks, and copy the webhook URL it gives your channel." + PRIVATE },
+      telegram: { token: "Bot token", to: "Chat ID", url: null, how: "Message @BotFather, send /newbot, and copy the token it gives you. Then send your new bot any message, and message @userinfobot to see your own chat ID." },
+      pushover: { token: "API token", to: "User key", url: null, how: "Your user key is on pushover.net once you sign in. The API token is from Create an Application, on the same page." },
+      ntfy: { url: "Topic address", token: "Access token (only for a private topic)", how: "For example https://ntfy.sh/your-topic. Anyone who knows the name of an open topic can read it, so pick one nobody would guess." },
+      gotify: { url: "Gotify address", token: "App token", how: "In Gotify, open Apps, create one, and copy its token. The address is the one you open Gotify at." },
+      apprise: { url: "Notify address", how: "For the Apprise API container: http://your-server:8000/notify/ and the key you saved your services under. It passes messages on to more than 100 services, email included." },
+      json: { how: "Gets a POST with event, title, message, count and titles. For Home Assistant, use an automation’s webhook address." } };
+    const typed = () => Object.fromEntries(Object.entries(boxes).filter(([k, b]) => !b.closest("[data-notify]").hidden && b.value.trim()).map(([k, b]) => [k, b.value.trim()]));
+    const label = () => { $("#notify-save").textContent = Object.keys(typed()).length || !S.notify_url_set ? "Save and send a test" : "Send a test"; };
+    const fields = () => {
+      const ask = { url: "Webhook address", ...ASKS[kind.value] }, saved = S.notify_url_set && kind.value === (S.notify_kind || "");
+      for (const [k, box] of Object.entries(boxes)) {
+        const wrap = box.closest("[data-notify]");
+        wrap.hidden = !ask[k]; if (ask[k]) $("label", wrap).textContent = ask[k];
+        box.placeholder = saved ? "Saved. Type to replace." : "";
+      }
+      $("#notify-how").textContent = ask.how; label();
+    };
     const draw = () => {
-      url.value = ""; url.placeholder = S.notify_url_set ? "Saved. Type to replace." : "Not set"; kind.value = S.notify_kind || "";
-      $("#notify-off").hidden = !S.notify_url_set; $("#notify-save").textContent = S.notify_url_set ? "Send a test" : "Save and send a test";
+      Object.values(boxes).forEach(b => { b.value = ""; }); kind.value = S.notify_kind || "";
+      $("#notify-off").hidden = !S.notify_url_set; fields();
     };
     const ask = async body => {
       buttons.forEach(b => b.disabled = true); show(msg, body.url === "" ? "Turning off…" : "Sending a test…");
@@ -462,8 +489,12 @@
       catch (e) { show(msg, e.message, "bad"); }
       buttons.forEach(b => b.disabled = false);
     };
-    url.oninput = () => { $("#notify-save").textContent = url.value.trim() || !S.notify_url_set ? "Save and send a test" : "Send a test"; };
-    $("#notify-save").onclick = () => ask({ ...(url.value.trim() || !S.notify_url_set ? { url: url.value.trim() || " " } : {}), kind: kind.value });
+    kind.onchange = () => { msg.hidden = true; fields(); };
+    Object.values(boxes).forEach(b => { b.oninput = label; });
+    $("#notify-save").onclick = () => {
+      const given = typed(), other = kind.value !== (S.notify_kind || "");  // (another service: what is saved isn't for it)
+      ask({ ...(Object.keys(given).length || !S.notify_url_set || (other && kind.value) ? { url: " ", ...given } : {}), kind: kind.value });
+    };
     $("#notify-off").onclick = () => ask({ url: "" });
     draw();
   }
