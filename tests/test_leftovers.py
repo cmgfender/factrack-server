@@ -1623,8 +1623,11 @@ def test_files_renamed_with_the_video_go_when_the_facts_do(home, by_index):
     del home.repo.bundles["movies/tt0000001"]
     home.svc.forget_community(None)
     if by_index:  # the scheduled check, which doesn't open the title
+        home.svc.enqueue = lambda *a, **k: None
         home.svc.scan()
-        assert home.svc.scheduled_index_miss(next(i for i in home.svc.items.values() if i.title.startswith("Film 1")))
+        key, item = next((k, i) for k, i in home.svc.items.items() if i.title.startswith("Film 1"))
+        home.store.set_state(key, status="new", sidecar=None)  # as a title another media server lists first
+        assert home.svc.scheduled_index_miss(item)
     else:
         for _ in range(2):
             home.day()
