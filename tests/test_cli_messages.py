@@ -84,3 +84,61 @@ def test_wikipedia_or_the_ai_not_answering_is_one_line(files, capsys, monkeypatc
     assert cli.main([*args, "--source", "article.txt"]) == 1  # another text was given: it goes on without Wikipedia
     err = capsys.readouterr().err
     assert "Set ANTHROPIC_API_KEY first" in err and err.count("\n") == 1
+
+
+FOUND = {"cue": 1, "quote": "Hello there.", "text": "The greeting was made up on the day.", "source": "S1",
+         "evidence": "The greeting in this scene was improvised on the day of the shoot."}
+
+
+@pytest.fixture
+def make(files, monkeypatch, capsys):
+    """factrack generate, with an AI that answers `notes`."""
+    (files / "text.txt").write_text(FOUND["evidence"], encoding="utf-8")
+    asked = []
+
+    def run(notes, *args):
+        class Model:
+            model = "test"
+
+            def complete(self, system, user):
+                asked.append(user)
+                return json.dumps({"notes": notes})
+        monkeypatch.setattr(cli.llm_mod, "from_env", lambda *a: Model())
+        code = cli.main(["generate", "--no-wikipedia", "--source", "text.txt", "--title", "Film", "--no-verify", *args])
+        return code, capsys.readouterr(), len(asked)
+    return run
+
+
+def test_generate_writes_the_facts_beside_the_subtitles(files, make):
+    (files / "Film.en.srt").write_text(SRT, encoding="utf-8")
+    for _ in range(2):  # its own file from an earlier time is replaced
+        code, said, _ = make([FOUND], "--subs", "Film.en.srt")
+        assert code == 0 and "Accepted 1 note, rejected 0." in said.out
+    assert "ⓘ The greeting was made up on the day." in (files / "Film.zxx.srt").read_text(encoding="utf-8")
+    assert (files / "Film.en.srt").read_text(encoding="utf-8") == SRT
+
+
+@pytest.mark.parametrize("args, says", [
+    (["generate", "--subs", "Film.en.srt", "--lang", "en"], "write over Film.en.srt"),   # the file it reads
+    (["generate", "--subs", "Film.en.srt", "--lang", "fr"], "isn't one of Factrack's"),  # someone's French subtitles
+    (["sync", "track.json", "Film.en.srt", "--subs", "Film.en.srt"], "write over Film.en.srt"),
+])
+def test_the_command_line_never_replaces_the_films_own_subtitles(files, make, capsys, args, says):
+    """`factrack generate --lang en` put the facts in place of the English subtitles it had just read."""
+    for lang in ("en", "fr"):
+        (files / f"Film.{lang}.srt").write_text(SRT, encoding="utf-8")
+    if args[0] == "generate":
+        code, said, asked = make([FOUND], *args[1:])
+        assert asked == 0  # said before the AI is paid for
+    else:
+        code, said = cli.main(args), capsys.readouterr()
+    assert code == 1 and says in said.err and said.err.count("\n") == 1
+    assert all((files / f"Film.{lang}.srt").read_text(encoding="utf-8") == SRT for lang in ("en", "fr"))
+
+
+def test_nothing_accepted_writes_no_empty_track(files, make):
+    """An empty subtitle file is a track in the player that never shows anything."""
+    (files / "Film.en.srt").write_text(SRT, encoding="utf-8")
+    code, said, _ = make([dict(FOUND, evidence="Words that are in no source at all, whatever it is.")], "--subs", "Film.en.srt")
+    assert code == 1 and "no track was written" in said.out and "REJECTED" in (files / "film.report.txt").read_text(encoding="utf-8")
+    assert not (files / "Film.zxx.srt").exists() and not (files / "film.factrack.json").exists()
