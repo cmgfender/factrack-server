@@ -1531,3 +1531,17 @@ def test_a_display_change_while_a_file_is_away_does_not_hide_the_new_copy(home, 
     home.day()
     assert "00:00:09,000 -->" in home.film(1).with_name("Film 1.zxx.srt").read_text(encoding="utf-8")
     assert appmod.run_scheduled(home.store, home.svc) == []
+
+
+def test_a_title_kept_from_its_files_by_an_edited_one_is_not_written_again_at_every_check(home):
+    """The facts of a copy that was replaced are cleared, but the dialogue track beside them had been edited by hand
+    and stays: with nothing of ours under the facts' name, every check for good queued the title once more."""
+    facts, both = (home.film(1).with_name(f"Film 1.{code}.srt") for code in ("zxx", "mis"))
+    mine = both.read_text(encoding="utf-8") + "\n999\n09:00:00,000 --> 09:00:02,000\nMy own line.\n"
+    both.write_text(mine, encoding="utf-8")
+    home.svc._remove_own(facts)
+    home.day()
+    assert "edited by hand" in home.state(1)["message"]
+    assert appmod.run_scheduled(home.store, home.svc) == []
+    home.idle()
+    assert both.read_text(encoding="utf-8") == mine

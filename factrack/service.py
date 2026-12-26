@@ -1398,11 +1398,13 @@ class Service:
         state = self.store.get_state(key)
         if state.get("status") not in ("ready", "empty") or not item.track_key or state.get("after_viewing"):
             return False
+        if state.get("wrote") == (now := self._written(item)):  # (also when a file edited by hand kept the rest away)
+            return False
         videos = self._mapped(item)
         if videos and not any(
                 self._receipt(v.with_name(f"{v.stem}.{self._track_codes(item, v)[0]}.srt")).is_file() for v in videos):
             return True
-        if not state.get("wrote") or (now := self._written(item)) == state["wrote"]:
+        if not state.get("wrote"):
             return False
         # Under the same names, for what the other one took this video for: a film picked with Fix match in media
         # folders showed the other film's facts once Plex had been used. Two titles of one library can also share a
