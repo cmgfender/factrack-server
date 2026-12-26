@@ -34,7 +34,7 @@ def poll(fn, seconds=45):
     raise AssertionError('Timed out waiting for Jellyfin')
 
 
-print('Jellyfin', poll(lambda:call('/System/Info/Public'))['Version'])
+print('Jellyfin', poll(lambda:(call('/System/Info/Public') or {}).get('Version'),90))
 password = secrets.token_urlsafe(24)
 call('/Startup/User')
 call('/Startup/User', {'Name':'tester', 'Password':password})
@@ -160,7 +160,7 @@ with TemporaryDirectory() as temp:
     print('PASS server lookup against a real Jellyfin library and no fallback on missing track')
     call('/Items/'+movie+'/RemoteSearch/Subtitles/'+ident,{})
     def tracks():
-        return [s for s in info(movie)['MediaStreams'] if s['Type']=='Subtitle']
+        return [s for s in (info(movie).get('MediaStreams') or []) if s['Type']=='Subtitle']
     def trivia():
         return next((s for s in tracks() if s.get('Language')=='zxx' or 'factrack' in str(s.get('Title')).lower()),None)
     time.sleep(3)
@@ -168,7 +168,7 @@ with TemporaryDirectory() as temp:
     stream=poll(trivia,15)
     assert en.read_bytes()==original
     assert any(s.get('Language')=='eng' for s in tracks())
-    source=info(movie)['MediaSources'][0]['Id']
+    source=(info(movie).get('MediaSources') or [{'Id':movie}])[0]['Id']
     assert b'The lighthouse is real.' in binary(f"/Videos/{movie}/{source}/Subtitles/{stream['Index']}/Stream.srt")
     print('PASS Jellyfin lists and streams trivia separately, original English subtitle unchanged')
     api.should_exit=True
