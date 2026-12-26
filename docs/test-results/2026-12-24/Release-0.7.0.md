@@ -1,6 +1,6 @@
 # Factrack server 0.7.0 release checks
 
-With the v0.7.0 tag checks enabled, 1,478 tests and 10 subtests passed, with one skipped. All 59 browser checks passed on the same code. The package, Settings card, Unraid change list, README image pin and [release notes](../../releases/v0.7.0.md) agree.
+With the v0.7.0 tag checks enabled, 1,702 tests and 10 subtests passed, with one skipped. All 61 browser checks passed on the same code. The package, Settings card, Unraid change list, README image pin and [release notes](../../releases/v0.7.0.md) agree.
 
 ## What changed since 0.6.1
 
@@ -59,9 +59,44 @@ This found ten more faults, all fixed: subtitles that arrived while a title was 
 - The finished Docker image under about 800 random events on media folders and on Jellyfin, each time compared with a brand new server: no difference.
 - About 3,200 small breaks made in the new code on purpose, one at a time, to see if a test notices. The ones that matter and went unnoticed now have tests.
 
-This found 14 more faults, all fixed: the password in a fact collection’s address showing in messages and the diagnostics file, subtitle files that a power cut left cut off counting as edited by hand, unfinished files left behind for good, votes alone not changing which facts a title shows, the scheduled check never running on a computer that is off at that time, some names of double episodes, a restored backup that marked files written since as edited by hand, facts brought back by a backup not showing in the player, a title that kept saying it had no English subtitles after the update, a failing drive reported as a plain server error, a network’s sign-in page taken for an answer from Wikidata, rare clashes when a folder is renamed or a subtitle appears at the moment a file is written, and API answers that differed from their description. The last one was new in 0.7.0 and never released: when a title showed no facts, Factrack could take the owner’s own `Film.srt` for its file and delete it.
+This found 14 more faults, all fixed: the password in a fact collection’s address showing in messages and the diagnostics file, subtitle files that a power cut left cut off counting as edited by hand, unfinished files left behind for good, votes alone not changing which facts a title shows, the scheduled check never running on a computer that is off at that time, some names of double episodes, a restored backup that marked files written since as edited by hand, facts brought back by a backup not showing in the player, a title that kept saying it had no English subtitles after the update, a failing drive reported as a plain server error, a network’s sign-in page taken for an answer from Wikidata, rare clashes when a folder is renamed or a subtitle appears at the moment a file is written, and API answers that differed from their description. The last one was new in 0.7.0 and never released: when a title showed no facts, Factrack could take the owner’s own `Film.srt` for its file and delete it. (0.6.1 could do the same in one rare case: a title showing no facts, after a Factrack track was given a real language code such as `en`. That is fixed too.)
 
 One known gap is left. On a drive without hard links, a power cut within a few microseconds can leave an empty file that counts as edited by hand. **Use Factrack’s facts again** fixes it.
+
+## Rounds five to nineteen
+
+The rounds went on until one found nothing. They found 62 more faults, all fixed. Rounds eighteen and nineteen found none, apart from a very long word in a title that made the page too wide.
+
+What they did:
+
+- Random events on several servers at once, with Plex, Jellyfin, Emby and media folders: titles renamed, upgraded, deleted and lost, sources and settings changed, backups restored, webhooks, AI jobs, outages. Each run was compared with a brand new server. The last 24 runs, about 5,300 events, showed no fault in the server.
+- A library used for a long time with 0.6.1 (408 titles), updated to the final image, back to 0.6.1 and forward again. Nothing was lost.
+- Odd answers from everything the server talks to: a GitHub token that ran out, a fact collection published nearly empty, Wikipedia error pages, a media server that is still starting or takes five seconds for each answer.
+- About 1,100 small breaks made in the code on purpose. The ones that matter and went unnoticed now have tests.
+- Setup by four people at once, restarted halfway, with folders that aren’t connected, and by someone who has never seen Factrack.
+- Contrast and labels on every page and dialog, in light and dark. Names full of markup, 4,000 facts on one title, a 320 pixel wide phone, IPv6, a server behind a sub-path, and four stops of the container in the middle of a job.
+- Two more readings of all the code that changed, the last one line by line.
+
+The faults that mattered most:
+
+- Titles lost their facts when a GitHub token ran out or a collection was published nearly empty.
+- A replaced or second copy of a film without subtitles showed its facts at the times of another copy.
+- Facts were not put right after going back to an earlier media source, or on the same film in another library.
+- Setup went on with an empty library when the container was restarted halfway.
+- `factrack generate --lang en` wrote over a film’s own subtitles.
+- A slow media server held up a long job with every title.
+- The red button that starts the AI without a limit had red words on red.
+
+## Speed
+
+| | 0.6.1 | 0.7.0 |
+| --- | --- | --- |
+| First setup of 8,180 titles | 5,606 left after 6 min 43 s | done in 56 s |
+| 680 titles on a quarter of a processor core and 256 MB | 3 min 16 s | 1 min 58 s |
+| Questions to the disk for each title in the scheduled check | 20 | 9 |
+| The full list of titles | 0.31 s | 0.18 s |
+
+With a media server that takes five seconds for each answer, 300 titles took 19 seconds on Plex and 24 on Jellyfin. Before the fix, 137 were still waiting after 50 seconds. The most memory the small machine test used was 99 MB.
 
 ## Not covered
 
