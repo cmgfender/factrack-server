@@ -1,0 +1,38 @@
+name: Jellyfin plugin review
+on:
+  push:
+    branches: [review/jellyfin-plugin-20261226]
+    paths: ['integrations/jellyfin/**', '.github/workflows/jellyfin-review.yml']
+permissions:
+  contents: read
+jobs:
+  plugin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: integrations/jellyfin
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Release build
+        run: dotnet build Factrack -c Release
+      - name: Install on a temporary Jellyfin server
+        run: |
+          mkdir -p /tmp/jf/config/plugins/Factrack /tmp/jf/media
+          cp Factrack/bin/Release/net10.0/Jellyfin.Plugin.Factrack.dll /tmp/jf/config/plugins/Factrack/
+          docker run -d --name jf -p 127.0.0.1:18096:8096 -v /tmp/jf/config:/config -v /tmp/jf/media:/media jellyfin/jellyfin:12.4
+          python -u verify.py
+      - name: Plugin load diagnostics
+        if: failure()
+        run: docker logs jf 2>&1 | grep -iE 'Factrack|error|exception|failed|\[ERR\]' | head -45 || true
+      - if: always()
+        run: docker rm -f jf || true
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Factrack-Jellyfin-12
+          path: integrations/jellyfin/Factrack/bin/Release/net10.0/Jellyfin.Plugin.Factrack.dll

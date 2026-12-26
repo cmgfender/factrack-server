@@ -1,0 +1,41 @@
+<div data-role="page" id="factrackSettings" class="page type-interior pluginConfigurationPage" data-controller="__plugin/Factrack.js">
+  <div class="content-primary">
+    <form style="max-width:40em">
+      <h2>Factrack</h2>
+      <p>Add timed trivia as an optional subtitle track. Your dialogue subtitles stay separate.</p>
+      <fieldset disabled style="border:0;padding:0">
+        <div class="selectContainer">
+          <label for="ftSource">Where should facts come from?</label>
+          <select is="emby-select" id="ftSource">
+            <option value="Off">Off</option>
+            <option value="Community">Factrack community</option>
+            <option value="Server">My Factrack Server</option>
+          </select>
+        </div>
+        <section id="ftCommunity" hidden>
+          <p>Uses ranked English facts. When you search, Jellyfin sends the IMDb ID and any episode number to GitHub. Timing can vary by edition. Facts may contain spoilers.</p>
+          <div class="selectContainer">
+            <label for="ftLevel">How often should facts appear?</label>
+            <select is="emby-select" id="ftLevel">
+              <option value="light">Light · about 12 minutes apart</option>
+              <option value="medium">Medium · about 5 minutes apart</option>
+              <option value="heavy">Heavy · all that fit</option>
+            </select>
+          </div>
+        </section>
+        <section id="ftPrivate" hidden>
+          <div class="inputContainer">
+            <label for="ftServer">Factrack Server address</label>
+            <input is="emby-input" type="url" id="ftServer" placeholder="http://factrack:8642" autocomplete="off" />
+            <div class="fieldDescription">Use the address Jellyfin can reach. Your Factrack Server must already be connected to this Jellyfin library. Searches ask only that server for English facts.</div>
+          </div>
+        </section>
+        <button is="emby-button" type="submit" class="raised button-submit block"><span>Save</span></button>
+      </fieldset>
+      <p role="status" aria-live="polite"></p>
+      <h3>Try one title</h3>
+      <p>Open a movie or episode, choose Edit subtitles and search in English. Download the result labeled Factrack trivia only. During playback choose the Factrack track in Subtitles.</p>
+      <p>Automatic subtitle downloads skip Factrack. Changing the source affects future searches. Jellyfin keeps tracks you have already downloaded.</p>
+    </form>
+  </div>
+</div>
