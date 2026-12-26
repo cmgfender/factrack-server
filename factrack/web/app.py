@@ -352,7 +352,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 # says whether the page and this address are one site, which no page can fake.
                 if theirs not in ours and request.headers.get("sec-fetch-site") != "same-origin":
                     log.warning("Refused %s %s from another site (%s, and this is %s)", request.method,
-                                request.url.path, origin, " or ".join(sorted(ours)))
+                                request.url.path, origin[:200], " or ".join(sorted(ours))[:200])
                     return JSONResponse({"detail": "Refused: this request came from another web site. If you open "
                                          "Factrack through a reverse proxy, have it pass on the address you typed "
                                          "(in nginx: proxy_set_header Host $http_host;)."}, 403)
