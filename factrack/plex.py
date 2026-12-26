@@ -12,6 +12,7 @@ from urllib.parse import urlencode
 
 import httpx
 
+from .config import TRACK_KEY
 from .media import partial_track
 
 PLEX_TV = "https://plex.tv"
@@ -42,6 +43,8 @@ def create_pin(client_id: str, transport: httpx.BaseTransport | None = None) -> 
         r = c.post(f"{PLEX_TV}/api/v2/pins", params={"strong": "true"}, headers=plex_headers(client_id))
         r.raise_for_status()
         pin = _json(r)
+    if not isinstance(pin, dict) or type(pin.get("id")) not in (int, str) or not text(pin.get("code")):
+        raise PlexBadAnswer("plex.tv didn't give a sign-in code.")
     auth_url = "https://app.plex.tv/auth#?" + urlencode({
         "clientID": client_id, "code": pin["code"], "context[device][product]": PRODUCT,
     })
@@ -53,23 +56,23 @@ def check_pin(client_id: str, pin_id: int, transport: httpx.BaseTransport | None
         r = c.get(f"{PLEX_TV}/api/v2/pins/{pin_id}", headers=plex_headers(client_id))
         r.raise_for_status()
         body = _json(r)
-        return (body.get("authToken") if isinstance(body, dict) else None) or None
+        return (token(body.get("authToken")) if isinstance(body, dict) else None) or None
 
 
-def list_servers(client_id: str, token: str, transport: httpx.BaseTransport | None = None) -> list[dict]:
+def list_servers(client_id: str, signed_in: str, transport: httpx.BaseTransport | None = None) -> list[dict]:
     with httpx.Client(transport=transport, timeout=15) as c:
         r = c.get(f"{PLEX_TV}/api/v2/resources", params={"includeHttps": 1, "includeRelay": 0},
-                  headers=plex_headers(client_id, token))
+                  headers=plex_headers(client_id, signed_in))
         r.raise_for_status()
     servers = []
     body = _json(r)
     for res in body if isinstance(body, list) else []:
         if not isinstance(res, dict) or "server" not in str(res.get("provides") or ""):
             continue
-        conns = sorted(_rows(res, "connections"), key=lambda c: (not c.get("local"), c.get("relay", False)))
+        conns = sorted(_rows(res, "connections"), key=lambda c: (not c.get("local"), bool(c.get("relay"))))
         servers.append({
-            "name": res.get("name"),
-            "token": res.get("accessToken") or token,
+            "name": text(res.get("name")) or "Plex server",
+            "token": token(res.get("accessToken")) or signed_in,
             "connections": [c["uri"] for c in conns if isinstance(c.get("uri"), str)],
         })
     return servers
@@ -104,10 +107,10 @@ class PlexItem:
                 or (f"tvdb-{self.show_tvdb}" if self.show_tvdb else None)
             if not show or self.season is None or self.episode is None:
                 return None
-            return f"tv/{show}/s{self.season:02}e{self.episode:02}"
-        if self.imdb:
-            return f"movies/{self.imdb}"
-        return f"movies/tmdb-{self.tmdb}" if self.tmdb else None
+            key = f"tv/{show}/s{self.season:02}e{self.episode:02}"
+        else:
+            key = f"movies/{self.imdb or f'tmdb-{self.tmdb}'}"
+        return key if TRACK_KEY.fullmatch(key) else None  # (a number that can't be right is no match)
 
     @property
     def label(self) -> str:
@@ -160,6 +163,16 @@ def _json(r: httpx.Response):
         raise PlexBadAnswer("Plex sent something that isn't Plex data. Is the server address right?") from e
 
 
+def text(v) -> str:
+    """A name, as text: a title or a token of any other kind broke whatever it was put into, much later."""
+    return v if isinstance(v, str) else str(v) if type(v) in (int, float) else ""
+
+
+def token(v) -> str:
+    """A sign-in as a server gave it, or "" when it's nothing that could be sent back."""
+    return text(v) if text(v).isascii() and text(v).isprintable() else ""
+
+
 def _rows(container, key: str) -> list[dict]:
     """A list Plex sends (Metadata, Directory, Guid...), keeping only the entries that are objects."""
     rows = container.get(key) if isinstance(container, dict) else None
@@ -170,7 +183,7 @@ def parse_guids(meta: dict) -> dict:
     ids = {}
     for g in _rows(meta, "Guid"):
         m = re.match(r"(imdb|tmdb|tvdb)://(.+)", str(g.get("id") or ""))
-        if m:
+        if m and (m.group(1) != "imdb" or re.fullmatch(r"tt\d+", m.group(2))):
             ids[m.group(1)] = m.group(2)
     legacy = str(meta.get("guid") or "")
     m = re.search(r"imdb://(tt\d+)", legacy)
@@ -315,12 +328,12 @@ class PlexServer:
         mc = self._get("/")
         if not any(mc.get(k) for k in ("friendlyName", "machineIdentifier", "version")):
             raise PlexBadAnswer("Plex did not identify a server at this address.")
-        return {"name": mc.get("friendlyName"), "version": mc.get("version"),
-                "machine_id": mc.get("machineIdentifier") or ""}
+        return {"name": text(mc.get("friendlyName")) or None, "version": text(mc.get("version")) or None,
+                "machine_id": text(mc.get("machineIdentifier"))}
 
     def libraries(self) -> list[dict]:
         return [
-            {"key": str(d["key"]), "title": str(d.get("title") or "Library " + str(d["key"])), "type": d["type"],
+            {"key": str(d["key"]), "title": text(d.get("title")) or f"Library {d['key']}", "type": d["type"],
              "locations": [loc["path"] for loc in _rows(d, "Location") if isinstance(loc.get("path"), str)]}
             for d in _rows(self._get("/library/sections"), "Directory")
             if d.get("type") in ("movie", "show") and d.get("key") is not None
@@ -339,8 +352,8 @@ class PlexServer:
                 continue
             ids = parse_guids(m)
             items.append(PlexItem(
-                rating_key=str(m["ratingKey"]), title=str(m.get("title") or ""), year=_int(m.get("year")), kind="movie",
-                files=_files(m), imdb=ids.get("imdb"), tmdb=_int(ids.get("tmdb")), thumb=m.get("thumb"),
+                rating_key=str(m["ratingKey"]), title=text(m.get("title")), year=_int(m.get("year")), kind="movie",
+                files=_files(m), imdb=ids.get("imdb"), tmdb=_id(ids.get("tmdb")), thumb=text(m.get("thumb")) or None,
                 extra={"lengths": _lengths(m), **_version_info(m), **_poster(m.get("thumb")),
                        **({"edition": m["editionTitle"]} if isinstance(m.get("editionTitle"), str) and m["editionTitle"] else {})},
             ))
@@ -348,7 +361,7 @@ class PlexServer:
 
     def episodes(self, section_key: str) -> list[PlexItem]:
         shows = {
-            str(s["ratingKey"]): (s.get("title"), parse_guids(s), s.get("thumb"))
+            str(s["ratingKey"]): (text(s.get("title")), parse_guids(s), s.get("thumb"))
             for s in _rows(self._get(f"/library/sections/{section_key}/all", type=2, includeGuids=1), "Metadata")
             if s.get("ratingKey") is not None
         }
@@ -356,14 +369,15 @@ class PlexServer:
         for e in _rows(self._get(f"/library/sections/{section_key}/all", type=4, includeGuids=1), "Metadata"):
             if e.get("ratingKey") is None:
                 continue
-            show_title, show_ids, show_thumb = shows.get(str(e.get("grandparentRatingKey")), (e.get("grandparentTitle"), {}, None))
+            show_title, show_ids, show_thumb = shows.get(str(e.get("grandparentRatingKey")),
+                                                         (text(e.get("grandparentTitle")), {}, None))
             ids = parse_guids(e)
             items.append(PlexItem(
-                rating_key=str(e["ratingKey"]), title=str(e.get("title") or ""), year=_int(e.get("year")), kind="episode",
-                files=_files(e), imdb=ids.get("imdb"), tmdb=_int(ids.get("tmdb")),
-                show_title=show_title, show_imdb=show_ids.get("imdb"), show_tmdb=_int(show_ids.get("tmdb")),
-                show_tvdb=_int(show_ids.get("tvdb")),
-                season=_int(e.get("parentIndex")), episode=_int(e.get("index")), thumb=e.get("thumb"),
+                rating_key=str(e["ratingKey"]), title=text(e.get("title")), year=_int(e.get("year")), kind="episode",
+                files=_files(e), imdb=ids.get("imdb"), tmdb=_id(ids.get("tmdb")),
+                show_title=show_title or None, show_imdb=show_ids.get("imdb"), show_tmdb=_id(show_ids.get("tmdb")),
+                show_tvdb=_id(show_ids.get("tvdb")), season=number(e.get("parentIndex")), episode=number(e.get("index")),
+                thumb=text(e.get("thumb")) or None,
                 extra={"lengths": _lengths(e), **_version_info(e), **_poster(show_thumb, e.get("grandparentThumb"))},
             ))
         return items
@@ -393,8 +407,19 @@ class PlexServer:
 def _int(v) -> int | None:
     try:
         return int(v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
+
+
+def number(v) -> int | None:
+    """A season's or an episode's number. (Below nothing, it's no number at all: no title could be kept under it.)"""
+    n = _int(v)
+    return n if n is not None and 0 <= n < 100_000 else None
+
+
+def _id(v) -> int | None:
+    n = _int(v)
+    return n if n and n > 0 else None
 
 
 # ---------- Mapping Plex's paths to what this container sees ----------

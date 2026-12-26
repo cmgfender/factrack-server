@@ -34,13 +34,17 @@ def norm(title: str) -> str:
     return t[4:] if t.startswith("the ") else t
 
 
+def _in(v, *path: str) -> dict:
+    """What an answer holds at these names, or {} when it's anything but an object there."""
+    for name in path:
+        v = v.get(name) if isinstance(v, dict) else None
+    return v if isinstance(v, dict) else {}
+
+
 def _claim(entity: dict, prop: str) -> list:
-    out = []
-    for c in (entity.get("claims") or {}).get(prop) or []:
-        v = ((c.get("mainsnak") or {}).get("datavalue") or {}).get("value")
-        if v is not None:
-            out.append(v)
-    return out
+    claims = _in(entity, "claims").get(prop)
+    found = [_in(c, "mainsnak", "datavalue").get("value") for c in claims if c] if isinstance(claims, list) else []
+    return [v for v in found if v is not None]
 
 
 def _year(entity: dict) -> int | None:
@@ -67,9 +71,9 @@ def _answer(r: httpx.Response) -> dict:
     r.raise_for_status()
     try:
         body = r.json()
-    except ValueError:
+    except (ValueError, RecursionError):
         body = None
-    if not isinstance(body, dict):
+    if not isinstance(body, dict) or body.get("error"):  # (Wikidata's "too busy" is a page that says so, not a 503)
         raise httpx.RemoteProtocolError(f"{r.request.url.host} didn't answer like a catalogue", request=r.request)
     return body
 
@@ -84,21 +88,24 @@ def search(title: str, year: int | None = None, kind: str = "movie", client: htt
         h = {"User-Agent": AGENT}
         r = client.get(WIKIDATA, headers=h, params={"action": "wbsearchentities", "search": title[:200], "language": "en",
                                                      "uselang": "en", "type": "item", "limit": 12, "format": "json"})
-        hits = [x for x in (_answer(r).get("search") or []) if isinstance(x, dict) and x.get("id")]
+        listed = _answer(r).get("search")
+        if not isinstance(listed, list):
+            raise httpx.RemoteProtocolError("Wikidata didn't answer like a catalogue", request=r.request)
+        hits = [x for x in listed if isinstance(x, dict) and isinstance(x.get("id"), str) and x["id"]]
         if not hits:
             return []
         r = client.get(WIKIDATA, headers=h, params={"action": "wbgetentities", "ids": "|".join(x["id"] for x in hits),
                                                      "props": "claims|labels|descriptions", "languages": "en",
                                                      "format": "json"})
-        entities = _answer(r).get("entities") or {}
+        entities = _in(_answer(r), "entities")
     finally:
         if own:
             client.close()
     words = TV_WORDS if kind == "episode" else FILM_WORDS
     out = []
     for x in hits:
-        e = entities.get(x["id"]) or {}
-        desc = str(((e.get("descriptions") or {}).get("en") or {}).get("value") or x.get("description") or "")
+        e = _in(entities, x["id"])
+        desc = str(_in(e, "descriptions", "en").get("value") or x.get("description") or "")
         if not any(w in desc.lower() for w in words):
             continue
         if kind != "episode" and any(w in desc.lower() for w in ("series", "episode", "season")):
@@ -118,7 +125,7 @@ def search(title: str, year: int | None = None, kind: str = "movie", client: htt
                 ids["tvdb"] = tvdb
         if not ids:
             continue
-        label = str(((e.get("labels") or {}).get("en") or {}).get("value") or x.get("label") or "")
+        label = str(_in(e, "labels", "en").get("value") or x.get("label") or "")
         out.append({"title": label, "year": _year(e), "ids": ids, "description": desc})
     if year:  # the right year first, then the search's own order (Wikidata ranks well-known titles first)
         out.sort(key=lambda c: 0 if c["year"] == year else 1 if c["year"] and abs(c["year"] - year) == 1 else 2)

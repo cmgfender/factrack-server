@@ -189,7 +189,9 @@
       <div><label for="setting-community-url">Community tracks URL</label><input type="url" data-k="community_url" placeholder="https://raw.githubusercontent.com/cmgfender/factrack/dist" id="setting-community-url">
         <div class="hint">Where the ready-made files are read from. Only change this for a mirror or your own host.</div></div>
     </div>
-    <div><label for="ghtoken">GitHub token for private repositories</label><input type="password" data-k="github_token" id="ghtoken" autocomplete="off">
+    <div><label for="ghtoken">GitHub token for private repositories</label>
+      <div class="row"><input type="password" data-k="github_token" id="ghtoken" class="grow" autocomplete="off">
+        <button type="button" class="btn small" id="ghtoken-off" aria-label="Remove the GitHub token" hidden>Remove</button></div>
       <div class="hint">Only needed when a collection is private. A fine-grained token with read-only access to
         Contents is enough. It is sent to GitHub only.</div></div>
     <div><label>More fact collections</label>
@@ -520,6 +522,7 @@
       else if (el.type === "password") {
         el.value = "";
         el.placeholder = S[key + "_set"] ? "Saved. Type to replace." : "Not set";
+        if (key === "github_token") $("#ghtoken-off").hidden = !S.github_token_set;
       } else el.value = S[key] ?? "";
     }
   }
@@ -588,6 +591,7 @@
       }
     });
   }
+  $("#ghtoken-off").onclick = () => save("github_token", null);
   reflect("ai_when");
   radios.forEach(r => { r.onchange = () => save("ai_when", r.value); });
   let usageRequest = 0;

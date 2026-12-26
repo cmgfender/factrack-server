@@ -177,7 +177,7 @@ def test_messages_that_wait_are_few_and_go_only_where_they_are_still_wanted(worl
 def test_why_a_message_was_refused_is_said(code, said):
     request = httpx.Request("POST", DISCORD)
     assert said in notify.trouble(httpx.HTTPStatusError("x", request=request, response=httpx.Response(code, request=request)))
-    assert "didn't answer" in notify.trouble(httpx.ConnectError("x", request=request))
+    assert "nothing answers" in notify.trouble(httpx.ConnectError("x", request=request))
 
 
 def test_the_waiting_message_is_sent_without_anyone_asking(tmp_path, monkeypatch):

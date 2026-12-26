@@ -28,6 +28,7 @@ from pathlib import Path
 import httpx
 
 from . import client as client_mod, llm as llm_mod
+from .addresses import shown
 from .config import UNFINISHED, Settings, Store, read_json, remove_if_old
 from .generate import generate_notes
 from .media import (NoSubtitles, UnreadSubtitles, edition_name, embedded_text_streams, find_dialogue, glob_escape,
@@ -67,6 +68,7 @@ def _give_back_memory() -> None:
         pass
 
 
+REPOS_KNOWN = "collections-known.json"  # in the settings folder: the fact collections that have answered here
 RESUMED = ("bulk", "bulk-community", "new", "nightly", "community")  # jobs that go on by themselves after a restart
 # The tracks' names in Jellyfin and Emby. In this order by the alphabet: with its default settings, Jellyfin turns on
 # the first subtitle file beside a film by itself, and nobody asked for the whole film's captions.
@@ -163,16 +165,20 @@ class HandEdited(FileExistsError):
     """A facts file Factrack wrote has been changed by its owner since. It is never written over."""
 
 
-def media_trouble(source: str, e: Exception) -> str:
-    """What to do when the media server couldn't be read, in words (shown on the Library and in Settings)."""
+def media_trouble(source: str, e: Exception, again: str = "Factrack tries again at its next look.") -> str:
+    """What to do when the media server couldn't be read, in words (shown on the Library and in Settings). `again` is
+    what follows an error of its own: a button someone just pressed doesn't press itself again."""
     name = media_app(source) if source != "files" else "the media folders"
     if isinstance(e, httpx.HTTPStatusError) and e.response.status_code in (401, 403):
         return (f"{name} didn't accept Factrack's sign-in (it may have been signed out or its password changed). "
                 f"Sign in to {name} again in Settings › Where your media is.")
+    if isinstance(e, httpx.HTTPStatusError) and e.response.is_redirect:
+        return (f"The address in Settings isn't {name} itself: it sends visitors on to another one. "
+                f"Is there a sign-in page in front of {name}? {again}")
     if isinstance(e, httpx.HTTPStatusError):
-        return f"{name} answered with an error ({e.response.status_code}). Factrack tries again at its next look."
-    if isinstance(e, (httpx.ConnectError, httpx.TimeoutException)):
-        return f"Couldn't reach {name}. Is it running, and is its address in Settings right? Factrack tries again shortly."
+        return f"{name} answered with an error ({e.response.status_code}). {again}"
+    if isinstance(e, (httpx.TransportError, httpx.DecodingError, httpx.TooManyRedirects)):
+        return f"Couldn't reach {name}. Is it running, and is its address in Settings right? {again}"
     return f"Couldn't read {name}: {e or type(e).__name__}"
 
 
@@ -182,6 +188,11 @@ class LibrarySelectionError(ValueError):
 
 class CommunityDown(Exception):
     """A note repository didn't answer (as opposed to answering that it has no notes for a title)."""
+
+
+class CommunityOdd(CommunityDown):
+    """A note repository answered, but not with facts or with "none": it is gone from an address that used to hold it,
+    or something else answers there. What was read from it before stays; a title new here goes on without it."""
 
 class Service:
     def __init__(self, store: Store, plex_transport: httpx.BaseTransport | None = None,
@@ -238,6 +249,13 @@ class Service:
         # Per repository: until when it isn't asked again after failing to answer. A repository that hangs instead
         # of refusing cost every title its full timeout, one after another: the title list apps ask for took minutes.
         self._repo_down_until: dict[str, float] = {}
+        # Repositories whose index was read here before (kept over restarts, as fingerprints: an address can hold a
+        # password), and those of them without one now -> titles in a row that weren't there either.
+        self._repos_known = {x for x in store._read_json(store.root / REPOS_KNOWN, []) if isinstance(x, str)}
+        self._repos_gone: dict[str, int] = {}
+        self._odd: dict[tuple[str, str], float] = {}  # (repository, title) -> when its file couldn't be made sense of
+        self._token_refused: tuple[str, float] | None = None  # the GitHub token GitHub said it doesn't know, and when
+        self._token_said = ""  # the last one the log named
         self._index: dict[str, tuple[float, frozenset | None]] = {}  # per repository: the titles its index lists
         self._stale_indexes: set[str] = set()  # kept after a failed read, unsuitable for ruling out new notes
         self._index_prints: dict[str, dict[str, str]] = {}  # per repository: each title's index entry, to spot changes
@@ -1570,8 +1588,36 @@ class Service:
         """Auth for a private note repository: the GitHub token goes to GitHub hosts only, never anywhere else."""
         token = self.store.settings.github_token
         if token and httpx.URL(url).host in self.GITHUB_HOSTS and httpx.URL(url).scheme == "https":
-            return {"Authorization": f"token {token}"}
+            refused = self._token_refused
+            if not refused or refused[0] != token or _gone(refused[1]) > self.TOKEN_REST_S:
+                return {"Authorization": f"token {token}"}
         return {}
+
+    # GitHub answers "404" for every file, public ones too, to a token it doesn't know (one that ran out, most often).
+    # Read as "no facts for this title", that took the community's facts out of a whole library. So once GitHub says
+    # it doesn't know the token, everything is read without it, and it's tried again now and then.
+    TOKEN_REST_S = 3600
+
+    def _refused(self, headers: dict) -> None:
+        before, self._token_said = self._token_said, headers["Authorization"].partition(" ")[2]
+        self._token_refused = (self._token_said, time.time())
+        log.log(logging.DEBUG if before == self._token_said else logging.WARNING,  # (said once)
+                "GitHub no longer accepts the GitHub token in Settings (it may have run out). Going on without it: "
+                "only private fact collections need one")
+
+    def github_token_works(self) -> bool:
+        """Does GitHub know the token in Settings? True when there is none, or when GitHub can't be asked."""
+        url = "https://api.github.com/rate_limit"  # (asking this costs nothing)
+        self._token_refused = None
+        headers = self.repo_headers(url)
+        if headers:
+            try:
+                with self._repo_client() as c:
+                    if c.get(url, headers=headers, timeout=10).status_code == 401:
+                        self._refused(headers)
+            except httpx.HTTPError:
+                pass
+        return self._token_refused is None
 
     @contextmanager
     def _repo_client(self):
@@ -1594,6 +1640,8 @@ class Service:
         listed = self.index_paths(url)
         if listed is not None and track_key not in listed:
             return None  # its index says it has nothing for this title: no request needed
+        if self._repos_gone.get(url, 0) >= self.GONE_AFTER or _gone(self._odd.get((url, track_key), 0)) < self.MISSING_CACHE_S:
+            raise CommunityOdd(f"{url} no longer has what it had")
         if self._repo_resting(url):
             raise CommunityDown(f"{url} didn't answer a moment ago; asking again shortly")
         try:
@@ -1601,6 +1649,9 @@ class Service:
                 full = f"{url.rstrip('/')}/{track_key}/bundle.json"
                 with c.stream("GET", self.read_url(full), headers=self.repo_headers(full)) as r:
                     if r.status_code == 404:
+                        if url in self._repos_gone:  # is it this title that isn't there, or everything?
+                            self._repos_gone[url] = self._repos_gone.get(url, 0) + 1
+                            raise CommunityOdd(f"{url} no longer has what it had")
                         return None  # the repository has no notes for this title
                     if r.status_code != 200:
                         raise CommunityDown(f"{url} answered {r.status_code}")
@@ -1611,16 +1662,26 @@ class Service:
                             log.warning("%s: bundle bigger than %d MB, ignored", full, self.MAX_BUNDLE_BYTES >> 20)
                             return None
             track = read_json(body, parse_float=fk_number)  # 1000.0 is the whole number 1000 (SPEC 11.1)
+            if not is_bundle(track):
+                raise ValueError("not a bundle")
+            if url in self._repos_gone:
+                self._repos_gone[url] = 0
         except httpx.HTTPError as e:
             self._repo_failed(url)
             raise CommunityDown(f"{url}: {e}") from e
+        except CommunityOdd:
+            raise
         except CommunityDown:
             self._repo_failed(url)
             raise
-        except (ValueError, RecursionError):
-            return None
+        except (ValueError, RecursionError) as e:
+            # A sign-in page, a file cut short, or a format from after this version: not "no facts for this title",
+            # which would take away the ones it has.
+            self._odd[(url, track_key)] = time.time()
+            raise CommunityOdd(f"{full} isn't something this version can read") from e
         return usable_bundle(track)
 
+    GONE_AFTER = 20  # where an index used to be, so many titles in a row that aren't there mean nothing is
     REPO_REST_S = 60  # a repository that didn't answer is left alone this long (a pressed button tries at once)
 
     def _repo_failed(self, url: str) -> None:
@@ -1658,6 +1719,10 @@ class Service:
         try:
             with self._repo_client() as c:
                 r = c.get(api, headers=headers, timeout=10)
+                if r.status_code == 401 and "Authorization" in headers:
+                    self._refused(headers)
+                    headers.pop("Authorization")
+                    r = c.get(api, headers=headers, timeout=10)
             if r.status_code == 200 and re.fullmatch(r"[0-9a-f]{40}", r.text.strip()):
                 sha, etag = r.text.strip(), r.headers.get("etag")
             elif r.status_code != 304:
@@ -1706,13 +1771,14 @@ class Service:
             return hit[1]
         if self._repo_resting(url):
             return hit[1] if hit else None  # not asked while it rests; not kept either, so asked again after
-        paths = None
+        paths, answered = None, False
         try:
             with self._repo_client() as c:
                 full = f"{url.rstrip('/')}/index.json"
                 with c.stream("GET", self.read_url(full), headers=self.repo_headers(full)) as r:
                     if r.status_code >= 500:
                         self._repo_failed(url)
+                    answered = r.status_code in (200, 404, 410)
                     if r.status_code == 200:
                         body = bytearray()
                         for chunk in r.iter_bytes():
@@ -1735,9 +1801,10 @@ class Service:
                             grades = graded or any(isinstance(t, dict) and "quality" in t for t in titles)
         except httpx.HTTPError:
             self._repo_failed(url)
-            paths = None
+            paths, answered = None, False
         except (ValueError, RecursionError):
             paths = None
+        self._note_repo(url, paths is not None, answered)
         with self._cache_lock:
             current = self._index.get(url)
             if epoch != self._index_epoch or current is not hit:
@@ -1761,6 +1828,28 @@ class Service:
                     self._index_quality.pop(url, None)
             self._index[url] = (time.time(), paths)
             return paths
+
+    def nothing_there(self, url: str) -> str:
+        """What a repository without an index is, in words: gone, or never filled."""
+        return ("nothing there any more. Its facts stay in your library, and if it's gone for good you can take it out"
+                if hashlib.sha256(url.encode()).hexdigest()[:32] in self._repos_known else "nothing published there yet")
+
+    def _note_repo(self, url: str, there: bool, answered: bool) -> None:
+        """Remember which repositories have had an index, to tell one that never held anything from one that is gone
+        (renamed, made private, a sign-in page in front of it now): its facts must not go from the library with it."""
+        mark = hashlib.sha256(url.encode()).hexdigest()[:32]
+        if there:
+            self._repos_gone.pop(url, None)
+            if mark not in self._repos_known:
+                self._repos_known.add(mark)
+                try:
+                    self.store._write_json(self.store.root / REPOS_KNOWN, sorted(self._repos_known))
+                except OSError as e:
+                    log.warning("Couldn't note a fact collection: %s", e)
+        elif answered and url not in self._repos_gone and (mark in self._repos_known or self._token_refused):
+            self._repos_gone[url] = 0
+            log.warning("There are no facts at %s any more. The facts from there stay in your library. If it's gone for "
+                        "good, take it out of Settings", shown(url))
 
     # ---- Quality tiers (SPEC 3.8) ----
     MAX_SMALL_BYTES = 1 << 20
@@ -1903,6 +1992,8 @@ class Service:
             self._index_epoch += 1
             self._index.clear()
             self._repo_down_until.clear()
+            for k in [k for k in list(self._odd) if track_key in (None, k[1])]:
+                self._odd.pop(k, None)
 
     def community_answered(self, track_key: str) -> bool:
         """Did every switched-on repository answer for this title (now, or earlier while this server has been
@@ -1923,9 +2014,10 @@ class Service:
             except CommunityDown as e:
                 # An outage is not evidence of missing notes. Prefer a concurrent refresh to the old copy.
                 # (said once per outage: in a long job every title after the first said it again, thousands of lines)
-                log.log(logging.DEBUG if "a moment ago" in str(e) else logging.WARNING,
+                log.log(logging.DEBUG if "a moment ago" in str(e) or "no longer has" in str(e) else logging.WARNING,
                         "Couldn't read community notes: %s", e)
-                self.community_down = time.time()
+                if not isinstance(e, CommunityOdd):
+                    self.community_down = time.time()
                 current = self._community.get((url, track_key))
                 return _unpack(current[1]) if current else None
             version = hashlib.sha256(json.dumps(bundle, sort_keys=True, default=str).encode()).hexdigest() if bundle else ""
@@ -4340,9 +4432,13 @@ class Service:
                                      f"Something went wrong ({type(e).__name__}: {str(e)[:200]}). Press Get facts to try "
                                      "again. If it keeps happening, Settings › Download diagnostics and send the file.")
             finally:
-                if trigger not in (None, "manual", "regenerate", "fill-manual", "more-manual") and key in self.items:
-                    st = self.store.get_state(key)  # (a button someone just pressed answers on the page)
-                    self.notifier.title(self.items[key].label, before, st.get("status"), str(st.get("message") or ""))
+                try:
+                    item = self.items.get(key)
+                    if item and trigger not in (None, "manual", "regenerate", "fill-manual", "more-manual"):
+                        st = self.store.get_state(key)  # (a button someone just pressed answers on the page)
+                        self.notifier.title(item.label, before, st.get("status"), str(st.get("message") or ""))
+                except Exception:  # noqa: BLE001 - a notification never stops the titles after this one
+                    log.exception("Noting %s for a notification failed", key)
                 self._stamps.pop(key, None)
                 self.current = None
                 self.queue.task_done()
@@ -4673,12 +4769,16 @@ def send_label(item: PlexItem) -> str:
     return "Update subtitles" if item.source == "files" else f"Send to {item.app}"
 
 
-def listed_titles(index) -> list[dict]:
+def listed_titles(answer: httpx.Response) -> list[dict]:
     """The titles in a collection's index.json. ValueError when the address answers with something else."""
+    try:
+        index = answer.json()
+    except RecursionError as e:
+        raise ValueError("not a list of titles") from e
     titles = index.get("titles", []) if isinstance(index, dict) else None
     if not isinstance(titles, list):
         raise ValueError("not a list of titles")
-    return [t for t in titles if isinstance(t, dict)]
+    return [t for t in titles if isinstance(t, dict) and isinstance(t.get("path"), str)]
 
 
 def no_subs_help(item: PlexItem) -> str:
@@ -4749,11 +4849,15 @@ CLOCK_END_MS = 100 * 3_600_000  # a subtitle file's clock stops at 99:59:59
 TEXT_END = 5_000  # the spec allows 200 characters: past this it isn't a fact, and one line of 30,000 can stop a player
 
 
+def is_bundle(bundle) -> bool:
+    return isinstance(bundle, dict) and str(bundle.get("format", "")).startswith("factrack-bundle/0.")
+
+
 def usable_bundle(bundle) -> dict | None:
     """Read a community bundle the way a reader should: tolerantly. Fields this server doesn't know (from a newer
     0.x format) are kept and ignored, and a note that can't be shown is dropped rather than losing the whole
     title. Only something that isn't a Factrack bundle at all is refused."""
-    if not isinstance(bundle, dict) or not str(bundle.get("format", "")).startswith("factrack-bundle/0."):
+    if not is_bundle(bundle):
         return None
     # The same rule as every reference library (client.usable, SPEC 11.1), so this server and an app reading the
     # community's files directly always show the same notes. (It used to also want an anchor, so a note without

@@ -14,7 +14,7 @@ from email.utils import parsedate_to_datetime
 import httpx
 
 from .media import partial_track
-from .plex import MediaItem, PlexBadAnswer
+from .plex import MediaItem, PlexBadAnswer, _int, _rows, number, text, token as token_of
 
 KINDS = ("jellyfin", "emby")
 PAGE = 500
@@ -56,13 +56,6 @@ def _json(r: httpx.Response, kind: str):
         return r.json()
     except (ValueError, RecursionError) as e:
         raise MediaServerError(f"{kind.title()} sent something that isn't {kind.title()} data. Is the address right?") from e
-
-
-def _int(v) -> int | None:
-    try:
-        return int(v)
-    except (TypeError, ValueError):
-        return None
 
 
 def _same_id(a, b) -> bool:
@@ -133,8 +126,8 @@ class MediaServer:
         if not isinstance(body, dict) or not body.get("Id"):
             raise MediaServerError(f"That address didn't answer like a {self.name} server.")
         product = str(body.get("ProductName") or "")
-        return {"name": body.get("ServerName") or self.name, "version": body.get("Version"),
-                "id": body.get("Id"), "product": "jellyfin" if "jellyfin" in product.lower() else "emby"}
+        return {"name": text(body.get("ServerName")) or self.name, "version": text(body.get("Version")) or None,
+                "id": text(body["Id"]), "product": "jellyfin" if "jellyfin" in product.lower() else "emby"}
 
     def identity(self) -> dict:
         info = self.public_info()
@@ -144,10 +137,10 @@ class MediaServer:
     def quick_connect_start(self) -> dict:
         """Jellyfin only: a code the person types in any signed-in Jellyfin app (Settings > Quick Connect)."""
         body = self._req("POST", "/QuickConnect/Initiate")
-        if not isinstance(body, dict) or not body.get("Secret") or not body.get("Code"):
+        if not isinstance(body, dict) or not text(body.get("Secret")) or not text(body.get("Code")):
             raise MediaServerError("Quick Connect is turned off on this Jellyfin server. Turn it on in Dashboard > "
                                    "General, or sign in with a user name and password.")
-        return {"secret": body["Secret"], "code": str(body["Code"])}
+        return {"secret": text(body["Secret"]), "code": text(body["Code"])}
 
     def quick_connect_done(self, secret: str) -> bool:
         body = self._get("/QuickConnect/Connect", Secret=secret)
@@ -161,9 +154,9 @@ class MediaServer:
 
     def _signed_in(self, body) -> dict:
         user = body.get("User") if isinstance(body, dict) else None
-        if not isinstance(user, dict) or not body.get("AccessToken") or not user.get("Id"):
+        if not isinstance(user, dict) or not token_of(body.get("AccessToken")) or not text(user.get("Id")):
             raise MediaServerError(f"{self.name} didn't sign in. Check the user name and password.")
-        return {"token": body["AccessToken"], "user_id": str(user["Id"]), "user": user.get("Name") or ""}
+        return {"token": token_of(body["AccessToken"]), "user_id": text(user["Id"]), "user": text(user.get("Name"))}
 
     # ---- libraries and titles ----
     def libraries(self) -> list[dict]:
@@ -175,8 +168,9 @@ class MediaServer:
             folders = self._get("/Library/VirtualFolders")
         except httpx.HTTPError:
             folders = []
-        where = {str(f.get("ItemId")): [p for p in f.get("Locations") or [] if isinstance(p, str)]
-                 for f in folders if isinstance(f, dict)} if isinstance(folders, list) else {}
+        where = {str(f.get("ItemId")): [p for p in f["Locations"] if isinstance(p, str)]
+                 for f in folders if isinstance(f, dict) and isinstance(f.get("Locations"), list)
+                 } if isinstance(folders, list) else {}
         out = []
         for v in rows:
             if not isinstance(v, dict) or not v.get("Id"):
@@ -184,7 +178,7 @@ class MediaServer:
             ctype = str(v.get("CollectionType") or "").lower()
             if ctype not in ("movies", "tvshows", "mixed", "homevideos", ""):
                 continue
-            out.append({"key": str(v["Id"]), "title": str(v.get("Name") or "Library"),
+            out.append({"key": str(v["Id"]), "title": text(v.get("Name")) or "Library",
                         "type": "show" if ctype == "tvshows" else "movie" if ctype == "movies" else "mixed",
                         "locations": where.get(str(v["Id"]), [])})
         return out
@@ -216,39 +210,37 @@ class MediaServer:
                          SortOrder="Descending", Limit="100", EnableTotalRecordCount="false", EnableImages="false",
                          EnableUserData="false", **({"UserId": self.user_id} if self.user_id else {}),
                          MinDateLastSaved=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(when)))
-        rows = body.get("Items") if isinstance(body, dict) else None
-        return {str(it["Id"]) for it in rows or [] if isinstance(it, dict) and it.get("Id")}
+        return {str(it["Id"]) for it in _rows(body, "Items") if it.get("Id")}
 
     def sample_files(self, library: dict) -> list[str]:
         """A few of a library's files, to find its folder by."""
         body = self._get(f"/Users/{self.user_id}/Items", ParentId=library["key"], IncludeItemTypes="Movie,Episode",
                          Fields="Path", StartIndex=0, Limit=5, Recursive="true")
-        rows = body.get("Items") if isinstance(body, dict) else None
-        return [r["Path"] for r in rows or [] if isinstance(r, dict) and isinstance(r.get("Path"), str)]
+        return [r["Path"] for r in _rows(body, "Items") if isinstance(r.get("Path"), str)]
 
     def items(self, library: dict) -> list[MediaItem]:
         lib = library["key"]
-        shows = {str(s["Id"]): (s.get("Name"), _ids(s), _poster(s))
+        shows = {str(s["Id"]): (text(s.get("Name")), _ids(s), _poster(s))
                  for s in self._all(ParentId=lib, IncludeItemTypes="Series", Fields="ProviderIds")}
         out = []
         fields = "ProviderIds,Path,MediaSources" + (",ProductionYear" if self.kind == "emby" else "")  # (only when asked)
         rows = self._all(ParentId=lib, IncludeItemTypes="Movie,Episode", Fields=fields)
         self._links_kept(rows)
         for it in rows:
-            files = [m["Path"] for m in it.get("MediaSources") or [] if isinstance(m, dict) and isinstance(m.get("Path"), str)]
+            files = [m["Path"] for m in _rows(it, "MediaSources") if isinstance(m.get("Path"), str)]
             if not files and isinstance(it.get("Path"), str):
                 files = [it["Path"]]
             ids = _ids(it)
             extra = {"id": str(it["Id"]), **self._parts(it, files)}
             for stack in extra.get("parts") or []:
                 files = files + [f for f in stack if f not in files]
-            common = dict(rating_key=item_key(self.kind, str(it["Id"])), title=str(it.get("Name") or ""),
+            common = dict(rating_key=item_key(self.kind, str(it["Id"])), title=text(it.get("Name")),
                           year=_int(it.get("ProductionYear")), files=files, imdb=ids.get("imdb"), tmdb=ids.get("tmdb"),
                           source=self.kind)
             if it.get("Type") == "Episode":
-                show_title, show_ids, poster = shows.get(str(it.get("SeriesId")), (it.get("SeriesName"), {}, {}))
+                show_title, show_ids, poster = shows.get(str(it.get("SeriesId")), (text(it.get("SeriesName")), {}, {}))
                 extra.update(poster)
-                first, last = _int(it.get("IndexNumber")), _int(it.get("IndexNumberEnd"))
+                first, last = number(it.get("IndexNumber")), number(it.get("IndexNumberEnd"))
                 # One file holding several episodes (S01E01-E02) is one item here, numbered first to last. Plex lists
                 # each episode of such a file on its own, and so does Factrack: each has its own notes, and the
                 # file gets all of them in order.
@@ -256,9 +248,9 @@ class MediaServer:
                     first < last <= first + MAX_EPISODES_PER_FILE - 1 else [first]
                 for n in numbers:
                     key = common["rating_key"] if n == first else f"{common['rating_key']}-e{n}"
-                    out.append(MediaItem(kind="episode", show_title=show_title, show_imdb=show_ids.get("imdb"),
+                    out.append(MediaItem(kind="episode", show_title=show_title or None, show_imdb=show_ids.get("imdb"),
                                          show_tmdb=show_ids.get("tmdb"), show_tvdb=show_ids.get("tvdb"),
-                                         season=_int(it.get("ParentIndexNumber")), episode=n,
+                                         season=number(it.get("ParentIndexNumber")), episode=n,
                                          **dict(common, rating_key=key, extra=dict(extra))))
             elif it.get("Type") == "Movie":
                 out.append(MediaItem(kind="movie", extra={**extra, **_poster(it)}, **common))
@@ -272,7 +264,7 @@ class MediaServer:
             return
         others = {}
         for it in rows:
-            srcs = [m for m in it.get("MediaSources") or [] if isinstance(m, dict) and isinstance(m.get("Path"), str)]
+            srcs = [m for m in _rows(it, "MediaSources") if isinstance(m.get("Path"), str)]
             for src in srcs:
                 if len(srcs) == 1 or _same_id(src.get("Id"), it.get("Id")):
                     if isinstance(it.get("Path"), str) and it["Path"]:
@@ -297,7 +289,7 @@ class MediaServer:
         paths in order, "part_ids": each later part's own item id (its subtitles are its own), "lengths": each
         file's running time in ms}, or {} when nothing is split."""
         count = _int(it.get("PartCount")) or 0
-        srcs = [m for m in it.get("MediaSources") or [] if isinstance(m, dict) and isinstance(m.get("Path"), str)]
+        srcs = [m for m in _rows(it, "MediaSources") if isinstance(m.get("Path"), str)]
         if not srcs and files:
             srcs = [{"Id": it.get("Id"), "Path": files[0]}]
         stacks, ids, lengths = [], {}, {}
@@ -320,7 +312,7 @@ class MediaServer:
             for r in rows if isinstance(rows, list) else []:
                 if not isinstance(r, dict):
                     continue
-                part_srcs = [m for m in r.get("MediaSources") or [] if isinstance(m, dict)]
+                part_srcs = _rows(r, "MediaSources")
                 path = r.get("Path") if isinstance(r.get("Path"), str) else next(
                     (m["Path"] for m in part_srcs if isinstance(m.get("Path"), str)), None)
                 if not path or path in stack or path in files:
@@ -349,11 +341,11 @@ class MediaServer:
         """English text subtitles the server has for a file (its downloads and sidecars it indexed), best first.
         Embedded ones are read from the file itself with ffprobe instead; Factrack's own (zxx, mis) never count."""
         out = []
-        for src in meta.get("MediaSources") or []:
-            if not isinstance(src, dict) or (file and src.get("Path") != file):
+        for src in _rows(meta, "MediaSources"):
+            if file and src.get("Path") != file:
                 continue
-            for s in src.get("MediaStreams") or []:
-                if not isinstance(s, dict) or s.get("Type") != "Subtitle" or not s.get("IsExternal"):
+            for s in _rows(src, "MediaStreams"):
+                if s.get("Type") != "Subtitle" or not s.get("IsExternal"):
                     continue
                 codec = str(s.get("Codec") or "").lower()
                 lang = str(s.get("Language") or "").lower()

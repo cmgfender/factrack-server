@@ -12,7 +12,7 @@ from pathlib import Path
 
 import httpx
 
-from .addresses import shown
+from .addresses import shown, trouble
 from .plex import map_path, media_app
 from .service import PICTURES_INSIDE, friendly, listed_titles
 from .writing import cannot_write, disk_trouble, mount_help, not_mounted
@@ -72,7 +72,7 @@ def run(service, sample: int = 12) -> list[dict]:
                               f"Sign in to {name} again in Settings" if code in (401, 403) else f"Check the {name} address in Settings"))
             return out
         except httpx.HTTPError as e:
-            out.append(_check(name, FAIL, f"Can't reach {url} ({type(e).__name__})",
+            out.append(_check(name, FAIL, f"Can't reach {url}: {trouble(e)}",
                               "Check the address. Inside Docker, use the server's LAN IP rather than localhost."))
             return out
     if "files" in sources:
@@ -92,7 +92,7 @@ def run(service, sample: int = 12) -> list[dict]:
     try:
         service.scan()
     except httpx.HTTPError as e:
-        out.append(_check("Libraries", FAIL, f"Couldn't list titles ({type(e).__name__})", "Try again in a minute"))
+        out.append(_check("Libraries", FAIL, f"Couldn't list titles: {trouble(e)}", "Try again in a minute"))
         return out
     items = list(service.items.values())
     no_id = sum(1 for it in items if not it.track_key)
@@ -170,24 +170,28 @@ def run(service, sample: int = 12) -> list[dict]:
     sources = service.community_sources()
     if not sources:
         out.append(_check("Community facts", WARN, "Switched off: only this server's own facts will be used"))
+    if sources and not service.github_token_works():
+        out.append(_check("GitHub token", WARN, "GitHub no longer accepts it (it may have run out), so it isn't used",
+                          "Make a new one on GitHub and save it in Settings, or remove it there: only private fact "
+                          "collections need one"))
     for name, base in sources:  # an owner/name path means nothing to most people
         url = base.rstrip("/") + "/index.json"
         try:
             with httpx.Client(transport=service.http_transport, timeout=20, follow_redirects=True) as c:
                 r = c.get(url, headers=service.repo_headers(url))
             if r.status_code == 404:
-                out.append(_check(f"Facts from {friendly(name)}", WARN, "Nothing published there yet",
+                out.append(_check(f"Facts from {friendly(name)}", WARN, upper(service.nothing_there(base)),
                                   "If the repository is private, add a GitHub token in Settings" if
                                   not s.github_token and "github" in url else ""))
                 continue
             r.raise_for_status()
-            titles = listed_titles(r.json())
+            titles = listed_titles(r)
             ours = {it.track_key for it in items if it.track_key}
-            overlap = sum(1 for t in titles if t.get("path") in ours or t.get("key") in ours)
+            overlap = sum(1 for t in titles if t["path"] in ours)
             out.append(_check(f"Facts from {friendly(name)}", OK, f"{len(titles)} title{'' if len(titles) == 1 else 's'}"
                               + (f", {overlap} of them in your libraries" if titles else "")))
         except (httpx.HTTPError, ValueError) as e:
-            out.append(_check(f"Facts from {friendly(name)}", WARN, f"Couldn't read {shown(url)} ({type(e).__name__})",
+            out.append(_check(f"Facts from {friendly(name)}", WARN, f"Couldn't read {shown(url)}: {trouble(e)}",
                               "Check the address in Settings, or this server's internet access"))
 
     # AI
@@ -202,6 +206,10 @@ def run(service, sample: int = 12) -> list[dict]:
                           f"{s.ai_provider}, model {s.ai_model or '(none)'}" + ("" if has_key else ", no API key"),
                           mismatch or ("" if has_key and s.ai_model else "Add the key and model in Settings, then press Test")))
     return out
+
+
+def upper(text: str) -> str:
+    return text[:1].upper() + text[1:]
 
 
 def summary(checks: list[dict]) -> str:

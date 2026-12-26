@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from .addresses import usable
+from .addresses import trouble as no_answer, usable
 
 log = logging.getLogger("factrack")
 
@@ -187,4 +187,4 @@ def trouble(e: Exception) -> str:
         code = e.response.status_code
         return ("the address no longer works, copy it again" if code in (401, 403, 404, 410) else
                 "too many messages just now" if code == 429 else f"it answered with an error ({code})")
-    return f"it didn't answer ({type(e).__name__})"
+    return no_answer(e)

@@ -21,6 +21,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from .plex import _int, _rows, text
+
 log = logging.getLogger("factrack.nowplaying")
 
 POLL_S = 2.0            # how often the media server's sessions are read while someone is following
@@ -37,35 +39,28 @@ MAX_HOOKS = 3
 STATES = ("playing", "paused", "buffering")
 
 
-def _int(v) -> int | None:
-    try:
-        return int(v)
-    except (TypeError, ValueError):
-        return None
-
-
 # ---------------------------------------------------------------- reading sessions
 
 def plex_sessions(mc: dict, version_for=None) -> list[dict]:
     """Plex's /status/sessions, read with the owner's token, as sessions (SPEC 10.1 members, without timing).
     The owner's own playback is user 1 on their server; Plex Home members and friends have other ids."""
     out = []
-    for m in (mc or {}).get("Metadata") or []:
-        if not isinstance(m, dict) or m.get("type") not in ("movie", "episode"):
+    for m in _rows(mc, "Metadata"):
+        if m.get("type") not in ("movie", "episode"):
             continue
         player, user, sess = (m.get(k) if isinstance(m.get(k), dict) else {} for k in ("Player", "User", "Session"))
         state = player.get("state")
         if state not in STATES:
             continue
-        episode = ({"show": m.get("grandparentTitle"), "season": _int(m.get("parentIndex")),
+        episode = ({"show": text(m.get("grandparentTitle")) or None, "season": _int(m.get("parentIndex")),
                     "number": _int(m.get("index"))} if m.get("type") == "episode" else None)
         out.append({"id": str(sess.get("id") or m.get("sessionKey") or player.get("machineIdentifier") or ""),
                     "mine": str(user.get("id")) == "1",
-                    "user": {"id": str(user.get("id") or ""), "name": user.get("title") or ""},
+                    "user": {"id": str(user.get("id") or ""), "name": text(user.get("title"))},
                     "player": {"id": str(player.get("machineIdentifier") or ""),
-                               "name": player.get("title") or player.get("device") or "",
-                               "product": player.get("product") or ""},
-                    "item": str(m.get("ratingKey") or ""), "title": m.get("title") or "", "episode": episode,
+                               "name": text(player.get("title")) or text(player.get("device")),
+                               "product": text(player.get("product"))},
+                    "item": str(m.get("ratingKey") or ""), "title": text(m.get("title")), "episode": episode,
                     "state": state, "position_ms": max(0, _int(m.get("viewOffset")) or 0), "rate": 1.0})
         if version_for:
             version = version_for(out[-1]["item"], m)
@@ -84,14 +79,14 @@ def server_sessions(rows, user_id: str) -> list[dict]:
             continue
         ps = r.get("PlayState") if isinstance(r.get("PlayState"), dict) else {}
         rate = ps.get("PlaybackRate")
-        episode = ({"show": it.get("SeriesName"), "season": _int(it.get("ParentIndexNumber")),
+        episode = ({"show": text(it.get("SeriesName")) or None, "season": _int(it.get("ParentIndexNumber")),
                     "number": _int(it.get("IndexNumber"))} if it.get("Type") == "Episode" else None)
         out.append({"id": str(r.get("Id") or ""),
                     "mine": bool(me) and str(r.get("UserId") or "").replace("-", "").lower() == me,
-                    "user": {"id": str(r.get("UserId") or "").replace("-", "").lower(), "name": r.get("UserName") or ""},
-                    "player": {"id": str(r.get("DeviceId") or ""), "name": r.get("DeviceName") or "",
-                               "product": r.get("Client") or ""},
-                    "item": str(it.get("Id") or ""), "title": it.get("Name") or "", "episode": episode,
+                    "user": {"id": str(r.get("UserId") or "").replace("-", "").lower(), "name": text(r.get("UserName"))},
+                    "player": {"id": str(r.get("DeviceId") or ""), "name": text(r.get("DeviceName")),
+                               "product": text(r.get("Client"))},
+                    "item": str(it.get("Id") or ""), "title": text(it.get("Name")), "episode": episode,
                     "state": "paused" if ps.get("IsPaused") else "playing",
                     "position_ms": max(0, (_int(ps.get("PositionTicks")) or 0) // 10_000),
                     "rate": float(rate) if isinstance(rate, (int, float)) and rate > 0 else 1.0})

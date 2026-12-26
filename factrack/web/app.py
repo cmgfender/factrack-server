@@ -39,8 +39,9 @@ from .. import media as media_mod
 from ..llm import AI_DEFAULTS, ai_mismatch, explain as explain_ai_error, replacement_model
 from ..config import TRACK_KEY, Store
 from ..logs import version as _version
-from ..addresses import own_machine, shown, tidy, usable
-from ..service import CANT_SEE, NOT_KEPT, PICTURES_INSIDE, RESUMED, LibrarySelectionError, Service, count_unchecked, friendly, listed_titles, title_row
+from ..addresses import own_machine, pasted, shown, tidy, trouble, usable
+from ..service import (CANT_SEE, NOT_KEPT, PICTURES_INSIDE, RESUMED, LibrarySelectionError, Service, count_unchecked,
+                       friendly, listed_titles, media_trouble, title_row)
 from ..writing import cannot_write, disk_trouble
 from .. import client
 from .. import highlights as highlights_mod
@@ -57,6 +58,8 @@ from ..track import public_bundle, record_edits
 from ..validate import validate_track
 
 HERE = Path(__file__).parent
+TOKEN_REFUSED = "GitHub no longer accepts the GitHub token saved here (it may have run out). Make a new one, or remove it."
+TRY_AGAIN = "Try again in a minute."
 LOCALHOST_HELP = ("In Docker or on Unraid, localhost is Factrack's own container. Use the address of the computer {0} runs "
                   "on, like http://192.168.1.10:{1}.")
 LEVELS_DEFAULT = "medium"
@@ -559,8 +562,13 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             # Changing the address here would send that token to any address someone typed.
             raise HTTPException(400, "Connect to a Plex server from Settings › Plex, not by changing its address here")
         changes.pop("plex_url", None)  # a blank address must not disconnect the current server
-        for secret in ("plex_token", "ai_api_key", "github_token", "opensubtitles_api_key"):
-            if secret in changes and not changes[secret]:
+        for secret, name in (("plex_token", "Plex token"), ("ai_api_key", "API key"), ("github_token", "GitHub token"),
+                             ("opensubtitles_api_key", "OpenSubtitles API key")):
+            if isinstance(changes.get(secret), str):
+                changes[secret] = _pasted(changes[secret], name)
+            if secret in changes and changes[secret] is None and secret in ("github_token", "opensubtitles_api_key"):
+                changes[secret] = ""  # (taken away, not left alone)
+            elif secret in changes and not changes[secret]:
                 changes.pop(secret)  # blank means "keep what's saved"
         pasted_key = changes.get("ai_api_key") or ""  # typed with this change, not a saved one brought back below
         if (changes.get("notes_level", LEVELS_DEFAULT) not in AMOUNTS or changes.get("notes_set", "official") not in SETS
@@ -701,8 +709,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     def plex_pin():
         try:
             return plexmod.create_pin(store.settings.client_id, transport=service.plex_transport)
-        except (httpx.HTTPError, KeyError, TypeError, ValueError) as e:
-            raise HTTPException(502, f"Couldn't reach plex.tv just now ({type(e).__name__}). Try again in a minute.")
+        except httpx.HTTPError as e:
+            raise HTTPException(502, f"Couldn't get a sign-in code from plex.tv just now ({trouble(e)}). Try again in a minute.")
 
     @app.get("/api/ui/plex/pin/{pin_id}")
     def plex_pin_check(pin_id: int):
@@ -728,7 +736,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         try:
             return {"done": True, "servers": _servers(token)}
         except httpx.HTTPError as e:
-            raise HTTPException(502, f"Signed in, but plex.tv didn't list your servers ({type(e).__name__}). "
+            raise HTTPException(502, f"Signed in, but plex.tv didn't list your servers ({trouble(e)}). "
                                      "Try signing in again or enter the server address and token.")
 
     def _servers(token: str) -> list[dict]:
@@ -743,7 +751,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         try:
             return _servers(store.settings.plex_token)
         except httpx.HTTPError as e:
-            raise HTTPException(502, f"Couldn't reach plex.tv: {e}")
+            if isinstance(e, httpx.HTTPStatusError) and e.response.status_code in (401, 403):
+                raise HTTPException(502, "plex.tv didn't accept Factrack's sign-in. Sign in with Plex again.")
+            raise HTTPException(502, f"Couldn't get your servers from plex.tv just now ({trouble(e)}). Try again in a minute.")
 
     @app.post("/api/ui/plex/connect")
     def plex_connect(body: dict = Body(...)):
@@ -751,7 +761,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         urls = body.get("urls") or [body.get("url")]
         if not isinstance(urls, list) or not all(isinstance(u, (str, type(None))) for u in urls):
             raise HTTPException(400, "urls must be a list of addresses")
-        pasted = body.get("token") if isinstance(body.get("token"), str) else ""
+        pasted = _pasted(body.get("token"), "Plex token")
         token = pasted or store.settings.plex_token
         if not pasted and "name" in body:
             # Display names can repeat. Match the addresses the user actually selected.
@@ -768,19 +778,19 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         errors = []
         for url in [tidy(u) for u in urls if u and u.strip()]:
             if not usable(url):
-                errors.append(f"{url}: not an address (it looks like http://192.168.1.10:32400)")
+                errors.append(f"{url} (not an address: it looks like http://192.168.1.10:32400)")
                 continue
             if not pasted and not _token_may_go(url):
                 # The saved Plex token only goes to your own Plex: an address plex.tv listed for your servers, the one
                 # already saved, or one on your home network. Anything else needs the token pasted with it.
-                errors.append(f"{url}: not one of your Plex server's addresses (paste the token to use it anyway)")
+                errors.append(f"{url} (not one of your Plex server's addresses: paste the token to use it anyway)")
                 continue
             px = plexmod.PlexServer(url, token, store.settings.client_id, transport=service.plex_transport,
                                     verify=False)
             try:
                 ident = px.identity()
             except httpx.HTTPError as e:
-                errors.append(f"{url}: {type(e).__name__}")
+                errors.append(f"{url} ({trouble(e)})")
                 continue
             switched = _change_media("plex", server_id=ident.pop("machine_id", ""), plex_url=url,
                                      plex_token=token, plex_name=ident.get("name") or "")
@@ -830,10 +840,12 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     @app.get("/api/ui/plex/libraries")
     def plex_libraries():
         revision = service.connection_revision
+        if not store.settings.plex_url:
+            raise HTTPException(400, "Connect to Plex first")
         try:
             libs = service.plex().libraries()
         except httpx.HTTPError as e:
-            raise HTTPException(502, f"Plex didn't answer: {e}")
+            raise HTTPException(502, media_trouble("plex", e, TRY_AGAIN))
         for lib in libs:
             lib["selected"] = lib["key"] in store.settings.libraries
             lib["connection"] = revision
@@ -941,7 +953,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         try:
             count = service.scan()
         except httpx.HTTPError as e:
-            return {"items": 0, "warning": str(e)}
+            return {"items": 0, "warning": media_trouble((store.settings.sources() or ["files"])[0], e)}
         return {"items": count}
 
     def _server_at(kind: str, url: str, token: str = "", user_id: str = "") -> jfmod.MediaServer:
@@ -965,7 +977,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                     raise HTTPException(400, f"That address sends visitors on to {to}. Use that one.")
             if own_machine(url):
                 raise HTTPException(502, f"Couldn't reach {srv.name} there. {LOCALHOST_HELP.format(srv.name, 8096)}")
-            raise HTTPException(502, f"Couldn't reach {srv.name} at that address ({type(e).__name__}). Check the "
+            raise HTTPException(502, f"Couldn't reach {srv.name} at that address ({trouble(e)}). Check the "
                                 "address and port (Jellyfin and Emby usually use 8096).")
         quick = False
         if kind == "jellyfin":
@@ -985,7 +997,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             got = srv.quick_connect_start()
         except httpx.HTTPError as e:
             raise HTTPException(502, str(e) if isinstance(e, jfmod.MediaServerError) else
-                                f"Jellyfin didn't start Quick Connect ({type(e).__name__})")
+                                f"Jellyfin didn't start Quick Connect ({trouble(e)}). Try again, or sign in with a user "
+                                "name and password.")
         pending = getattr(app.state, "quick_connect", {})
         pending[got["secret"]] = url
         app.state.quick_connect = dict(list(pending.items())[-20:])
@@ -1003,7 +1016,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 return {"done": False}
             got = srv.quick_connect_finish(secret)
         except httpx.HTTPError as e:
-            raise HTTPException(502, f"Jellyfin didn't finish signing in ({type(e).__name__})")
+            raise HTTPException(502, f"Jellyfin didn't finish signing in ({trouble(e)}). Try again.")
         app.state.quick_connect.pop(secret, None)
         return {"done": True, **_save_server(kind, url, got)}
 
@@ -1016,10 +1029,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         except httpx.HTTPStatusError as e:
             if e.response.status_code in (401, 403):
                 raise HTTPException(400, "That user name and password didn't work")
-            raise HTTPException(502, f"{srv.name} didn't sign in ({e.response.status_code})")
+            raise HTTPException(502, f"{srv.name} didn't sign in ({trouble(e)})")
         except httpx.HTTPError as e:
             raise HTTPException(502, str(e) if isinstance(e, jfmod.MediaServerError) else
-                                f"Couldn't reach {srv.name} ({type(e).__name__})")
+                                f"Couldn't reach {srv.name} ({trouble(e)})")
         return _save_server(kind, url, got)
 
     def _save_server(kind: str, url: str, got: dict) -> dict:
@@ -1044,7 +1057,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         try:
             libs = service.media_server(kind).libraries()
         except httpx.HTTPError as e:
-            raise HTTPException(502, f"{kind.title()} didn't answer: {e}")
+            raise HTTPException(502, media_trouble(kind, e, TRY_AGAIN))
         chosen = set(getattr(s, f"{kind}_libraries"))
         for lib in libs:
             lib["selected"] = lib["key"] in chosen
@@ -1126,7 +1139,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             with httpx.Client(transport=service.lookup_transport, timeout=20) as c:
                 found = lookup_mod.search(q, year, kind, client=c)
         except httpx.HTTPError as e:
-            raise HTTPException(502, f"Couldn't search just now ({type(e).__name__}). Try again, or type the IMDb id.")
+            raise HTTPException(502, f"Couldn't search just now ({trouble(e)}). Try again, or type the IMDb id.")
         return {"results": found[:10]}
 
     @app.post("/api/ui/items/{key}/match")
@@ -1172,23 +1185,27 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if not sources:
             raise HTTPException(400, "No fact collections are switched on.")
         lines, failed = [], 0
+        token_works = service.github_token_works()
         for name, base in sources:
             url = base.rstrip("/") + "/index.json"
             try:
                 with httpx.Client(transport=service.http_transport, timeout=20, follow_redirects=True) as c:
                     r = c.get(url, headers=service.repo_headers(url))
                 if r.status_code == 404:
-                    private = "" if service.store.settings.github_token else (
-                        ". If the repository is private, add a GitHub token under More fact collections")
-                    lines.append(f"{name}: nothing published yet (the dist branch appears after the first merge to main){private}")
+                    private = "" if service.store.settings.github_token and token_works else (
+                        ". If the repository is private, add a GitHub token under More fact collections" if token_works else
+                        ". If it's private, it needs a new token")
+                    lines.append(f"{name}: {service.nothing_there(base)}{private}")
                     failed += 1
                     continue
                 r.raise_for_status()
-                n = len(listed_titles(r.json()))
+                n = len(listed_titles(r))
                 lines.append(f"{name}: {n} title{'' if n == 1 else 's'}")
             except (httpx.HTTPError, ValueError) as e:
-                lines.append(f"{name}: couldn't read {shown(url)} ({type(e).__name__})")
+                lines.append(f"{name}: couldn't read {shown(url)} ({trouble(e)})")
                 failed += 1
+        if not token_works:
+            lines.append(TOKEN_REFUSED)
         if failed == len(sources):
             raise HTTPException(502, " · ".join(lines))
         return {"ok": True, "message": "Connected. " + " · ".join(lines)}
@@ -1307,7 +1324,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             count = service.scan()
             return {"items": count, "partial": bool(service.scan_errors)}
         except httpx.HTTPError as e:
-            raise HTTPException(502, f"Plex didn't answer: {e}")
+            raise HTTPException(502, media_trouble((store.settings.sources() or ["files"])[0], e, TRY_AGAIN))
 
     @app.get("/api/ui/community-matches")
     def community_matches(suggest: bool = False):
@@ -3071,13 +3088,13 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             got: dict[str, str] = {}
             try:
                 if w.library == "plex":
-                    for a in (service.plex()._get("/accounts") or {}).get("Account") or []:
-                        if isinstance(a, dict) and str(a.get("id") or "0") != "0":
-                            got[str(a["id"])] = a.get("name") or ""
+                    for a in plexmod._rows(service.plex()._get("/accounts"), "Account"):
+                        if str(a.get("id") or "0") != "0":
+                            got[str(a["id"])] = plexmod.text(a.get("name"))
                 else:
                     for u in service.media_server(w.library)._get("/Users") or []:
                         if isinstance(u, dict) and u.get("Id"):
-                            got[str(u["Id"]).replace("-", "").lower()] = u.get("Name") or ""
+                            got[str(u["Id"]).replace("-", "").lower()] = plexmod.text(u.get("Name"))
             except Exception as e:  # an older server or no rights: the people seen playing still show
                 log.debug("Couldn't list the media server's accounts: %s", e)
             people_cache.update(at=time.monotonic(), of=w, people=got)
@@ -3204,6 +3221,13 @@ def _problems(track: dict, shown: list[dict]) -> list[str]:
             p = by_id[m[1] or m[2]] + p[m.end():]
         out.append(p)
     return out
+
+
+def _pasted(key, name: str) -> str:
+    try:
+        return pasted(key)
+    except ValueError as e:
+        raise HTTPException(400, f"That {name} has a character in it that doesn't belong there ({e}). Copy it again.")
 
 
 def _check_settings(changes: dict, current) -> None:
@@ -3582,7 +3606,6 @@ def library_watch(store: Store, service: Service, last: dict) -> list[str]:
         last.clear()
         (store.root / UNASKED).unlink(missing_ok=True)  # (what comes while this is off isn't fetched later either)
         return []
-    from ..service import media_trouble
     source = (s.sources() or [None])[0]
     try:
         mark = service.library_print()
