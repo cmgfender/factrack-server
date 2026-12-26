@@ -3314,7 +3314,10 @@ class Service:
         if self._noted(path) or path.is_symlink() or not path.is_file():
             return
         data = expected.encode("utf-8")
-        if not data.strip() or path.read_bytes() != data:
+        try:
+            if not data.strip() or path.read_bytes() != data:
+                return
+        except FileNotFoundError:  # deleted this moment, or a drive still answering for a name that is gone
             return
         receipt.parent.mkdir(exist_ok=True)
         if self._has_moved_receipt((digest := hashlib.sha256(data).hexdigest()).encode()):
