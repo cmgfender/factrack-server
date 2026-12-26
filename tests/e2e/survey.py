@@ -78,6 +78,15 @@ def walk(browser, store, service, engine):
     if engine=='chromium':
         capture(p,'search')
     p.locator('#clear-filters').click()
+    p.locator('#watchnext button').click()
+    p.set_viewport_size({'width':390, 'height':844})
+    observe(p, 'dismissed')
+    p.locator('[data-f=available]').click()
+    observe(p,'available')
+    if engine=='chromium':
+        capture(p,'available')
+    p.locator('#clear-filters').click()
+    p.set_viewport_size({'width':1280, 'height':844})
     p.locator('.showtoggle').first.click()
     print('OBS episodes in first group', p.locator('.show').first.inner_text().splitlines())
     if engine=='chromium':
@@ -105,6 +114,8 @@ def walk(browser, store, service, engine):
     p.locator('#filter-toggle').click()
     p.locator('#community').select_option('1')
     p.locator('#filter-toggle').click()
+    if engine=='chromium':
+        capture(p,'source')
     p.route('**/api/ui/items/*/run*',lambda r:r.fulfill(json={'status':'queued'}))
     with p.expect_request('**/api/ui/items/*/run*') as req:
         p.locator('[data-community]').first.click()
@@ -134,6 +145,60 @@ def walk(browser, store, service, engine):
         p.locator('#jump [href="#facts"]').click()
         print('OBS facts jump clearance',width,p.evaluate("""() => document.querySelector('#facts h2').getBoundingClientRect().top-document.querySelector('.top').getBoundingClientRect().bottom"""))
     p.set_viewport_size({'width':390,'height':844})
+    p.set_viewport_size({'width':390,'height':844})
+    notes = [{'id':f'f{i}','text':text,'start_ms':60000*i,'duration_ms':12000,'origin':'human',
+              'reviewed':True,'sources':[{'name':'Production archive','url':'https://example.com','quote':'Studio notes'}]}
+             for i,text in enumerate(('The set was built inside an old boat shed.', 'The streetlights were real gas lamps.',
+                                       'The crew shot the entire pier sequence at dawn.'),1)]
+    data = dict(items[0], send_label='Send to Plex', track_rev='fixture', levels={'medium':['f1','f3']},
+                choice={'source':'both','level':'medium'}, track={'notes':notes,'rejected':[]})
+    data['from'] = {n['id']:'community' for n in notes}
+    data['state']['notes'] = 2
+    p.route('**/api/ui/items/101',lambda r:r.fulfill(json=data))
+    p.route('**/api/ui/items/101/subtitles',lambda r:r.fulfill(json=[]))
+    p.goto(BASE+'/title/101')
+    expect(p.locator('#levels-hint')).to_be_visible()
+    observe(p, 'title')
+    if engine=='chromium':
+        capture(p,'title')
+    p.locator('#levels-hint a[href$="#amount"]').click()
+    expect(p.locator('#settings-status')).to_contain_text('Changes save')
+    for width in (390,320,1280):
+        p.set_viewport_size({'width':width,'height':844})
+        p.reload()
+        expect(p.locator('#settings-status')).to_contain_text('Changes save')
+        p.wait_for_timeout(400)
+        print('OBS amount landing',width,p.evaluate("""() => {
+          const top=document.querySelector('.top').getBoundingClientRect().bottom
+          return ['#amount','#setting-notes-level'].map(s=>document.querySelector(s).getBoundingClientRect().top-top)
+        }"""))
+        if engine=='chromium' and width==390:
+            capture(p,'amount')
+    p.set_viewport_size({'width':390,'height':844})
+    session = {'id':'one','item':'101','title':'Harbour Lights','mine':True,'player':{'id':'tv','name':'Living Room'},
+               'state':'paused','position_ms':62300,'notes_url':'/test-notes','fitted':True}
+    p.route('**/test-notes',lambda r:r.fulfill(json={'notes':notes}))
+    p.route('**/api/ui/now-playing',lambda r:r.fulfill(json={'sessions':[session]}))
+    p.goto(BASE+'/now')
+    expect(p.locator('.np-now p')).to_have_text(notes[0]['text'])
+    print('OBS paused',p.locator('.np-sync').inner_text(),p.locator('.np-next').inner_text())
+    if engine=='chromium':
+        capture(p,'paused')
+    p.route('**/api/ui/devices',lambda r:r.fulfill(json={'available':False}))
+    store.update_settings(plex_name='',plex_url='',plex_token='',media_folders=['/example'])
+    p.goto(BASE+'/settings#phones')
+    expect(p.locator('#pair-list')).to_contain_text('plain folders')
+    p.wait_for_timeout(300)
+    print('OBS folders',p.locator('#phones').inner_text().splitlines())
+    if engine=='chromium':
+        capture(p,'folders')
+    p.route('**/api/ui/items?*',lambda r:r.fulfill(json={'items':[], 'queue':0,'media_errors':[]}))
+    p.goto(BASE+'/')
+    expect(p.locator('#empty-scan')).to_be_visible()
+    print('OBS empty action',p.locator('#empty-scan').bounding_box())
+    if engine=='chromium':
+        capture(p,'empty')
+    store.update_settings(media_folders=[])
     p.route('**/api/ui/items?*',lambda r:r.fulfill(status=503,json={'detail':'Still scanning'}))
     p.goto(BASE+'/')
     expect(p.locator('#mediaerr')).to_be_visible()
