@@ -631,7 +631,7 @@ def check_first_open(browser, root, shots):
         try:
             wait_until(lambda: server.started, "large library fixture did not start")
             address = f"http://127.0.0.1:{sock.getsockname()[1]}/"
-            with page.expect_request("**/api/ui/items?*compact=true"):
+            with page.expect_request("**/api/ui/items?*compact=true*"):
                 page.goto(address, wait_until="domcontentloaded", timeout=8000)
             expect(page.get_by_role("heading", name="Library", exact=True)).to_be_visible()
             expect(page.locator("#groups")).to_contain_text("Reading your library")
@@ -652,7 +652,7 @@ def check_first_open(browser, root, shots):
                 expect(page.locator("#groups tbody tr")).to_have_count(200)
                 print("Library with 15,065 entries, width", width, "ms to rows", page.evaluate("Math.round(performance.now())"))
             # A dropped response can have good headers but an incomplete body.
-            page.route("**/api/ui/items?*compact=true", lambda route: route.fulfill(
+            page.route("**/api/ui/items?*compact=true*", lambda route: route.fulfill(
                 status=200, content_type="application/json", body='{"items":['), times=1)
             page.reload(wait_until="domcontentloaded")
             expect(page.locator("#mediaerr")).to_contain_text("Trying again")
