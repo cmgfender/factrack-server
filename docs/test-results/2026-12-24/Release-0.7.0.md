@@ -1,6 +1,6 @@
 # Factrack server 0.7.0 release checks
 
-With the v0.7.0 tag checks enabled, 1,702 tests and 10 subtests passed, with one skipped. All 61 browser checks passed on the same code. The package, Settings card, Unraid change list, README image pin and [release notes](../../releases/v0.7.0.md) agree.
+With the v0.7.0 tag checks enabled, 1,704 tests and 10 subtests passed, with one skipped. All 62 browser checks passed on the same code. The package, Settings card, Unraid change list, README image pin and [release notes](../../releases/v0.7.0.md) agree.
 
 ## What changed since 0.6.1
 
@@ -87,6 +87,14 @@ The faults that mattered most:
 - A slow media server held up a long job with every title.
 - The red button that starts the AI without a limit had red words on red.
 
+## Three last passes
+
+- **The release itself.** The merges give exactly the tested files. The image was built from the final code with the release’s own steps: it starts, updates and answers, and has no known serious security problems that a fix exists for. The libraries for Python, JavaScript, Dart and Swift pass their own tests. The player library was built and tested on a Mac.
+- **What people get.** 408 titles were updated from a long-used 0.6.1 on the final image: no setting, fact, hand-edited file or paired device was lost. Every button the release notes name exists, and the speed in them was measured again.
+- **The interface.** The Library and Settings fixes from [the interface review](../../server-ui-review-2026-12-26.md) were combined with this version’s pages. The review’s own walkthrough passes on the result at five widths, from a small phone to a desktop.
+- **The Jellyfin preview** was built and installed on a real Jellyfin 12.4 server, and tried with the community and with a 0.7.0 server.
+- **Random events** with new starting points: 15 runs, about 2,000 steps. Nothing was wrong.
+
 ## Speed
 
 | | 0.6.1 | 0.7.0 |
@@ -96,7 +104,7 @@ The faults that mattered most:
 | Questions to the disk for each title in the scheduled check | 20 | 9 |
 | The full list of titles | 0.31 s | 0.18 s |
 
-With a media server that takes five seconds for each answer, 300 titles took 19 seconds on Plex and 24 on Jellyfin. Before the fix, 137 were still waiting after 50 seconds. The most memory the small machine test used was 99 MB.
+With a media server that takes five seconds for each answer, 300 titles took 19 seconds on Plex and 24 on Jellyfin. Before the fix, 137 were still waiting after 50 seconds. The most memory the small machine test used was 99 MB. With only 128 MB it took 1 min 52 s.
 
 ## Not covered
 
