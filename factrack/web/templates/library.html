@@ -23,7 +23,7 @@
 <div id="firstcheck" hidden></div>
 <section class="card watchnext" id="watchnext" aria-label="What to do next" hidden></section>
 <div class="card library-card">
-  <div class="libtabs" id="libtabs" role="tablist"></div>
+  <div class="libtabs" id="libtabs" role="group" aria-label="Libraries"></div>
   <div class="overview" id="counts" role="group" aria-label="Library overview"></div>
   <div class="catalog-summary">
     <div class="catalog-info hint" id="catalog-info" role="status">Checking community catalogs…</div>
@@ -33,7 +33,7 @@
     <input type="text" id="q" placeholder="Search" aria-label="Search titles and shows">
     <button type="button" class="btn" id="filter-toggle" aria-expanded="false" aria-controls="more-filters">Filters</button>
     <div id="more-filters">
-    <select id="community" aria-label="Filter by community" hidden></select>
+    <select id="community" aria-label="Listed by community" hidden></select>
     <select id="more-status" aria-label="Filter by status"></select>
     <label class="sortby">Sort <select id="sort">
       <option value="matches">Matches first</option><option value="az">A to Z</option><option value="year">Newest first</option>
@@ -179,27 +179,31 @@ function moviesHTML(list) {
   return `<table class="items">${HEAD}<tbody>${page.map(it => row(it, it.label, true)).join("")}</tbody></table>` +
     (left > 0 ? `<div class="more-rows"><button class="btn" data-more>Show ${Math.min(left, PAGE)} more (${left} not shown)</button></div>` : "");
 }
+// A series name alone is ambiguous across libraries and remakes.
+const seriesOf = it => it.track_key?.startsWith("tv/") ? it.track_key.split("/")[1] : "";
+const showKey = it => JSON.stringify([libOf(it), it.show_title || it.title, seriesOf(it)]);
 function showsHTML(list, all, autoOpen) {
   const shows = Object.create(null);
-  for (const it of list) (shows[it.show_title || it.title] ||= []).push(it);
+  for (const it of list) (shows[showKey(it)] ||= []).push(it);
   const names = Object.keys(shows);
   const totals = Object.create(null);  // a show's whole count, not just what this filter shows
-  for (const it of all) if (it.kind === "episode") (totals[it.show_title || it.title] ||= []).push(it);
+  for (const it of all) if (it.kind === "episode") (totals[showKey(it)] ||= []).push(it);
   const rows = names.map(n => ({ n, eps: shows[n], whole: totals[n] || shows[n] }));
-  sortList(rows, r => ({ name: r.n, rank: Math.max(...r.eps.map(priority)), year: Math.max(...r.whole.map(e => e.year || 0)), notes: noteSum(r.whole), attention: attention(r.whole) }));
+  sortList(rows, r => ({ name: r.whole[0].show_title || r.whole[0].title, rank: Math.max(...r.eps.map(priority)), year: Math.max(...r.whole.map(e => e.year || 0)), notes: noteSum(r.whole), attention: attention(r.whole) }));
   return rows.map(({ n, eps, whole }) => {
+    const first = whole[0], name = first.show_title || first.title;
     const withNotes = whole.filter(e => BUCKET[status(e)] === "has").length, un = whole.reduce((a, e) => a + (e.state.unchecked || 0), 0);
     const bad = attentionText(whole), busy = whole.filter(e => BUCKET[status(e)] === "progress").length;
     const matches = whole.filter(covered).length;
     const isOpen = open.has(n) || (autoOpen && !closed.has(n));
     return `<div class="show${isOpen ? " open" : ""}" data-show="${esc(n)}"><div class="showhead">
-      <button type="button" class="showtoggle" aria-expanded="${isOpen}">${poster(whole.find(e => e.poster) || whole[0])}<span class="showtext"><span class="sname">${esc(n)}</span>
+      <button type="button" class="showtoggle" aria-expanded="${isOpen}">${poster(whole.find(e => e.poster) || whole[0])}<span class="showtext"><span class="sname">${esc(name)}</span>
       <span class="m">${eps.length < whole.length ? `<b>${eps.length} of ${whole.length} episodes match</b>` : `${whole.length} episode${whole.length === 1 ? "" : "s"}`} · ${withNotes} with facts` +
       (matches ? ` · <span class="match-count">${matches} community match${matches === 1 ? "" : "es"}</span>` : "") +
       (un ? ` · <span class="badge warn">${un} AI, not checked</span>` : "") + (bad ? ` · ${bad}` : "") +
       (busy ? ` · ${busy} in progress` : "") + `</span></span></button>
       ` + (withNotes + busy < whole.length ?  // (every episode has facts or is getting them: nothing to offer)
-      `<button class="btn small" data-show-run="${esc(n)}" title="Get facts for every episode of this show that has none yet">Get facts for this show</button>` : "") + `
+      `<button class="btn small" data-show-run="${esc(name)}" data-library="${esc(libOf(first))}" data-series="${esc(seriesOf(first))}" title="Get facts for every episode of this show that has none yet">Get facts for this show</button>` : "") + `
       </div><div class="eps" ${isOpen ? "" : "hidden"}>${isOpen ? episodesHTML(eps) : ""}</div></div>`;
   }).join("");
 }
@@ -274,8 +278,8 @@ function overview(scope) {
       (saved.length ? ` Showing saved listings for ${names(saved)}.` : "") +
       (bad.length ? ` Couldn’t check ${names(bad)}. Matches may be incomplete.` : "");
   if (catalogError || (catalog && (!sources.length || bad.length || saved.length)))
-    text += ' <a href="{{ base }}/settings#advanced">Community settings</a>';
-  if (selectedSource !== "") text = `<b>${esc(sources[selectedSource].name)}</b> · ` + text;
+    text += ' <a href="{{ base }}/settings#community">Community settings</a>';
+  if (selectedSource !== "") text = `<b>Listed by ${esc(sources[selectedSource].name)}</b>. Get facts checks all enabled communities. ` + text;
   $("#catalog-info").innerHTML = text;
   return list;
 }
@@ -285,11 +289,11 @@ function showNext() {
   const box = $("#watchnext"), ready = ITEMS.some(it => status(it) === "ready");
   const step = ready ? "watch" : ITEMS.some(it => fits(it, "available")) ? "add" : "";
   // Someone narrowing the list has found their way: keep the titles in view.
-  box.hidden = !step || Boolean(filter) || pref("next-" + step, "") === "done";
+  box.hidden = !step || Boolean(filter || tab || selectedSource || $("#q").value.trim()) || pref("next-" + step, "") === "done";
   if (box.hidden || box.dataset.step === step) return;
   box.dataset.step = step;
   box.innerHTML = step === "watch"
-    ? `<div class="grow"><h2>Facts are ready to watch</h2><p>${esc(watchLine("a title marked Ready"))} Facts pop up on screen while it plays.</p></div>
+    ? `<div class="grow"><h2>Facts are ready to watch</h2><p>${esc(watchLine("a title marked Ready"))}</p></div>
       <div class="row"><a class="btn primary small" href="{{ base }}/watch">Show me how</a><button type="button" class="btn small ghost">Got it</button></div>`
     : `<div class="grow"><h2>Next: add facts to a title</h2><p>Press <b>Get facts</b> beside a title marked Available to add. When it says Ready, play it in ${esc(playerName())} and turn the facts on from the subtitles menu.</p></div>
       <div class="row"><a class="btn small" href="{{ base }}/watch">How to watch</a><button type="button" class="btn small ghost">Got it</button></div>`;
@@ -297,17 +301,26 @@ function showNext() {
 }
 function render() {
   if (!itemsLoaded) return;  // Typing during the first scan must not show an empty library.
+  // Restore keyboard position after polling replaces a button or link.
+  const active = document.activeElement || document.body;
+  let restore;
+  if (active.closest("#groups, #libtabs, #counts")) {
+    const attr = ["data-tab", "data-f", "data-run", "href"].find(a => active.hasAttribute(a));
+    const show = active.closest("[data-show]");
+    if (attr) restore = `[${attr}="${CSS.escape(active.getAttribute(attr))}"]`;
+    else if (show) restore = `[data-show="${CSS.escape(show.dataset.show)}"] ${active.matches(".showtoggle") ? ".showtoggle" : "[data-show-run]"}`;
+  }
   showNext();
   const q = $("#q").value.trim().toLowerCase();
   const libs = Object.create(null);
   for (const it of ITEMS) (libs[libOf(it)] ||= []).push(it);
   if (tab && !libs[tab]) tab = "";
-  const showCount = its => new Set(its.filter(i => i.kind === "episode").map(i => i.show_title || i.title)).size;
+  const showCount = its => new Set(its.filter(i => i.kind === "episode").map(showKey)).size;
   const tabLabel = (name, its) => { const s = showCount(its), m = its.length - its.filter(i => i.kind === "episode").length;
     return `${esc(name)} <span class="n">${[m ? `${m} title${m === 1 ? "" : "s"}` : "", s ? `${s} show${s === 1 ? "" : "s"}` : ""].filter(Boolean).join(", ")}</span>`; };
-  $("#libtabs").innerHTML = Object.keys(libs).length > 1 ? [`<button role="tab" class="libtab ${tab ? "" : "on"}" data-tab="">Everything</button>`]
-    .concat(Object.entries(libs).map(([n, its]) => `<button role="tab" class="libtab ${tab === n ? "on" : ""}" data-tab="${esc(n)}">${tabLabel(n, its)}</button>`)).join("") : "";
-  $all("[data-tab]").forEach(b => b.onclick = () => { tab = b.dataset.tab; keep("tab", tab); shown = PAGE; render(); });
+  $("#libtabs").innerHTML = Object.keys(libs).length > 1 ? [`<button type="button" aria-pressed="${!tab}" class="libtab ${tab ? "" : "on"}" data-tab="">Everything</button>`]
+    .concat(Object.entries(libs).map(([n, its]) => `<button type="button" aria-pressed="${tab === n}" class="libtab ${tab === n ? "on" : ""}" data-tab="${esc(n)}">${tabLabel(n, its)}</button>`)).join("") : "";
+  $all("[data-tab]").forEach(b => b.onclick = () => { tab = b.dataset.tab; keep("tab", tab); shown = PAGE; render(); if (document.activeElement === document.body) $(".libtab.on")?.focus({ preventScroll: true }); });
 
   const scope = tab ? libs[tab] : ITEMS;
   $("#clear-filters").hidden = !(tab || filter || q || selectedSource);
@@ -318,7 +331,7 @@ function render() {
   const narrowed = Boolean(q || filter || selectedSource);
   const html = groups.filter(([, its]) => its.length).map(([name, its]) => {
     const movies = its.filter(i => i.kind !== "episode"), eps = its.filter(i => i.kind === "episode");
-    const shows = new Set(eps.map(e => e.show_title || e.title)).size;
+    const shows = new Set(eps.map(showKey)).size;
     return (tab ? "" : `<h3 class="libhead">${esc(name)}</h3>`) + (movies.length ? moviesHTML(movies) : "") +
       (eps.length ? showsHTML(eps, libs[name], narrowed && shows <= 5) : "");
   }).join("");
@@ -337,6 +350,7 @@ function render() {
   if ($("#search-all")) $("#search-all").onclick = () => { tab = ""; keep("tab", ""); selectedSource = ""; choose(""); $("#q").focus(); };
   if ($("#search-clear")) $("#search-clear").onclick = () => { $("#q").value = ""; render(); $("#q").focus(); };
   bind(list);
+  if (restore) ($(".library-card " + restore) || $("#q")).focus({ preventScroll: true });
 }
 function bind(list) {
   $all("[data-run]").forEach(b => b.onclick = async () => {
@@ -361,7 +375,7 @@ function bind(list) {
     const box = b.closest(".show"), n = box.dataset.show, eps = $(".eps", box), opening = eps.hidden;
     if (opening) {
       open.add(n); closed.delete(n);
-      eps.innerHTML = episodesHTML(list.filter(e => e.kind === "episode" && (e.show_title || e.title) === n));
+      eps.innerHTML = episodesHTML(list.filter(e => e.kind === "episode" && showKey(e) === n));
       bind(list);
     } else { open.delete(n); closed.add(n); }
     eps.hidden = !opening; box.classList.toggle("open", opening); b.setAttribute("aria-expanded", String(opening));
@@ -402,7 +416,18 @@ async function load(force = false) {
   } catch (e) {
     if (id !== loadId) return;
     $("#mediaerr").hidden = false;
-    $("#mediaerr").textContent = "Couldn’t load the library. Trying again shortly.";
+    const err = $("#mediaerr");
+    err.setAttribute("role", "alert");
+    err.textContent = (itemsLoaded ? "Couldn’t refresh. Showing the last successful list." : "Couldn’t load the library.") + " Trying again in 10 seconds. ";
+    const retry = document.createElement("button");
+    retry.className = "btn small"; retry.textContent = "Try again";
+    retry.onclick = () => { clearTimeout(timer); retry.disabled = true; retry.textContent = "Retrying…"; load(true); };
+    err.append(retry);
+    if (!itemsLoaded) {
+      $("#summary").textContent = "";
+      $("#groups").replaceChildren();
+      $("#catalog-info").textContent = "";
+    }
     clearTimeout(timer); timer = setTimeout(tick, 10000);
     return;
   }
@@ -493,8 +518,8 @@ function confirmBulk(p, what) {
 async function startBulk(button) {
   if (busy) return;
   const name = button.dataset.showRun;
-  const what = name ? "in " + name : "in your library";
-  const params = new URLSearchParams(name ? { show: name } : {});
+  const what = name ? `in ${name} (${button.dataset.library})` : "in your library";
+  const params = new URLSearchParams(name ? { show: name, library: button.dataset.library, series: button.dataset.series } : {});
   $("#lib-actions").open = false;
   lockJobs(true);
   let submitted = false;

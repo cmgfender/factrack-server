@@ -1192,13 +1192,25 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         return store.get_state(key)
 
     @app.post("/api/ui/run-missing")
-    def run_missing(library: str = "", show: str = "", preview: bool = False, confirmation: str | None = None):
+    def run_missing(library: str = "", show: str = "", preview: bool = False,
+                    confirmation: str | None = None, series: str | None = None):
         """Preview a bulk job or start it. Clients that preview pass its confirmation back to check the scope."""
         import hashlib
         from copy import copy
 
+        def in_scope(it):
+            # New clients specify a library even for unnamed sources, and a series ID when known.
+            # An empty series ID is the unmatched group. Older clients omit this parameter.
+            if series is None:
+                return (not library or it.extra.get("library") == library) and (not show or it.show_title == show)
+            if not library or not show or it.kind != "episode" or (it.show_title or it.title) != show:
+                return False
+            track = it.track_key or ""
+            series_id = track.split("/")[1] if track.startswith("tv/") else ""
+            return (it.extra.get("library") or "TV shows") == library and series_id == series
+
         items = [it for key, it in service.items.items()
-                 if not (library and it.extra.get("library") != library or show and it.show_title != show)
+                 if in_scope(it)
                  and (store.get_state(key).get("status") or "new") in ("new", "missing", "error")]
         u = store.usage()
         s = copy(store.settings)
@@ -1210,7 +1222,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if preview or confirmation is not None:
             # Equal totals can hide a different title or a different provider. No credentials in this revision.
             sources = service.community_sources()
-            scope = [service.connection_revision, library, show, sorted((it.rating_key, it.track_key) for it in items),
+            scope = [service.connection_revision, library, show, series, sorted((it.rating_key, it.track_key) for it in items),
                      sources, s.ai_provider, s.ai_model, s.ai_base_url, s.ai_daily_limit, s.ai_monthly_limit,
                      most, s.research_web, s.verify_notes, s.notes_level, s.fill_every_s, s.ai_when]
             revision = hashlib.sha256(json.dumps(scope).encode()).hexdigest()[:24]
@@ -2329,6 +2341,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         event = str(payload.get("NotificationType") or payload.get("Event") or "")
         it = payload.get("Item") if isinstance(payload.get("Item"), dict) else {}
         item_id = str(payload.get("ItemId") or it.get("Id") or "")
+        # Handlebars formats Jellyfin GUIDs with hyphens. Its library endpoints use compact IDs.
+        if kind == "jellyfin" and re.fullmatch(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}", item_id):
+            item_id = item_id.replace("-", "").lower()
         key = jfmod.item_key(kind, item_id) if item_id else ""
         log.info("%s webhook: %s for %s", kind.title(), event, key or "nothing")
         if event in ("ItemAdded", "library.new") and store.settings.auto_new_media:

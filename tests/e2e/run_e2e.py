@@ -112,7 +112,11 @@ def check_library_place(browser):
     page.go_back()
     expect(page.locator(".eps tbody tr")).to_have_count(30)
     page.wait_for_function("y => Math.abs(scrollY - y) < 40", arg=y)
-    page.get_by_role("tab", name="TV").click()
+    tv = page.locator("#libtabs").get_by_role("button", name="TV")
+    tv.focus()
+    tv.press("Enter")
+    expect(tv).to_have_attribute("aria-pressed", "true")
+    expect(tv).to_be_focused()
     page.locator("#q").fill("fogbound")
     page.get_by_role("button", name="Show 1 in the whole library").click()
     expect(page.locator("#groups")).to_contain_text("Fogbound (2001)")
@@ -468,7 +472,7 @@ def check_library_jobs(browser, shots):
         page.locator("#cw-go").click()
         expect(message).to_contain_text(outcome)
         expect(show).to_be_enabled()
-    assert commits == [{"show": [name], "confirmation": ["scope1"]}] * 3
+    assert commits == [{"show": [name], "library": ["TV shows"], "confirmation": ["scope1"]}] * 3
     result.update(ai_on=True, provider="ollama", ai_left=0)
     page.locator("#lib-actions summary").click()
     page.locator("#run-missing").click()
