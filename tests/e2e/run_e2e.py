@@ -112,7 +112,11 @@ def check_library_place(browser):
     page.go_back()
     expect(page.locator(".eps tbody tr")).to_have_count(30)
     page.wait_for_function("y => Math.abs(scrollY - y) < 40", arg=y)
-    page.get_by_role("tab", name="TV").click()
+    tv = page.locator("#libtabs").get_by_role("button", name="TV")
+    tv.focus()
+    tv.press("Enter")
+    expect(tv).to_have_attribute("aria-pressed", "true")
+    expect(tv).to_be_focused()
     page.locator("#q").fill("fogbound")
     page.get_by_role("button", name="Show 1 in the whole library").click()
     expect(page.locator("#groups")).to_contain_text("Fogbound (2001)")
@@ -477,7 +481,7 @@ def check_library_jobs(browser, shots):
         page.locator("#cw-go").click()
         expect(message).to_contain_text(outcome)
         expect(show).to_be_enabled()
-    assert commits == [{"show": [name], "confirmation": ["scope1"]}] * 3
+    assert commits == [{"show": [name], "library": ["TV shows"], "confirmation": ["scope1"]}] * 3
     result.update(ai_on=True, provider="ollama", ai_left=0)
     page.locator("#lib-actions summary").click()
     page.locator("#run-missing").click()
@@ -527,7 +531,7 @@ def check_keeping_the_place(browser):
     page.goto(BASE + "/settings")
     for width in (320, 390, 1100):
         page.set_viewport_size({"width": width, "height": 800})
-        for name in ("amount", "ai", "advanced", "notify"):
+        for name in ("doctor", "amount", "ai", "community", "advanced", "notify"):
             page.goto(BASE + "/watch")
             page.goto(BASE + "/settings#" + name)
             page.wait_for_timeout(250)
@@ -535,23 +539,26 @@ def check_keeping_the_place(browser):
                 document.querySelector(".top").getBoundingClientRect().bottom]""", name)
             assert bar <= top < 800, f"#{name} is behind the top bar at {width} px: {top} < {bar}"
 
-    def episode(key, library, n):
-        return {"rating_key": key, "track_key": "x" + key, "kind": "episode", "show_title": "The Crossing", "season": 1,
+    def episode(key, library, n, series="tt1"):
+        return {"rating_key": key, "track_key": f"tv/{series}/s01e{n:02}", "kind": "episode", "show_title": "The Crossing", "season": 1,
                 "episode": n, "title": f"Part {n}", "label": f"Part {n}", "state": {}, "extra": {"library": library}}
-    items = [episode("1", "TV", 1), episode("2", "TV", 2), episode("3", "TV 4K", 1)]
+    items = [episode("1", "TV", 1), episode("2", "TV", 2), episode("3", "TV 4K", 1), episode("4", "TV", 1, "tt9")]
     page.route("**/api/ui/community-matches", lambda r: r.fulfill(json={"sources": [], "matches": {}}))
     page.route("**/api/ui/items?*", lambda r: r.fulfill(json={"items": items, "queue": 0}))
     asked = []
     page.route("**/api/ui/run-missing*", lambda r: asked.append(parse_qs(urlsplit(r.request.url).query)) or r.abort())
     page.route("**/api/ui/items/*/run*", lambda r: asked.append(r.request.url) or r.fulfill(json={"status": "queued"}))
     page.goto(BASE + "/")
-    # The same show in two libraries: each keeps its own episodes, and gets facts by itself.
+    # The same show in two libraries, and a remake with the same name: each keeps its own episodes, and gets facts by itself.
+    expect(page.locator(".show")).to_have_count(3)
     page.locator(".showtoggle").first.click()
     expect(page.locator(".show .eps tr td.t")).to_have_count(2)
     expect(page.locator(".show.open")).to_have_count(1)
-    page.locator("[data-show-run]").nth(1).click()
-    expect(page.locator("#job-status")).to_contain_text("Nothing was queued")
-    assert asked == [{"preview": ["true"], "show": ["The Crossing"], "library": ["TV 4K"]}], asked
+    for library, series in (("TV 4K", "tt1"), ("TV", "tt9")):
+        page.locator(f"[data-show-run][data-library='{library}'][data-series='{series}']").click()
+        expect(page.locator("#job-status")).to_contain_text("Nothing was queued")
+        assert asked.pop() == {"preview": ["true"], "show": ["The Crossing"], "library": [library], "series": [series]}
+        assert not asked
     # The keyboard stays on the control it was on.
     for control in ("[data-tab='TV']", "[data-run='2']", ".show:nth-of-type(1) .showtoggle", "[data-f='ready']"):
         page.locator(control).first.focus()
@@ -572,11 +579,17 @@ def check_keeping_the_place(browser):
     # The server is still reading the library after a start: said so, not called a failure.
     page.route("**/api/ui/items?*", lambda r: r.fulfill(status=503, json={"detail": "Still reading your libraries."}))
     page.reload()
-    expect(page.locator("#mediaerr")).to_have_text("Still reading your libraries.")
+    expect(page.locator("#mediaerr")).to_contain_text("Still reading your libraries.")
+    expect(page.locator("#mediaerr")).not_to_contain_text("Couldn’t")
     page.route("**/api/ui/items?*", lambda r: r.abort())
     page.reload()
     expect(page.locator("#mediaerr")).to_contain_text("Couldn’t load the library")
     expect(page.locator("#summary")).to_have_text("")
+    page.unroute("**/api/ui/items?*")
+    page.route("**/api/ui/items?*", lambda r: r.fulfill(json={"items": items, "queue": 0}))
+    page.get_by_role("button", name="Try again").click()
+    expect(page.locator(".show")).to_have_count(3)
+    expect(page.locator("#mediaerr")).to_be_hidden()
     page.close()
 
 

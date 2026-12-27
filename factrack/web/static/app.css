@@ -61,9 +61,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 .save-status.bad { padding: 8px 10px; border-left: 3px solid var(--bad); background: var(--panel-2); color: var(--text); }
 /* The bar at the top stays in view, so what a link or the Tab key goes to stops below it, not behind it. It takes two
    lines on a phone and three on a narrow one. */
-html { scroll-padding-top: 80px; }
-@media (max-width: 760px) { html { scroll-padding-top: 106px; } }
-@media (max-width: 380px) { html { scroll-padding-top: 147px; } }
+html { scroll-padding-top: var(--header-gap, 100px); }
 #settings-form :is(input, select, button, summary), .step h1 { scroll-margin-bottom: 24px; }
 #settings-form :is(button, summary, input[type=radio], input[type=checkbox]):focus-visible,
 .wizard :is(button, summary, input[type=radio], input[type=checkbox]):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
@@ -334,9 +332,10 @@ table.items .t a { display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orie
   .library-card #clear-filters { order: 2; }
   .library-card .libhead { margin-top: 12px; }
   .library-tools > select { max-width: 100%; flex: 1 1 140px; }
-  .mobile-notes { display: inline; color: var(--muted); font-size: 12px; }
+  .mobile-notes { color: var(--muted); font-size: 12px; }
 }
 @media (max-width: 640px) {
+  .mobile-notes { display: inline; }
   table.items, table.items tbody { display: block; }
   table.items thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
   table.items tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 5px 10px;
@@ -534,3 +533,22 @@ h1 .skel { margin: .2em 0; }
 .api-answer summary { cursor: pointer; padding: 3px 0; }
 #turn-on { margin-top: 12px; }
 #turn-on .btn:not(.ghost) { background: var(--panel); }
+
+/* Keep a full title action within reach on first use. */
+.library-tools :is(input, select), #settings-form :is(input[type=text], input[type=url], input[type=password], select) {
+  border-color: color-mix(in srgb, var(--text) 48%, var(--panel-2));
+}
+@media (max-width: 760px) {
+  .library-card { display: flex; flex-direction: column; }
+  .library-card .library-tools { order: -1; margin-bottom: 12px; }
+  .library-card .btn.small, .watchnext .btn.small, #settings-form .btn.small { min-height: 44px; }
+  .watchnext { gap: 8px; padding: 7px 12px; margin-bottom: 12px; }
+  .watchnext .grow { flex: 1 1 115px; }
+  .watchnext .row { gap: 6px; }
+  .watchnext h2 { font-size: 14px; }
+  .watchnext p { display: none; }
+  .library-card .overview button { padding: 6px 8px; }
+  .library-card .overview strong { display: inline; margin-right: 6px; font-size: 18px; }
+  .top nav { justify-content: space-between; }
+  .top nav a { padding: 11px 4px; font-size: 13px; }
+}

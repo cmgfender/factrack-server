@@ -34,7 +34,9 @@ jobs:
       - name: End-to-end walkthrough in a browser
         env:
           CHECK_WEBKIT: "1"
-        run: python tests/e2e/run_e2e.py /tmp/e2e
+        run: |
+          python tests/e2e/run_e2e.py /tmp/e2e
+          python tests/e2e/survey.py
       - uses: actions/upload-artifact@v6
         if: always()
         with:

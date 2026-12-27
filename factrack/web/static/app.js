@@ -34,6 +34,10 @@ function keepFocus(draw) {
 let pressed = null, letGo = () => {};
 addEventListener("pointerdown", () => { pressed = new Promise(ok => { letGo = ok; setTimeout(ok, 3000); }); }, true);
 for (const type of ["pointerup", "pointercancel"]) addEventListener(type, () => setTimeout(letGo), true);
+// The bar at the top can wrap on a phone. It is measured, so that what a link or the keyboard goes to stays clear of it.
+const header = $(".top");
+if (header) new ResizeObserver(() =>
+  document.documentElement.style.setProperty("--header-gap", Math.ceil(header.getBoundingClientRect().height + 14) + "px")).observe(header);
 function show(el, text, kind = "") { el.className = "msg " + kind; el.textContent = text; el.hidden = !text; }
 function fmt(ms) { const s = Math.max(0, Math.round(ms / 1000)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60;
   return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0"); }

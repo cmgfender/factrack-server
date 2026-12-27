@@ -113,8 +113,8 @@
     <div id="hooks" class="stack"></div>
   </section>
   <section class="card stack" id="phones"><h2>Phones and tablets</h2>
-    <p class="hint" style="margin:0">See the facts on your phone while you watch in any app that plays from your library. Open <a href="{{ base }}/now">Now playing</a> on any phone's browser, or pair the Factrack app: scan a code with the iPhone's camera, or type this server's address in the app and approve its code here.</p>
-    <div class="row"><button class="btn primary small" id="pair-qr-show">Show a code to scan</button></div>
+    <p id="phone-help" class="hint" style="margin:0" hidden>See the facts on your phone while you watch in any app that plays from your library. Open <a href="{{ base }}/now">Now playing</a> on any phone's browser, or pair the Factrack app: scan a code with the iPhone's camera, or type this server's address in the app and approve its code here.</p>
+    <div class="row" hidden><button class="btn primary small" id="pair-qr-show">Show a code to scan</button></div>
     <div id="pair-qr" class="stack" hidden></div>
     <div id="pair-waiting" class="stack"></div>
     <div id="pair-list" class="stack"><span class="hint">Loading…</span></div>
@@ -128,9 +128,10 @@
   async function load() {
     let r; try { r = await api("/api/ui/devices"); } catch (e) { show(msg, e.message, "bad"); return; }
     // (no code to scan either: a phone paired now would have nothing to follow)
-    document.getElementById("pair-qr-show").parentElement.style.display = r.available ? "" : "none";
-    document.querySelector("#phones > p").hidden = !r.available;
-    if (!r.available) { drawn = waiting.innerHTML = ""; list.innerHTML = '<span class="hint">Your media is in plain folders, which have no players to follow. This works with Plex, Jellyfin or Emby.</span>'; return; }
+    document.getElementById("phone-help").hidden = !r.available;
+    document.getElementById("pair-qr-show").parentElement.hidden = !r.available;
+    if (!r.available) { qr.hidden = true; qr.replaceChildren(); }
+    if (!r.available) { drawn = waiting.innerHTML = ""; list.innerHTML = '<span class="hint">Your media is in plain folders, which cannot report playback. <a href="{{ base }}/watch">See facts as subtitles</a>, or connect Plex, Jellyfin or Emby to follow a player.</span>'; return; }
     const asking = r.waiting.map(w => `<div class="choice" style="cursor:default"><div class="grow"><b>${esc(w.name)} wants to see what's playing</b><span>Approve only if the code on that device is <b style="font-size:20px;letter-spacing:2px">${esc(w.code)}</b></span></div>
       <div class="row"><button class="btn primary small" data-ok="${esc(w.request)}">Approve</button><button class="btn small" data-no="${esc(w.request)}">Refuse</button></div></div>`).join("");
     // Whose playback each device follows: the account this server reads (default), everyone, or one person
@@ -186,7 +187,7 @@
   </section>
   <details class="card advanced" id="advanced"><summary><b>Advanced settings</b> <span class="hint">Backup, notifications, the schedule, other fact collections, subtitle track names and AI details.</span></summary>
   <div class="stack" style="margin-top:14px">
-  <section class="card stack"><h2>Community facts</h2>
+  <section class="card stack" id="community"><h2 tabindex="-1">Community facts</h2>
     <p class="hint" style="margin:0">Other Factrack users share their facts here. Checking them is free. The defaults work for almost everyone.</p>
     <label class="choice"><input type="checkbox" data-k="community_enabled"><div><b>Use community facts</b><span>Checked first for every title, before any AI.</span></div></label>
     <div class="grid2">
@@ -267,6 +268,15 @@
 {% endblock %}
 {% block scripts %}
 <script>
+// Links to a setting, such as #amount, stop with it in view. One inside the advanced settings, such as #notify, opens them.
+function revealSection() {
+  const el = document.getElementById(location.hash.slice(1)), advanced = $("#advanced");
+  if (!el || !el.closest(".settings-layout")) return;
+  if (advanced.contains(el)) advanced.open = true;
+  el.scrollIntoView({ block: "start" });
+  if (el.id === "community") $("h2", el).focus({ preventScroll: true });
+}
+addEventListener("hashchange", revealSection);
 // Mark the section being read. The links work without this.
 {
   const links = $all("#jump a"), targets = links.map(a => $(a.hash));
@@ -277,16 +287,7 @@
   };
   addEventListener("scroll", mark, { passive: true });
   mark();
-  // Links to the advanced settings, or to a card inside them such as #notify, open them. Not every browser does.
-  const advanced = $("#advanced"), reveal = () => {
-    const el = document.getElementById(location.hash.slice(1));
-    if (!el || !advanced.contains(el) || advanced.open) return;
-    advanced.open = true;
-    el.scrollIntoView();
-  };
-  addEventListener("hashchange", reveal);
-  links.find(a => a.hash === "#advanced").addEventListener("click", () => { advanced.open = true; });
-  reveal();
+  links.find(a => a.hash === "#advanced").addEventListener("click", () => { $("#advanced").open = true; });
 }
 // The update notice is local to this browser and server. It works even
 // when the settings request is slow or the browser blocks storage.
@@ -449,7 +450,7 @@
         <div class="hint">Add this in Plex under Settings › Webhooks so new titles get facts right away, not just at the scheduled check.</div></div>` : "")
       + ["jellyfin", "emby"].filter(k => kinds.includes(k)).map(k => `<div><label>${mediaName(k)} webhook (optional) ${EXPERIMENTAL}</label>
         <input type="text" readonly aria-label="${mediaName(k)} webhook" value="${esc(hook.replace("/api/v1/plex/webhook?", `/api/v1/media/webhook?kind=${k}&`))}">
-        <div class="hint">${k === "jellyfin" ? "Install the Webhook plugin in Jellyfin, add a Generic destination with this address, and tick Item Added."
+        <div class="hint">${k === "jellyfin" ? 'In Jellyfin’s Webhook plugin, add a Generic destination with this address. Enable Item Added for movies and episodes. Paste this into Template and save. <code style="display:block;overflow-wrap:anywhere;user-select:all">{% raw %}{"NotificationType":"{{NotificationType}}","ItemId":"{{ItemId}}"}{% endraw %}</code> Keep this webhook address private.'
           : "In Emby, open Settings › Webhooks, add this address, and tick New media added."}</div></div>`).join("")
       + (kinds.includes("files") ? `<div><label>Radarr and Sonarr webhook (optional)</label>
         <input type="text" readonly aria-label="Radarr and Sonarr webhook" value="${esc(hook.replace("/api/v1/plex/webhook?", "/api/v1/files/webhook?"))}">
@@ -457,7 +458,7 @@
       + (ONLY_HERE && kinds.length ? `<div class="hint">${onlyHere("another container or computer", "in the webhook")}</div>` : "");
     return true;
   }
-  showSources();
+  const sourcesReady = showSources();
   {
     const url = $("#notify-url"), kind = $("#notify-kind"), msg = $("#notify-msg"), buttons = [$("#notify-save"), $("#notify-off")];
     const draw = () => {
@@ -621,7 +622,7 @@
       ` (${u.month.titles} in all, about ${tok(u.month.tokens)} tokens)` +
       (u.recent.length ? `<div class="m">Last: ${u.recent.slice(0, 5).map(r => esc(r.title)).join(", ")}</div>` : "");
   }
-  showUsage();
+  const usageReady = showUsage();
   $("#docrun").onclick = async () => {
     const b = $("#docrun"), out = $("#docout");
     b.disabled = true; b.textContent = "Checking…";
@@ -690,6 +691,18 @@
   renderExtras();
   $("#add-extra").onclick = () => { EXTRA.push({ repo: "", url: "", enabled: true }); renderExtras();
     const inputs = $all("[data-x-repo]"); inputs[inputs.length - 1].focus(); };
+  const initialHash = location.hash;
+  // Reposition after the controls have their final heights, unless the reader has moved on.
+  let moved = false;
+  const stop = () => { moved = true; };
+  if (initialHash) {
+    for (const type of ["pointerdown", "wheel", "keydown", "touchstart"]) addEventListener(type, stop, { once: true, passive: true });
+    revealSection();
+    Promise.allSettled([sourcesReady, usageReady]).then(() => {
+      if (!moved && location.hash === initialHash) revealSection();
+      for (const type of ["pointerdown", "wheel", "keydown", "touchstart"]) removeEventListener(type, stop);
+    });
+  }
   $("#ctest").onclick = async () => { await writes; show($("#cmsg"), "Checking…");
     try { const r = await api("/api/ui/community/test", { method: "POST" }); show($("#cmsg"), r.message, "ok"); } catch (e) { show($("#cmsg"), e.message, "bad"); } };
   $("#test").onclick = async () => { await writes; show($("#tmsg"), "Testing…");
