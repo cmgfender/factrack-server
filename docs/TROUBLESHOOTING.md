@@ -41,8 +41,8 @@ Embedded English text can also work. Blu-ray PGS and DVD VobSub are pictures. Fa
 
 1. Open **How to see these facts while you watch** on the title page. Check that at least one fact is selected. Note the track name and the first timestamp.
 2. Check the movie’s folder for `.zxx.srt` or `.Factrack.zxx.srt`. A combined track ends in `.mis.srt` by default. If someone is watching in Jellyfin, stop playback on that title and allow the server to finish adding files.
-3. If the file exists, reopen the video. In Plex, enable **Use local assets** and choose **Refresh Metadata**. In Jellyfin or Emby, refresh the title’s metadata. A local player may need you to load the external SRT manually.
-4. Check the [player labels](WATCHING.md). Play through the first fact time. If you see dialogue alone, check whether you selected the regular English track instead of the combined track.
+3. If the file exists, reopen the video. In [Plex](PLEX.md#when-plex-cannot-find-a-track), open **⋯ → Refresh Metadata** for that title. In [Jellyfin](JELLYFIN.md#watch-and-check-the-timing) or [Emby](EMBY.md#when-a-title-or-track-is-missing), refresh the title’s metadata. A local player may need you to load the external SRT manually.
+4. Check the [player labels](WATCHING.md). If Plex shows [Unknown](PLEX.md#choose-a-track-in-plex) or Emby shows [two SRT entries](EMBY.md#choose-a-track-in-emby), compare the tracks at the first fact time. If you see dialogue alone, check whether you selected the regular English track instead of the combined track.
 
 **Only the trivia track appears.** Check **Settings → Advanced settings → Subtitle tracks → Write the dialogue + facts track**. The two codes must differ. Provide English text for dialogue.
 

@@ -1,18 +1,14 @@
 # Watch in your own player
 
-[Factrack Server](../README.md) / Watching · [First movie](FIRST-RUN.md) · [Jellyfin](JELLYFIN.md) · [Missing subtitles](TROUBLESHOOTING.md#ready-but-no-track-in-the-player)
+[Factrack Server](../README.md) / Watching · [First movie](FIRST-RUN.md) · [Plex](PLEX.md) · [Jellyfin](JELLYFIN.md) · [Emby](EMBY.md) · [Missing subtitles](TROUBLESHOOTING.md#ready-but-no-track-in-the-player)
 
 Start with a title marked **Ready**. Its **How to see these facts while you watch** panel previews the subtitle names for your settings and estimates when the first fact appears. This is a quick way to check a track that starts with several minutes of silence.
 
 ## Plex
 
-1. During setup select **Plex → Sign in with Plex**. Complete sign-in in the other tab. Select the right server, choose **Use this server**, then pick the libraries you want.
-2. Verify that each Plex path points to the same files [inside Factrack](INSTALL.md#map-the-same-files). Enable **Use local assets** in the Plex library so it picks up external subtitles.
-3. Prepare [one community match](FIRST-RUN.md#find-your-first-fact). On its Factrack page open **How to see these facts while you watch**.
-4. Choose **Turn on facts in Plex** or **Turn on dialogue + facts**. On an episode, tick **Every episode of this show that has facts** first if you want the same selection across the show.
-5. Play the movie in Plex. The selection applies to the Plex account connected to Factrack across that account’s devices. Other viewers can choose their own track in the player.
+[Connect Plex and prepare your first movie](PLEX.md). For a ready title, choose **Turn on facts in Plex** or **Turn on dialogue + facts** on the title’s Factrack page. This changes the selection for the connected account across its devices. You can also [select every ready episode of a show](PLEX.md#turn-on-a-track-from-factrack).
 
-**Prefer to choose in the player?** Open the subtitle menu during playback. Plex labels external tracks by language code. Select the SRT External entry where available.
+**Choosing in the player?** Look for **SRT External** in the subtitle menu.
 
 | What you want | Plex | Plezy | File beside `Movie.mkv` |
 | --- | --- | --- | --- |
@@ -20,7 +16,7 @@ Start with a title marked **Ready**. Its **How to see these facts while you watc
 | Dialogue and facts | Uncoded language | MIS | `Movie.mis.srt` |
 | Dialogue alone | Your usual language | Your usual language | For example `Movie.en.srt` |
 
-Some clients show **Unknown**. Try the external track at a known fact time. If it is missing, refresh the movie’s metadata. When there are multiple cuts, check that you started the same copy you prepared. To stop, choose your regular subtitles or **Turn subtitles off**.
+Some clients show **Unknown**. Try the external track at a known fact time. [If Plex cannot find it, check the file and refresh the title.](PLEX.md#when-plex-cannot-find-a-track)
 
 ## Jellyfin
 
@@ -28,12 +24,7 @@ Some clients show **Unknown**. Try the external track at a known fact time. If i
 
 ## Emby
 
-1. In setup, select **Emby**. Enter the address as seen by the Factrack host, such as `http://192.168.1.20:8096`. Select **Connect** and sign in.
-2. Select your libraries, compare paths and run **Settings → Check setup → Check now**. Prepare a title with English text subtitles.
-3. Play it in Emby. Look below **(SRT)** for **Factrack.zxx** or **Subtitles+Factrack.mis**. Some clients show two SRT entries. Try the first for trivia. Older Emby clients may display **No linguistic content**.
-4. If neither appears, choose **⋯ → Refresh metadata** for the title and reopen it.
-
-On disk, both Jellyfin and Emby use `Movie.Factrack.zxx.srt` and `Movie.Subtitles + Factrack.mis.srt` with the default codes.
+[Connect Emby and check the movie folder](EMBY.md). During playback look under **(SRT)** for **Factrack.zxx** for trivia alone or **Subtitles+Factrack.mis** for dialogue and trivia. Some apps show the same label twice. [Compare the tracks at a known fact time](EMBY.md#choose-a-track-in-emby).
 
 ## Media folders
 

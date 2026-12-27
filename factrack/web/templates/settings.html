@@ -91,7 +91,7 @@
     <div class="hint">Factrack checks community facts first, which is free. These choices only decide when the AI
       writes facts for titles the community hasn't covered yet, which is what costs money.</div>
     <label class="choice"><input type="radio" name="ai_when" value="new"><div><b>As soon as a title is added</b><span>Facts are ready before anyone presses play. Uses the most AI.</span></div></label>
-    <label class="choice"><input type="radio" name="ai_when" value="play"><div><b>The first time someone plays it</b><span>Only titles people actually watch use AI. Facts appear about a minute in. Needs the Plex, Jellyfin or Emby webhook (Plex Pass), or an app such as Factrack for Apple TV, which asks for facts itself.</span></div></label>
+    <label class="choice"><input type="radio" name="ai_when" value="play"><div><b>The first time someone plays it</b><span>Only titles people actually watch use AI. Facts appear about a minute in. Requires a playback webhook from Plex (Plex Pass), Jellyfin or Emby (Emby Premiere), or an app such as Factrack for Apple TV that asks for facts itself.</span></div></label>
     <label class="choice"><input type="radio" name="ai_when" value="ask"><div><b>Only when I ask</b><span>Press Get facts on a title, or Get facts for every title in the Library.</span></div></label>
     <div class="hint">Whatever you pick, a title that already has facts can get more: open it and choose More › Find more.
       The AI adds new facts without repeating or moving the facts it already has.</div>
@@ -447,11 +447,11 @@ addEventListener("hashchange", revealSection);
     const kinds = M.map(m => m.kind), hook = location.origin + BASE + S.webhook_path;
     $("#hooks").innerHTML = (kinds.includes("plex") ? `<div><label>Plex webhook (optional, needs Plex Pass)</label>
         <input type="text" readonly aria-label="Plex webhook" value="${esc(hook)}">
-        <div class="hint">Add this in Plex under Settings › Webhooks so new titles get facts right away, not just at the scheduled check.</div></div>` : "")
+        <div class="hint">In Plex Web, add this address under your account’s Webhooks settings. Enable “Pick up new titles as they arrive” in Factrack. Keep the address private.</div></div>` : "")
       + ["jellyfin", "emby"].filter(k => kinds.includes(k)).map(k => `<div><label>${mediaName(k)} webhook (optional) ${EXPERIMENTAL}</label>
         <input type="text" readonly aria-label="${mediaName(k)} webhook" value="${esc(hook.replace("/api/v1/plex/webhook?", `/api/v1/media/webhook?kind=${k}&`))}">
         <div class="hint">${k === "jellyfin" ? 'In Jellyfin’s Webhook plugin, add a Generic destination with this address. Enable Item Added for movies and episodes. Paste this into Template and save. <code style="display:block;overflow-wrap:anywhere;user-select:all">{% raw %}{"NotificationType":"{{NotificationType}}","ItemId":"{{ItemId}}"}{% endraw %}</code> Keep this webhook address private.'
-          : "In Emby, open Settings › Webhooks, add this address, and tick New media added."}</div></div>`).join("")
+          : "With Emby Premiere and the Webhooks plugin, open your Emby user preferences and choose Notifications › Add Notification › Webhooks. Paste this address and select New Media Added. Keep the address private."}</div></div>`).join("")
       + (kinds.includes("files") ? `<div><label>Radarr and Sonarr webhook (optional)</label>
         <input type="text" readonly aria-label="Radarr and Sonarr webhook" value="${esc(hook.replace("/api/v1/plex/webhook?", "/api/v1/files/webhook?"))}">
         <div class="hint">In each, open Settings › Connect, add a Webhook with this address, and tick On File Import, On File Upgrade and On Rename. New titles get facts within a minute, and Factrack knows exactly which film or episode each file is.</div></div>` : "")

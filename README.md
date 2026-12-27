@@ -6,7 +6,9 @@
 
 **Free on Unraid and Docker.** Get community facts automatically. No Plex Pass, paid key or new TV app required.
 
-**[Install on Unraid](https://ca.unraid.net/apps/factrack-1cw3r1v1aerls7)** · [Run with Docker](https://github.com/cmgfender/factrack-server/blob/main/docs/INSTALL.md#docker-compose) · [Try your first movie](https://github.com/cmgfender/factrack-server/blob/main/docs/FIRST-RUN.md) · [Jellyfin guide](https://github.com/cmgfender/factrack-server/blob/main/docs/JELLYFIN.md)
+**[Install on Unraid](https://ca.unraid.net/apps/factrack-1cw3r1v1aerls7)** · [Run with Docker](https://github.com/cmgfender/factrack-server/blob/main/docs/INSTALL.md#docker-compose) · [Try your first movie](https://github.com/cmgfender/factrack-server/blob/main/docs/FIRST-RUN.md)
+
+**Player guides** · [Plex](https://github.com/cmgfender/factrack-server/blob/main/docs/PLEX.md) · [Jellyfin](https://github.com/cmgfender/factrack-server/blob/main/docs/JELLYFIN.md) · [Emby](https://github.com/cmgfender/factrack-server/blob/main/docs/EMBY.md) · [Other players](https://github.com/cmgfender/factrack-server/blob/main/docs/WATCHING.md#media-folders)
 
 ![A fact appears beneath the dialogue as the scene plays](https://raw.githubusercontent.com/cmgfender/factrack-server/main/docs/demo.gif)
 
@@ -34,9 +36,11 @@
 | What do you want to do? | Start with |
 | --- | --- |
 | Try one movie for free | [Go from installation to the first fact](https://github.com/cmgfender/factrack-server/blob/main/docs/FIRST-RUN.md). Choose **Community facts only**. |
+| Turn on facts for one movie or a series in Plex | [Connect Plex](https://github.com/cmgfender/factrack-server/blob/main/docs/PLEX.md) or [select a track for your account](https://github.com/cmgfender/factrack-server/blob/main/docs/PLEX.md#turn-on-a-track-from-factrack). |
 | Get facts automatically in Jellyfin | [Connect Jellyfin to Factrack Server](https://github.com/cmgfender/factrack-server/blob/main/docs/JELLYFIN.md#connect-jellyfin-to-factrack-server). No plugin required. |
 | Use Jellyfin without running Factrack Server | [Install the Jellyfin 12 preview](https://github.com/cmgfender/factrack-server/blob/main/integrations/jellyfin/README.md). Search for a trivia track by hand. |
-| Watch in Plex, Emby or a player that opens local files | [Pick the right subtitle track](https://github.com/cmgfender/factrack-server/blob/main/docs/WATCHING.md). |
+| Watch in Emby | [Connect Emby](https://github.com/cmgfender/factrack-server/blob/main/docs/EMBY.md) or [tell two SRT tracks apart](https://github.com/cmgfender/factrack-server/blob/main/docs/EMBY.md#choose-a-track-in-emby). |
+| Open a local video in VLC, Kodi or Infuse | [Use a folder and an external subtitle file](https://github.com/cmgfender/factrack-server/blob/main/docs/WATCHING.md#media-folders). |
 | Keep dialogue on the TV and facts on a phone | [Follow playback in the phone browser](https://github.com/cmgfender/factrack-server/blob/main/docs/WATCHING.md#follow-playback-on-a-phone). |
 | Add a show, change the frequency or hide spoilers | [Manage your library](https://github.com/cmgfender/factrack-server/blob/main/docs/LIBRARY.md). |
 | Correct, import or contribute a fact | [Edit a fact and check its proof](https://github.com/cmgfender/factrack-server/blob/main/docs/LIBRARY.md#edit-a-fact-and-check-its-proof). |
@@ -76,12 +80,16 @@ Open `http://YOUR-SERVER:8642` on your home network. Set a password during setup
 
 | Player | Facts only | Dialogue and facts |
 | --- | --- | --- |
-| Plex | No linguistic content (ZXX) | Uncoded language (MIS) |
-| Jellyfin | Factrack | Subtitles + Factrack |
-| Emby | Factrack.zxx under (SRT) | Subtitles+Factrack.mis under (SRT) |
+| [Plex](https://github.com/cmgfender/factrack-server/blob/main/docs/PLEX.md#choose-a-track-in-plex) | No linguistic content (ZXX) | Uncoded language (MIS) |
+| [Jellyfin](https://github.com/cmgfender/factrack-server/blob/main/docs/JELLYFIN.md#watch-and-check-the-timing) | Factrack | Subtitles + Factrack |
+| [Emby](https://github.com/cmgfender/factrack-server/blob/main/docs/EMBY.md#choose-a-track-in-emby) | Factrack.zxx under (SRT) | Subtitles+Factrack.mis under (SRT) |
 | Plezy or local files | ZXX or `.zxx.srt` | MIS or `.mis.srt` |
 
 These are the server’s default labels. The combined track needs English text subtitles. Some players display only a code or **Unknown**. [Find a missing track](https://github.com/cmgfender/factrack-server/blob/main/docs/TROUBLESHOOTING.md#ready-but-no-track-in-the-player)
+
+## Plex
+
+**Choose a track before you sit down.** Open a ready title in Factrack and select **How to see these facts while you watch → Turn on facts in Plex**. For a series, you can turn on trivia for every episode that already has facts. The choice follows the connected Plex account across its devices. Other viewers can select a track in their own player. [Set up Plex and try one movie](https://github.com/cmgfender/factrack-server/blob/main/docs/PLEX.md)
 
 ## Jellyfin
 
@@ -91,15 +99,19 @@ These are the server’s default labels. The combined track needs English text s
 
 **For faster detection of new titles**, Jellyfin’s [optional Webhook plugin](https://github.com/cmgfender/factrack-server/blob/main/docs/JELLYFIN.md#tell-factrack-about-new-titles) tells Factrack Server when a movie or episode arrives. It does not download subtitles. Automatic library checks also work without it.
 
+## Emby
+
+**Keep your dialogue subtitles and add trivia.** In Emby, open **Subtitles** and look for **Subtitles+Factrack.mis** under **(SRT)**. Choose **Factrack.zxx** for trivia alone. If both entries look alike, use the first fact time on the title’s page to check which is which. [Connect Emby, check the files and try both tracks](https://github.com/cmgfender/factrack-server/blob/main/docs/EMBY.md)
+
 ## Where your media is
 
 Factrack reads one source at a time. Under **Settings → Where your media is**, switching replaces the connection. Existing subtitle files stay beside the videos.
 
 | Source | How titles are identified | Guide |
 | --- | --- | --- |
-| Plex | Plex matches and provider IDs | [Sign in and turn on a track](https://github.com/cmgfender/factrack-server/blob/main/docs/WATCHING.md#plex) |
+| Plex | Plex matches and provider IDs | [Sign in and turn on a track](https://github.com/cmgfender/factrack-server/blob/main/docs/PLEX.md) |
 | Jellyfin · experimental | Jellyfin library items and provider IDs | [Quick Connect and folder paths](https://github.com/cmgfender/factrack-server/blob/main/docs/JELLYFIN.md) |
-| Emby · experimental | Emby library items and provider IDs | [Connect Emby and read the track labels](https://github.com/cmgfender/factrack-server/blob/main/docs/WATCHING.md#emby) |
+| Emby · experimental | Emby library items and provider IDs | [Connect Emby and read the track labels](https://github.com/cmgfender/factrack-server/blob/main/docs/EMBY.md) |
 | Media folders · experimental | File or folder IDs, metadata and title lookup | [Name a file or fix a match](https://github.com/cmgfender/factrack-server/blob/main/docs/WATCHING.md#media-folders) |
 
 ### On your dashboard, and messages when something happens
@@ -171,7 +183,7 @@ The walkthrough uses generated videos and simulated services. Find screenshots u
 
 ## FAQ
 
-**Do I need Plex Pass, a paid account or a plugin?** Community facts work without all three. Plex Pass is relevant to the optional Plex webhook. Your media server may require its own sign-in.
+**Do I need a subscription to get community facts?** Factrack checks for new titles at no charge. The optional [Plex webhook](https://github.com/cmgfender/factrack-server/blob/main/docs/PLEX.md#pick-up-new-titles) requires Plex Pass and the [Emby webhook](https://github.com/cmgfender/factrack-server/blob/main/docs/EMBY.md#pick-up-new-titles) requires Emby Premiere. Your player may have its own account or playback requirements.
 
 **What if I only have picture subtitles?** Factrack can use the times of Blu-ray PGS or DVD VobSub cues for community facts when they match clearly. Add English text for combined dialogue or generation.
 

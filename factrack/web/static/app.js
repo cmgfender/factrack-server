@@ -110,10 +110,10 @@ function trackHelp(w = window.WATCH) {
       <li><b>Keep watching.</b> Facts pop up where subtitles do${String(w.prefix || "").trim() ? `, starting with ${esc(w.prefix.trim())}` : ""}. There can be several minutes between them.</li>
     </ol>${trackMenu(w)}</div>
     <details class="watchmore"><summary>Can’t find it in the menu?</summary><ul>
-      ${w.kind === "emby" ? "<li>Some Emby apps show only “(SRT)”, twice: the first one is the facts. Emby 4.8 calls it “No linguistic content”.</li>"
+      ${w.kind === "emby" ? "<li>If two Emby tracks say “(SRT)”, try each at the first fact time. The combined track also shows dialogue. Emby 4.8 may call trivia “No linguistic content”.</li>"
         : `<li>Some apps show only the code (${codes.join(" or ")}) or the word Unknown.</li>`}
       <li>The title must say <b>Ready</b> in the Factrack Library.</li>
-      ${!w.kind || w.kind === "plex" ? "<li>In Plex, open the title’s ⋯ menu and choose Refresh Metadata. In the library’s settings, turn on “Use local assets”.</li>"
+      ${!w.kind || w.kind === "plex" ? "<li>In Plex, open the title’s ⋯ menu, choose Refresh Metadata, then reopen the video. Check that the subtitle file is beside the copy you play.</li>"
         : w.kind === "files" ? "<li>Close the video and open it again, so the player sees the new subtitle file.</li>"
         : `<li>In ${app}, open the title’s ⋯ menu and choose Refresh metadata.</li>`}
       ${w.kind === "jellyfin" || w.kind === "emby" ? "" : `<li>Why the odd name? Players name a subtitle file after its language. Factrack uses codes that aren’t real languages, so it never replaces your own subtitles.</li>`}

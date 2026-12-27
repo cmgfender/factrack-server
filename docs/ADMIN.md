@@ -47,9 +47,9 @@ Copy the full webhook URL from **Settings → Where your media is** for your cur
 
 | Source | Setup |
 | --- | --- |
-| Plex | Paste the URL into Plex **Settings → Webhooks**. This optional feature requires Plex Pass. Normal checks do not. Replace an old unkeyed URL from 0.3.1 or earlier. |
+| Plex | [Add a Plex webhook and check delivery](PLEX.md#pick-up-new-titles). Requires Plex Pass. Replace an old unkeyed URL from 0.3.1 or earlier. |
 | Jellyfin | Follow the [Generic destination and JSON template](JELLYFIN.md#tell-factrack-about-new-titles). |
-| Emby | Add the URL in **Settings → Webhooks** and enable **New media added**. |
+| Emby | [Add a Webhooks notification in Emby](EMBY.md#pick-up-new-titles) for **New Media Added**. Requires Emby Premiere. |
 | Media folders | In Radarr and Sonarr, open **Settings → Connect**, add **Webhook**, paste the URL and enable **On File Import**, **On File Upgrade** and **On Rename**. |
 
 **Check it.** Add one item, let the sender finish identifying it, then check for its event under `logs/factrack.log` in the configuration folder. Look for the title in the Library. A 403 usually means the address lost its key. Copy it again from Settings.
