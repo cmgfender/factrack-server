@@ -1,95 +1,52 @@
-# First run on your own server
+# See your first fact
 
-A checklist for the first real test, start to finish, with what you should see at each step. If something doesn't
-match, the step says where to look.
+[Factrack Server](../README.md) / First run · [Installation](INSTALL.md) · [Troubleshooting](TROUBLESHOOTING.md)
+
+**The goal is one movie, one free track and one fact you can see on screen.** You can try this without paying for generation or processing your whole library.
+
+Already have a working server? [Start in the Library](#find-your-first-fact). Only want to download trivia inside Jellyfin 12? Use the [standalone plugin tutorial](../integrations/jellyfin/README.md).
 
 ## Before you start
 
-- **Your media** in one of these places. Plex is the tested one; the others are experimental for now:
-  - **Plex** (recommended)
-  - **Jellyfin** or **Emby** (experimental)
-  - **Just folders of video files**, no media server at all (experimental). Factrack works out each title from its
-    name, its `.nfo` file or an online lookup, and you can fix any it gets wrong.
-- At least one movie that has English subtitles. Text ones work best: a `.srt` next to the file, a text
-  track inside it, or subtitles your media server downloaded (in Plex: play the movie, Subtitles > Search). Picture
-  subtitles from a Blu-ray or DVD rip can often time community facts too.
-- **The Shawshank Redemption** in your library makes the best first test: the community has checked facts for it.
+- [Install the server](INSTALL.md) on Unraid or a Docker host. Map the same media files your player sees. The server needs write access beside the videos.
+- Pick a movie with English dialogue subtitles and a community match. An English `.srt` or embedded text track is ideal. If you have *The Shawshank Redemption* (1994), it is a useful first example.
+- Use your browser on the same network. Open the container’s **WebUI** or `http://YOUR-SERVER:8642`. Replace `YOUR-SERVER` with the host’s address.
 
-## 1. Start it
+![The setup wizard with its media choices](../unraid/screenshots/4-setup.png)
 
-```bash
-docker run -d --name factrack -p 8642:8642 \
-  -v /mnt/user/media:/media \
-  -v /mnt/user/appdata/factrack:/config \
-  ghcr.io/cmgfender/factrack-server:latest
-```
+## Connect one library
 
-Use the same media folder your media server uses (or the folder your videos are in), without `:ro`: the server writes subtitle files next to the videos.
+On **Where is your media?**, follow the row for your setup.
 
-**You should see** the setup wizard at `http://YOUR-SERVER:8642`. If the page doesn't load: `docker logs factrack`.
+| Choose | Do this | Check |
+| --- | --- | --- |
+| **Plex** | Choose **Sign in with Plex**. Approve the sign-in in the other tab, return and choose **Use this server**. | You see the right Plex server name. |
+| **Jellyfin** | Enter the server address. Choose **Connect**, then enter the code in a signed-in Jellyfin app under **Quick Connect**. [Full walkthrough](JELLYFIN.md) | Factrack advances after approval. |
+| **Emby** | Enter the Emby address, select **Connect** and sign in with an account that can see your movies. | The movie library is listed. |
+| **Just folders of video files** | Browse inside `/media`. Open your movies folder, choose **Add this folder**, check the path and choose **Use these folders**. | The path points to your films. [Folder matching](WATCHING.md#media-folders) |
 
-## 2. Setup wizard
+On **Pick libraries**, start with one movie library. Clear any other selected libraries for this trial. Compare the folder on the left with the matching path inside Factrack on the right. A green indicator means the folder was found. If a path is missing, [check the mount](INSTALL.md#map-the-same-files) before continuing.
 
-1. **Where is your media?** Pick Plex, Jellyfin, Emby or Media folders (all but Plex are marked Experimental).
-   - Plex: sign in with Plex and pick your server.
-   - Jellyfin: enter its address, then use the Quick Connect code (Dashboard > Quick Connect must be on) or your
-     username and password.
-   - Emby: enter its address and sign in with your username and password.
-   - Media folders: browse to the folders inside `/media` that hold your movies and shows.
+## Try one title
 
-   Inside Docker, a server's LAN address works; `localhost` doesn't. Factrack reads one place at a time; you can switch to another later in Settings.
-2. Pick your movie library. The wizard suggests the folder mapping; it should show your movies as found. In Plex,
-   make sure the library uses local media assets, so it picks up the subtitle files Factrack writes. With media
-   folders, any title Factrack couldn't work out says so in the Library; open it and use **Fix match**.
-3. Facts: start with **Community facts only** for the first test, so you see facts without spending anything.
-4. Make a track for one title from the wizard (pick Shawshank if you have it), then **Finish setup**. Leave **Add facts to all matching titles** ticked to fill the rest of your library in the background, free.
+1. On **Where facts come from**, select **Community facts only**. No provider key is needed.
+2. On **How it shows up**, start with **Medium** and **Ranked if available**. Leave **Show facts that give away the story** off. Enable the dialogue and facts track if you want captions.
+3. For a single-movie trial, turn off **Get facts for new titles automatically**. On **Try one title**, leave the option to add facts to all matches unchecked. With automatic checks enabled, a later scheduled check can still pick up other titles.
+4. Choose **Get facts** beside a title marked **Free**. Use **Check progress** while it works or **Preview facts** if a track is ready. If suggestions are unavailable, finish setup and try the Library once the community list loads.
+5. Set a password for the pages. Select **Finish setup**, then open **Settings → Check setup → Check now**. Resolve any media access or collection errors before starting a larger job.
 
-**You should see** the library page with a **Check setup** box at the top and a card with your next step. **How to watch** in the menu shows where facts appear and how to turn them on. Everything green, or only yellow, means
-ready. Each red line says what to fix. The line for the Factrack community should list the titles it has (Shawshank is
-one of them).
+## Find your first fact
 
-## 3. Watch
+1. Open **Library**. If you used the wizard to prepare a movie, look under **Ready to watch**. Otherwise, select **Available to add** and choose **Get facts** beside one free match.
+2. Wait for **Ready**. Open the title, then expand **How to see these facts while you watch**. Write down the time of the first fact.
+3. Play that same version of the movie. Open **Subtitles** and choose **No linguistic content** in Plex, **Factrack** in Jellyfin or **Factrack.zxx** under **(SRT)** in Emby. With a local player, open the matching `.zxx.srt` file. [See all track names](WATCHING.md).
+4. Start ten seconds before the first fact. For example, if the page says `08:30`, seek to `08:20` and play through it. A line starting with **ⓘ** should appear. Open the fact in the Library to read its supporting passage.
 
-1. In any Plex, Jellyfin or Emby app (or any player that reads `.srt` files next to the video), play the movie and
-   open the subtitles menu.
-2. Pick the extra track. Plex can't give a subtitle file its own name, so apps name it after its language code:
+**Nothing appeared?** Check the [title status and subtitle menu](TROUBLESHOOTING.md). If no community track exists, try another movie from **Available to add**. A title can have a match and still need usable subtitles.
 
-   | Track | Plex app shows | Plezy shows | Other apps |
-   |---|---|---|---|
-   | Facts only (`.zxx.srt`) | No linguistic content (SRT External) | ZXX | the code, or Unknown |
-   | Dialogue and facts together (`.mis.srt`) | Uncoded language (SRT External) | MIS | the code, or Unknown |
+## After the first movie
 
-   Jellyfin lists them as **Factrack** and **Subtitles + Factrack**. Emby shows **(SRT)** with `Factrack.zxx` or
-   `Subtitles+Factrack.mis` in small print under it.
-
-   Factrack uses these codes because they aren't real languages, so its tracks never replace your real subtitles.
-   You can change both codes in Settings > Advanced settings > Subtitle tracks, and the server's title pages show the names for your codes.
-
-**You should see** facts starting with ⓘ, each a few seconds after the line it's about. On Apple TV and some smart
-TVs, the Plex app may need the subtitle style set to show the whole line.
-
-If the subtitle isn't in the menu: media servers pick up new subtitle files when they refresh the movie. The server
-asks them to; if it hasn't, open the movie's ⋯ menu in Plex and choose *Refresh Metadata* (in Jellyfin or Emby,
-*Refresh metadata*), and in Plex check the library has *Use local assets* on.
-
-## 4. Try the choices
-
-- Settings > How many facts: switch Light, Medium, Heavy or Maximalist. The subtitle files are rewritten straight away. Maximalist also has the AI write facts for any stretch of dialogue without one (2 minutes by default), using your AI limits; the title page shades those stretches and has a Fill the gaps link.
-- Settings > Show spoilers: hides or shows facts that give something away. New installs start with it off unless you tick it in setup.
-- Open a title in the Factrack library to read every fact with its proof, edit one, hide a community fact, share
-  yours (**Review & share**), or paste in facts an AI wrote (**Import facts**). See "Your notes and the community's"
-  in the README.
-
-## 5. Then try the AI (optional)
-
-Pick a provider in Settings > AI facts, press **Test AI connection**, and set *When the AI writes facts* to **Only when I ask**.
-Open a title without facts and press **Get facts**. Settings shows what it used today and this month.
-
-## If something's wrong
-
-Open **Settings**, press **Download diagnostics** under Check setup, and attach the zip to a [new issue](https://github.com/cmgfender/factrack-server/issues/new/choose). It has the server's logs,
-your settings with every token and key removed, a fresh setup check and each title's status. It never contains
-subtitles, facts, tokens or keys.
-
-The logs are also in your settings folder, at `logs/factrack.log` (for example
-`/mnt/user/appdata/factrack/logs/factrack.log`), and `docker logs factrack` shows the same lines live.
+- [Follow the film on a phone](WATCHING.md#follow-playback-on-a-phone) without changing the TV’s captions.
+- [Add one show or the rest of your library](LIBRARY.md#add-a-show-or-a-library). Confirm the library and count before starting.
+- [Turn on scheduled checks](ADMIN.md#new-titles-and-webhooks) when you are ready for new additions.
+- [Back up your settings](ADMIN.md#back-up-and-restore) before moving to another machine.
