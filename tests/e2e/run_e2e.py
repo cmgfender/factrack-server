@@ -538,6 +538,10 @@ def check_keeping_the_place(browser):
             top, bar = page.evaluate("""id => [document.getElementById(id).getBoundingClientRect().top,
                 document.querySelector(".top").getBoundingClientRect().bottom]""", name)
             assert bar <= top < 800, f"#{name} is behind the top bar at {width} px: {top} < {bar}"
+        # (measured, as the bar can wrap; large text makes it higher still)
+        page.add_style_tag(content=".top { padding-bottom: 60px !important }")
+        page.wait_for_function("""() => getComputedStyle(document.documentElement).scrollPaddingTop
+            === document.querySelector(".top").offsetHeight + 14 + 'px'""")
 
     def episode(key, library, n, series="tt1"):
         return {"rating_key": key, "track_key": f"tv/{series}/s01e{n:02}", "kind": "episode", "show_title": "The Crossing", "season": 1,
