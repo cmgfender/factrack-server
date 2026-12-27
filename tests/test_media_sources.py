@@ -9,6 +9,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from factrack import folders
 from factrack.config import Store
 from factrack.plex import MediaItem
 from factrack.service import Service
@@ -96,7 +97,7 @@ def test_folders_find_titles_by_tags_nfo_and_name(tmp_path):
 
     r = c.post("/api/ui/folders", json={"folders": [str(media / "Movies"), str(media / "TV")]})
     assert r.status_code == 200, r.text
-    assert r.json()["videos"] == 4 and r.json()["matched"] == 2
+    assert r.json()["videos"] == 4 and r.json()["matched"] >= 2  # (more when the names are looked up at once)
     wait_lookups(svc)
     by_name = {it.label: it for it in svc.items.values()}
     assert by_name["The Shawshank Redemption (1994)"].track_key == "movies/tt0111161"
@@ -229,6 +230,7 @@ def test_a_file_without_subtitles_says_how_to_add_them(tmp_path):
     media, store, svc, c = folder_app(tmp_path)
     _video(media, "Movies/Fargo (1996) tt0116282.mkv", srt=False)
     c.post("/api/ui/folders", json={"folders": [str(media / "Movies")]})
+    store.save_track("movies/tt0116282", _bundle())  # (without facts to show it says that)
     st = svc.process(next(iter(svc.items)))
     assert st["status"] == "no-subs" and ".srt file next to the video" in st["message"] and "Plex" not in st["message"]
 
@@ -284,6 +286,8 @@ class FakeMediaServer:
         if p == "/Videos/m1/ms1/Subtitles/3/Stream.srt":
             return httpx.Response(200, content=SRT.encode())
         if p.startswith("/Items/") and p.endswith("/Refresh") and request.method == "POST":
+            if self.kind == "emby" and q.get("ImageRefreshMode") == "None":  # (as the real 4.8, 4.9 and 4.10 answer)
+                return httpx.Response(400, text="Requested value 'None' was not found.")
             self.refreshed.append(p.split("/")[2])
             return httpx.Response(204)
         return httpx.Response(404)
@@ -845,9 +849,10 @@ def test_split_film_and_double_episode_from_jellyfin_and_emby(tmp_path, kind, mo
     store.save_track("movies/tt0111161", dict(_bundle(), official=["n1", "n2"],
                                               notes=[_note("n1", 10_000, "A line from the first part."),
                                                      _note("n2", 3_610_000)]))
+    name = "Factrack."
     assert svc.publish(f"{kind}-m5")["status"] == "ready"
-    assert _starts(part_a.with_name("Gull Rock - part a.zxx.srt")) == [10_000]
-    assert _starts(part_b.with_name("Gull Rock - part b.zxx.srt")) == [10_000]  # 1 h 0 min 10 s into the film
+    assert _starts(part_a.with_name(f"Gull Rock - part a.{name}zxx.srt")) == [10_000]
+    assert _starts(part_b.with_name(f"Gull Rock - part b.{name}zxx.srt")) == [10_000]  # 1 h 0 min 10 s into the film
     # The later part's dialogue is the subtitles the app downloaded for that part
     cues, where = svc.file_dialogue(part_b, f"{kind}-m5")
     assert len(cues) == 2 and "downloaded" in where
@@ -861,7 +866,21 @@ def test_split_film_and_double_episode_from_jellyfin_and_emby(tmp_path, kind, mo
                                                          notes=[_note("n1", 100_000)]))
     store.set_state(f"{kind}-e9", status="ready")
     assert svc.publish(f"{kind}-e9-e2")["status"] == "ready"
-    assert _starts(double.with_name("Twin Peaks - S01E01-E02.zxx.srt")) == [100_000, 1_400_000]
+    assert _starts(double.with_name(f"Twin Peaks - S01E01-E02.{name}zxx.srt")) == [100_000, 1_400_000]
+
+
+@pytest.mark.parametrize("name, last, title", [
+    ("Show S01E03-E04 - Cat", 4, "Cat"), ("Show S01E03E04E05 Cat", 5, "Cat"), ("Show S01E03-05 Cat", 5, "Cat"),
+    ("Show.S01E03.S01E04.Cat.1080p", 4, "Cat"), ("Show - S01E03-S01E04 - Cat", 4, "Cat"),  # two of Sonarr's ways
+    ("Show - S01E03 - S01E04 - Cat", 4, "Cat"), ("Show - 1x03-1x04-1x05 - Cat", 5, "Cat"),
+    ("Show S01E03+E04 Cat", 4, "Cat"), ("Show S01E03 & E04 - Cat", 4, "Cat"),
+    ("Show - S01E03 - Cat", 3, "Cat"), ("Show S01E03-S02E04", 3, None), ("Show S01E03 & 4 More", 3, "& 4 More"),
+    ("Show - S01E03-1080p", 3, ""), ("Show 1x03 - 10 Cats", 3, "10 Cats"), ("Show - S01E03 - 12 Cats", 3, "12 Cats"),
+    ("Show - S01E03 - S02 Recap", 3, "S02 Recap"), ("Show S01E03-S01E03", 3, None)])
+def test_the_episodes_a_file_holds_from_its_name(name, last, title):
+    """S01E03.S01E04 and 1x03-1x04 were taken as their first episode alone: the second one's facts never showed."""
+    assert folders.last_episode(name, 3) == last
+    assert title is None or folders._episode_title(name) == title
 
 
 def test_folders_file_holding_two_episodes_is_two_titles(tmp_path):
@@ -1212,3 +1231,231 @@ def test_subtitles_without_match_are_not_reported_as_fitted(tmp_path):
     notes = c.get(f"/api/v1/media/files/{fid}/notes").json()
     assert notes["fitted_to_file"] is False
     assert notes["sync"]["speed"] == 1 and notes["notes"][0]["start_ms"] == 10000
+
+
+def test_a_jellyfin_library_of_links_gets_facts_beside_the_links(tmp_path):
+    """Jellyfin 10.11 gives the file a link leads to as each version's path, and looks for subtitle files beside the
+    link. Seen on a real 10.11.11: the facts never showed up. Files written there before are taken away."""
+    media = tmp_path / "media"
+    real = [_video(media, f"store/{n}.mkv", srt=False) for n in ("a", "b")]
+    lib = media / "movies" / "Heat (1995)"
+    lib.mkdir(parents=True)
+    links = [lib / f"Heat (1995) - {n}.mkv" for n in ("1080p", "2160p")]
+    for link, to in zip(links, real):
+        link.symlink_to(to)
+        link.with_name(f"{link.stem}.en.srt").write_text(SRT)
+        to.with_name(f"{to.stem}.en.srt").write_text(SRT)
+    asked = []
+
+    class Links(FakeMediaServer):
+        links_shown = False
+
+        def __call__(self, request):
+            q = dict(request.url.params)
+            if q.get("Ids"):
+                asked.append(q["Ids"])
+                return httpx.Response(200, json={"Items": [{"Id": "m1b", "Path": str(links[1] if self.links_shown else real[1])}]})
+            if request.url.path == "/Users/u1/Items/m1":
+                return httpx.Response(200, json=self.items("lm", "Movie,Episode")[0])
+            return super().__call__(request)
+
+        def items(self, parent, types):
+            if parent != "lm" or types != "Movie,Episode":
+                return []
+            return [{"Id": "m1", "Type": "Movie", "Name": "Heat", "ProductionYear": 1995, "ProviderIds": {"Imdb": "tt0113277"},
+                     "Path": str(links[0] if self.links_shown else real[0]),
+                     "MediaSources": [{"Id": "m1b", "Path": str(real[1])}, {"Id": "m1", "Path": str(real[0])}]}]
+
+    fake = Links("jellyfin")
+    fake.root = str(media)
+    store = Store(tmp_path / "config")
+    store.update_settings(media_roots=[str(media)], community_enabled=False, jellyfin_url="http://tower:8096",
+                          jellyfin_token="tok-123", jellyfin_user_id="u1", jellyfin_libraries=["lm"])
+    store.save_track("movies/tt0113277", _bundle("tt0113277", "Heat"))
+    svc = Service(store, media_transport=httpx.MockTransport(fake))
+    svc._ensure_worker = lambda: None
+    svc.scan()  # as 0.6.1 saw it
+    svc.publish("jellyfin-m1")
+    beside_real = [p.with_name(f"{p.stem}.Factrack.zxx.srt") for p in real]
+    assert all(p.is_file() for p in beside_real)
+
+    fake.links_shown = True
+    svc.scan()
+    assert sorted(svc.items["jellyfin-m1"].files) == sorted(map(str, links))
+    assert asked[-1] == "m1b"
+    assert [s["Path"] for s in svc.media_server("jellyfin").item("m1")["MediaSources"]] == [str(links[1]), str(links[0])]
+    svc.publish("jellyfin-m1")
+    assert all(p.with_name(f"{p.stem}.Factrack.zxx.srt").is_file() for p in links)
+    assert not any(p.is_file() for p in beside_real)
+    assert all(p.with_name(f"{p.stem}.en.srt").is_file() for p in real)  # only ever its own
+
+
+def test_a_video_replaced_while_its_facts_are_written_leaves_nothing_behind(tmp_path, monkeypatch):
+    folder = tmp_path / "Heat (1995)"
+    folder.mkdir()
+    old, new = folder / "Heat 1080p.mkv", folder / "Heat 2160p.mkv"
+    for video in (old, new):
+        video.with_suffix(".en.srt").write_text(SRT)
+    old.write_bytes(b"x")
+
+    class Upgraded(FakeMediaServer):
+        def items(self, parent, types):
+            path = str(old if old.exists() else new)
+            return [{"Id": "m1", "Type": "Movie", "Name": "Heat", "ProductionYear": 1995, "Path": path, "ProviderIds": {
+                "Imdb": "tt0113277"}, "MediaSources": [{"Id": "m1", "Path": path}]}] if types == "Movie,Episode" else []
+
+    store = Store(tmp_path / "config")
+    store.update_settings(media_roots=[str(tmp_path)], community_enabled=False, jellyfin_url="http://tower:8096",
+                          jellyfin_token="tok-123", jellyfin_user_id="u1", jellyfin_libraries=["lm"])
+    store.save_track("movies/tt0113277", _bundle("tt0113277", "Heat"))
+    svc = Service(store, media_transport=httpx.MockTransport(Upgraded("jellyfin")))
+    svc._ensure_worker = lambda: None
+    svc.scan()
+    write = svc.write_sidecars
+
+    def upgraded_meanwhile(*args, **kwargs):
+        old.unlink()
+        new.write_bytes(b"xx")
+        svc.scan()
+        return write(*args, **kwargs)
+
+    monkeypatch.setattr(svc, "write_sidecars", upgraded_meanwhile)
+    svc.publish("jellyfin-m1")
+    monkeypatch.setattr(svc, "write_sidecars", write)
+    svc.publish("jellyfin-m1")  # what that scan asked for
+    assert [p.name for p in folder.glob("*.zxx.srt")] == ["Heat 2160p.Factrack.zxx.srt"]
+
+
+@pytest.mark.parametrize("kind", ["jellyfin", "emby"])
+def test_playing_a_file_with_two_episodes_asks_for_the_facts_of_both(tmp_path, kind):
+    """The media app names one episode of the file, and with "The first time someone plays it" the other's facts were
+    never written: nobody plays it by itself."""
+    from fastapi.testclient import TestClient
+    import factrack.web.app as appmod
+    store = Store(tmp_path / "config")
+    store.update_settings(community_enabled=False, ai_when="play",
+                          **{f"{kind}_url": "http://tower:8096", f"{kind}_token": "tok-123", f"{kind}_user_id": "u1",
+                             f"{kind}_libraries": ["lm", "lt"]})
+    svc = Service(store, media_transport=httpx.MockTransport(SplitFilesServer(kind)))
+    svc.scan()
+    asked = []
+    svc.enqueue = lambda key, trigger="manual", **_: asked.append((key, trigger))
+    client = TestClient(appmod.create_app(store, svc, background=False))
+    url = f"/api/v1/media/webhook?kind={kind}&key={store.settings.webhook_key}"
+    event = {"jellyfin": {"NotificationType": "PlaybackStart", "ItemId": "e9"},
+             "emby": {"Event": "playback.start", "Item": {"Id": "e9"}}}[kind]
+    assert client.post(url, json=event).json() == {"ok": True}
+    assert asked == [(f"{kind}-e9", "play"), (f"{kind}-e9-e2", "play")]
+    store.set_state(f"{kind}-e9", status="ready")
+    assert client.post(url, json=event).json() == {"ok": True}
+    assert asked[2:] == [(f"{kind}-e9-e2", "play")]
+
+
+@pytest.mark.parametrize("kind", ["jellyfin", "emby"])
+def test_a_title_added_in_jellyfin_or_emby_is_looked_at_within_the_minute(tmp_path, monkeypatch, kind):
+    """Their webhook names one item of a file holding two episodes: both get facts."""
+    import time
+    from fastapi.testclient import TestClient
+    import factrack.web.app as appmod
+    store = Store(tmp_path / "config")
+    store.update_settings(community_enabled=False, auto_new_media=False,
+                          **{f"{kind}_url": "http://tower:8096", f"{kind}_token": "tok-123", f"{kind}_user_id": "u1",
+                             f"{kind}_libraries": ["lm", "lt"]})
+    svc = Service(store, media_transport=httpx.MockTransport(SplitFilesServer(kind)))
+    asked, real = [], time.sleep
+    svc.enqueue = lambda key, trigger="manual", **_: asked.append((key, trigger))
+    monkeypatch.setattr(appmod.time, "sleep", lambda s: real(0.01))
+    client = TestClient(appmod.create_app(store, svc, background=False))
+    url = f"/api/v1/media/webhook?kind={kind}&key={store.settings.webhook_key}"
+    event = {"jellyfin": {"NotificationType": "ItemAdded", "ItemId": "e9"},
+             "emby": {"Event": "library.new", "Item": {"Id": "e9"}}}[kind]
+    assert client.post(url, json=event).json() == {"ok": True}
+    real(0.2)
+    assert not svc.items and not asked  # "Get facts for new titles automatically" is off
+    store.update_settings(auto_new_media=True)
+    for _ in range(2):  # and the second event, once the first is done with, is still listened to
+        asked.clear()
+        assert client.post(url, json=event).json() == {"ok": True}
+        for _ in range(300):
+            if len(asked) == 2:
+                break
+            real(0.01)
+        assert asked == [(f"{kind}-e9", "new"), (f"{kind}-e9-e2", "new")]
+        real(0.1)
+
+
+# ---------- a whole library's check, asked of the disk ----------
+
+def _questions(monkeypatch, root: Path, f) -> int:
+    """How often f asked for something under this folder: over a network share, each one is a trip."""
+    import os
+    n = 0
+
+    def counted(name):
+        real = getattr(os, name)
+
+        def ask(path=".", *a, **k):
+            nonlocal n
+            n += isinstance(path, (str, Path)) and str(path).startswith(str(root))
+            return real(path, *a, **k)
+        return ask
+    with monkeypatch.context() as m:
+        for name in ("stat", "lstat", "scandir", "listdir"):
+            m.setattr(os, name, counted(name))
+        f()
+    return n
+
+
+def test_a_library_check_asks_the_disk_little(tmp_path, monkeypatch):
+    """Four .nfo files and eight Subs folders were looked for beside every title, on each scan and nightly check."""
+    from factrack.config import Store
+    from factrack.service import Service
+    media = tmp_path / "media"
+    for n in range(20):
+        _video(media, f"Film {n} (2001) {{imdb-tt00000{n:02}}}/Film {n}.mkv")
+        _video(media, f"A Show {{tvdb-1}}/Season 01/A Show - S01E{n + 1:02}.mkv")
+    svc = Service(Store(tmp_path / "config"))
+    svc.store.update_settings(setup_complete=True, media_roots=[str(media)], media_folders=[str(media)],
+                              community_enabled=False)
+    assert _questions(monkeypatch, media, svc.scan) < 100  # 40 titles in 22 folders
+    assert len(svc.items) == 40
+    names = svc.names_once()
+    assert _questions(monkeypatch, media, lambda: [svc.copy_changed(k, i, names) for k, i in svc.items.items()]) < 130
+
+
+@pytest.mark.parametrize("nfo", ["Film.nfo", "Film.NFO", "movie.nfo"])
+def test_an_nfo_is_still_read_when_the_folder_lists_one(tmp_path, nfo):
+    _video(tmp_path, "Somebody/Film.mkv").with_name(nfo).write_text("https://www.imdb.com/title/tt0000005/")
+    _video(tmp_path, "Shows/Season 1/S01E02.mkv")
+    (tmp_path / "Shows/tvshow.nfo").write_text('<tvshow><title>Shows</title><uniqueid type="imdb">tt0000006</uniqueid></tvshow>')
+    found = {i.track_key for i in folders.scan([str(tmp_path)])[0]}
+    assert found == {"tv/tt0000006/s01e02", None if nfo == "Film.NFO" else "movies/tt0000005"}
+
+
+@pytest.mark.parametrize("folder", ["Subs", "subs", "Subtitles", "subtitles", "Subs/Film", "SUBS"])
+def test_a_new_file_in_a_subs_folder_is_a_change(tmp_path, folder):
+    from factrack.config import Store
+    from factrack.service import Service
+    video = _video(tmp_path, "Film [1080p]/Film [1080p].mkv" if folder != "Subs/Film" else "Film/Film.mkv")
+    svc = Service(Store(tmp_path / "config"))
+    item = folders.scan([str(tmp_path)])[0][0]
+    before = svc.copy_stamp(item)
+    (video.parent / folder).mkdir(parents=True)
+    assert svc.copy_stamp(item) == before
+    (video.parent / folder / "English.srt").write_text(SRT)
+    assert (svc.copy_stamp(item) != before) == (folder != "SUBS")
+
+
+def test_a_check_just_after_a_change_sees_it(tmp_path):
+    """What one check read of a folder isn't used by the next: a file renamed in between was looked for in vain."""
+    from factrack.config import Store
+    from factrack.service import Service
+    video = _video(tmp_path / "media", "Film (2001)/Film.mkv")
+    svc = Service(Store(tmp_path / "config"))
+    svc.store.update_settings(setup_complete=True, media_roots=[str(tmp_path / "media")],
+                              media_folders=[str(tmp_path / "media")], community_enabled=False)
+    svc.scan()
+    (key, item), = svc.items.items()
+    assert not svc.copy_changed(key, item, svc.names_once())  # noted
+    video.with_name("Film.en.srt").rename(video.with_name("Film.de.srt"))
+    assert svc.copy_changed(key, item, svc.names_once())

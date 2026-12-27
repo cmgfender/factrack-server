@@ -11,6 +11,8 @@ import re
 import sys
 from pathlib import Path
 
+import httpx
+
 from . import llm as llm_mod
 from .generate import generate_notes
 from .media import NoSubtitles, find_subtitles
@@ -32,6 +34,23 @@ def sidecar_path(subs: Path, lang: str) -> Path:
     return subs.with_name(f"{stem}.{lang}.srt")
 
 
+def _keep_theirs(out: Path, read: Path) -> None:
+    """The file to write is never the dialogue that was read, nor another subtitle file someone put there: with
+    --lang en the facts replaced the film's own English subtitles."""
+    if not out.exists():
+        return
+    if out.samefile(read):
+        raise Problem(f"That would write over {out.name}, the subtitles the times come from. Use another --lang, "
+                      "or --out with another folder.")
+    if out.suffix.lower() == ".srt" and not any(c.text.startswith("ⓘ") for c in read_srt(out)):
+        raise Problem(f"{out} is there already, and it isn't one of Factrack's. Move it first, use another --lang, or "
+                      "--out with another folder.")
+
+
+def _count(n: int, thing: str) -> str:
+    return f"{n} {thing}{'' if n == 1 else 's'}"
+
+
 def cmd_generate(a: argparse.Namespace) -> int:
     if not a.subs and not a.video:
         print("Give --video (a movie file) or --subs (its .srt).", file=sys.stderr)
@@ -45,19 +64,30 @@ def cmd_generate(a: argparse.Namespace) -> int:
             return 1
         print(f"Dialogue from {where}")
         subs = video  # sidecar path is derived from the video name
-        cues = read_srt(found)
     else:
-        subs = Path(a.subs)
-        cues = read_srt(subs)
+        subs = found = Path(a.subs)
+    cues = read_srt(found)
     if not cues:
         print(f"No subtitle cues found in {subs}", file=sys.stderr)
         return 1
+    out_dir = Path(a.out) if a.out else subs.parent
+    if a.video and not a.out:
+        srt_path = subs.with_name(f"{subs.stem}.{a.lang}.srt")
+    else:
+        srt_path = sidecar_path(subs, a.lang) if not a.out else out_dir / sidecar_path(subs, a.lang).name
+    _keep_theirs(srt_path, found)  # before the AI is paid for
     title = a.title or re.sub(r"\s*\(\d{4}\).*$|\..*$", "", subs.stem)
     print(f"{title}: {len(cues)} subtitle cues, runtime about {format_time(cues[-1].end_ms)[:8]}")
 
     sources = []
     if not a.no_wikipedia:
-        wiki = fetch_wikipedia(a.imdb, title)
+        try:
+            wiki = fetch_wikipedia(a.imdb, title)
+        except httpx.HTTPError as e:
+            if not a.source:
+                raise Problem("Wikipedia couldn't be read just now. Try again in a minute, or give it a text with "
+                              "--source.") from e
+            wiki = None
         if wiki:
             print(f"Source: {wiki.name} ({len(wiki.text):,} characters)")
             sources.append(wiki)
@@ -73,33 +103,37 @@ def cmd_generate(a: argparse.Namespace) -> int:
     number_sources(sources)
 
     model = llm_mod.from_env(a.provider, a.model, a.base_url)
-    accepted, rejected = generate_notes(
-        model, title, cues, sources, max_notes=a.max_notes, verify=not a.no_verify,
-        min_gap_ms=a.min_gap * 1000,
-    )
+    try:
+        accepted, rejected = generate_notes(
+            model, title, cues, sources, max_notes=a.max_notes, verify=not a.no_verify,
+            min_gap_ms=a.min_gap * 1000,
+        )
+    except Exception as e:  # noqa: BLE001 - each provider raises its own kinds
+        if "could not resolve authentication" in str(e).lower():
+            raise Problem("No API key was given. Set ANTHROPIC_API_KEY first, or pick another AI with --provider.") from e
+        raise Problem(llm_mod.explain(e)) from e
 
-    model_name = getattr(model, "model", "unknown")
-    track = build_track(accepted, cues, a.imdb, a.tmdb, title, model_name, edition=a.edition)
-    out_dir = Path(a.out) if a.out else subs.parent
     out_dir.mkdir(parents=True, exist_ok=True)
     base = a.imdb or re.sub(r"[^\w]+", "_", title).strip("_").lower()
-    track_path = out_dir / f"{base}.factrack.json"
-    write_track(track, track_path)
-    if a.video and not a.out:
-        srt_path = subs.with_name(f"{subs.stem}.{a.lang}.srt")
-    else:
-        srt_path = sidecar_path(subs, a.lang) if not a.out else out_dir / sidecar_path(subs, a.lang).name
-    track_to_srt(compile_track(track, "official", a.level, track["notes"][0]["lang"] if track["notes"] else "en"),
-                 srt_path)
-
     report = out_dir / f"{base}.report.txt"
-    lines = [f"Accepted {len(accepted)} notes, rejected {len(rejected)}.", "", "ACCEPTED"]
+    said = f"Accepted {_count(len(accepted), 'note')}, rejected {len(rejected)}."
+    lines = [said, "", "ACCEPTED"]
     lines += [f"  {format_time(n.start_ms)[:8]}  {n.text}\n      at: \"{n.cue.text}\"\n      evidence: {n.evidence}" for n in accepted]
     lines += ["", "REJECTED"]
     lines += [f"  - {n.text}\n      reason: {n.rejected}" for n in rejected]
     report.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-    print(f"\nAccepted {len(accepted)} notes, rejected {len(rejected)}.")
+    print(f"\n{said}")
+    if not accepted:  # an empty subtitle file would be a track in the player that never shows anything
+        print("So no track was written. " + ("The report says why each one was dropped." if rejected else
+                                             "The AI found nothing to write in these sources."))
+        print(f"Report:   {report}")
+        return 1
+    model_name = getattr(model, "model", "unknown")
+    track = build_track(accepted, cues, a.imdb, a.tmdb, title, model_name, edition=a.edition)
+    track_path = out_dir / f"{base}.factrack.json"
+    write_track(track, track_path)
+    track_to_srt(compile_track(track, "official", a.level, track["notes"][0]["lang"]), srt_path)
     print(f"Track:    {track_path}")
     print(f"Subtitle: {srt_path}")
     print(f"Report:   {report}")
@@ -139,6 +173,8 @@ def cmd_sync(a: argparse.Namespace) -> int:
     cues = read_srt(subs)
     if not cues:
         raise Problem(f"No subtitle cues found in {subs}")
+    if Path(a.out).exists() and Path(a.out).samefile(subs):
+        raise Problem(f"That would write over {a.out}, the subtitles the times come from. Give another name.")
     synced, stats = sync_track(track, cues)
     speed = "" if stats["speed"] == 1 else f", playback speed {stats['speed']}"
     print(f"Matched {stats['anchored']} of {stats['notes']} notes by their dialogue line{speed}.")
@@ -203,7 +239,7 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--no-verify", action="store_true", help="skip the second fact-check pass")
     g.add_argument("--lang", default="zxx", help="language code for the trivia subtitle file (default zxx)")
     g.add_argument("--out", help="output folder (default: next to the subtitle file)")
-    g.add_argument("--provider", help="anthropic (default), openai, or ollama")
+    g.add_argument("--provider", help="anthropic (default), gemini, openai or ollama")
     g.add_argument("--model", help="model name")
     g.add_argument("--base-url", help="API base URL for openai-compatible providers")
     g.set_defaults(func=cmd_generate)
@@ -239,6 +275,8 @@ def main(argv: list[str] | None = None) -> int:
         problem = str(e)
     except json.JSONDecodeError as e:
         problem = f"Not valid JSON: {e}"
+    except RecursionError:
+        problem = "That file's JSON is nested too deep"
     except UnicodeDecodeError:
         problem = "That file isn't text in UTF-8."
     except OSError as e:  # no such file, a folder where a file goes, no permission, a full disk

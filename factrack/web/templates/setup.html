@@ -24,6 +24,9 @@
       <div id="media-done" class="stack" hidden></div>
       <div id="media-choices" class="stack"></div>
       <div id="media-connect"></div>
+      <div class="hint">Moving from another Factrack server? <button type="button" class="btn small ghost" id="bk-put">Restore a backup</button>
+        <input type="file" id="bk-file" accept=".zip,application/zip" hidden aria-label="Backup file"></div>
+      <div class="msg" id="bk-msg" role="status" hidden></div>
       <div class="step-actions"><span></span><button class="btn primary" id="next-0" disabled>Continue</button></div>
     </section>
 
@@ -95,7 +98,7 @@
       </div>
       <label class="choice"><input type="checkbox" id="spoilers"><div><b>Show facts that give away the story</b><span>Leave this off if anyone here will be watching something for the first time. You can change it in Settings.</span></div></label>
       <label class="choice"><input type="checkbox" id="combined"><div><b>Also make a "dialogue + facts" track</b><span>One track with the dialogue subtitles and the facts together, so you don't have to choose.</span></div></label>
-      <label class="choice"><input type="checkbox" id="auto-new"><div><b>Get facts for new titles automatically</b><span>Plex, Jellyfin and Emby are asked every 10 minutes whether a title arrived; media folders are looked at once a day at 3 AM (change when in Settings).</span></div></label>
+      <label class="choice"><input type="checkbox" id="auto-new"><div><b>Get facts for new titles automatically</b><span id="auto-new-when">Factrack looks for new titles by itself.</span></div></label>
       <div class="msg" id="display-msg" role="alert" hidden></div>
       <div class="step-actions"><button class="btn ghost" data-back>Back</button><button class="btn primary" id="next-3">Continue</button></div>
     </section>
@@ -125,6 +128,7 @@
 {% endblock %}
 {% block scripts %}
 <script>
+restoreButton($("#bk-put"), $("#bk-file"), $("#bk-msg"));
 let step = 0, S = {};
 const AI_DEFAULTS = {{ ai_defaults | tojson }};  // the server's own defaults, so setup and Settings always agree
 const MODELS = { anthropic: [AI_DEFAULTS.anthropic, "Default. Any Claude model ID works."],
@@ -143,7 +147,13 @@ function go(n) {
   $all(".step").forEach(s => s.classList.toggle("on", +s.dataset.s === n));
   $all("#steps li").forEach(li => { const i = +li.dataset.s; li.classList.toggle("on", i === n); li.classList.toggle("done", i < n); });
   if (n === 1) loadLibs();
-  if (n === 3) { window.WATCH.kind = S.sources?.[0]?.kind || ""; displayOptions(); updatePreview(); }
+  if (n === 3) {
+    const kind = window.WATCH.kind = S.sources?.[0]?.kind || "";
+    displayOptions(); updatePreview();
+    $("#auto-new-when").textContent = kind === "files"
+      ? `Factrack looks through your folders for new titles ${S.schedule_every_h === 24 ? `every day at ${checkedAt()}` : "by itself"}. You can change when in Settings.`
+      : `Factrack asks ${mediaName(kind)} every 10 minutes whether a title arrived.`;
+  }
   const heading = $(".step.on h1");
   heading.tabIndex = -1;
   heading.focus({ preventScroll: true });
@@ -233,13 +243,23 @@ function mediaStep() {
 $("#next-0").onclick = () => go(1);
 
 // ---- step 2: libraries (or, for folders, what was found)
-let libraryRequest = 0, saveLibrary = null;
+let libraryRequest = 0, saveLibrary = null, toldTrouble = "";
+// Folders Factrack may not write in, or nothing mounted: every title would fail later. Said here, once; what puts it
+// right is often outside these pages (the container's settings), so it's possible to go on.
+async function libraryTrouble() {
+  const { trouble } = await api("/api/ui/setup/trouble").catch(() => ({}));
+  if (!trouble || trouble === toldTrouble) return false;
+  toldTrouble = trouble;
+  show($("#lib-msg"), trouble, "bad");
+  $("#next-1").textContent = "Continue anyway";
+  return true;
+}
 $("#retry-libs").onclick = loadLibs;
 async function loadLibs() {
   const id = ++libraryRequest, source = S.sources[0], panel = $("#libs");
   $("#next-1").disabled = true; $("#retry-libs").hidden = true;
   $("#retry-libs").textContent = "Retry";
-  show($("#lib-msg"), ""); saveLibrary = null;
+  show($("#lib-msg"), ""); saveLibrary = null; toldTrouble = ""; $("#next-1").textContent = "Continue";
   if (!source) { mediaStep(); return go(0); }
   const files = source.kind === "files";
   $("#lib-h").textContent = files ? "Your folders" : "Pick libraries";
@@ -260,6 +280,8 @@ async function loadLibs() {
       list.textContent = `${source.titles} title${source.titles === 1 ? "" : "s"} in ${source.name}. ` +
         (source.titles ? "Use Fix match in the Library for titles Factrack can't name yet."
                        : "Check your media mount or go back and choose Change folders. You can add videos later.");
+      await libraryTrouble();
+      if (id !== libraryRequest || step !== 1) return;
     } else {
       const save = await mediaLibraries(list, source.kind);
       if (id !== libraryRequest || step !== 1) return;
@@ -278,11 +300,18 @@ submitStep("#next-1", "#lib-msg", async () => {
       const saved = await saveLibrary();
       if (saved.warning) throw new Error(saved.warning);
     } catch (e) {
+      if (e.status === 409) {
+        // Most often the container was started again, to map the folder this page couldn't find.
+        S.sources = (await api("/api/ui/media")).sources;
+        await loadLibs();
+        return show($("#lib-msg"), "Something changed since this list was read, so it was read again. Check it, then press Continue.");
+      }
       $("#retry-libs").textContent = "Reload libraries";
       $("#retry-libs").hidden = false;
       throw e;
     }
   }
+  if (await libraryTrouble()) return;
   go(2);
 });
 
@@ -366,24 +395,30 @@ async function loadSuggestions() {
     if (id !== catalogId) return;
     suggestions = r;
     const n = Object.keys(r.matches).length;
-    offerAll(r.waiting || 0);
+    offerAll(r.waiting || 0, r.sources.some(s => s.state === "unavailable"));
     hint.textContent = n ? `${n} of your titles ${n === 1 ? "has" : "have"} facts from the community, free.`
       : !r.sources.length ? "No communities enabled. You can still try a title."
-      : r.sources.some(s => s.state !== "current") ? "Some community lists are unavailable. You can still try a title."
+      : r.sources.some(s => s.state !== "current") ? "The community's list can't be reached just now. Is this server on the internet?"
       : "No community matches yet. You can still try a title.";
     if (lastChoices) drawChoices();
   } catch (e) {
     if (id === catalogId) hint.textContent = "Community lists unavailable. You can still search your library.";
   }
 }
+const checkedAt = () => { const h = S.schedule_hour ?? 3; return `${h % 12 || 12} ${h < 12 ? "AM" : "PM"}`; };
+
 // Without this, titles already in the library sit empty until the first scheduled check, with nothing to say so.
-function offerAll(n) {
-  $("#add-all-row").hidden = !n;
-  if (!n) { $("#add-all").checked = false; return; }
-  const h = S.schedule_hour ?? 3, at = `${h % 12 || 12} ${h < 12 ? "AM" : "PM"}`;
+function offerAll(n, later) {
+  $("#add-all-row").hidden = !n && !later;
+  if (!n && !later) { $("#add-all").checked = false; return; }
+  if (!n) {
+    $("#add-all-title").textContent = "Add facts to every matching title once the list can be reached";
+    $("#add-all-help").textContent = "Free. Factrack keeps trying by itself, also after you finish.";
+    return;
+  }
   $("#add-all-title").textContent = n === 1 ? "Add facts to 1 matching title when I finish" : `Add facts to all ${n} matching titles when I finish`;
   $("#add-all-help").textContent = "Free, and runs in the background. " + (S.nightly_scan
-    ? `If you leave this off, Factrack adds them at its next check (${S.schedule_every_h === 24 ? `every day at ${at}` : "see Schedule in Settings"}).`
+    ? `If you leave this off, Factrack adds them at its next check (${S.schedule_every_h === 24 ? `every day at ${checkedAt()}` : "see Schedule in Settings"}).`
     : "If you leave this off, add them yourself from the Library.");
 }
 $("#try-q").oninput = () => {

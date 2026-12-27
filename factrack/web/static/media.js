@@ -32,7 +32,7 @@ function plexConnect(el, onDone) {
     <div class="hint">Opens Plex in a new tab. Factrack only uses this to read your libraries and refresh titles.</div>
     <details><summary class="hint" style="cursor:pointer">Use a server URL and token instead</summary>
       <div class="stack" style="margin-top:12px">
-        <div><label>Server URL</label><input type="url" data-x="url" placeholder="http://192.168.1.10:32400"></div>
+        <div><label>Server URL</label><input type="url" autocapitalize="off" autocorrect="off" spellcheck="false" data-x="url" placeholder="http://192.168.1.10:32400"></div>
         <div><label>Plex token</label><input type="password" data-x="token"></div>
         <button class="btn" data-x="manual">Connect</button></div></details>
     <div data-x="servers" class="stack" hidden><label>Pick your server</label><div data-x="list" class="stack"></div>
@@ -78,7 +78,7 @@ function serverConnect(el, kind, onDone) {
   const name = mediaName(kind);
   el.innerHTML = `<div class="stack">
     <div class="msg">${esc(name)} support is experimental: it works, but it's newer and less tested than Plex.</div>
-    <div><label>${esc(name)} address</label><div class="row"><input type="url" class="grow" data-x="url" placeholder="http://192.168.1.10:8096">
+    <div><label>${esc(name)} address</label><div class="row"><input type="url" autocapitalize="off" autocorrect="off" spellcheck="false" class="grow" data-x="url" placeholder="http://192.168.1.10:8096">
       <button class="btn" data-x="check">Connect</button></div>
       <div class="hint">The address you open ${esc(name)} at in a browser, with its port (usually 8096).</div></div>
     <div class="msg" data-x="msg" hidden></div>
@@ -138,7 +138,7 @@ function foldersConnect(el, onDone) {
     <button class="btn primary" data-x="save">Use these folders</button>
     <div class="msg" data-x="msg" hidden></div></div>`;
   const x = n => $(`[data-x=${n}]`, el), msg = (t, k) => show(x("msg"), t, k);
-  let picked = [], here = null, request = 0;
+  let picked = [], here = null, only = null, request = 0;
   const panel = el.firstElementChild;
   async function load() {
     x("save").disabled = true;
@@ -157,8 +157,10 @@ function foldersConnect(el, onDone) {
     }
   }
   function chips() {
+    const all = here || only;  // what Use these folders takes when nothing was added
     x("picked").innerHTML = picked.map((f, i) => `<span class="chip"><code>${esc(f)}</code> <a href="#" data-rm="${i}" aria-label="Remove">✕</a></span>`).join("")
-      || `<span class="hint">None yet. Open a folder above and press Add this folder.</span>`;
+      || `<span class="hint">${all ? `<code>${esc(all)}</code> and everything in it. To read only some of its folders,
+          open them above and press Add this folder.` : "None yet. Open a folder above and press Add this folder."}</span>`;
     $all("[data-rm]", el).forEach(a => a.onclick = e => { e.preventDefault(); picked.splice(+a.dataset.rm, 1); chips(); });
   }
   async function open(path) {
@@ -167,6 +169,7 @@ function foldersConnect(el, onDone) {
       const r = await api("/api/ui/folders/browse?path=" + encodeURIComponent(path || ""));
       if (!el.contains(panel) || id !== request) return;
       msg("");
+      only = !r.path && r.folders.length === 1 ? r.folders[0].path : null;
       here = r.path; x("here").textContent = r.path || "Folders"; x("up").hidden = !r.path; x("add").hidden = !r.path;
       x("up").onclick = () => open(r.parent || "");
       x("list").innerHTML = r.folders.map(f => `<a href="#" class="folder" data-open="${esc(f.path)}">📁 ${esc(f.name)}</a>`).join("")
@@ -174,6 +177,7 @@ function foldersConnect(el, onDone) {
         + (!r.path && !r.folders.length ? `<div class="hint">No media mounted. Map your media share to /media in the container
             (for example <code>-v /mnt/user/media:/media</code>), then come back.</div>` : "");
       $all("[data-open]", el).forEach(a => a.onclick = e => { e.preventDefault(); open(a.dataset.open); });
+      chips();
     } catch (e) {
       if (!el.contains(panel) || id !== request) return;
       msg(e.message, "bad");
@@ -183,7 +187,9 @@ function foldersConnect(el, onDone) {
   }
   x("add").onclick = () => { if (here && !picked.includes(here)) picked.push(here); chips(); };
   x("save").onclick = async () => {
-    if (!picked.length) return msg("Add at least one folder.", "bad");
+    // Nothing added, but only one folder can be meant: the one that's open, or the only one there is.
+    if (!picked.length && (here || only)) { picked.push(here || only); chips(); }
+    if (!picked.length) return msg("Open a folder above and press Add this folder.", "bad");
     x("save").disabled = true; msg("Reading the folders…");
     try {
       const r = await api("/api/ui/folders", { method: "POST", body: { folders: picked } });
@@ -210,10 +216,14 @@ async function mediaLibraries(el, kind) {
       <b>${esc(l.title)}</b> <span class="pill">${label[l.type] || esc(l.type)}</span></label>
     ${l.paths.map((p, j) => `<div class="pathrow"><code>${esc(p.plex)}</code><span>→</span>
       <input type="text" data-path="${i}-${j}" value="${esc(p.local || "")}" placeholder="Folder in this container, e.g. /media/movies">
-      <span class="status-dot ${p.ok ? "ok" : ""}" title="${p.ok ? "Found" : "Not found"}"></span></div>`).join("")}
+      <span class="status-dot ${p.ok ? "ok" : ""}" title="${p.ok ? "Found" : "Not found"}"></span></div>${p.ok ? ""
+      : `<div class="hint pathnote">Factrack can't see this folder yet, so nothing in it gets facts. Type where it is, or map it into the container.</div>`}`).join("")}
   </div>`).join("") + `<div class="hint">Left: where ${esc(name)} keeps the files. Right: the same folder as Factrack sees it.
     Green means found. In Docker, map your media share to /media.${kind !== "plex" && !LIBS.some(l => l.paths.length)
       ? ` ${esc(name)} only tells admins where its folders are: sign in as an admin to have them filled in.` : ""}</div>`;
+  $all("[data-path]", el).forEach(inp => inp.addEventListener("input", () => {
+    const note = inp.closest(".pathrow").nextElementSibling;
+    if (note && note.classList.contains("pathnote")) note.hidden = !!inp.value.trim(); }));
   return async () => {
     const keys = [], paths = [];
     $all("[data-lib]", el).forEach(cb => { if (cb.checked) keys.push(LIBS[+cb.dataset.lib].key); });

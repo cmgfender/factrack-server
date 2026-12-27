@@ -9,6 +9,9 @@ from pathlib import Path
 
 _TIME = re.compile(r"(\d+):(\d{1,2}):(\d{1,2})[,.](\d{1,3})")  # loose: real files have 00:00:0,500
 _TAGS = re.compile(r"<[^>]+>|\{\\[^}]*\}")
+LINE_MAX = 2000  # no line of dialogue is longer; on a junk one, looking for tags takes the square of its length, and
+#                  nothing else on the server ran meanwhile (100 kB of "<": ten seconds; a megabyte: a quarter of an hour)
+FILE_MAX = 32 * 1024 * 1024  # a whole series' dialogue is a few MB; anything bigger only has a subtitle file's name
 _ITALIC = re.compile(r"<\s*(/?)\s*i\s*>|\{\\i([01])\}", re.I)  # <i>, </i>, and the {\i1} {\i0} of converted ASS files
 
 
@@ -39,7 +42,10 @@ def format_time(ms: int) -> str:
 
 
 def read_srt(path: str | Path) -> list[Cue]:
-    raw = Path(path).read_bytes()
+    with open(path, "rb") as f:
+        raw = f.read(FILE_MAX + 1)
+    if len(raw) > FILE_MAX:
+        return []
     # UTF-32 and UTF-16, with a byte-order mark (Windows subtitle tools write these) or without one (zero bytes give
     # them away). A file cut short or damaged is read as far as it goes, never an error.
     if raw[:4] in (b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff"):
@@ -77,7 +83,7 @@ def _pieces(text: str) -> list[list[str]]:
         cur: list[str] = []
         seen = False
         for ln in re.split(r"\r?\n", block):
-            if not ln.strip():
+            if len(ln) > LINE_MAX or not ln.strip():
                 continue
             if seen and _timing(ln):
                 nxt = [cur.pop()] if len(cur) > 1 and cur[-1].strip().isdigit() else []

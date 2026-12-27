@@ -138,7 +138,7 @@ class SubtitleFiles(_Sample):
         with mock.patch.object(Service, "plex", side_effect=httpx.ConnectError("down")), \
                 mock.patch.object(service_mod, "video_duration_ms", return_value=None):
             state = self.service.publish("r")
-        self.assertIn("next scan", state["message"])
+        self.assertIn("asks again by itself", state["message"])
 
 
 class DoubleEpisode(unittest.TestCase):

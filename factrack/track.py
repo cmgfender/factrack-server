@@ -138,7 +138,10 @@ def as_bundle(track: dict) -> dict:
         return track
     lang = track.get("language", DEFAULT_LANG)
     notes = []
-    for n in track.get("notes", []):
+    old = track.get("notes")
+    for n in old if isinstance(old, list) else []:
+        if not isinstance(n, dict):
+            continue
         n = {k: v for k, v in n.items() if k not in ("sync", "translated_from")}
         n.setdefault("lang", lang)
         notes.append(n)
@@ -150,7 +153,7 @@ def as_bundle(track: dict) -> dict:
         "reference": track.get("reference") or {"runtime_ms": track.get("reference_runtime_ms") or 0,
                                                  "edition": track.get("edition")},
         "license": track.get("license", "CC-BY-SA-4.0"),
-        "official": [n["id"] for n in notes],
+        "official": [n["id"] for n in notes if isinstance(n.get("id"), str)],
         "notes": notes,
     }
     for k in ("generated", "rejected"):
@@ -171,9 +174,12 @@ def track_to_srt(track: dict, path: str | Path, prefix: str = DEFAULT_PREFIX, po
     write_replacing(path, to_srt(track, prefix, position_top))
 
 
-def write_replacing(path: str | Path, text: str) -> None:
+def write_replacing(path: str | Path, text: str, durable: bool = False, new: bool = False) -> None:
     """Write a file next to a video by replacing it, not writing into it: works even when an older copy belongs to
-    another user (say root, from before the container ran as 99:100), as long as the folder is writable."""
+    another user (say root, from before the container ran as 99:100), as long as the folder is writable.
+    durable: on the disk before it takes the name, so a power cut leaves the old file or the new one, never an empty or
+    cut-off one. new: there must be no file of that name yet (FileExistsError)."""
+    import errno
     import os
     path = Path(path)
     import secrets
@@ -182,6 +188,26 @@ def write_replacing(path: str | Path, text: str) -> None:
     try:
         with stream:
             stream.write(text)
-        os.replace(tmp, path)
+            if durable:
+                stream.flush()
+                try:
+                    os.fsync(stream.fileno())
+                except OSError as e:  # some network and FUSE drives don't offer it
+                    if e.errno not in (errno.EINVAL, errno.ENOSYS, errno.ENOTSUP):
+                        raise OSError(e.errno, e.strerror, str(path)) from e
+        if new:  # a rename would write over a file that appeared meanwhile
+            try:
+                os.link(tmp, path)
+                return
+            except FileExistsError:
+                raise
+            except (OSError, AttributeError):  # a drive without hard links (exFAT, many network shares)
+                path.open("x").close()
+        try:
+            os.replace(tmp, path)
+        except OSError:
+            if new:
+                path.unlink(missing_ok=True)
+            raise
     finally:
         tmp.unlink(missing_ok=True)

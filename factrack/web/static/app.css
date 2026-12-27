@@ -25,7 +25,7 @@ a { color: inherit; }
 .top .spacer { flex: 1; }
 .top .server { color: var(--muted); font-size: 13px; }
 main { max-width: 1100px; margin: 0 auto; padding: 28px 24px 80px; }
-h1 { font-size: 26px; margin: 0 0 6px; letter-spacing: -.01em; }
+h1 { font-size: 26px; margin: 0 0 6px; letter-spacing: -.01em; overflow-wrap: anywhere; }
 h2 { font-size: 18px; margin: 0 0 4px; }
 .sub { color: var(--muted); margin: 0 0 22px; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px;
@@ -59,7 +59,10 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
 .msg { padding: 10px 14px; border-radius: 9px; background: var(--panel-2); border: 1px solid var(--line); }
 .save-status { margin: 6px 0 0; color: var(--muted); overflow-wrap: anywhere; font-size: 14px; }
 .save-status.bad { padding: 8px 10px; border-left: 3px solid var(--bad); background: var(--panel-2); color: var(--text); }
-#settings-form :is(input, select, button, summary), .step h1 { scroll-margin-block: 96px 24px; }
+/* The bar at the top stays in view, so what a link or the Tab key goes to stops below it, not behind it. It takes two
+   lines on a phone and three on a narrow one. */
+html { scroll-padding-top: var(--header-gap, 100px); }
+#settings-form :is(input, select, button, summary), .step h1 { scroll-margin-bottom: 24px; }
 #settings-form :is(button, summary, input[type=radio], input[type=checkbox]):focus-visible,
 .wizard :is(button, summary, input[type=radio], input[type=checkbox]):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .msg.ok { border-color: color-mix(in srgb, var(--ok) 50%, var(--line)); }
@@ -105,6 +108,7 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); ou
   .pathrow code { grid-column: 1 / -1; }
   .pathrow > code + * { display: none; }
 }
+.pathnote { color: var(--bad); margin-top: 4px; }
 .pathrow code { font-size: 13px; overflow-wrap: anywhere; }
 .status-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--bad); }
 .status-dot.ok { background: var(--ok); }
@@ -119,7 +123,7 @@ table.items { width: 100%; border-collapse: collapse; }
 table.items td, table.items th { padding: 10px 12px; border-bottom: 1px solid var(--line); text-align: left; }
 table.items th { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; }
 table.items tr:hover td { background: var(--panel-2); }
-table.items .t a { font-weight: 600; text-decoration: none; }
+table.items .t a { font-weight: 600; text-decoration: none; padding-block: 2px; }
 table.items .m { color: var(--muted); font-size: 13px; }
 .empty { text-align: center; color: var(--muted); padding: 40px; }
 
@@ -197,7 +201,7 @@ table.items .m { color: var(--muted); font-size: 13px; }
 #title-actions .menu .btn { flex-direction: column; align-items: flex-start; text-align: left; gap: 2px; min-height: 44px; }
 #title-actions .menu small { color: var(--muted); font-weight: 400; line-height: 1.35; }
 #title-actions .menu #regen { border-top: 1px solid var(--line); }
-#imp { scroll-margin-top: 90px; overflow-wrap: anywhere; }
+#imp { overflow-wrap: anywhere; }
 #imp textarea { display: block; }
 #imp-out:empty { display: none; }
 #imp-advanced { margin-top: 16px; }
@@ -380,7 +384,7 @@ dialog.costwarn::backdrop { background: rgba(0, 0, 0, .45); }
 .warnbox p { margin: 6px 0 0; }
 .warnbox.big { border-width: 2px; border-color: var(--bad, #c0392b); background: color-mix(in srgb, #c0392b 10%, transparent); }
 .warnbox.big > b { color: var(--bad, #c0392b); font-size: 17px; }
-.btn.danger.primary, .btn.primary.danger { background: var(--bad, #c0392b); border-color: var(--bad, #c0392b); }
+.btn.danger.primary, .btn.primary.danger { color: var(--accent-ink); background: var(--bad, #c0392b); border-color: var(--bad, #c0392b); }
 
 /* Where the media is (setup and Settings) */
 .choice b .pill { margin-left: 6px; vertical-align: 1px; }
@@ -429,7 +433,6 @@ details.quality .q-body ul { margin: 6px 0 0; padding-left: 18px; }
 .jump { position: sticky; top: 90px; display: grid; gap: 2px; }
 .jump a { padding: 7px 12px; border-radius: 8px; color: var(--muted); text-decoration: none; font-size: 14px; }
 .jump a:hover, .jump a[aria-current] { color: var(--text); background: var(--panel-2); }
-#settings-form > *, #amount, #community { scroll-margin-top: var(--header-gap, 100px); }
 @media (max-width: 900px) {
   .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 14px; }
   .jump { position: static; display: flex; flex-wrap: wrap; gap: 6px; }
@@ -524,6 +527,12 @@ h1 .skel { margin: .2em 0; }
 .api-params .hint { font-weight: 400; }
 .api-out .hint { margin: 12px 0 6px; overflow-wrap: anywhere; }
 .api-out pre { margin: 0; padding: 12px; max-height: 420px; overflow: auto; border-radius: 9px; background: var(--panel-2); border: 1px solid var(--line); font-size: 12.5px; }
+.api-fields { margin: 4px 0 0; padding-left: 18px; font-size: 14px; }
+.api-fields li { margin: 3px 0; overflow-wrap: anywhere; }
+.api-answer { margin: 0 0 12px; }
+.api-answer summary { cursor: pointer; padding: 3px 0; }
+#turn-on { margin-top: 12px; }
+#turn-on .btn:not(.ghost) { background: var(--panel); }
 
 /* Keep a full title action within reach on first use. */
 .library-tools :is(input, select), #settings-form :is(input[type=text], input[type=url], input[type=password], select) {

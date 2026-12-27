@@ -33,12 +33,32 @@ async function examples() {
   if (library === "plex") fill("rating_key", first);
   fill("item", library === "plex" ? first : first.split("-").slice(1).join("-"));
 }
-let CALLS = [];
+let CALLS = [], SCHEMAS = {};
+// The fields an answer has, a level at a time.
+function fields(s, depth = 0) {
+  if (s?.$ref) s = SCHEMAS[s.$ref.split("/").pop()];
+  if (!s || depth > 4) return "";
+  if (s.type === "array") return fields(s.items, depth);
+  if (!s.properties) return s.additionalProperties ? fields(s.additionalProperties, depth) : "";
+  return `<ul class="api-fields">${Object.entries(s.properties).map(([name, p]) => {
+    const what = p.$ref ? SCHEMAS[p.$ref.split("/").pop()] : p, of = what.type === "array" ? "list" : [].concat(what.type || "any").filter(x => x !== "null").join(" or ");
+    const inner = fields(p, depth + 1), null_ = [].concat(what.type).includes("null") ? " or null" : "";
+    const line = `<code>${esc(name)}</code> <span class="hint">${esc(of)}${null_}${(s.required || []).includes(name) ? "" : ", not always there"}</span>${what.description ? ` ${esc(what.description)}` : ""}`;
+    return inner ? `<li><details><summary>${line}</summary>${inner}</details></li>` : `<li>${line}</li>`;
+  }).join("")}</ul>`;
+}
+function answer(op) {
+  const ok = op.responses?.["200"], [kind, body] = Object.entries(ok?.content || {})[0] || [];
+  if (!kind) return "";
+  const list = kind === "application/json" ? fields(body.schema) : "";
+  return list ? `<details class="api-answer"><summary>What it answers</summary>${list}</details>` : kind === "application/json" ? "" : `<p class="hint">Answers with ${esc(kind)}. ${esc(ok.description)}.</p>`;
+}
 function call(c, i) {
   const params = c.op.parameters || [], canTry = c.method === "get" && !ENDLESS.test(c.path);
   const about = (c.op.description || "").trim();
   return `<details class="api-call"><summary><span class="verb ${c.method}">${c.method.toUpperCase()}</span> <code>${esc(c.path)}</code> <span class="m">${esc(c.op.summary || "")}</span></summary>
     <div class="api-body">${about ? `<p>${esc(about)}</p>` : ""}
+    ${answer(c.op)}
     ${canTry ? `<form data-call="${i}">` : ""}${params.length ? `<div class="api-params">${params.map(p => `<label>${esc(p.name)} <span class="hint">${esc(typeOf(p.schema))}${p.required ? ", needed" : ""}</span>
       ${canTry ? `<input type="text" name="${esc(p.name)}" data-in="${esc(p.in)}" ${p.required ? "required" : ""} value="${esc(p.in === "path" ? EXAMPLES[p.name] || "" : "")}" ${p.schema?.default != null ? `placeholder="${esc(p.schema.default)}"` : FROM[p.name] ? `placeholder="${esc(FROM[p.name])}"` : ""}>` : ""}</label>`).join("")}</div>` : ""}
     ${canTry ? `<button class="btn small">Try it</button><div class="api-out" role="status"></div></form>` : ""}</div></details>`;
@@ -65,6 +85,7 @@ async function run(form) {
   const box = $("#api");
   try {
     const spec = await (await fetch("{{ base }}/openapi.json")).json();
+    SCHEMAS = spec.components?.schemas || {};
     for (const [path, ops] of Object.entries(spec.paths)) if (forApps(path)) for (const [method, op] of Object.entries(ops)) CALLS.push({ path, method, op });
     const left = new Set(CALLS.keys());
     box.innerHTML = GROUPS.map(([name, mine]) => {

@@ -27,7 +27,7 @@ import httpcore
 import httpx
 
 from .importer import trivia_site
-from .sources import Source
+from .sources import WIKIPEDIA_API, Source, _get
 
 log = logging.getLogger("factrack.web")
 
@@ -131,10 +131,8 @@ def pinned_transport() -> httpx.HTTPTransport:
 
 def wikipedia_references(client: httpx.Client, page_title: str) -> list[str]:
     """The outside pages a Wikipedia article cites, in the order it cites them."""
-    r = client.get("https://en.wikipedia.org/w/api.php", params={
-        "action": "parse", "page": page_title, "prop": "externallinks", "format": "json", "redirects": 1})
-    r.raise_for_status()
-    return [u for u in (r.json().get("parse") or {}).get("externallinks") or [] if isinstance(u, str)]
+    said = _get(client, WIKIPEDIA_API, {"action": "parse", "page": page_title, "prop": "externallinks", "redirects": 1})
+    return [u for u in (said.get("parse") or {}).get("externallinks") or [] if isinstance(u, str)]
 
 
 class _Text(HTMLParser):

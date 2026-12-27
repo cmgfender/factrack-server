@@ -375,10 +375,10 @@ def _full_disk_when(monkeypatch, match):
 def test_a_full_media_disk_leaves_no_half_file_that_later_looks_like_someone_elses(tmp_path, monkeypatch):
     store, svc, video, track = _sidecar_setup(tmp_path)
     out = video.with_name("first.zxx.srt")
-    _full_disk_when(monkeypatch, lambda p: p == out)
+    _full_disk_when(monkeypatch, lambda p: p.parent == out.parent)
     with pytest.raises(OSError):
         svc.write_sidecar(video, track, [])
-    assert not out.exists()
+    assert [p.name for p in out.parent.iterdir() if p.suffix != ".mkv" and p.is_file()] == []
     monkeypatch.undo()
     svc.write_sidecar(video, track, [])  # space again: written, not refused
     assert "A fact" in out.read_text()
@@ -395,11 +395,11 @@ def test_a_full_settings_disk_doesnt_orphan_the_subtitle_file(tmp_path, monkeypa
     real = service_mod.write_replacing
     calls = []
 
-    def flaky(path, text):
+    def flaky(path, text, **how):
         calls.append(path)
         if path.parent == receipts and len(calls) == 3:  # receipt (both) ok, file ok, final receipt fails
             raise OSError(28, "No space left on device")
-        return real(path, text)
+        return real(path, text, **how)
     monkeypatch.setattr(service_mod, "write_replacing", flaky)
     with pytest.raises(OSError):
         svc.write_sidecar(video, track, [])

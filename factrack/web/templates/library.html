@@ -3,6 +3,7 @@
 {% block body %}
 <div class="row lib-top">
   <div class="grow"><h1>Library</h1><p class="sub" style="margin:0" id="summary">Loading…</p>
+    <button class="btn small" id="stop-ai" title="The title it's writing now is finished. The others still get community facts." style="margin-top:8px" hidden>Stop the AI</button>
   </div>
   <details class="more" id="lib-actions"><summary class="btn">Library actions</summary><div class="menu">
   <button class="btn" id="rescan" title="Added something? This picks it up now instead of at the next scheduled check.">Find new titles</button>
@@ -80,7 +81,7 @@ function returnToPlace() {  // the community's answer can still reorder the list
 addEventListener("pagehide", () => {
   try { sessionStorage.setItem("lib-place", JSON.stringify({ q: $("#q").value, shown, open: [...open], y: scrollY })); } catch (e) {}
 });
-let itemsLoaded = false, catalog = null, catalogError = false, loadingCatalog = false, lastCatalog = 0, loadId = 0, catalogId = 0;
+let mark = "", itemsLoaded = false, catalog = null, catalogError = false, loadingCatalog = false, lastCatalog = 0, loadId = 0, catalogId = 0;
 let selectedSource = "", lastRequest = null;
 function showRequest() {
   const box = $("#last-request");
@@ -102,6 +103,8 @@ if (location.hash === "#ready") {  // from How to watch: only the titles that ca
   filter = "ready"; tab = "";
   history.replaceState(null, "", location.pathname + location.search);
 }
+const NO_AI = {{ (settings.ai_provider == "none") | tojson }};
+const OWN_ONLY = {{ (settings.notes_source == "server") | tojson }};  // the community's facts aren't shown here
 const hits = it => catalog?.matches[it.track_key] || [];
 const covered = it => hits(it).length > 0;
 const bySource = (it, source) => hits(it).some(hit => hit.source === source);
@@ -111,7 +114,7 @@ const status = it => it.state.status || "new";
 function fits(it, f) {
   if (f === "community") return covered(it);
   if (f === "community-subs") return covered(it) && status(it) === "no-subs";
-  if (f === "available") return covered(it) && ["new", "missing"].includes(status(it));
+  if (f === "available") return covered(it) && ["new", "missing", "no-sources"].includes(status(it));
   if (f === "ready" || f === "no-subs") return status(it) === f;
   if (f === "unchecked") return (it.state.unchecked || 0) > 0;
   return !f || BUCKET[status(it)] === f;
@@ -127,9 +130,10 @@ function action(it) {
   if (!it.track_key) return `<a class="btn small ghost" href="{{ base }}/title/${it.rating_key}" title="${it.source === "files" ? "Factrack couldn't tell which title this file is" : esc(it.app) + " hasn't matched this title"}, so there are no facts to get. Open it to see how to fix that.">${it.source === "files" ? "Fix match" : "How to fix"}</a>`;
   const s = status(it);
   if (s === "no-subs") return `<a class="btn small" href="{{ base }}/title/${it.rating_key}">Subtitle help</a>`;
-  if (covered(it) && ["new", "missing"].includes(s))
+  if (OWN_ONLY && s === "missing" && NO_AI) return `<a class="btn small ghost" href="{{ base }}/title/${it.rating_key}">How to add some</a>`;
+  if (covered(it) && !OWN_ONLY && ["new", "missing", "no-sources"].includes(s))
     return `<button class="btn small" data-run="${it.rating_key}" data-community title="Uses facts the community already has.">Get facts <small>Free</small></button>`;
-  if (unlisted(it) && s === "missing" && {{ (settings.ai_provider == "none") | tojson }})
+  if (unlisted(it) && s === "missing" && NO_AI)
     return `<a class="btn small ghost" href="{{ base }}/title/${it.rating_key}">How to add some</a>`;
   return `<button class="btn small" title="${s === "ready" ? "Look again for new community facts (and AI facts, if allowed)" : "Find facts for this title"}" data-run="${it.rating_key}" ${["queued", "working"].includes(s) ? "disabled" : ""}>${s === "ready" ? "Update" : "Get facts"}</button>`;
 }
@@ -197,7 +201,7 @@ function showsHTML(list, all, autoOpen) {
     const matches = whole.filter(covered).length;
     const isOpen = open.has(n) || (autoOpen && !closed.has(n));
     return `<div class="show${isOpen ? " open" : ""}" data-show="${esc(n)}"><div class="showhead">
-      <button type="button" class="showtoggle" aria-expanded="${isOpen}">${poster(whole.find(e => e.poster) || whole[0])}<span class="showtext"><span class="sname">${esc(name)}</span>
+      <button type="button" class="showtoggle" data-toggle="${esc(n)}" aria-expanded="${isOpen}">${poster(whole.find(e => e.poster) || whole[0])}<span class="showtext"><span class="sname">${esc(name)}</span>
       <span class="m">${eps.length < whole.length ? `<b>${eps.length} of ${whole.length} episodes match</b>` : `${whole.length} episode${whole.length === 1 ? "" : "s"}`} · ${withNotes} with facts` +
       (matches ? ` · <span class="match-count">${matches} community match${matches === 1 ? "" : "es"}</span>` : "") +
       (un ? ` · <span class="badge warn">${un} AI, not checked</span>` : "") + (bad ? ` · ${bad}` : "") +
@@ -285,11 +289,11 @@ function overview(scope) {
 }
 
 // Until it's dismissed, say the one next step: add facts to a title, or where to find the facts it has.
-function showNext() {
+function showNext(searching) {
   const box = $("#watchnext"), ready = ITEMS.some(it => status(it) === "ready");
   const step = ready ? "watch" : ITEMS.some(it => fits(it, "available")) ? "add" : "";
   // Someone narrowing the list has found their way: keep the titles in view.
-  box.hidden = !step || Boolean(filter || tab || selectedSource || $("#q").value.trim()) || pref("next-" + step, "") === "done";
+  box.hidden = !step || Boolean(searching || filter || tab || selectedSource) || pref("next-" + step, "") === "done";
   if (box.hidden || box.dataset.step === step) return;
   box.dataset.step = step;
   box.innerHTML = step === "watch"
@@ -299,22 +303,14 @@ function showNext() {
       <div class="row"><a class="btn small" href="{{ base }}/watch">How to watch</a><button type="button" class="btn small ghost">Got it</button></div>`;
   $("button", box).onclick = () => { keep("next-" + step, "done"); box.hidden = true; };
 }
-function render() {
+const render = () => keepFocus(drawList);
+function drawList() {
   if (!itemsLoaded) return;  // Typing during the first scan must not show an empty library.
-  // Restore keyboard position after polling replaces a button or link.
-  const active = document.activeElement || document.body;
-  let restore;
-  if (active.closest("#groups, #libtabs, #counts")) {
-    const attr = ["data-tab", "data-f", "data-run", "href"].find(a => active.hasAttribute(a));
-    const show = active.closest("[data-show]");
-    if (attr) restore = `[${attr}="${CSS.escape(active.getAttribute(attr))}"]`;
-    else if (show) restore = `[data-show="${CSS.escape(show.dataset.show)}"] ${active.matches(".showtoggle") ? ".showtoggle" : "[data-show-run]"}`;
-  }
-  showNext();
   const q = $("#q").value.trim().toLowerCase();
   const libs = Object.create(null);
   for (const it of ITEMS) (libs[libOf(it)] ||= []).push(it);
   if (tab && !libs[tab]) tab = "";
+  showNext(Boolean(q));
   const showCount = its => new Set(its.filter(i => i.kind === "episode").map(showKey)).size;
   const tabLabel = (name, its) => { const s = showCount(its), m = its.length - its.filter(i => i.kind === "episode").length;
     return `${esc(name)} <span class="n">${[m ? `${m} title${m === 1 ? "" : "s"}` : "", s ? `${s} show${s === 1 ? "" : "s"}` : ""].filter(Boolean).join(", ")}</span>`; };
@@ -350,11 +346,11 @@ function render() {
   if ($("#search-all")) $("#search-all").onclick = () => { tab = ""; keep("tab", ""); selectedSource = ""; choose(""); $("#q").focus(); };
   if ($("#search-clear")) $("#search-clear").onclick = () => { $("#q").value = ""; render(); $("#q").focus(); };
   bind(list);
-  if (restore) ($(".library-card " + restore) || $("#q")).focus({ preventScroll: true });
 }
 function bind(list) {
   $all("[data-run]").forEach(b => b.onclick = async () => {
     if (!b.hasAttribute("data-community") && !allowProvider({{ settings.ai_provider | tojson }}, b.closest("tr").querySelector(".t a").textContent)) return;
+    if (document.activeElement === b) $("a", b.closest("tr")).focus({ preventScroll: true });  // (the button goes)
     b.disabled = true;
     jobMessage("");
     try {
@@ -411,14 +407,17 @@ async function load(force = false) {
   const id = ++loadId;
   loadCatalog(force);
   let r;
+  const asked = performance.now();
   try {
-    r = await api("/api/ui/items?include_quality=false&compact=true");
+    r = await api("/api/ui/items?include_quality=false&compact=true&since=" + encodeURIComponent(itemsLoaded ? mark : ""));
   } catch (e) {
     if (id !== loadId) return;
     $("#mediaerr").hidden = false;
     const err = $("#mediaerr");
-    err.setAttribute("role", "alert");
-    err.textContent = (itemsLoaded ? "Couldn’t refresh. Showing the last successful list." : "Couldn’t load the library.") + " Trying again in 10 seconds. ";
+    // Still reading it after a start is no failure: the server says so, and so does the page.
+    if (e.status !== 503) err.setAttribute("role", "alert");
+    err.textContent = e.status === 503 ? e.message + " "
+      : (itemsLoaded ? "Couldn’t refresh. Showing the last successful list." : "Couldn’t load the library.") + " Trying again in 10 seconds. ";
     const retry = document.createElement("button");
     retry.className = "btn small"; retry.textContent = "Try again";
     retry.onclick = () => { clearTimeout(timer); retry.disabled = true; retry.textContent = "Retrying…"; load(true); };
@@ -431,17 +430,30 @@ async function load(force = false) {
     clearTimeout(timer); timer = setTimeout(tick, 10000);
     return;
   }
+  const took = performance.now() - asked;
+  await pressed;
   if (id !== loadId) return;
-  ITEMS = r.items; itemsLoaded = true; showRequest();
+  mark = r.mark || "";
+  if (r.changed) {  // only what changed since the last answer
+    const news = new Map(r.changed.map(it => [it.rating_key, it]));
+    if (news.size) ITEMS = ITEMS.map(it => news.get(it.rating_key) || it);
+  } else ITEMS = r.items;
+  const same = r.changed && !r.changed.length;
+  itemsLoaded = true;
+  if (!same) showRequest();
   const errs = r.media_errors || [];
-  $("#mediaerr").hidden = !errs.length;
+  $("#mediaerr").hidden = !errs.length; $("#mediaerr").removeAttribute("role");
   $("#mediaerr").innerHTML = errs.map(e => `${esc(e)} <a href="{{ base }}/settings#media">Settings</a>`).join("<br>");
   const episodes = ITEMS.filter(it => it.kind === "episode").length, movies = ITEMS.length - episodes;
   $("#summary").textContent = [movies && `${number(movies)} movie${movies === 1 ? "" : "s"}`,
     episodes && `${number(episodes)} episode${episodes === 1 ? "" : "s"}`].filter(Boolean).join(" · ") + (r.queue || r.current ? ` · ${r.queue + (r.current ? 1 : 0)} in progress` : "");
-  render(); returnToPlace();
-  // Check often only while something is being made; otherwise once a minute, and not while the tab is hidden.
-  clearTimeout(timer); timer = setTimeout(tick, (r.queue || r.current) ? 2000 : 60000);
+  $("#stop-ai").hidden = !r.ai_waiting;
+  if (!same) render();
+  returnToPlace();
+  // Check often only while something is being made; otherwise once a minute, and not while the tab is hidden. A slow
+  // server is asked less often: it has the titles to make.
+  const pause = Math.min(15000, Math.max(2000, 20 * took));
+  clearTimeout(timer); timer = setTimeout(tick, (r.queue || r.current) ? pause : 60000);
 }
 function tick() { if (document.hidden) timer = setTimeout(tick, 5000); else load(); }
 $("#clear-filters").onclick = () => {
@@ -503,7 +515,7 @@ function confirmBulk(p, what) {
       ${noLimit ? "You have no daily or monthly limit." : "Limits apply as each job starts and may reset while titles wait."}</p>
       ${tok ? `<p>This month, each title has used about ${number(tok)} tokens on average.</p>` : ""}
       ${p.research_web ? "<p>Web research is on and can increase usage.</p>" : ""}
-      <p class="hint">${noLimit ? "" : `Current limits are ${limits.join(" and ")}. `}<a href="{{ base }}/settings#ai">${noLimit ? "Set" : "Change"} limits in Settings</a>.</p></div>`;
+      <p class="hint">${noLimit ? "" : `Current limits are ${limits.join(" and ")}. `}<a href="{{ base }}/settings#ai">${noLimit ? "Set" : "Change"} limits in Settings</a>. You can stop the AI at any time, here in the Library.</p></div>`;
   }
   $("#cw-body").innerHTML = body;
   $("#cw-go").textContent = !p.ai_most ? (community ? "Get community facts" : "Check saved facts")
@@ -549,9 +561,20 @@ async function startBulk(button) {
   } finally {
     lockJobs(false);
     if (document.activeElement === document.body)
-      (name && button.isConnected ? button : $("#lib-actions summary")).focus({ preventScroll: true });
+      (name && $all("[data-show-run]").find(b => spot(b) === spot(button)) || $("#lib-actions summary")).focus({ preventScroll: true });
   }
 }
+$("#stop-ai").onclick = async () => {
+  $("#stop-ai").disabled = true;
+  try {
+    const r = await api("/api/ui/stop-ai", { method: "POST" });
+    jobMessage("The AI stops after the title it’s on. The others still get community facts.", "ok");
+    if (r.by_itself) feedback.insertAdjacentHTML("beforeend", ` It starts again by itself for titles without facts. <a href="{{ base }}/settings#ai">Change when it writes</a>`);
+    await load();
+  } catch (e) {
+    jobMessage("Couldn’t stop the AI. Check your connection and try again.", "bad");
+  } finally { $("#stop-ai").disabled = false; }
+};
 $("#run-missing").onclick = e => startBulk(e.currentTarget);
 if (location.hash === "#check") {
   filter = ""; tab = ""; keep("tab", ""); keep("filter", ""); $("#sort").value = "matches";
@@ -568,7 +591,7 @@ if (location.hash === "#check") (async () => {  // straight after setup: say pla
       (bad.length ? `<ul class="checks">` + bad.map(c =>
       `<li class="${esc(c.status)}"><span class="mk">${c.status === "fail" ? "✕" : "!"}</span><div><b>${esc(c.name)}</b> ${esc(c.detail)}` +
       (c.fix ? `<div class="hint">${esc(c.fix)}</div>` : "") + `</div></li>`).join("") + "</ul>" : "") +
-      `<div class="hint"><a href="{{ base }}/settings#check">See every check</a> (also under Settings) · ` +
+      `<div class="hint"><a href="{{ base }}/settings#doctor">See every check</a> (also under Settings) · ` +
       `<a href="{{ base }}/api/ui/diagnostics" download>Download diagnostics</a> to send if something's wrong</div></details>`;
   } catch (e) { box.innerHTML = `<b>Couldn't run the setup check:</b> ${esc(e.message || e)}`; }
 })();
