@@ -59,6 +59,7 @@ def test_setup_requires_a_successful_read_and_retries_an_empty_library(selection
     remote.failure = offline
     failed = client.post(url, json={"keys": ["new"]})
     assert failed.status_code == 502 and "wasn't saved" in failed.json()["detail"]
+    assert "go on without" in failed.json()["detail"]
     assert not getattr(store.settings, field) and not service.items
     assert client.post("/api/ui/setup/finish").status_code == 400
     remote.failure = None

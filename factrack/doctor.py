@@ -12,8 +12,10 @@ from pathlib import Path
 
 import httpx
 
+from .addresses import shown, trouble
 from .plex import map_path, media_app
-from .service import friendly
+from .service import PICTURES_INSIDE, friendly, listed_titles
+from .writing import cannot_write, disk_trouble, mount_help, not_mounted
 
 OK, WARN, FAIL = "ok", "warn", "fail"
 
@@ -70,7 +72,7 @@ def run(service, sample: int = 12) -> list[dict]:
                               f"Sign in to {name} again in Settings" if code in (401, 403) else f"Check the {name} address in Settings"))
             return out
         except httpx.HTTPError as e:
-            out.append(_check(name, FAIL, f"Can't reach {url} ({type(e).__name__})",
+            out.append(_check(name, FAIL, f"Can't reach {url}: {trouble(e)}",
                               "Check the address. Inside Docker, use the server's LAN IP rather than localhost."))
             return out
     if "files" in sources:
@@ -79,6 +81,7 @@ def run(service, sample: int = 12) -> list[dict]:
                           f"Reading {', '.join(there)}" if there else "None of the media folders is there",
                           "" if len(there) == len(s.media_folders) else
                           "Mount the folder into the container (-v /mnt/user/media:/media) or pick it again in Settings"))
+    bare = next((r for r in s.media_roots if not_mounted(r)), None)
 
     # Libraries
     chosen = (len(s.libraries) if "plex" in sources else 0) + sum(
@@ -89,7 +92,7 @@ def run(service, sample: int = 12) -> list[dict]:
     try:
         service.scan()
     except httpx.HTTPError as e:
-        out.append(_check("Libraries", FAIL, f"Couldn't list titles ({type(e).__name__})", "Try again in a minute"))
+        out.append(_check("Libraries", FAIL, f"Couldn't list titles: {trouble(e)}", "Try again in a minute"))
         return out
     items = list(service.items.values())
     no_id = sum(1 for it in items if not it.track_key)
@@ -97,7 +100,8 @@ def run(service, sample: int = 12) -> list[dict]:
                       f"{len(items)} title{'' if len(items) == 1 else 's'}"
                       + (f" in {chosen} librar{'y' if chosen == 1 else 'ies'}" if chosen else "")
                       + (f"; {no_id} not matched to a title yet, which will be skipped" if no_id else ""),
-                      "" if items else "Check the chosen libraries have titles"))
+                      "" if items else mount_help(bare) if bare and "files" in sources
+                      else "Check the chosen libraries have titles"))
     if not items:
         return out
 
@@ -120,6 +124,7 @@ def run(service, sample: int = 12) -> list[dict]:
         out.append(_check("Video files", FAIL,
                           f"None of {len(picked)} sampled titles can be found. {it.app.capitalize()} has \"{plex_file}\", "
                           f"which here would be \"{mapped}\", and that doesn't exist.",
+                          mount_help(bare) if bare else
                           f"Give the container the same media folder {it.app} uses (-v /mnt/user/media:/media), then "
                           "set the folder mapping in Settings"))
         return out
@@ -131,14 +136,10 @@ def run(service, sample: int = 12) -> list[dict]:
 
     # Writing next to videos
     folder = service.local_video(seen[0]).parent
-    try:
-        probe = folder / f".factrack-write-test-{uuid.uuid4().hex[:6]}"
-        probe.write_text("")
-        probe.unlink()
-        out.append(_check("Writing subtitles", OK, f"Can write next to videos (tested in {folder})"))
-    except OSError as e:
-        out.append(_check("Writing subtitles", FAIL, f"Can't write in {folder}: {e.strerror}",
-                          "Mount the media folder read-write (no :ro on the -v line), and check its owner"))
+    closed = cannot_write(folder, sure=True)
+    out.append(_check("Writing subtitles", FAIL, f"Can't write in {folder}: {closed.strerror}", disk_trouble(closed)
+                      or "Mount the media folder read-write (no :ro on the -v line), and check its owner") if closed
+               else _check("Writing subtitles", OK, f"Can write next to videos (tested in {folder})"))
 
     # Dialogue subtitles: the timeline notes are pinned to
     have, where = [], {}
@@ -156,36 +157,41 @@ def run(service, sample: int = 12) -> list[dict]:
         detail += " (" + ", ".join(f"{v} {k}" for k, v in kinds.items()) + ")"
     missing_titles = where.get("_missing", [])
     out.append(_check("Dialogue subtitles", OK if len(have) == n else WARN if have else FAIL,
-                      detail + (f". None for: {', '.join(missing_titles[:3])}" if missing_titles else ""),
+                      detail + (f". None for: {', '.join(missing_titles[:3])}" if missing_titles else "")
+                      + (". Pictures (Blu-ray, DVD) can time community facts, but not every title's"
+                         if PICTURES_INSIDE in kinds else ""),
                       "" if not missing_titles else (
                           "In Plex, open the title, pick Subtitles > Search and choose an English one, or put an .srt "
                           "next to the video." if "plex" in s.sources() else
                           "Put an English .srt next to the video with the same name (Movie.en.srt), or have Jellyfin "
-                          "or Emby download one with its OpenSubtitles plugin.")
-                      + " Picture-based (PGS) subtitles can't be read."))
+                          "or Emby download one with its OpenSubtitles plugin.")))
 
     # Note repositories
     sources = service.community_sources()
     if not sources:
         out.append(_check("Community facts", WARN, "Switched off: only this server's own facts will be used"))
+    if sources and not service.github_token_works():
+        out.append(_check("GitHub token", WARN, "GitHub no longer accepts it (it may have run out), so it isn't used",
+                          "Make a new one on GitHub and save it in Settings, or remove it there: only private fact "
+                          "collections need one"))
     for name, base in sources:  # an owner/name path means nothing to most people
         url = base.rstrip("/") + "/index.json"
         try:
             with httpx.Client(transport=service.http_transport, timeout=20, follow_redirects=True) as c:
                 r = c.get(url, headers=service.repo_headers(url))
             if r.status_code == 404:
-                out.append(_check(f"Facts from {friendly(name)}", WARN, "Nothing published there yet",
+                out.append(_check(f"Facts from {friendly(name)}", WARN, upper(service.nothing_there(base)),
                                   "If the repository is private, add a GitHub token in Settings" if
                                   not s.github_token and "github" in url else ""))
                 continue
             r.raise_for_status()
-            titles = r.json().get("titles", [])
+            titles = listed_titles(r)
             ours = {it.track_key for it in items if it.track_key}
-            overlap = sum(1 for t in titles if t.get("path") in ours or t.get("key") in ours)
+            overlap = sum(1 for t in titles if t["path"] in ours)
             out.append(_check(f"Facts from {friendly(name)}", OK, f"{len(titles)} title{'' if len(titles) == 1 else 's'}"
                               + (f", {overlap} of them in your libraries" if titles else "")))
         except (httpx.HTTPError, ValueError) as e:
-            out.append(_check(f"Facts from {friendly(name)}", WARN, f"Couldn't read {url} ({type(e).__name__})",
+            out.append(_check(f"Facts from {friendly(name)}", WARN, f"Couldn't read {shown(url)}: {trouble(e)}",
                               "Check the address in Settings, or this server's internet access"))
 
     # AI
@@ -200,6 +206,10 @@ def run(service, sample: int = 12) -> list[dict]:
                           f"{s.ai_provider}, model {s.ai_model or '(none)'}" + ("" if has_key else ", no API key"),
                           mismatch or ("" if has_key and s.ai_model else "Add the key and model in Settings, then press Test")))
     return out
+
+
+def upper(text: str) -> str:
+    return text[:1].upper() + text[1:]
 
 
 def summary(checks: list[dict]) -> str:

@@ -8,9 +8,13 @@ import logging
 import errno
 import os
 import re
+import sys
 import threading
+import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+
+from .addresses import sign_in
 
 TRACK_KEY = re.compile(r"(movies/(tt\d{1,12}|tmdb-\d{1,12})|tv/(tt\d{1,12}|tmdb-\d{1,12}|tvdb-\d{1,12})/s\d{2,4}e\d{2,5})")
 
@@ -81,7 +85,13 @@ class Settings:
     sub_combined_lang: str = "mis"
     # Codes the two tracks had before (kept by update_settings): files of ours still under one are leftovers
     sub_codes_past: list = field(default_factory=list)
+    sub_names_used: bool = False  # files named for Jellyfin or Emby (Film.Factrack.zxx.srt) were written: look for those too
     sub_prefix: str = "ⓘ "
+    # Notifications (notify.py): one address, set with its own button in Settings. It works like a password.
+    notify_url: str = ""
+    notify_kind: str = ""  # discord, ntfy or json; empty: told from the address
+    notify_facts: bool = True
+    notify_problems: bool = True
     auto_new_media: bool = True
     nightly_scan: bool = True  # the scheduled check for new titles
     schedule_every_h: int = 24  # how often the scheduled checks run: 1, 6, 12, 24 or 168 (weekly)
@@ -101,7 +111,8 @@ class Settings:
 
     def public(self) -> dict:
         d = asdict(self)
-        for secret in ("plex_token", "ai_api_key", "github_token", "jellyfin_token", "emby_token", "opensubtitles_api_key"):
+        for secret in ("plex_token", "ai_api_key", "github_token", "jellyfin_token", "emby_token", "opensubtitles_api_key",
+                       "notify_url"):
             d[secret + "_set"] = bool(d.pop(secret))
         d["ai_api_keys_set"] = sorted(k for k, v in d.pop("ai_api_keys").items() if v)
         d["ui_password_set"] = bool(d.pop("ui_password_hash"))
@@ -112,7 +123,13 @@ class Settings:
 
     def secrets(self) -> list[str]:
         return [self.plex_token, self.ai_api_key, self.github_token, self.session_secret, self.webhook_key,
-                self.jellyfin_token, self.emby_token, self.opensubtitles_api_key, *self.ai_api_keys.values()]
+                self.jellyfin_token, self.emby_token, self.opensubtitles_api_key, self.notify_url, *self.ai_api_keys.values(),
+                *(p for url in self._addresses() for p in sign_in(url))]
+
+    def _addresses(self) -> list[str]:
+        """Every address that may have a user name and password in it."""
+        extra = [e.get("url") for e in self.community_extra if isinstance(e, dict)]
+        return [self.plex_url, self.jellyfin_url, self.emby_url, self.ai_base_url, self.community_url, *extra]
 
     @staticmethod
     def media_profile(kind: str, url: str, server_id: str = "", user: str = "", previous: dict | None = None) -> dict:
@@ -158,6 +175,26 @@ _TEXT_LISTS = ("libraries", "media_roots", "jellyfin_libraries", "emby_libraries
                "sub_codes_past")
 _TEXT_TABLES = ("path_mappings", "ai_api_keys")
 _TABLES_OF_TABLES = ("media_profiles", "file_matches", "ai_profiles")
+# Settings that are one of a few words. Any other failed every request for facts, or every change of a setting.
+_ONE_OF = {"notes_source": ("community", "server", "both"), "notes_set": ("official", "all"),
+           "notes_level": ("light", "medium", "heavy", "maximalist"),
+           "ai_provider": ("none", "anthropic", "gemini", "openai", "ollama"), "ai_when": ("new", "play", "ask")}
+
+
+_HALF_CHARACTER = re.compile(rb"\\u[dD]|\xed[\xa0-\xbf]")
+
+
+def read_json(body: bytes | bytearray, **how):
+    """A repository's file (or one of ours), as JSON. Half a character (an emoji cut in two: "\\ud83d" without its other half,
+    or the same as bytes) can be read, but nothing can send or save it: one in one fact and the list of every title
+    answered 500."""
+    data = json.loads(bytes(body), **how)
+    if _HALF_CHARACTER.search(body):
+        text = json.dumps(data, ensure_ascii=False)
+        whole = text.encode("utf-8", "replace").decode("utf-8")  # half a character becomes "?"
+        if whole != text:
+            return json.loads(whole, **how)
+    return data
 
 
 class ConfigNotWritable(OSError):
@@ -175,6 +212,19 @@ class ConfigNotWritable(OSError):
             "Check that the folder exists and that this user may write to it: on Unraid, the Config path in the "
             "template (usually /mnt/user/appdata/factrack) and the PUID/PGID settings. To fix it, give the folder to "
             "that user (on Unraid: chown -R 99:100 /mnt/user/appdata/factrack), or set PUID=0 to run as root.")
+
+
+# The names _write_text and write_replacing (track.py) write under until a file is whole
+UNFINISHED = re.compile(r"\.(factrack-[0-9a-f]{24}|.+\.\d+\.\d+)\.tmp|\.factrack-write-test-[0-9a-f]{6}")
+
+
+def remove_if_old(path: Path, seconds: int = 600) -> None:
+    """Remove an unfinished file nobody can be writing any more."""
+    try:
+        if time.time() - path.lstat().st_mtime > seconds:
+            path.unlink()
+    except OSError:
+        pass
 
 
 class Store:
@@ -201,8 +251,21 @@ class Store:
         self._lock = threading.RLock()
         # Bound memory even in large libraries. Only the final disk operations need these locks.
         self._track_locks = [threading.RLock() for _ in range(128)]
+        self._clear_unfinished()
         self.settings = self._load_settings()
-        state = self._read_json(self.root / "state.json", {})
+        self.load_state(self._read_json(self.root / "state.json", {}))
+        self._state_dirty, self._state_wake, self._state_io = False, threading.Event(), threading.Lock()
+        self._state_size, self._state_written = 0, 0.0  # of state.json, and when
+
+    def _clear_unfinished(self) -> None:
+        """Files that were being written when the power went or the container was killed. They stayed for good. Not a
+        recent one: a command (factrack doctor, a restore) may run beside the server."""
+        for folder, _, names in os.walk(self.root):
+            for name in names:
+                if UNFINISHED.fullmatch(name):
+                    remove_if_old(Path(folder, name))
+
+    def load_state(self, state: dict) -> None:
         self.state: dict[str, dict] = {k: v for k, v in state.items() if isinstance(v, dict)}
         for entry in self.state.values():  # a damaged list of paths stopped every scan
             files = entry.get("files")
@@ -210,7 +273,9 @@ class Store:
                 del entry["files"]
             if not isinstance(entry.get("sidecar"), (str, type(None))):
                 entry["sidecar"] = None
-        self._state_dirty, self._state_wake, self._state_io = False, threading.Event(), threading.Lock()
+            for k in ("status", "message", "trigger", "queued_by", "before"):  # the same few sentences, thousands of times
+                if type(entry.get(k)) is str:
+                    entry[k] = sys.intern(entry[k])
 
     # settings
     def _load_settings(self) -> Settings:
@@ -238,6 +303,8 @@ class Store:
                 ok = all(isinstance(x, str) for x in v.values())
             elif ok and k in _TABLES_OF_TABLES:
                 ok = all(isinstance(x, dict) for x in v.values())
+            elif ok and k in _ONE_OF:
+                ok = v in _ONE_OF[k]
             if ok:
                 known[k] = v
             else:
@@ -327,8 +394,10 @@ class Store:
     # state.json holds every title's status: megabytes on a big TV library. Written whole on every change (each
     # progress step, each title queued), it was most of the server's disk writes and held the lock others wait on
     # (65 ms a change at 20,000 episodes, more on a parity array). Changes now reach the disk together, at most
-    # STATE_WRITE_S after they're made, and at exit.
+    # STATE_WRITE_S after they're made (later for a big file, see below), and at exit.
     STATE_WRITE_S = 1.0
+    STATE_BYTES_S = 200_000  # and on average no faster than this: a big library's file is megabytes, whole each time,
+    #                          and a long job changes it every second. An SD card or an old disk has other work to do
 
     def state_key(self, key: str) -> str:
         """An item ID is local to a server. Public IDs and title-based note files stay unchanged."""
@@ -380,11 +449,11 @@ class Store:
         self._state_wake.set()
 
     def _write_state_later(self) -> None:
-        import time as _t
         while True:
             self._state_wake.wait()
             self._state_wake.clear()
-            _t.sleep(self.STATE_WRITE_S)
+            rest = min(60, self._state_size / self.STATE_BYTES_S) - (time.monotonic() - self._state_written)
+            time.sleep(max(self.STATE_WRITE_S, rest))
             try:
                 self.flush_state()
             except OSError as e:  # a full or read-only disk: say so, keep the changes, try again at the next one
@@ -400,6 +469,7 @@ class Store:
                 text = json.dumps(self.state, ensure_ascii=False, separators=(",", ":"), default=str) + "\n"
             try:
                 self._write_text(self.root / "state.json", text)
+                self._state_size, self._state_written = len(text), time.monotonic()
             except OSError:
                 self._state_dirty = True
                 raise
@@ -424,7 +494,18 @@ class Store:
         from .track import as_bundle
         p = self.track_path(track_key)
         t = self._read_json(p, None) if p.exists() else None
-        return as_bundle(t) if isinstance(t, dict) and t else None
+        t = as_bundle(t) if isinstance(t, dict) and t else None
+        if t is not None:  # edited by hand, or from a damaged backup: one wrong list failed every list of titles
+            notes = t.get("notes") if isinstance(t.get("notes"), list) else []
+            whole = [n for n in notes if isinstance(n, dict) and isinstance(n.get("id"), str)]
+            if len(whole) != len(notes) or not isinstance(t.get("notes"), list):
+                t = dict(t, notes=whole)
+            if not isinstance(t.get("official", []), list):
+                t = dict(t, official=[])
+            for k, kind in (("ids", dict), ("reference", dict), ("rejected", list), ("generated", dict)):
+                if t.get(k) is not None and not isinstance(t[k], kind):
+                    t = {a: b for a, b in t.items() if a != k}
+        return t
 
     def save_track(self, track_key: str, track: dict) -> Path:
         with self.track_lock(track_key):
@@ -494,7 +575,10 @@ class Store:
     def load_layer(self, track_key: str) -> dict:
         """What this server changed about a title's community notes: {"hidden": [note ids]}."""
         with self.track_lock(track_key):
-            return self._read_json(self.track_path(track_key).with_suffix(".layer"), None) or {}
+            layer = self._read_json(self.track_path(track_key).with_suffix(".layer"), {})
+        if "hidden" in layer and not (isinstance(layer["hidden"], list) and all(isinstance(i, str) for i in layer["hidden"])):
+            layer = dict(layer, hidden=[i for i in layer["hidden"] if isinstance(i, str)] if isinstance(layer["hidden"], list) else [])
+        return layer
 
     def save_layer(self, track_key: str, layer: dict) -> None:
         with self.track_lock(track_key):
@@ -598,9 +682,12 @@ class Store:
             return dict(self._lookups)
 
     def save_lookup(self, path: str, found: dict) -> None:
+        self.save_lookups({path: found})
+
+    def save_lookups(self, found: dict[str, dict]) -> None:
         with self._lock:
             self.lookups()
-            self._lookups[path] = found
+            self._lookups.update(found)
             self._write_json(self.root / "lookups.json", self._lookups)
 
     @staticmethod
@@ -608,7 +695,7 @@ class Store:
         """The file's contents, or `default` when it's missing or damaged. With a default of {} or [], a file holding
         another kind of value (a bad hand edit) counts as damaged too: every caller expects that kind."""
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = read_json(path.read_bytes())
         except FileNotFoundError:
             return default
         except (ValueError, OSError, RecursionError) as e:  # damaged (a crash mid-write on an old version, a bad hand edit)

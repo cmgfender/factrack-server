@@ -10,9 +10,9 @@ match, the step says where to look.
   - **Jellyfin** or **Emby** (experimental)
   - **Just folders of video files**, no media server at all (experimental). Factrack works out each title from its
     name, its `.nfo` file or an online lookup, and you can fix any it gets wrong.
-- At least one movie that has English subtitles. Text ones only: a `.srt` next to the file, a text
-  track inside it, or subtitles your media server downloaded (in Plex: play the movie, Subtitles > Search). Picture-based (PGS)
-  subtitles from Blu-ray rips can't be read.
+- At least one movie that has English subtitles. Text ones work best: a `.srt` next to the file, a text
+  track inside it, or subtitles your media server downloaded (in Plex: play the movie, Subtitles > Search). Picture
+  subtitles from a Blu-ray or DVD rip can often time community facts too.
 - **The Shawshank Redemption** in your library makes the best first test: the community has checked facts for it.
 
 ## 1. Start it
@@ -59,6 +59,9 @@ one of them).
    | Facts only (`.zxx.srt`) | No linguistic content (SRT External) | ZXX | the code, or Unknown |
    | Dialogue and facts together (`.mis.srt`) | Uncoded language (SRT External) | MIS | the code, or Unknown |
 
+   Jellyfin lists them as **Factrack** and **Subtitles + Factrack**. Emby shows **(SRT)** with `Factrack.zxx` or
+   `Subtitles+Factrack.mis` in small print under it.
+
    Factrack uses these codes because they aren't real languages, so its tracks never replace your real subtitles.
    You can change both codes in Settings > Advanced settings > Subtitle tracks, and the server's title pages show the names for your codes.
 
@@ -67,8 +70,7 @@ TVs, the Plex app may need the subtitle style set to show the whole line.
 
 If the subtitle isn't in the menu: media servers pick up new subtitle files when they refresh the movie. The server
 asks them to; if it hasn't, open the movie's ⋯ menu in Plex and choose *Refresh Metadata* (in Jellyfin or Emby,
-*Refresh metadata*), and in Plex check the library has *Use local assets* on. Jellyfin and Emby name the tracks by
-the same codes; how they show unknown codes varies by app.
+*Refresh metadata*), and in Plex check the library has *Use local assets* on.
 
 ## 4. Try the choices
 

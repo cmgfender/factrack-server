@@ -836,14 +836,15 @@ def test_pasted_json_notes_are_checked_then_added(tmp_path):
     assert "isn't valid JSON" in bad["problems"][0]["why"]
 
 
-def test_new_ai_notes_can_wait_for_send_to_plex(tmp_path):
+def test_new_ai_notes_can_wait_for_send_to_plex(tmp_path, monkeypatch):
     store, svc, c, video = _import_setup(tmp_path)
     store.update_settings(ai_provider="anthropic", auto_publish=False)
     accepted = []
     svc.llm_factory = lambda: type("L", (), {"model": "m", "complete": lambda self, s, u: "{}"})()
     import factrack.service as service_mod
-    service_mod.fetch_wikipedia = lambda *a, **k: type("W", (), {"name": "Wiki", "text": "x", "url": "https://x.org"})()
-    service_mod.number_sources = lambda s: s
+    wiki = type("W", (), {"name": "Wiki", "text": "x", "url": "https://x.org"})()
+    monkeypatch.setattr(service_mod, "fetch_wikipedia", lambda *a, **k: wiki)
+    monkeypatch.setattr(service_mod, "number_sources", lambda s: s)
     from factrack.generate import Note
 
     def fake_generate(model, label, cues, sources, **kw):
@@ -852,7 +853,7 @@ def test_new_ai_notes_can_wait_for_send_to_plex(tmp_path):
         n = Note(id="n01", cue=cues[1], quote="", text="The lighthouse scenes were shot at Point Reyes.", source=src,
                  evidence="", category="location", start_ms=1_200_000)
         return [n], []
-    service_mod.generate_notes = fake_generate
+    monkeypatch.setattr(service_mod, "generate_notes", fake_generate)
     r = svc.process("7", trigger="manual")
     assert r["status"] == "review" and not (video.parent / "Film (1999).zxx.srt").exists()
     assert svc.rerender_all() == 0  # a display change doesn't publish it either
@@ -880,6 +881,7 @@ def test_scheduled_checks_follow_the_settings(tmp_path):
     svc.enqueue = lambda key, trigger="manual": queued.append((key, trigger))
     store.update_settings(setup_complete=True)
     store.set_state("7", status="ready", community_ids=[])
+    svc.write_sidecars([video], {"notes": []}, "7", None)
     svc.community_ids = lambda key: ["c1"]
     assert run_scheduled(store, svc) == ["7"] and queued == [("7", "community")]
     store.update_settings(community_updates=False)
@@ -2077,7 +2079,7 @@ def test_check_community_only_looks_at_the_community_and_never_asks_the_ai(tmp_p
     svc.llm_factory = lambda: NoAI()
     svc.community_bundle = lambda key, cues=None: None  # the community has nothing for it
     st = svc.check_community("7")
-    assert st["status"] == "missing" and "Nobody has added" in st["message"]
+    assert st["status"] == "missing" and "no facts of its own" in st["message"]  # (the community is off here)
 
     lines = ["Where were you on the night of the storm?", "I was fixing the old lighthouse lamp."]
     mine = {"format": "factrack-bundle/0.2", "title": "Film", "ids": {"imdb": "tt0000007"}, "license": "CC-BY-SA-4.0",
@@ -2244,6 +2246,7 @@ def test_a_community_check_or_fix_reaches_plex_and_the_library(tmp_path):
             "reference": {"runtime_ms": 2_403_000}, "official": []}
     community = dict(base, notes=[note("c1", 1, "The storm used two wind machines.", False),
                                   note("c2", 2, "The lamp is a real Fresnel lens.", False)])
+    svc.index_paths = lambda url: frozenset({"movies/tt0000007"})
     svc.fetch_community = lambda key, url=None: community
     svc.scan = lambda: 1
     assert svc.process("7")["status"] == "ready"
@@ -2467,6 +2470,7 @@ def test_an_unreachable_community_is_not_read_as_its_notes_being_removed(tmp_pat
                  "license": "CC-BY-SA-4.0", "reference": {"runtime_ms": 2_403_000},
                  "notes": [{k: v for k, v in _note("c1", 601_000, "Where were you on the night of the storm?",
                                                    600_000).items() if k != "format"}]}
+    svc.index_paths = lambda url: frozenset({"movies/tt0000007"})
     svc.fetch_community = lambda key, url=None: community
     svc.scan = lambda: 1
     assert svc.process("7")["status"] == "ready"

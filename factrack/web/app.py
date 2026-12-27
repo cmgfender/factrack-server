@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-import hmac
+import hashlib
 import html
 import ipaddress
 import json
 from urllib.parse import urlencode
 import logging
+import marshal
 import os
+import random
 import re
 import threading
 import time
@@ -21,12 +23,14 @@ from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, HTMLResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.gzip import GZipMiddleware
 from fastapi.templating import Jinja2Templates
 
-from . import auth
+from . import apischema, auth
 from .updates import HIGHLIGHTS
 
+from .. import backup as backup_mod
 from .. import plex as plexmod
 from .. import folders as folders_mod
 from .. import jellyfin as jfmod
@@ -35,14 +39,17 @@ from .. import media as media_mod
 from ..llm import AI_DEFAULTS, ai_mismatch, explain as explain_ai_error, replacement_model
 from ..config import TRACK_KEY, Store
 from ..logs import version as _version
-from ..service import NOT_KEPT, LibrarySelectionError, Service, count_unchecked, disk_trouble, friendly, title_row
+from ..addresses import own_machine, pasted, shown, tidy, trouble, usable
+from ..service import (CANT_SEE, NOT_KEPT, PICTURES_INSIDE, RESUMED, LibrarySelectionError, Service, count_unchecked,
+                       friendly, listed_titles, media_trouble, title_row)
+from ..writing import cannot_write, disk_trouble
 from .. import client
 from .. import highlights as highlights_mod
 from ..client import identify as client_identify
 from ..client import (CATEGORIES, CATEGORY_GROUPS, COMMUNITY_REPO, SOURCES, TS_ZERO, note_text,
                       expand_categories, fitting_cues, parse_srt, sync)
 from ..compile import LEVELS, SETS
-from ..fill import AMOUNTS, MAXIMALIST, pick
+from ..fill import AMOUNTS, pick
 from ..importer import SHARE_QUOTE_MAX, SHARE_URL_MAX, share_batches, share_note_url, share_proof
 from ..posters import Busy, Posters, kind_of, version as poster_version
 from ..render import to_srt, to_vtt
@@ -51,6 +58,10 @@ from ..track import public_bundle, record_edits
 from ..validate import validate_track
 
 HERE = Path(__file__).parent
+TOKEN_REFUSED = "GitHub no longer accepts the GitHub token saved here (it may have run out). Make a new one, or remove it."
+TRY_AGAIN = "Try again in a minute."
+LOCALHOST_HELP = ("In Docker or on Unraid, localhost is Factrack's own container. Use the address of the computer {0} runs "
+                  "on, like http://192.168.1.10:{1}.")
 LEVELS_DEFAULT = "medium"
 MAX_DIALOGUE_BYTES = 5_000_000  # a feature film's dialogue is about 100 KB
 MAX_FIT_CUES = 20_000  # a feature film has about 1,500 subtitle lines, a 4-hour cut about 4,000
@@ -60,14 +71,14 @@ MAX_BODY_BYTES = 16 << 20
 RESCAN_EVERY_S = 30  # with no titles found, look again this often at most (ensure_scanned)
 SCAN_PATIENCE_S = 20  # how long a request waits for a library reading already under way (ensure_scanned)
 # settings that change what's in the subtitle files: changing one rewrites them for every title
-RENDER_KEYS = ("notes_source", "notes_categories", "notes_spoilers", "notes_set", "notes_level", "notes_lang", "sub_prefix", "sub_lang", "sub_combined", "sub_combined_lang")
+RENDER_KEYS = Service.LOOK
 log = logging.getLogger("factrack")
 
 
 
 class _CachedStatic(StaticFiles):
-    """Icons, styles and scripts: the browser keeps them for an hour. Pages link app.css and app.js with
-    ?v=<version>, so an upgrade still loads the new ones straight away."""
+    """Icons, styles and scripts: the browser keeps them for an hour. Pages link the styles and scripts with
+    ?v=<their contents>, so an update still loads the new ones straight away."""
     async def get_response(self, path, scope):
         r = await super().get_response(path, scope)
         if r.status_code in (200, 304):
@@ -162,10 +173,12 @@ class _BodyLimit:
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http" or scope.get("method") in ("GET", "HEAD", "OPTIONS"):
             return await self.app(scope, receive, send)
-        limit = MAX_DIALOGUE_BYTES if scope.get("path", "").endswith("/fit") else self.limit
+        path = scope.get("path", "")
+        limit = MAX_DIALOGUE_BYTES if path.endswith("/fit") else backup_mod.MAX_BYTES if path.endswith("/api/ui/restore-backup") \
+            else self.limit
         too_big = JSONResponse({"detail": f"That request is too big: send at most {limit // 1_000_000} MB."}, 413)
         length = dict(scope.get("headers") or []).get(b"content-length", b"").strip()
-        if length.isdigit() and int(length) > limit:
+        if re.fullmatch(rb"[0-9]{1,18}", length) and int(length) > limit:
             return await too_big(scope, receive, send)
         body = bytearray()
         while True:
@@ -187,6 +200,44 @@ class _BodyLimit:
             return await receive()
 
         await self.app(scope, replay, send)
+
+
+class _Unchanged:
+    """An ETag on the facts and lists apps ask for again and again, and an empty 304 when theirs is still current: a
+    phone that checks a title for new facts gets a few bytes instead of the whole track."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] != "GET" or not apischema.has_etag(scope.get("path", "")):
+            return await self.app(scope, receive, send)
+        start, body = None, bytearray()
+
+        async def hold(message):
+            nonlocal start
+            if message["type"] == "http.response.start":
+                start = message
+                if message["status"] != 200:
+                    await send(message)
+                return
+            if start is None or start["status"] != 200:
+                return await send(message)
+            body.extend(message.get("body", b""))
+            if message.get("more_body"):
+                return
+            tag = b'W/"' + hashlib.sha256(body).hexdigest()[:24].encode() + b'"'  # weak: compressed on the way or not
+            kept = [(k, v) for k, v in start["headers"] if k.lower() != b"etag"]
+            theirs = dict(scope["headers"]).get(b"if-none-match", b"")
+            if theirs.strip() == b"*" or tag[2:] in {t.strip().removeprefix(b"W/") for t in theirs.split(b",")}:
+                kept = [(k, v) for k, v in kept if k.lower() not in (b"content-length", b"content-type")]
+                await send({**start, "status": 304, "headers": kept + [(b"etag", tag), (b"cache-control", b"no-cache")]})
+                return await send({"type": "http.response.body", "body": b""})
+            if not any(k.lower() == b"cache-control" for k, _ in kept):
+                kept.append((b"cache-control", b"private, no-cache"))  # keep it, and ask whether it changed
+            await send({**start, "headers": kept + [(b"etag", tag)]})
+            await send({"type": "http.response.body", "body": bytes(body)})
+        await self.app(scope, receive, hold)
 
 
 class _AppsOnlyCORS(CORSMiddleware):
@@ -220,17 +271,26 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     app.state.store, app.state.service = store, service
 
     @app.exception_handler(OSError)
-    async def disk_trouble(request: Request, exc: OSError):
+    async def couldnt_read_or_write(request: Request, exc: OSError):  # (as "disk_trouble" it hid the function of that name)
         """A full or read-only disk says so, instead of "Internal Server Error"."""
         import errno as _errno
         if exc.errno in (_errno.ENOSPC, _errno.EDQUOT):
             log.error("Disk full: %s", exc)
             return JSONResponse({"detail": "The disk is full, so that couldn't be saved. Free some space (on Unraid: "
                                            "the disk or pool holding appdata) and try again."}, 507)
-        if exc.errno in (_errno.EROFS, _errno.EACCES):
+        if exc.errno == _errno.EIO:
+            log.error("Disk error: %s", exc)
+            return JSONResponse({"detail": "The disk answered with an error (input/output error). The drive holding "
+                                           "Factrack's settings or your media may be failing: check it, then try "
+                                           "again."}, 500)
+        if exc.errno in (_errno.EROFS, _errno.EACCES, _errno.EPERM):
             log.error("Can't write: %s", exc)
             return JSONResponse({"detail": f"Factrack isn't allowed to write there ({exc.strerror}). Check the "
                                            "Config and Media paths and their owner (PUID/PGID)."}, 500)
+        if exc.errno in (_errno.ENOENT, _errno.ENOTDIR, _errno.ESTALE):  # (Radarr renaming the film's folder just now)
+            log.warning("A file went away meanwhile: %s", exc)
+            return JSONResponse({"detail": "A file or folder this needs was moved or renamed just now. Try again in a "
+                                           "moment."}, 409)
         log.exception("Unexpected error", exc_info=exc)
         return JSONResponse({"detail": "Something went wrong. Settings › Download diagnostics, and send the file."}, 500)
 
@@ -284,9 +344,19 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 fwd = (request.headers.get("x-forwarded-host") or "").split(",")[0].strip().lower()
                 if fwd and auth.host_is_local(next(iter(ours))) and fwd.split(":")[0] in auth.allowed_hosts():
                     ours.add(fwd)  # behind your own proxy (its name is in FACTRACK_ALLOWED_HOSTS): count its name too
-                if urlsplit(origin).netloc.lower() not in ours:
-                    log.warning("Refused %s %s from another site (%s)", request.method, request.url.path, origin)
-                    return JSONResponse({"detail": "Refused: this request came from another web site."}, 403)
+                try:
+                    theirs = urlsplit(origin).netloc.lower()
+                except ValueError:  # "http://[": no browser sends that, and it was a server error
+                    theirs = None
+                # Many reverse proxies pass on another Host than the one in the address bar (its port left out, or the
+                # container's own name): pages opened and every change was refused. Over https the browser itself
+                # says whether the page and this address are one site, which no page can fake.
+                if theirs not in ours and request.headers.get("sec-fetch-site") != "same-origin":
+                    log.warning("Refused %s %s from another site (%s, and this is %s)", request.method,
+                                request.url.path, origin[:200], " or ".join(sorted(ours))[:200])
+                    return JSONResponse({"detail": "Refused: this request came from another web site. If you open "
+                                         "Factrack through a reverse proxy, have it pass on the address you typed "
+                                         "(in nginx: proxy_set_header Host $http_host;)."}, 403)
                 # A browser page at a domain pointed at this server (DNS rebinding) counts as "this site", and apps'
                 # API needs no sign-in, so a browser may only ask it to do work (like spending AI credits) at a
                 # home-network address or one listed in FACTRACK_ALLOWED_HOSTS. Apps send no Origin: unaffected.
@@ -322,9 +392,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if not request.url.path.startswith("/api/v1"):
             try:
                 return await request_validation_exception_handler(request, exc)
-            except UnicodeDecodeError:
-                # The usual answer quotes the body back, and a body that isn't UTF-8 text can't be quoted: it was
-                # a server error with a traceback in the log, on the sign-in address too.
+            except ValueError:
+                # The usual answer quotes the body back, and a body that isn't UTF-8 text, or NaN, can't be quoted: it
+                # was a server error with a traceback in the log, on the sign-in address too.
                 return JSONResponse({"detail": "The request body must be JSON in UTF-8 text"}, 422)
         e = (exc.errors() or [{}])[0]
         name = str((e.get("loc") or ["", "value"])[-1])
@@ -337,8 +407,19 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if exc.status_code >= 400 and exc.status_code != 404:  # 404s are ordinary for apps asking about any title
             log.warning("%s %s -> %s: %s", request.method, request.url.path, exc.status_code, exc.detail)
         return await http_exception_handler(request, exc)
+
+    @app.exception_handler(StarletteHTTPException)
+    async def no_such_page(request: Request, exc: StarletteHTTPException):
+        """An address typed wrong in a browser gets a page with the way back, not a line of JSON. Apps get the JSON."""
+        if (exc.status_code == 404 and request.method == "GET" and "text/html" in request.headers.get("accept", "")
+                and not request.url.path.startswith(("/api/", "/static/"))):
+            return HTMLResponse(templates.get_template("missing.html").render(
+                settings=store.settings.public(), version=_version(), request=request, page=True), status_code=404)
+        return await http_exception_handler(request, exc)
     # Web players on any site may read the public API and send dialogue to /fit (it computes, never saves).
-    app.add_middleware(_AppsOnlyCORS, allow_origins=["*"], allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
+    app.add_middleware(_Unchanged)
+    app.add_middleware(_AppsOnlyCORS, allow_origins=["*"], allow_methods=["GET", "POST"],
+                       allow_headers=["Content-Type", "If-None-Match"], expose_headers=["ETag"])
     # Big lists (a Library of thousands of titles) go out compressed; a phone on Wi-Fi notices.
     app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=3)
     app.add_middleware(_BodyLimit)  # a body that's too big is refused before anything reads it
@@ -347,6 +428,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     app.mount("/static", _CachedStatic(directory=HERE / "static"), name="static")
     templates = Jinja2Templates(directory=HERE / "templates")
     templates.env.globals["base"] = BASE  # every page, including ones rendered without page()
+    # What is in them, not the version: images of the main branch all carry the same one, so for an hour after an
+    # update a new page ran with the old scripts.
+    templates.env.globals["assets"] = hashlib.sha256(
+        b"".join(p.read_bytes() for p in sorted((HERE / "static").glob("*.[cj]s*")))).hexdigest()[:12]
 
     def page(request: Request, name: str, **ctx):
         return templates.TemplateResponse(request, name, {"settings": store.settings.public(), "version": _version(),
@@ -381,6 +466,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     scan_lock, last_scan_try = threading.Lock(), [float("-inf")]
 
+    def library_chosen() -> bool:
+        s = store.settings
+        return any(k == "files" or (s.libraries if k == "plex" else getattr(s, f"{k}_libraries")) for k in s.sources())
+
     def ensure_scanned(wait: bool = True, patience: float | None = SCAN_PATIENCE_S):
         """Read the libraries on first use. With nothing found (the media server is off, or the library is empty)
         this is tried again at most every RESCAN_EVERY_S, by one request at a time: every app request used to
@@ -388,8 +477,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         wait=False: read them in the background instead, and don't wait for a reading already under way.
         patience: how long a request waits for a reading already under way (a big library after a start can take
         minutes) before it is answered 503 "try again", instead of holding one of the server's request threads
-        and answering "not in your libraries" for a title that is. None: wait for it (background work)."""
-        if not store.settings.setup_complete or service.items:
+        and answering "not in your libraries" for a title that is. None: wait for it (background work).
+        Also during setup, once the libraries are chosen: a container started again halfway, to put right the
+        permissions or the folder that setup named, showed an empty library and offered no facts at the end."""
+        if service.items or not (store.settings.setup_complete or library_chosen()):
             return
         if not wait:
             if not scan_lock.locked():
@@ -457,7 +548,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     @app.post("/api/ui/settings")
     def post_settings(changes: dict = Body(...)):
-        for private in ("ui_password_hash", "session_secret", "webhook_key", "client_id", "plex_name"):  # never set here
+        for private in ("ui_password_hash", "session_secret", "webhook_key", "client_id", "plex_name", "notify_url", "notify_kind"):  # never set here
             changes.pop(private, None)
         for kind in jfmod.KINDS:  # the same rule for Jellyfin and Emby: only their own Connect sets them
             if any(changes.get(f"{kind}_{k}") for k in ("url", "token", "user_id")):
@@ -480,8 +571,13 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             # Changing the address here would send that token to any address someone typed.
             raise HTTPException(400, "Connect to a Plex server from Settings › Plex, not by changing its address here")
         changes.pop("plex_url", None)  # a blank address must not disconnect the current server
-        for secret in ("plex_token", "ai_api_key", "github_token", "opensubtitles_api_key"):
-            if secret in changes and not changes[secret]:
+        for secret, name in (("plex_token", "Plex token"), ("ai_api_key", "API key"), ("github_token", "GitHub token"),
+                             ("opensubtitles_api_key", "OpenSubtitles API key")):
+            if isinstance(changes.get(secret), str):
+                changes[secret] = _pasted(changes[secret], name)
+            if secret in changes and changes[secret] is None and secret in ("github_token", "opensubtitles_api_key"):
+                changes[secret] = ""  # (taken away, not left alone)
+            elif secret in changes and not changes[secret]:
                 changes.pop(secret)  # blank means "keep what's saved"
         pasted_key = changes.get("ai_api_key") or ""  # typed with this change, not a saved one brought back below
         if (changes.get("notes_level", LEVELS_DEFAULT) not in AMOUNTS or changes.get("notes_set", "official") not in SETS
@@ -493,7 +589,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             try:
                 expand_categories(list(changes["notes_categories"] or []))
             except (TypeError, ValueError) as e:
-                raise HTTPException(400, f"notes_categories: {e}")
+                raise HTTPException(400, f"notes_categories: {e}" if isinstance(e, ValueError) else
+                                    "notes_categories must be a list of names")
         if "schedule_every_h" in changes and changes["schedule_every_h"] not in SCHEDULE_STEPS:
             raise HTTPException(400, "Check every must be 1, 6, 12, 24 or 168 hours")
         if "schedule_hour" in changes and (not isinstance(changes["schedule_hour"], int)
@@ -525,11 +622,13 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             url = (changes["community_url"] or "").strip().rstrip("/")
             if url and not re.match(r"^https?://", url):
                 raise HTTPException(400, "Community tracks URL should start with https://")
+            if url and not usable(url):
+                raise HTTPException(400, "Community tracks URL has a typo in it")
             changes["community_url"] = url or f"https://raw.githubusercontent.com/{store.settings.community_repo}/dist"
         if "community_extra" in changes:  # more note repositories, read after the default one
             extras = []
             for e in changes["community_extra"] or []:
-                if not isinstance(e, dict):
+                if not isinstance(e, dict) or any(not isinstance(e.get(k) or "", str) for k in ("repo", "url", "name")):
                     raise HTTPException(400, "community_extra must be a list of repositories")
                 repo = (e.get("repo") or "").strip().strip("/")
                 url = (e.get("url") or "").strip().rstrip("/")
@@ -537,6 +636,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                     raise HTTPException(400, f"{repo!r} should look like owner/name")
                 if url and not re.match(r"^https?://", url):
                     raise HTTPException(400, f"{url!r} should start with https://")
+                if url and not usable(url):
+                    raise HTTPException(400, f"{url!r} has a typo in it")
                 if not (repo or url):
                     continue
                 extras.append({"name": (e.get("name") or repo or url).strip(), "repo": repo,
@@ -574,8 +675,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             changes["ai_model"] = new  # a retired model would only fail: save its replacement instead
         # (which communities are read decides what a title shows as much as the display settings do: a title went
         # on saying "Showing 12 facts, from the community", and showing them, after the community was switched off)
-        before = {k: getattr(store.settings, k) for k in RENDER_KEYS + ("community_enabled", "community_url",
-                                                                        "community_extra")}
+        before = {k: getattr(store.settings, k) for k in RENDER_KEYS + ("community_url", "community_extra")}
         store.update_settings(**changes)
         if any(k.startswith("community_") for k in changes):
             service.forget_community(None)
@@ -586,13 +686,41 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             threading.Thread(target=service.settings_changed, args=(before,), daemon=True).start()
         return store.settings.public()
 
+    @app.post("/api/ui/notify")
+    def set_notify(body: dict = Body(...)):
+        """Save where notifications go once a test message has arrived there. An empty address turns them off; none at
+        all tests the saved one."""
+        from .. import notify
+        s = store.settings
+        if body.get("url") == "":
+            store.update_settings(notify_url="", notify_kind="")
+            return {**store.settings.public(), "message": "Notifications are off."}
+        kind = str(body.get("kind") or "")
+        if kind and kind not in notify.KINDS:
+            raise HTTPException(400, "kind must be discord, ntfy or json")
+        try:
+            url = s.notify_url if "url" not in body else notify.check_url(body["url"]) if str(body["url"] or "").strip() else ""
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        if not url:
+            raise HTTPException(400, "Paste an address first.")
+        kind = kind or ("" if "url" in body else s.notify_kind) or notify.kind_of(url)
+        try:
+            notify.send(url, kind, "test", "Factrack notifications work", "You'll hear here about new facts, and about "
+                        "problems only you can fix.", transport=service.notifier.transport)
+        except (httpx.HTTPError, ValueError, UnicodeError) as e:
+            raise HTTPException(502, f"The test message didn't arrive: {notify.trouble(e)}. Nothing was saved."
+                                if "url" in body else f"The test message didn't arrive: {notify.trouble(e)}.")
+        store.update_settings(notify_url=url, notify_kind=kind)
+        return {**store.settings.public(), "message": f"{notify.NAMES[kind]} took the test message."}
+
     # ---------------- UI API: Plex ----------------
     @app.post("/api/ui/plex/pin")
     def plex_pin():
         try:
             return plexmod.create_pin(store.settings.client_id, transport=service.plex_transport)
-        except (httpx.HTTPError, KeyError, TypeError, ValueError) as e:
-            raise HTTPException(502, f"Couldn't reach plex.tv just now ({type(e).__name__}). Try again in a minute.")
+        except httpx.HTTPError as e:
+            raise HTTPException(502, f"Couldn't get a sign-in code from plex.tv just now ({trouble(e)}). Try again in a minute.")
 
     @app.get("/api/ui/plex/pin/{pin_id}")
     def plex_pin_check(pin_id: int):
@@ -618,7 +746,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         try:
             return {"done": True, "servers": _servers(token)}
         except httpx.HTTPError as e:
-            raise HTTPException(502, f"Signed in, but plex.tv didn't list your servers ({type(e).__name__}). "
+            raise HTTPException(502, f"Signed in, but plex.tv didn't list your servers ({trouble(e)}). "
                                      "Try signing in again or enter the server address and token.")
 
     def _servers(token: str) -> list[dict]:
@@ -633,7 +761,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         try:
             return _servers(store.settings.plex_token)
         except httpx.HTTPError as e:
-            raise HTTPException(502, f"Couldn't reach plex.tv: {e}")
+            if isinstance(e, httpx.HTTPStatusError) and e.response.status_code in (401, 403):
+                raise HTTPException(502, "plex.tv didn't accept Factrack's sign-in. Sign in with Plex again.")
+            raise HTTPException(502, f"Couldn't get your servers from plex.tv just now ({trouble(e)}). Try again in a minute.")
 
     @app.post("/api/ui/plex/connect")
     def plex_connect(body: dict = Body(...)):
@@ -641,7 +771,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         urls = body.get("urls") or [body.get("url")]
         if not isinstance(urls, list) or not all(isinstance(u, (str, type(None))) for u in urls):
             raise HTTPException(400, "urls must be a list of addresses")
-        pasted = body.get("token") if isinstance(body.get("token"), str) else ""
+        pasted = _pasted(body.get("token"), "Plex token")
         token = pasted or store.settings.plex_token
         if not pasted and "name" in body:
             # Display names can repeat. Match the addresses the user actually selected.
@@ -655,24 +785,29 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             token = matches[0]["token"]
         if not token:
             raise HTTPException(400, "Sign in with Plex or paste a token first")
-        errors = []
-        for url in [u.strip() for u in urls if u and u.strip()]:
+        errors, silent = [], False
+        for url in [tidy(u) for u in urls if u and u.strip()]:
+            if not usable(url):
+                errors.append(f"{url} (not an address: it looks like http://192.168.1.10:32400)")
+                continue
             if not pasted and not _token_may_go(url):
                 # The saved Plex token only goes to your own Plex: an address plex.tv listed for your servers, the one
                 # already saved, or one on your home network. Anything else needs the token pasted with it.
-                errors.append(f"{url}: not one of your Plex server's addresses (paste the token to use it anyway)")
+                errors.append(f"{url} (not one of your Plex server's addresses: paste the token to use it anyway)")
                 continue
             px = plexmod.PlexServer(url, token, store.settings.client_id, transport=service.plex_transport,
                                     verify=False)
             try:
                 ident = px.identity()
             except httpx.HTTPError as e:
-                errors.append(f"{url}: {type(e).__name__}")
+                errors.append(f"{url} ({trouble(e)})")
+                silent = silent or own_machine(url) and isinstance(e, httpx.TransportError)
                 continue
             switched = _change_media("plex", server_id=ident.pop("machine_id", ""), plex_url=url,
                                      plex_token=token, plex_name=ident.get("name") or "")
             return {"ok": True, "url": url, **ident, **switched}
-        raise HTTPException(502, "Couldn't reach the server. Tried: " + "; ".join(errors))
+        raise HTTPException(502, "Couldn't reach the server. Tried: " + "; ".join(errors) + (
+            ". " + LOCALHOST_HELP.format("Plex", 32400) if silent else ""))
 
     def _token_may_go(url: str) -> bool:
         try:
@@ -716,19 +851,32 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     @app.get("/api/ui/plex/libraries")
     def plex_libraries():
         revision = service.connection_revision
+        if not store.settings.plex_url:
+            raise HTTPException(400, "Connect to Plex first")
         try:
             libs = service.plex().libraries()
         except httpx.HTTPError as e:
-            raise HTTPException(502, f"Plex didn't answer: {e}")
-        maps = store.settings.path_mappings
+            raise HTTPException(502, media_trouble("plex", e, TRY_AGAIN))
         for lib in libs:
             lib["selected"] = lib["key"] in store.settings.libraries
             lib["connection"] = revision
-            lib["paths"] = []
-            for loc in lib["locations"]:
-                mapped = maps.get(loc) or plexmod.suggest_mapping(loc, store.settings.media_roots)
-                lib["paths"].append({"plex": loc, "local": mapped, "ok": bool(mapped and Path(mapped).is_dir())})
+            lib["paths"] = _library_paths(lib, service.plex())
         return libs
+
+    def _library_paths(lib: dict, server) -> list[dict]:
+        """Each folder of a library as its media server names it, and as this container sees it."""
+        maps, roots, samples, out = store.settings.path_mappings, store.settings.media_roots, None, []
+        for loc in lib["locations"]:
+            mapped = maps.get(loc)
+            if not mapped:
+                if samples is None:
+                    try:
+                        samples = server.sample_files(lib)
+                    except (httpx.HTTPError, ValueError):  # its name has to do
+                        samples = []
+                mapped = plexmod.find_mapping(loc, samples, roots)
+            out.append({"plex": loc, "local": mapped, "ok": bool(mapped and Path(mapped).is_dir())})
+        return out
 
     def _save_libraries(kind: str, body: dict) -> dict:
         keys, paths = body.get("keys"), body.get("paths", [])
@@ -759,6 +907,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             name = plexmod.media_app(kind)
             if isinstance(e, httpx.HTTPStatusError) and e.response.status_code in (401, 403):
                 raise HTTPException(502, f"{name} denied access. Sign in again and retry the library selection.")
+            if library := getattr(e, "library", None):
+                raise HTTPException(502, f"{name} didn't list what's in {library}, so your selection wasn't saved. "
+                                         f"Try again, or go on without {library} and add it later in Settings.")
             raise HTTPException(502, f"Couldn't read all selected libraries from {name}. "
                                      "Your selection wasn't saved. Check the connection and try again.")
 
@@ -778,7 +929,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         s = store.settings
         revision, loaded = service.connection_revision, service.index_loaded
         counts: dict[str, int] = {}
-        for it in service.items.values():
+        for it in list(service.items.values()):
             counts[it.source] = counts.get(it.source, 0) + 1
         out = []
         for src in s.sources():
@@ -813,13 +964,12 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         try:
             count = service.scan()
         except httpx.HTTPError as e:
-            return {"items": 0, "warning": str(e)}
+            return {"items": 0, "warning": media_trouble((store.settings.sources() or ["files"])[0], e)}
         return {"items": count}
 
     def _server_at(kind: str, url: str, token: str = "", user_id: str = "") -> jfmod.MediaServer:
-        url = url.strip() if isinstance(url, str) else ""
-        if not re.match(r"^https?://[^\s/]+", url):
-            raise HTTPException(400, f"{kind.title()}'s address should start with http:// or https://, like "
+        if not usable(url):
+            raise HTTPException(400, f"That isn't an address Factrack can use. {kind.title()}'s address looks like "
                                 "http://192.168.1.10:8096")
         return jfmod.MediaServer(kind, url, token, user_id, device_id=store.settings.client_id or "factrack",
                                  transport=service.media_transport)
@@ -827,11 +977,20 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     @app.post("/api/ui/{kind}/check")
     def media_server_check(kind: str, body: dict = Body(...)):
         """Is this address a Jellyfin or Emby server? Says which, so the page can warn about a mix-up."""
-        srv = _server_at(_kind(kind), body.get("url"))
+        url = tidy(body.get("url"))
+        srv = _server_at(_kind(kind), url)
         try:
             info = srv.public_info()
         except httpx.HTTPError as e:
-            raise HTTPException(502, f"Couldn't reach {srv.name} at that address ({type(e).__name__}). Check the "
+            if isinstance(e, httpx.HTTPStatusError) and e.response.is_redirect:
+                to, asked, _ = str(e.response.headers.get("location") or "").partition("/System/Info/Public")
+                if asked and usable(to):  # (http:// to https://, most often; not to a sign-in page in front of it)
+                    raise HTTPException(400, f"That address sends visitors on to {to}. Use that one.")
+            if isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 503:
+                raise HTTPException(502, media_trouble(kind, e, "Try again in a minute."))
+            if own_machine(url) and isinstance(e, httpx.TransportError):  # (an answer means the address is right)
+                raise HTTPException(502, f"Couldn't reach {srv.name} there. {LOCALHOST_HELP.format(srv.name, 8096)}")
+            raise HTTPException(502, f"Couldn't reach {srv.name} at that address ({trouble(e)}). Check the "
                                 "address and port (Jellyfin and Emby usually use 8096).")
         quick = False
         if kind == "jellyfin":
@@ -845,14 +1004,14 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     def quick_connect_start(kind: str, body: dict = Body(...)):
         if _kind(kind) != "jellyfin":
             raise HTTPException(400, "Emby has no Quick Connect: sign in with a user name and password")
-        url = body.get("url")
-        url = url.strip() if isinstance(url, str) else ""
+        url = tidy(body.get("url"))
         srv = _server_at(kind, url)
         try:
             got = srv.quick_connect_start()
         except httpx.HTTPError as e:
             raise HTTPException(502, str(e) if isinstance(e, jfmod.MediaServerError) else
-                                f"Jellyfin didn't start Quick Connect ({type(e).__name__})")
+                                f"Jellyfin didn't start Quick Connect ({trouble(e)}). Try again, or sign in with a user "
+                                "name and password.")
         pending = getattr(app.state, "quick_connect", {})
         pending[got["secret"]] = url
         app.state.quick_connect = dict(list(pending.items())[-20:])
@@ -870,24 +1029,23 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 return {"done": False}
             got = srv.quick_connect_finish(secret)
         except httpx.HTTPError as e:
-            raise HTTPException(502, f"Jellyfin didn't finish signing in ({type(e).__name__})")
+            raise HTTPException(502, f"Jellyfin didn't finish signing in ({trouble(e)}). Try again.")
         app.state.quick_connect.pop(secret, None)
         return {"done": True, **_save_server(kind, url, got)}
 
     @app.post("/api/ui/{kind}/signin")
     def media_server_signin(kind: str, body: dict = Body(...)):
-        url = body.get("url")
-        url = url.strip() if isinstance(url, str) else ""
+        url = tidy(body.get("url"))
         srv = _server_at(_kind(kind), url)
         try:
             got = srv.sign_in(str(body.get("username") or ""), str(body.get("password") or ""))
         except httpx.HTTPStatusError as e:
             if e.response.status_code in (401, 403):
                 raise HTTPException(400, "That user name and password didn't work")
-            raise HTTPException(502, f"{srv.name} didn't sign in ({e.response.status_code})")
+            raise HTTPException(502, f"{srv.name} didn't sign in ({trouble(e)})")
         except httpx.HTTPError as e:
             raise HTTPException(502, str(e) if isinstance(e, jfmod.MediaServerError) else
-                                f"Couldn't reach {srv.name} ({type(e).__name__})")
+                                f"Couldn't reach {srv.name} ({trouble(e)})")
         return _save_server(kind, url, got)
 
     def _save_server(kind: str, url: str, got: dict) -> dict:
@@ -912,15 +1070,12 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         try:
             libs = service.media_server(kind).libraries()
         except httpx.HTTPError as e:
-            raise HTTPException(502, f"{kind.title()} didn't answer: {e}")
+            raise HTTPException(502, media_trouble(kind, e, TRY_AGAIN))
         chosen = set(getattr(s, f"{kind}_libraries"))
         for lib in libs:
             lib["selected"] = lib["key"] in chosen
             lib["connection"] = revision
-            lib["paths"] = []
-            for loc in lib["locations"]:
-                mapped = s.path_mappings.get(loc) or plexmod.suggest_mapping(loc, s.media_roots)
-                lib["paths"].append({"plex": loc, "local": mapped, "ok": bool(mapped and Path(mapped).is_dir())})
+            lib["paths"] = _library_paths(lib, service.media_server(kind))
         return libs
 
     @app.post("/api/ui/{kind}/libraries")
@@ -984,7 +1139,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             picked.append(p)
         switched = _change_media("files", disconnect=not picked, media_folders=[str(p) for p in picked])
         got = {**_rescan_after_change(), **switched}
-        files = [it for it in service.items.values() if it.source == "files"]
+        files = [it for it in list(service.items.values()) if it.source == "files"]
         return {**got, "videos": len(files), "matched": sum(1 for it in files if it.track_key),
                 "looking_up": sum(1 for it in files if not it.track_key and it.extra.get("by") == "name")}
 
@@ -997,7 +1152,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             with httpx.Client(transport=service.lookup_transport, timeout=20) as c:
                 found = lookup_mod.search(q, year, kind, client=c)
         except httpx.HTTPError as e:
-            raise HTTPException(502, f"Couldn't search just now ({type(e).__name__}). Try again, or type the IMDb id.")
+            raise HTTPException(502, f"Couldn't search just now ({trouble(e)}). Try again, or type the IMDb id.")
         return {"results": found[:10]}
 
     @app.post("/api/ui/items/{key}/match")
@@ -1010,8 +1165,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         ids = body.get("ids") if isinstance(body.get("ids"), dict) else {}
         imdb = str(body.get("imdb") or ids.get("imdb") or "").strip()
         m = re.search(r"tt\d{7,9}", imdb)
-        show = m.group(0) if m else (f"tmdb-{int(ids['tmdb'])}" if str(ids.get("tmdb") or "").isdigit()
-                                       else f"tvdb-{int(ids['tvdb'])}" if str(ids.get("tvdb") or "").isdigit() else None)
+        show = m.group(0) if m else next((f"{k}-{int(ids[k])}" for k in ("tmdb", "tvdb")
+                                          if re.fullmatch(r"[0-9]{1,12}", str(ids.get(k) or ""))), None)
         if body.get("clear"):
             track_key = None
         elif not show:
@@ -1025,10 +1180,14 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             if show.startswith("tvdb-"):
                 raise HTTPException(400, "That's a show. Pick a movie")
             track_key = f"movies/{show}"
-        try:
-            new = service.match_file(key, track_key, body.get("title"), body.get("year") if isinstance(body.get("year"), int) else None)
+        title, year = body.get("title"), body.get("year")
+        try:  # (a title that wasn't text was kept, and the Library couldn't be opened any more)
+            new = service.match_file(key, track_key, title[:300] if isinstance(title, str) else None,
+                                     year if isinstance(year, int) else None, show=body.get("show") is True)
         except ValueError as e:
             raise HTTPException(400, str(e))
+        if new.track_key:  # what the community has comes at once; the AI only as Settings allow for a new title
+            service.enqueue(new.rating_key, "new")
         return service.item_dict(new)
 
     # ---------------- UI API: AI ----------------
@@ -1039,23 +1198,27 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if not sources:
             raise HTTPException(400, "No fact collections are switched on.")
         lines, failed = [], 0
+        token_works = service.github_token_works()
         for name, base in sources:
             url = base.rstrip("/") + "/index.json"
             try:
                 with httpx.Client(transport=service.http_transport, timeout=20, follow_redirects=True) as c:
                     r = c.get(url, headers=service.repo_headers(url))
                 if r.status_code == 404:
-                    private = "" if service.store.settings.github_token else (
-                        ". If the repository is private, add a GitHub token under More fact collections")
-                    lines.append(f"{name}: nothing published yet (the dist branch appears after the first merge to main){private}")
+                    private = "" if service.store.settings.github_token and token_works else (
+                        ". If the repository is private, add a GitHub token under More fact collections" if token_works else
+                        ". If it's private, it needs a new token")
+                    lines.append(f"{name}: {service.nothing_there(base)}{private}")
                     failed += 1
                     continue
                 r.raise_for_status()
-                n = len(r.json().get("titles", []))
+                n = len(listed_titles(r))
                 lines.append(f"{name}: {n} title{'' if n == 1 else 's'}")
             except (httpx.HTTPError, ValueError) as e:
-                lines.append(f"{name}: couldn't read {url} ({type(e).__name__})")
+                lines.append(f"{name}: couldn't read {shown(url)} ({trouble(e)})")
                 failed += 1
+        if not token_works:
+            lines.append(TOKEN_REFUSED)
         if failed == len(sources):
             raise HTTPException(502, " · ".join(lines))
         return {"ok": True, "message": "Connected. " + " · ".join(lines)}
@@ -1087,6 +1250,71 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         return Response(data, media_type="application/zip",
                         headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
+    @app.post("/api/ui/backup")
+    def download_backup(body: dict = Body(default={})):
+        """Settings, facts and each title's status in one file. Sign-ins and keys only with the server's password: on
+        a server without one, anyone on the network could take them."""
+        sign_ins = body.get("sign_ins") is True
+        if sign_ins:
+            if not store.settings.ui_password_hash:
+                raise HTTPException(400, "Set a password first (Settings › Password). Without one, anyone on your network "
+                                    "could download your sign-ins and keys.")
+            if not auth.check_password(str(body.get("password") or ""), store.settings.ui_password_hash):
+                raise HTTPException(403, "The password isn't right.")
+        data = backup_mod.make(store, with_secrets=sign_ins)
+        name = "factrack-backup-" + time.strftime("%Y%m%d-%H%M") + ".zip"
+        log.info("Backup downloaded (%d KB, %s sign-ins and keys)", len(data) // 1024, "with" if sign_ins else "without")
+        return Response(data, media_type="application/zip",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
+
+    @app.post("/api/ui/restore-backup")
+    async def restore_backup_file(request: Request):
+        """Put a backup back (the .zip itself is the body). What was here is kept as before-restore.zip."""
+        from starlette.concurrency import run_in_threadpool
+        return await run_in_threadpool(_restore_backup, await request.body())
+
+    def _restore_backup(data: bytes) -> dict:
+        try:
+            files = backup_mod.read(data)
+        except backup_mod.BadBackup as e:
+            raise HTTPException(400, str(e))
+        if not service.queue.empty() or service.current is not None:
+            raise HTTPException(409, "Factrack is working on titles just now. Restore when it's done.")
+
+        def inside(folder: str) -> bool:
+            try:
+                return bool(_inside_roots(folder))
+            except HTTPException:
+                return False
+        sign_ins = json.loads(files["factrack-backup.json"]).get("sign_ins") is True
+        settings = backup_mod.merged_settings(store.settings, json.loads(files["settings.json"]), sign_ins, inside)
+        try:
+            _check_settings({k: settings[k] for k in (*_RANGES, "sub_lang", "sub_combined_lang", "sub_prefix", "notes_lang")},
+                            store.settings)
+        except HTTPException as e:
+            raise HTTPException(400, f"A setting in this backup isn't right: {e.detail}.")
+        before = {k: getattr(store.settings, k) for k in RENDER_KEYS}
+        try:
+            backup_mod.restore(store, files, settings)
+        except OSError as e:
+            log.exception("Restoring a backup failed")
+            raise HTTPException(500, f"Couldn't write the backup: {e.strerror or e}. What was here before is in "
+                                "before-restore.zip in the settings folder.")
+        devices.reload()
+        service.restored()
+
+        def catch_up():
+            try:
+                service.show_restored(before)
+            except Exception as e:  # noqa: BLE001 - the Library says why the media server didn't answer
+                log.warning("After the restore: couldn't read the libraries yet: %s", e)
+        if store.settings.sources():
+            threading.Thread(target=catch_up, daemon=True).start()
+        connected = bool(store.settings.sources())
+        return {"ok": True, "setup_complete": store.settings.setup_complete, "connected": connected,
+                "message": "Restored." if connected else "Restored. Connect your media server again: this backup has no "
+                           "sign-ins in it."}
+
     @app.post("/api/ui/ai/test")
     def ai_test():
         model = service.llm_factory()
@@ -1109,7 +1337,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             count = service.scan()
             return {"items": count, "partial": bool(service.scan_errors)}
         except httpx.HTTPError as e:
-            raise HTTPException(502, f"Plex didn't answer: {e}")
+            raise HTTPException(502, media_trouble((store.settings.sources() or ["files"])[0], e, TRY_AGAIN))
 
     @app.get("/api/ui/community-matches")
     def community_matches(suggest: bool = False):
@@ -1142,23 +1370,63 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 elif time.monotonic() > until or service.local_video(it) is None:
                     unsure.append(it)
                 else:
-                    (good if service.subtitle_source(it) else without).append(it)
+                    found = service.subtitle_source(it)
+                    (without if not found else unsure if found == PICTURES_INSIDE else good).append(it)
             data["suggestions"] = [service.item_dict(it) for it in (good + unsure + without)[:6]]
         return data
 
+    # The Library asks every 2 seconds while titles are being made. `since` (the `mark` of its last answer) gets only the
+    # rows that changed: for 8,000 titles the whole list was 5 MB each time.
+    row_lock = threading.Lock()
+    # title -> (the change number it last changed at, a print of its row, one of where it sorts): not the rows, 1 KB each
+    rows_seen: dict[str, tuple[int, int, int]] = {}
+    row_run = [os.urandom(4).hex(), 0, 0]  # this start of the server, the last change, the last one that needs a whole list
+
+    def _changed_rows(rows: dict[str, dict], since: str) -> tuple[str, list[dict] | None]:
+        """(mark, the rows changed since then), or None for the rows when the whole list is needed: another start of
+        the server, or titles came or went."""
+        with row_lock:
+            now = row_run[1] + 1
+            moved = False
+            for key, row in rows.items():
+                old, what = rows_seen.get(key), hash(marshal.dumps(row, 2))
+                if old is None or old[1] != what:
+                    place = hash(tuple(row[k] for k in ("title", "kind", "show_title", "season", "episode")))
+                    if old is None or old[2] != place:
+                        row_run[2] = now  # new, or it sorts elsewhere now
+                    rows_seen[key] = (now, what, place)
+                    moved = True
+            for key in [k for k in rows_seen if k not in rows]:
+                del rows_seen[key]
+                row_run[2] = now
+                moved = True
+            if moved:
+                row_run[1] = now
+            run, _, at = since.partition("-")
+            last = int(at) if at.isascii() and at.isdigit() and len(at) < 16 else -1
+            whole = run != row_run[0] or not row_run[2] <= last <= row_run[1]
+            return f"{row_run[0]}-{row_run[1]}", None if whole else [rows[k] for k, seen in rows_seen.items() if seen[0] > last]
+
     @app.get("/api/ui/items")
-    def items(q: str = "", status: str = "", limit: int = 0, include_quality: bool = True, compact: bool = False):
+    def items(q: str = "", status: str = "", limit: int = 0, include_quality: bool = True, compact: bool = False,
+              since: str | None = None):
         """limit > 0 sends only the first `limit` matches; 0 sends all (the Library groups and pages them itself).
         Each title's state carries `unchecked`: its AI notes nobody has checked yet."""
         ensure_scanned()
         # Titles made before the Library counted unchecked AI notes: count once from the saved notes and remember it.
         store.set_states({it.rating_key: {"unchecked": count_unchecked(store.load_track(it.track_key))}
-                          for it in service.items.values() if it.track_key
+                          for it in list(service.items.values()) if it.track_key
                           and "unchecked" not in store.get_state(it.rating_key)
                           and store.get_state(it.rating_key).get("status") in ("ready", "review", "empty")})
         out = []
+        mark, changed = None, None
+        if since is not None and compact and not (q or status or limit or include_quality):
+            mark, changed = _changed_rows({it.rating_key: service.library_row(it) for it in list(service.items.values())}, since)
+            if changed is not None:
+                return JSONResponse({"changed": changed, "mark": mark, "queue": service.queue.qsize(), "current": service.current,
+                                     "ai_waiting": service.ai_waiting(), "media_errors": sorted(set(service.scan_errors.values()))})
         lang = store.settings.notes_lang or "en"
-        for it in service.items.values():
+        for it in list(service.items.values()):
             d = service.library_row(it) if compact else service.item_dict(it)
             st = d["state"]
             if include_quality and d.get("track_key"):  # the Library reads all communities separately
@@ -1172,15 +1440,18 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             out.append(d)
         out.sort(key=lambda d: (d["kind"], (d["show_title"] or d["title"]).lower(), d["season"] or 0, d["episode"] or 0))
         counts: dict[str, int] = {}
-        for it in service.items:
+        for it in list(service.items):
             s = store.get_state(it).get("status") or "new"
             counts[s] = counts.get(s, 0) + 1
         matching = len(out)
         if limit > 0:
             out = out[:limit]
         result = {"items": out, "matching": matching, "counts": counts, "queue": service.queue.qsize(),
-                  "current": service.current, "media_errors": sorted(set(service.scan_errors.values()))}
-        return JSONResponse(result) if compact else result
+                  "current": service.current, "ai_waiting": service.ai_waiting(),
+                  "media_errors": sorted(set(service.scan_errors.values()))}
+        if mark:
+            result["mark"] = mark
+        return JSONResponse(result)  # (plain values already: FastAPI's own check of each took most of the time)
 
     @app.post("/api/ui/items/{key}/run")
     def run_item(key: str, regenerate: bool = False, fill: bool = False, more: bool = False, community: bool = False):
@@ -1209,15 +1480,16 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             series_id = track.split("/")[1] if track.startswith("tv/") else ""
             return (it.extra.get("library") or "TV shows") == library and series_id == series
 
-        items = [it for key, it in service.items.items()
+        items = [it for key, it in list(service.items.items())
                  if in_scope(it)
-                 and (store.get_state(key).get("status") or "new") in ("new", "missing", "error")]
+                 and ((status := store.get_state(key).get("status") or "new") in ("new", "missing", "error")
+                      or status == "no-sources" and it.track_key and service.may_have_community_notes(it.track_key))]
         u = store.usage()
         s = copy(store.settings)
         left = [lim - used for lim, used in ((s.ai_daily_limit, u["auto_today"]), (s.ai_monthly_limit, u["auto_month"]))
                 if lim]
         ai_left = max(0, min(left)) if left else None
-        ai_on = s.ai_provider != "none"
+        ai_on = s.ai_provider != "none" and s.notes_source != "community"  # (what it writes wouldn't be shown)
         most = 0 if not ai_on else len(items) if ai_left is None else min(len(items), ai_left)
         if preview or confirmation is not None:
             # Equal totals can hide a different title or a different provider. No credentials in this revision.
@@ -1236,8 +1508,18 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             if confirmation != revision:
                 raise HTTPException(409, "Titles or usage settings changed. Review the request again.")
         trigger = "bulk" if most else "bulk-community"
+        # What the community has comes first: those are ready in seconds, and were waiting behind every title it lacks.
+        listed = {it.rating_key for it in items if it.track_key and service.may_have_community_notes(it.track_key)}
+        items.sort(key=lambda it: it.rating_key not in listed)
         queued = sum(service.enqueue_if_current(it, trigger) for it in items)
         return {"queued": queued, "ai_left": ai_left}
+
+    @app.post("/api/ui/stop-ai")
+    def stop_ai():
+        """A long job was started by mistake, or costs more than expected: the rest goes on without the AI."""
+        stopped = service.stop_ai()
+        log.info("Stop the AI: %d waiting titles go on without it", stopped)
+        return {"stopped": stopped, "by_itself": store.settings.ai_when == "new"}
 
     @app.get("/api/ui/usage")
     def usage():
@@ -1274,6 +1556,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             except Exception:
                 log.warning("Community check failed for %s", key, exc_info=True)
         d = service.item_dict(it)
+        home, _, others = service.show_files(it)
+        d["fix_show"] = {"folder": home.name, "others": len({service.items[k].files[0] for k in others if k in service.items}),
+                         "picked": str(home) in store.settings.file_matches} if home else None
         view = _editor_source()
         # Read the revision first. A write during fitting must never give old text a newer revision.
         d["track_rev"] = _track_rev(it.track_key) if it.track_key else ""
@@ -1365,6 +1650,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     def _publish_saved(key, **kwargs):
         """The edit is on disk even if the player's subtitle file cannot be updated."""
+        if kwargs.get("origin"):  # said now: files that wait (a full disk, someone watching) are written by a check
+            store.set_state(key, origin=kwargs["origin"])
         try:
             state = service.send(key, **kwargs)
         except OSError as e:
@@ -1409,6 +1696,17 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 log.exception("Could not save notes for %s", key)
                 raise HTTPException(503, "Couldn’t save the facts. Check storage space and permissions, then try again.") from e
 
+    def _with_credits(it, track: dict, before: list[dict]) -> dict:
+        """`track` with this copy's whole length. Facts fitted to a copy say it ends with its last subtitle, but some
+        show over the closing credits: on a third of the films any edit was refused, because of facts nobody touched."""
+        reference = track.get("reference") if isinstance(track.get("reference"), dict) else {}
+        said = reference.get("runtime_ms")
+        if not isinstance(said, int) or said <= 0:
+            return track
+        starts = [n["start_ms"] for n in before if isinstance(n, dict) and isinstance(n.get("start_ms"), int)]
+        end = max(said, service.video_length(it) or 0, *starts)
+        return dict(track, reference=dict(reference, runtime_ms=end))
+
     @app.put("/api/ui/items/{key}/track")
     def save_track(key: str, track: dict = Body(...), rev: str | None = None):
         it = service.items.get(key)
@@ -1425,9 +1723,12 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         track = as_bundle(track)
         track["notes"] = sorted(track.get("notes", []), key=lambda n: n["start_ms"])
         ids = {n["id"] for n in track["notes"]}
-        official = [i for i in track.get("official", []) if i in ids]
+        ranked = track.get("official")
+        official = [i for i in ranked if isinstance(i, str) and i in ids] if isinstance(ranked, list) else []
         track["official"] = official + sorted(ids - set(official))  # new notes join the end of the ranking
-        problems = validate_track(public_bundle(track))
+        shown, _ = service.bundle_for_item(it, _editor_source())
+        track = _with_credits(it, track, (shown or {}).get("notes") or [])
+        problems = _problems(track, (shown or {}).get("notes") or [])
         if problems:
             raise HTTPException(400, "; ".join(problems[:5]))
         layer = None
@@ -1455,6 +1756,22 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if service.items[key].track_key:
             service.forget_community(service.items[key].track_key)
         return service.send(key)
+
+    @app.post("/api/ui/items/{key}/turn-on")
+    def turn_on_item(key: str, track: str = "facts", show: bool = False):
+        """Turn this title's facts track on (or off) in Plex, for the Plex account signed in here."""
+        if key not in service.items:
+            raise HTTPException(404)
+        try:
+            return service.turn_on_in_plex(key, track, show)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        except httpx.HTTPStatusError as e:
+            raise HTTPException(502, "Plex didn't allow the change. Sign in to Plex again in Settings, or pick the "
+                                "track in your Plex app." if e.response.status_code in (401, 403) else
+                                f"Plex answered with an error ({e.response.status_code}). Try again.") from e
+        except httpx.HTTPError as e:
+            raise HTTPException(502, "Plex didn't answer. Check that it's running, then try again.") from e
 
     @app.post("/api/ui/items/{key}/unedit")
     def unedit_item(key: str):
@@ -1547,6 +1864,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             notes[n["id"]] = n
             official.append(n["id"])
         track = dict(base, notes=sorted(notes.values(), key=lambda n: n["start_ms"]), official=official)
+        track = _with_credits(it, track, base.get("notes") or [])
         problems = validate_track(public_bundle(track))
         if problems:
             raise HTTPException(400, "; ".join(problems[:5]))
@@ -1607,20 +1925,19 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         """add_facts also queues every title the community covers. It never calls an AI provider."""
         s = store.settings
         if not s.setup_complete:
-            sources = s.sources()
-            if not sources:
+            if not s.sources():
                 raise HTTPException(400, "Go back to step 1 and choose where your media is.")
-            source = sources[0]
-            if source != "files" and not (s.libraries if source == "plex" else getattr(s, f"{source}_libraries")):
+            if not library_chosen():
                 raise HTTPException(400, "Go back to step 2 and pick at least one library.")
             store.update_settings(setup_complete=True, first_version=HIGHLIGHTS[0][0])
-        queued = 0
-        if add_facts:
-            matches = service.library_communities({it.track_key for it in service.items.values() if it.track_key})["matches"]
-            queued = sum(service.enqueue_if_current(it, "community") for it in list(service.items.values())
-                         if it.track_key in matches
-                         and (store.get_state(it.rating_key).get("status") or "new") in ("new", "missing"))
+        queued = len(owed_facts(store, service, set(), asked=True)) if add_facts else 0
         return {"ok": True, "queued": queued}
+
+    @app.get("/api/ui/setup/trouble")
+    def setup_trouble():
+        """What would keep facts from reaching the chosen library, said while it's being set up."""
+        ensure_scanned()
+        return {"trouble": service.write_trouble()}
 
     # ---------------- Public API v1 ----------------
     def _find_track(track_id: str, source: str | None = "server", cues=None) -> tuple[str, dict]:
@@ -1660,7 +1977,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 "sources": list(SOURCES), "formats": ["json", "srt", "vtt"],
                 "generate": bool(store.settings.app_generate and store.settings.ai_provider != "none"),
                 "more": bool(store.settings.app_generate and store.settings.ai_provider != "none"),
-                "repositories": [{"name": n, "url": u} for n, u in service.community_sources()],
+                "repositories": [{"name": shown(n), "url": shown(u)} for n, u in service.community_sources()],
                 "libraries": _libraries(), "match": True, "quality": True, "highlights": True,
                 "now_playing": (store.settings.sources() or [None])[0] in ("plex", "jellyfin", "emby")}
 
@@ -1753,7 +2070,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                         (e := service.index_entry(key)) is not None:
                     if not (isinstance(e.get("notes"), int) and e["notes"] > 0):
                         continue
-                    row = {"id": key, "title": e.get("title"), "ids": e.get("ids"),
+                    row = {"id": key, "title": e.get("title"), "ids": e["ids"] if isinstance(e.get("ids"), dict) else {},
                            "languages": sorted(x for x in e.get("languages") or [] if isinstance(x, str)),
                            "notes": e["notes"], "official": e.get("official") if isinstance(e.get("official"), int)
                            else 0}
@@ -1796,6 +2113,13 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         """Restore library metadata and interrupted work. A viewer may never request the full list of notes."""
         time.sleep(5)
         ensure_scanned(patience=None)
+        try:  # started again with the right user or mount: titles that failed for that go on now, not in ten minutes
+            look_again(store, service, {})
+            owed_facts(store, service, set())
+            service.finish_lost()
+            arrived_while_off(store, service)
+        except Exception:
+            log.exception("Couldn't look again at titles that were waiting")
 
     shown_highlights: dict = {}  # key -> (the bundle they were worked out from, its highlights)
 
@@ -1901,7 +2225,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             if not dialogue:
                 raise HTTPException(400, "No subtitle lines found: send the copy's dialogue as SubRip or WebVTT text")
             _, t = _find_track(track_id, source, cues=dialogue)
-            return sync(service.playable(t, *_pick(set, level, lang, categories, spoilers)), dialogue)
+            wanted = service.playable(t, *_pick(set, level, lang, categories, spoilers))
+            return sync(wanted, dialogue)  # the same facts the subtitle files show
         track, stats = await run_in_threadpool(fit)
         return {"track": track, "stats": stats}
 
@@ -1921,7 +2246,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     def _item_for_track(track_id: str) -> str:
         """The Plex item a track belongs to (the copy with a video this server can read, when there are several)."""
-        keys = [k for k, it in service.items.items() if it.track_key == track_id.strip("/")]
+        keys = [k for k, it in list(service.items.items()) if it.track_key == track_id.strip("/")]
         if not keys:
             raise HTTPException(404, "No title in this server's libraries has that track")
         return next((k for k in keys if service.local_video(service.items[k])), keys[0])
@@ -1991,7 +2316,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if bundle is None:
             raise HTTPException(404, "No track for this title yet")
         track = service.playable(bundle, *_pick(set, level, lang, categories, spoilers))
-        fitted, stats = service.fit_for_video(track, cues, video, it.rating_key)
+        fitted, stats = service.fit_for_video(track, cues, video, it.rating_key, bundle=bundle)
         as_written = {n["id"]: n for n in track["notes"]}  # contributions carry the times the notes were written on
         repo = store.settings.community_repo or COMMUNITY_REPO
         # Where each note comes from, so a player mixing sources can say so: "community" for a note the community
@@ -2003,7 +2328,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             for n in b.get("notes") or []:
                 if isinstance(n, dict) and isinstance(n.get("id"), str) and isinstance(n.get("text"), str):
                     theirs.setdefault(n["id"], (note_text(n, track["language"]) or {}).get("text"))
-        return {"key": it.track_key, "title": it.label, "ids": track.get("ids"), "language": track["language"],
+        return {"key": it.track_key, "title": it.label, "ids": track.get("ids") or {}, "language": track["language"],
                 "selection": track["selection"], "fitted_to_file": _has_fit(stats), "sync": stats,
                 "notes": [dict({k: v for k, v in n.items() if k != "sync"},
                                contribute_url=share_note_url(as_written[n["id"]], track, repo),
@@ -2040,6 +2365,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                            else f" {ai} written by AI and not yet checked by a person."))
         if status in ("error", "no-subs", "no-sources", "skipped"):
             out.update(state="failed", reason=out["message"])
+        if kept := service._own_not_shown(it.track_key):  # (it has facts: asking again would end the same way)
+            return dict(out, reason=kept)
         why = ("This server has no AI set up. Add one in the server's Settings." if s.ai_provider == "none"
                else service.ai_permission("app"))
         # Why it failed, and what stops another try (a limit reached, apps not allowed), both in words to show.
@@ -2130,7 +2457,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         ensure_scanned()
         ql = q.lower().strip()
         out = []
-        for key, it in service.items.items():
+        for key, it in list(service.items.items()):
             if it.source != "files" or (ql and ql not in it.label.lower()):
                 continue
             out.append({"id": key.split("-", 1)[1], "title": it.label, "kind": it.kind, "year": it.year,
@@ -2270,7 +2597,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         # (Show A/S01E01.mkv, Show B/S01E01.mkv) is settled by its folder's name, else it settles nothing.
         asked = PurePosixPath(name.replace("\\", "/")) if name else None
         hits = []
-        for key, it in service.items.items():
+        for key, it in list(service.items.items()):
             if it.source != "files" or not it.track_key or hash and hits:  # the same copy: sure, look no further
                 continue
             for f in it.files:
@@ -2358,6 +2685,57 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             _webhook_play(key)
         return {"ok": True}
 
+    folder_lock, folder_news, folder_busy = threading.Lock(), {"files": set(), "last": 0.0, "first": 0.0}, []
+
+    @app.post("/api/v1/files/webhook")
+    async def files_webhook(request: Request):
+        """Radarr's and Sonarr's Connect > Webhook (Settings shows the address), for plain media folders: a film or
+        episode they import, upgrade, rename or delete is looked at within a minute, not at the next scheduled check."""
+        if not auth.same(request.query_params.get("key", ""), store.settings.webhook_key):
+            _wrong_webhook_key("Radarr or Sonarr")
+            raise HTTPException(403, "This webhook address needs its key. Copy it from Factrack's Settings page.")
+        try:
+            payload = await request.json()
+        except (ValueError, RecursionError):
+            payload = None
+        if not isinstance(payload, dict):
+            return {"ok": False}
+        event = str(payload.get("eventType") or "")[:40]
+        log.info("%s webhook: %s", str(payload.get("instanceName") or "Radarr/Sonarr")[:60], event or "no event")
+        if event not in FOLDER_EVENTS or not store.settings.auto_new_media or "files" not in store.settings.sources():
+            return {"ok": True}
+        told = folders_mod.told(payload)
+        names = set(told)
+        if len(service._told) < 5000:
+            service._told.update({name: hit for name, hit in told.items() if hit["ids"]})
+        with folder_lock:
+            now = time.monotonic()
+            folder_news["files"] |= names if len(folder_news["files"]) < 5000 else set()
+            folder_news["last"] = now
+            start = not folder_busy
+            if start:
+                folder_busy[:] = [True]
+                folder_news["first"] = now
+        if start:
+            threading.Thread(target=_folder_news, daemon=True).start()
+        return {"ok": True}
+
+    def _folder_news():
+        """One look at the folders once a run of imports has gone quiet (a season pack sends one per episode)."""
+        while True:
+            time.sleep(1)
+            with folder_lock:
+                now = time.monotonic()
+                if now - folder_news["last"] < FOLDER_QUIET_S and now - folder_news["first"] < FOLDER_WAIT_S:
+                    continue
+                names, folder_news["files"] = folder_news["files"], set()
+                folder_busy.clear()
+            break
+        try:
+            look_in_folders(store, service, names)
+        except Exception:  # noqa: BLE001 - the next scheduled check finds them
+            log.exception("Webhook: couldn't look at the media folders")
+
     @app.post("/api/v1/plex/webhook")
     async def plex_webhook(request: Request):
         """Point Plex (Settings > Webhooks, needs Plex Pass) here to pick up new media right away."""
@@ -2390,11 +2768,15 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
 
     def _webhook_play(key: str):
         """Someone started watching: write notes now if the title has none (and the limits allow), or look again for
-        subtitles that weren't there before (often picked in the player just now)."""
-        status = store.get_state(key).get("status") or "new"
-        if key in service.items and (status == "no-subs" or (store.settings.ai_when == "play"
-                                                              and status in ("new", "missing"))):
-            service.enqueue(key, "play")
+        subtitles that weren't there before (often picked in the player just now). A file holding two episodes plays
+        both, and the media app names only one of them."""
+        if key not in service.items:
+            return
+        files = set(service.items[key].files)
+        for k in [key] + [k for k, it in list(service.items.items()) if k != key and files & set(it.files)]:
+            status = store.get_state(k).get("status") or "new"
+            if status == "no-subs" or (store.settings.ai_when == "play" and status in ("new", "missing")):
+                service.enqueue(k, "play")
 
     new_lock, new_pending, new_busy = threading.Lock(), [], []
 
@@ -2423,12 +2805,12 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         meta = meta or {}
         if key in service.items:
             # and the other episodes of a file holding several (Jellyfin and Emby send one item for S01E01-E02)
-            keys = [key] + [k for k in service.items if k.startswith(key + "-e")]
+            keys = [key] + [k for k in list(service.items) if k.startswith(key + "-e")]
         else:  # several episodes at once: Plex sends one event for the show (or season), not one per episode
             show = meta.get("title") if meta.get("type") == "show" else meta.get("parentTitle") \
                 if meta.get("type") == "season" else None
             season = meta.get("index") if meta.get("type") == "season" else None
-            keys = [k for k, it in service.items.items() if show and it.kind == "episode" and it.show_title == show
+            keys = [k for k, it in list(service.items.items()) if show and it.kind == "episode" and it.show_title == show
                     and (season is None or it.season == season)]
         for k in keys:
             if (store.get_state(k).get("status") or "new") in ("new", "missing"):
@@ -2461,7 +2843,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             return {"ok": True}
         now = time.time()
         for a in list(wrong_tries):
-            wrong_tries[a] = [t for t in wrong_tries[a] if now - t < WRONG_WINDOW_S]
+            wrong_tries[a] = [t for t in wrong_tries[a] if 0 <= now - t < WRONG_WINDOW_S]
             if not wrong_tries[a]:
                 del wrong_tries[a]
         addr = _visitor(request)
@@ -2502,6 +2884,25 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     async def health():  # answered on the event loop: busy request threads must not make Docker call it unhealthy
         return {"ok": True}
 
+    @app.get("/api/v1/status")
+    def server_status():
+        """Counts for a dashboard (Homepage, Home Assistant, Uptime Kuma). Numbers only: no titles, names or addresses."""
+        counts: dict[str, int] = {}
+        facts = unchecked = 0
+        for key in list(service.items):
+            st = store.get_state(key)
+            status = st.get("status") or "new"
+            counts[status] = counts.get(status, 0) + 1
+            if status == "ready":
+                facts += st.get("notes") if isinstance(st.get("notes"), int) else 0
+                unchecked += st.get("unchecked") if isinstance(st.get("unchecked"), int) else 0
+        kind = (store.settings.sources() or [None])[0]
+        return {"version": _version(), "titles": len(service.items), "with_facts": counts.get("ready", 0), "facts": facts,
+                "unchecked": unchecked, "to_review": counts.get("review", 0), "need_subtitles": counts.get("no-subs", 0),
+                "failed": counts.get("error", 0), "in_progress": counts.get("queued", 0) + counts.get("working", 0),
+                "media": {"kind": kind, "ok": bool(kind) and not service.scan_errors},
+                "ok": bool(kind) and not service.scan_errors}
+
     # ---------------- now playing (SPEC 10.1): phones and web pages beside any player ----------------
     from .. import nowplaying as np_mod
     devices = np_mod.Devices(store.root)
@@ -2540,7 +2941,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                         cues = service.dialogue(video, it.rating_key)[0]
                         bundle = service.bundle_for(it.track_key, cues=cues) if cues and it.track_key else None
                         if bundle:
-                            _, stats = sync_track(service.playable(bundle), cues)
+                            wanted = service.playable(bundle)
+                            _, stats = sync_track(wanted, cues)
                             ok = _has_fit(stats)
                     except (NoSubtitles, OSError, ValueError):
                         ok = False
@@ -2713,25 +3115,25 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         return {"ok": True}
 
     # The owner's pages: approve phones, and the Now Playing page (same sign-in as every other page).
-    people_cache: dict = {"at": float("-inf"), "people": {}}
+    people_cache: dict = {"at": float("-inf"), "of": None, "people": {}}
 
     def _people(w: np_mod.Watcher) -> list[dict]:
         """Who plays from this media server, for "whose playback" on each paired device: the media server's own
         accounts (Plex Home and friends' accounts, or Jellyfin and Emby users), plus anyone seen playing."""
-        if time.monotonic() - people_cache["at"] > 600:
+        if people_cache["of"] is not w or time.monotonic() - people_cache["at"] > 600:  # (another server: other people)
             got: dict[str, str] = {}
             try:
                 if w.library == "plex":
-                    for a in (service.plex()._get("/accounts") or {}).get("Account") or []:
-                        if isinstance(a, dict) and str(a.get("id") or "0") != "0":
-                            got[str(a["id"])] = a.get("name") or ""
+                    for a in plexmod._rows(service.plex()._get("/accounts"), "Account"):
+                        if str(a.get("id") or "0") != "0":
+                            got[str(a["id"])] = plexmod.text(a.get("name"))
                 else:
                     for u in service.media_server(w.library)._get("/Users") or []:
                         if isinstance(u, dict) and u.get("Id"):
-                            got[str(u["Id"]).replace("-", "").lower()] = u.get("Name") or ""
+                            got[str(u["Id"]).replace("-", "").lower()] = plexmod.text(u.get("Name"))
             except Exception as e:  # an older server or no rights: the people seen playing still show
                 log.debug("Couldn't list the media server's accounts: %s", e)
-            people_cache.update(at=time.monotonic(), people=got)
+            people_cache.update(at=time.monotonic(), of=w, people=got)
         people = {**w.people(), **people_cache["people"]}
         return sorted(({"id": k, "name": v or k} for k, v in people.items()), key=lambda p: p["name"].lower())
 
@@ -2816,6 +3218,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             spec = described()
             spec["paths"] = {path: ops for path, ops in spec.get("paths", {}).items()
                              if path.startswith(("/api/v1/", "/.well-known/")) or path == "/healthz"}
+            apischema.describe(spec)
         return app.openapi_schema
     app.openapi = for_apps
     return app
@@ -2829,13 +3232,47 @@ _LANG = re.compile(r"[a-z]{2,3}(-[A-Z]{2})?")
 _RANGES = {"max_notes": (1, 200, "Most facts the AI writes per title"), "min_gap_s": (0, 3600, "Minimum seconds between facts")}
 
 
+def _problems(track: dict, shown: list[dict]) -> list[str]:
+    """What's wrong with a title's facts as someone saves them, each fact called by its words. A fact another
+    repository shares may break a rule itself: only what was written or changed here has to be right, or nothing
+    could be saved for that title at all."""
+    every = validate_track(public_bundle(track))
+    if not every:
+        return []
+    theirs = {n["id"]: n for n in shown if isinstance(n.get("id"), str)}
+    ours = [n for n in track["notes"] if n != theirs.get(n["id"])]
+    ids = {n["id"] for n in ours}
+    problems = validate_track(public_bundle(dict(track, notes=ours, official=[i for i in track["official"] if i in ids])))
+    problems += [p for p in every if p.startswith("duplicate note ids") and p not in problems]
+
+    def called(note: dict) -> str:
+        words = str(note.get("text") or "")
+        return f"“{words[:40].rstrip()}{'…' if len(words) > 40 else ''}”" if words else "a fact without words"
+    by_id = {n["id"]: called(n) for n in ours}
+    out = []
+    for p in problems:
+        if (m := re.match(r"notes/(\d+)(?:/text)?(?=[:/])", p)) and int(m[1]) < len(ours):
+            p = called(ours[int(m[1])]) + p[m.end():]
+        elif (m := re.match(r"note (\S+)(?= )|note (\S+)(?=:)", p)) and (m[1] or m[2]) in by_id:
+            p = by_id[m[1] or m[2]] + p[m.end():]
+        out.append(p)
+    return out
+
+
+def _pasted(key, name: str) -> str:
+    try:
+        return pasted(key)
+    except ValueError as e:
+        raise HTTPException(400, f"That {name} has a character in it that doesn't belong there ({e}). Copy it again.")
+
+
 def _check_settings(changes: dict, current) -> None:
     """Every setting has the right kind of value, in range, before it's saved: a typo must never break the server
     or quietly change something else."""
     from ..config import Settings
     defaults = Settings()
     for k in list(changes):
-        if k not in Settings.__dataclass_fields__ or k == "sub_codes_past":  # (kept by the server itself)
+        if k not in Settings.__dataclass_fields__ or k in ("sub_codes_past", "sub_names_used"):  # (kept by the server itself)
             changes.pop(k)  # not a setting: ignored
             continue
         d, v = getattr(defaults, k), changes[k]
@@ -2873,13 +3310,8 @@ def _check_settings(changes: dict, current) -> None:
     for k, name in (("plex_url", "Plex address"), ("ai_base_url", "API base URL")):
         if k in changes and changes[k] and not re.match(r"^https?://[^\s/]+", changes[k].strip()):
             raise HTTPException(400, f"{name} should start with http:// or https://")
-        if k in changes and changes[k]:
-            try:  # a port that isn't a number (http://plex:abc) passed the check above and failed later
-                port = httpx.URL(changes[k].strip()).port
-            except Exception:  # noqa: BLE001 - httpx raises several kinds for a bad address
-                port = 0
-            if port is not None and not 1 <= port <= 65535:
-                raise HTTPException(400, f"{name} isn't a valid address (check the port number)")
+        if k in changes and changes[k] and not usable(changes[k].strip()):
+            raise HTTPException(400, f"{name} isn't a valid address (check it for typos, and the port number)")
     if "path_mappings" in changes and not all(isinstance(a, str) and isinstance(b, str) for a, b in changes["path_mappings"].items()):
         raise HTTPException(400, "Folder mappings must map a folder to a folder")
 
@@ -2894,8 +3326,37 @@ def next_run(now: datetime, every_h: int, hour: int) -> datetime:
     return anchor + step * (int((now - anchor) / step) + 1)
 
 
-def _scheduler(store: Store, service: Service):
+LAST_CHECK = "last-check"  # in the settings folder: when the scheduled check last ran
+CATCH_UP_S = 300  # a check missed while Factrack was off runs this long after the start
+
+
+def missed_check(store: Store, now: datetime) -> bool:
+    """Was a scheduled check due while Factrack was off? On a computer that is off at 3 AM it never ran at all, and
+    facts corrected or added while it was off never came."""
+    s = store.settings
+    try:
+        last = datetime.fromisoformat((store.root / LAST_CHECK).read_text(encoding="utf-8").strip())
+        if last <= now:
+            return next_run(last, s.schedule_every_h, s.schedule_hour) <= now
+    except (OSError, ValueError, TypeError):
+        pass
+    note_check(store, now)  # nothing known yet (or noted by a clock that was ahead): count from now
+    return False
+
+
+def note_check(store: Store, now: datetime) -> None:
+    try:
+        store._write_text(store.root / LAST_CHECK, now.replace(tzinfo=None).isoformat(timespec="seconds") + "\n")
+    except OSError as e:
+        log.warning("Couldn't note when the scheduled check ran: %s", e)
+
+
+def _scheduler(store: Store, service: Service, sleep=time.sleep):
     target, when = None, None
+    if missed_check(store, datetime.now()):
+        log.info("A scheduled check was missed while Factrack was off: running it in a few minutes")
+        sleep(CATCH_UP_S)
+        target, when = datetime.now(), (store.settings.schedule_every_h, store.settings.schedule_hour)
     while True:
         s = store.settings
         if (s.schedule_every_h, s.schedule_hour) != when or target is None:
@@ -2906,9 +3367,10 @@ def _scheduler(store: Store, service: Service):
         target = min(target, next_run(datetime.now(), *when))
         wait = (target - datetime.now()).total_seconds()
         if wait > 0:
-            time.sleep(min(300, max(1, wait)))  # wake often enough to notice a changed schedule
+            sleep(min(300, max(1, wait)))  # wake often enough to notice a changed schedule
             continue
         target = None
+        note_check(store, datetime.now())  # before it runs: one that stops the server must not do so at every start
         try:
             run_scheduled(store, service)
         except Exception:
@@ -2925,10 +3387,16 @@ def _community_watcher(store: Store, service: Service):
     repositories published elsewhere."""
     seen: dict[str, dict] = {}
     heads: dict[str, str | None] = {}
+    owed: set[str] = set()
+    outage: dict = {}
     last = float("-inf")  # the first look is at once: it is what later looks are compared with
     while True:
         try:
             moved = False
+            owed_facts(store, service, owed)
+            service.after_viewing()
+            service.tell_apps()
+            answered_again(store, service, outage)
             for _, url in service.community_sources():
                 sha = service.dist_commit(url.rstrip("/"))
                 moved = moved or (sha is not None and heads.get(url) not in (None, sha))
@@ -2939,6 +3407,68 @@ def _community_watcher(store: Store, service: Service):
         except Exception:
             log.exception("The community check failed")
         time.sleep(COMMUNITY_PEEK_S)
+
+
+def answered_again(store: Store, service: Service, outage: dict, now=time.monotonic) -> list[str]:
+    """Titles the community's repository gave no answer for go on once it answers. One minute without internet in the
+    middle of "Get facts for every title" ended the job: thousands of titles were each marked as tried, to wait for
+    the scheduled check. One title is asked about first, then less and less often while there's still no answer."""
+    waiting = [it for key, it in list(service.items.items()) if it.track_key
+               and (state := store.get_state(key)).get("unanswered") and state.get("status") not in ("queued", "working")]
+    if not waiting:
+        outage.clear()
+        return []
+    gap, due = outage.get("next", (COMMUNITY_PEEK_S, float("-inf")))
+    if now() < due:
+        return []
+    one = random.choice(waiting)
+    service.forget_community(one.track_key)
+    if not service.community_answered(one.track_key):
+        outage["next"] = (min(gap * 2, COMMUNITY_WATCH_S), now() + gap)
+        return []
+    outage.clear()
+    queued = []
+    for item in waiting:
+        by = store.get_state(item.rating_key).get("queued_by")
+        store.set_state(item.rating_key, unanswered=None)
+        if service.enqueue_if_current(item, by if by in RESUMED else "new"):
+            queued.append(item.rating_key)
+    log.info("The community answers again: %d title%s queued", len(queued), "" if len(queued) == 1 else "s")
+    return queued
+
+
+OWED = "facts-owed"  # in the settings folder while facts asked for in setup couldn't all be looked up
+OWED_FOR_S = 2 * 86400
+
+
+def owed_facts(store: Store, service: Service, done: set[str], asked: bool = False) -> list[str]:
+    """"Add facts when I finish" in setup, kept until it can be: with the community's list out of reach (no internet
+    yet, GitHub down) or files still being looked up by name, nothing was queued then, and nothing asked again before
+    the nightly check. `done` keeps a title from being sent twice."""
+    note = store.root / OWED
+    if asked:
+        note.write_text(str(int(time.time())))
+    elif not note.is_file():
+        return []
+    items = list(service.items.values())
+    if not items:
+        return []
+    got = service.library_communities({it.track_key for it in items if it.track_key})
+    queued = []
+    for item in items:
+        key = item.rating_key
+        if (item.track_key in got["matches"] and key not in done
+                and (store.get_state(key).get("status") or "new") in ("new", "missing")):
+            done.add(key)
+            if service.enqueue_if_current(item, "community"):
+                queued.append(key)
+    late = (any(s["state"] == "unavailable" for s in got["sources"])
+            or any(service.lookup_state(it) == "searching" for it in items if not it.track_key))
+    if not late or time.time() - note.stat().st_mtime > OWED_FOR_S:
+        note.unlink(missing_ok=True)
+    if queued and not asked:
+        log.info("Facts asked for in setup: %d title%s queued", len(queued), "" if len(queued) == 1 else "s")
+    return queued
 
 
 _RETRY = "\0retry"  # in community_watch's `seen`: changed titles to act on at the next look
@@ -2979,7 +3509,9 @@ def community_watch(store: Store, service: Service, seen: dict) -> list[str]:
         if item.track_key not in changed:
             continue
         status = store.get_state(key).get("status") or "new"
-        if status in ("ready", "empty", "missing"):
+        if status in ("ready", "empty", "missing") or (
+                # the AI found nothing to read about it, but now someone wrote facts for it
+                status == "no-sources" and service.may_have_community_notes(item.track_key)):
             service.enqueue(key, "community")
             queued.append(key)
         elif status == "working":
@@ -2990,6 +3522,7 @@ def community_watch(store: Store, service: Service, seen: dict) -> list[str]:
 
 
 LIBRARY_WATCH_S = 600  # how often the media server is asked (cheaply) whether its libraries changed
+UNMATCHED_S = 2 * 3600  # how long a new title with no match yet is looked at again at every look
 HOUSEKEEPING_S = 86400
 
 
@@ -3006,7 +3539,98 @@ def _library_watcher(store: Store, service: Service, sleep=time.sleep):
             library_watch(store, service, last)
         except Exception as e:  # the media server is off or busy: try again at the next look
             log.info("Couldn't check the libraries for new titles just now: %s", e)
+        try:
+            look_again(store, service, last.setdefault("again", {}))
+        except Exception:
+            log.exception("Couldn't look again at titles that were waiting for a file")
+        service.notifier.sources(service.scan_errors)
         sleep(LIBRARY_WATCH_S)
+
+
+LOOK_AGAIN_FOR_S = 12 * 3600
+
+
+def look_again(store: Store, service: Service, seen: dict, now=time.time) -> list[str]:
+    """New titles that were missing a file when they were looked at. Subtitles often arrive minutes after the film
+    (Bazarr, or Plex's own search), and a media share can be mounted after the server started: those titles waited
+    for the next scheduled check, often a whole day. A title without subtitles is looked at again after 10 minutes,
+    then after twice as long each time, for half a day; only its files' names and times are read. One long job's
+    titles aren't: that could be the whole library. `seen` is kept between calls. A title whose files were still
+    changing when they were read is looked at again as well.
+
+    Also titles whose files couldn't be written (a folder that isn't Factrack's, a read-only or full disk): once a file
+    can be written there again they go on by themselves. Someone who had put the permissions right still had a library
+    of errors, each to be pressed by hand or waited for until the next scheduled check."""
+    s = store.settings
+    if not s.setup_complete:
+        return []
+    tried = seen.pop(_BLOCKED, {})
+    again = _writable_again(store, service, tried, now)
+    if tried:
+        seen[_BLOCKED] = tried
+    if not s.auto_new_media:
+        return again
+    queued, waiting = [], {_BLOCKED}
+    for key, item in list(service.items.items()):
+        state = store.get_state(key)
+        status, by = state.get("status"), state.get("queued_by")
+        if not item.track_key:
+            continue
+        if status == "error" and str(state.get("message") or "").startswith(CANT_SEE):
+            if service.local_videos(item) and service.enqueue_if_current(item, by if by in RESUMED else "new"):
+                queued.append(key)
+        elif status == "no-subs" and by not in ("bulk", "bulk-community", "nightly", "community"):
+            started = state.get("started")
+            if not isinstance(started, (int, float)) or now() - started >= LOOK_AGAIN_FOR_S:
+                continue
+            waiting.add(key)
+            gap, due = seen.setdefault(key, (LIBRARY_WATCH_S, started + LIBRARY_WATCH_S))
+            if now() + 5 < due <= now() + gap:  # (later than that: the clock was set back)
+                continue
+            seen[key] = (gap * 2, now() + gap * 2)
+            if not service.scheduled_no_subs_same(key, item) and service.enqueue_if_current(item, "new"):
+                queued.append(key)
+        elif status in ("ready", "empty") and state.get("changing"):
+            # its files were still changing when they were read: a video being copied, or subtitles that just came
+            if not service.copy_changed(key, item):
+                store.set_state(key, changing=None)
+            elif service.enqueue_if_current(item, "community"):
+                queued.append(key)
+    for key in set(seen) - waiting:
+        if store.get_state(key).get("status") not in ("queued", "working"):
+            del seen[key]
+    if queued:
+        log.info("Their files are here now: %d title%s queued", len(queued), "" if len(queued) == 1 else "s")
+    return again + queued
+
+
+_BLOCKED = "\0blocked"  # in look_again's `seen`: folders found writable again, and when to try them next
+
+
+def _writable_again(store: Store, service: Service, tried: dict, now) -> list[str]:
+    folders: dict[str, list] = {}
+    for key, item in list(service.items.items()):
+        state = store.get_state(key)
+        if state.get("status") == "error" and isinstance(state.get("blocked"), str) and item.track_key:
+            folders.setdefault(state["blocked"], []).append((item, state.get("queued_by")))
+    queued, full = [], set()
+    for folder, titles in folders.items():
+        gap, due = tried.get(folder, (LIBRARY_WATCH_S, 0))
+        try:
+            disk = os.stat(folder).st_dev
+        except OSError:
+            continue
+        if now() + 5 < due <= now() + gap or disk in full or not os.access(folder, os.W_OK | os.X_OK):
+            continue
+        if cannot_write(Path(folder), sure=True):
+            full.add(disk)  # looks open and isn't: a full disk, so no other folder on it is tried this time
+            continue
+        tried[folder] = (gap * 2, now() + gap)  # a file can be made there and yet its titles fail again: ask less often
+        queued += [it.rating_key for it, by in titles
+                   if service.enqueue_if_current(it, by if by in RESUMED else "new")]
+    if queued:
+        log.info("Their folders can be written to again: %d title%s queued", len(queued), "" if len(queued) == 1 else "s")
+    return queued
 
 
 def library_watch(store: Store, service: Service, last: dict) -> list[str]:
@@ -3016,8 +3640,8 @@ def library_watch(store: Store, service: Service, last: dict) -> list[str]:
     s = store.settings
     if not (s.setup_complete and s.auto_new_media):
         last.clear()
+        (store.root / UNASKED).unlink(missing_ok=True)  # (what comes while this is off isn't fetched later either)
         return []
-    from ..service import media_trouble
     source = (s.sources() or [None])[0]
     try:
         mark = service.library_print()
@@ -3028,21 +3652,127 @@ def library_watch(store: Store, service: Service, last: dict) -> list[str]:
     if source in service.scan_errors and mark is not None:
         service.scan_errors = {k: v for k, v in service.scan_errors.items() if k != source}
     before, last["print"] = last.get("print"), mark
-    if mark is None or before is None or mark == before or not service.items:
-        return []  # first look, nothing changed, media folders, or the library wasn't read yet (then all are new)
-    known = set(service.items)
+    # What was there at the last look, not what is known now: a new title can have been read meanwhile by someone
+    # opening or refreshing the Library, and was then never taken for new. (Another choice of libraries starts over.)
+    chosen = (service.connection_revision, *_chosen_libraries(s))
+    known = last.get("known") if last.get("chosen") == chosen else None
+    arrived, now = [], time.time()
+    if service.items:  # (not read yet: there is nothing to note, and it must not look like a library of new titles)
+        if "chosen" not in last:
+            arrived = arrived_while_off(store, service)
+        last["chosen"], last["known"] = chosen, set(service.items)
+        _note_unasked(store, service, last)
+    since, last["looked"] = min(last.get("looked", now), now), now  # (min: the clock may have been set back)
+    # (a title read before the media server had matched it: matching it later doesn't always count as a change)
+    unmatched = any(not it.track_key and time.time() - (store.get_state(k).get("skipped_at") or 0) < UNMATCHED_S
+                    for k, it in list(service.items.items()))
+    if mark is None or before is None or not service.items:
+        return arrived  # first look, media folders, or the library wasn't read yet (then all are new)
+    # (those a read didn't bring are in a library that wasn't chosen)
+    elsewhere = last.setdefault("elsewhere", set())
+    unread = set()
+    if mark == before and not unmatched:
+        try:
+            unread = service.unread_titles(since - 120) - elsewhere
+        except (httpx.HTTPError, OSError, ValueError):
+            last["looked"] = since  # look again next time
+        if not unread:
+            return arrived
+    had = set(service.items)
+    known = had if known is None else known
     try:
         service.scan()
     except httpx.HTTPError:
-        last["print"] = before  # look again next time
+        last["print"], last["known"], last["looked"] = before, known, since  # look again next time
         raise
-    queued = []
-    for key in service.items:
+    last["known"] = set(service.items)
+    elsewhere |= unread - last["known"]
+    queued = list(arrived)
+    for key in list(service.items):
+        if key in had and (store.get_state(key).get("status") or "new") != "new":
+            continue  # looked at already since the last look (a webhook, or you)
         if key not in known and (store.get_state(key).get("status") or "new") in ("new", "missing"):
             service.enqueue(key, "new")
             queued.append(key)
-    if queued:
+    if len(queued) > len(arrived):
         log.info("New in the library: %d title%s queued", len(queued), "" if len(queued) == 1 else "s")
+    _note_unasked(store, service, last)
+    return queued
+
+
+UNASKED = "unasked-titles.json"  # in the settings folder: titles nobody has asked facts for, as of the last look
+
+
+def _chosen_libraries(s) -> list[str]:
+    source = (s.sources() or [""])[0]
+    return [source, *map(str, s.media_folders if source == "files"
+                         else getattr(s, "libraries" if source == "plex" else f"{source}_libraries", []))]
+
+
+def _unasked(store: Store, service: Service) -> set[str]:
+    return {k for k in list(service.items) if (store.get_state(k).get("status") or "new") == "new"}
+
+
+def _note_unasked(store: Store, service: Service, last: dict) -> None:
+    """What `arrived_while_off` needs after the next start. Every other title has a state, so it is known anyway."""
+    if service.scan_errors:
+        return  # a library that couldn't be read just now: its titles aren't new when they are back
+    note = {"libraries": _chosen_libraries(store.settings), "titles": sorted(_unasked(store, service))}
+    if note != last.get("noted"):
+        store._write_text(store.root / UNASKED, json.dumps(note, separators=(",", ":")))
+        last["noted"] = note
+
+
+def arrived_while_off(store: Store, service: Service) -> list[str]:
+    """Titles that came while Factrack was stopped, for an update or because the whole machine started again. The
+    first look after a start only noted them, so a new film waited for the nightly check, and one swapped for a
+    better copy meanwhile lost its facts until then. Without a note from before, or with other libraries chosen,
+    nothing can be said to be new."""
+    s = store.settings
+    if not (s.setup_complete and s.auto_new_media):
+        return []
+    try:
+        note = json.loads((store.root / UNASKED).read_text(encoding="utf-8"))
+        if note["libraries"] != _chosen_libraries(s):
+            return []
+        before = set(note["titles"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    queued = [k for k in sorted(_unasked(store, service) - before)
+              if (item := service.items.get(k)) and service.enqueue_if_current(item, "new")]
+    if queued:
+        log.info("Arrived while Factrack was stopped: %d title%s queued", len(queued), "" if len(queued) == 1 else "s")
+    return queued
+
+
+FOLDER_EVENTS = {"Download", "ImportComplete", "Rename", "MovieFileDelete", "EpisodeFileDelete", "MovieDelete",
+                 "SeriesDelete"}  # what Radarr and Sonarr call an import or upgrade ("Download"), and the rest
+FOLDER_QUIET_S, FOLDER_WAIT_S = 20, 180
+
+
+def look_in_folders(store: Store, service: Service, names: set[str]) -> list[str]:
+    """Read the media folders and queue the titles that are new, and those at `names` (folder/file) that changed."""
+    known = set(service.items)
+    service.scan()
+    queued = []
+    for key, item in list(service.items.items()):
+        named = any(folders_mod.tail(f) in names for f in item.files)
+        if not named and (key in known or not known):  # (nothing known yet: everything would look new)
+            continue
+        status = store.get_state(key).get("status") or "new"
+        if status in ("new", "missing", "no-subs", "error"):
+            trigger = "new"
+        elif status in ("ready", "empty") and item.track_key and (service.copy_changed(key, item)
+                                                                  or service.file_deleted(key, item)):
+            # a better copy saved over the old one, or the same one again (Sonarr and Radarr delete the subtitle files
+            # with the video they replace): fit again, never asking the AI
+            trigger = "community"
+        else:
+            continue
+        service.enqueue(key, trigger)
+        queued.append(key)
+    if queued:
+        log.info("Radarr/Sonarr: %d title%s queued", len(queued), "" if len(queued) == 1 else "s")
     return queued
 
 
@@ -3056,11 +3786,11 @@ def run_scheduled(store: Store, service: Service) -> list[str]:
         service.scan()
     except httpx.HTTPError:
         return []
-    queued = []
+    queued, names = [], service.names_once()
     for key, item in list(service.items.items()):
         state = store.get_state(key)
         status = state.get("status") or "new"
-        trigger = None
+        trigger, gone = None, False
         if s.nightly_scan and status in ("new", "missing"):
             if not service.scheduled_index_miss(item):
                 trigger = "nightly"
@@ -3069,8 +3799,13 @@ def run_scheduled(store: Store, service: Service) -> list[str]:
             # an error is often fixed meanwhile (a folder mapping, a full disk, the AI provider back up)
             if not (status == "no-subs" and service.scheduled_no_subs_same(key, item)):
                 trigger = "nightly" if s.nightly_scan else "community"
-        elif status in ("ready", "empty") and item.track_key and service.copy_changed(key, item):
-            # a better copy saved over the old one, or new or re-synced subtitles: fit again, never asking the AI
+        elif status == "no-sources" and item.track_key and service.may_have_community_notes(item.track_key):
+            trigger = "community"  # nothing for the AI to read, but the community has facts for it now
+        elif status in ("ready", "empty") and item.track_key and (
+                service.copy_changed(key, item, names) or (gone := service.file_deleted(key, item)) or service.own_changed(key, item)
+                or service.looks_old(key) or service.written_elsewhere(key, item) and service.local_videos(item)):
+            # a better copy saved over the old one, new or re-synced subtitles, a file of ours that something
+            # deleted, or one written under other display settings: fit again, never asking the AI
             trigger = "community"
         elif s.community_updates and status in ("ready", "empty") and item.track_key:
             try:  # community notes added, removed, corrected, retimed or checked: refit and rewrite (no AI)
@@ -3083,6 +3818,8 @@ def run_scheduled(store: Store, service: Service) -> list[str]:
                 log.warning("Community check failed for %s", key, exc_info=True)
         if trigger and service.enqueue_if_current(item, trigger):
             queued.append(key)
+            if gone:  # (noted before it was sure to be queued, a library read again just then left it deleted for good)
+                store.set_state(key, put_back=True)
     log.info("Scheduled check: %d titles queued", len(queued))
     return queued
 

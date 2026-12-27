@@ -58,7 +58,8 @@
       <div><label for="setting-notes-source">Where facts come from</label><select data-k="notes_source" id="setting-notes-source">
         <option value="both">Community and yours</option>
         <option value="server">This server only</option>
-        <option value="community">Community only</option></select></div>
+        <option value="community">Community only</option></select>
+        <div class="hint">With Community only, facts written or edited on this server aren't shown, and the AI writes none by itself.</div></div>
       <div><label id="cat-label">Kinds of facts</label>
         <div class="row" id="cats" role="group" aria-labelledby="cat-label" style="flex-wrap:wrap;gap:14px">
           <label class="row" style="margin:0"><input type="checkbox" value="trivia"> Trivia</label>
@@ -123,14 +124,15 @@
 {
   const waiting = document.getElementById("pair-waiting"), list = document.getElementById("pair-list"), msg = document.getElementById("pair-msg");
   const ago = t => { if (!t) return "never"; const m = Math.round((Date.now() / 1000 - t) / 60); return m < 2 ? "just now" : m < 120 ? m + " minutes ago" : Math.round(m / 60) + " hours ago"; };
+  let drawn = "";
   async function load() {
     let r; try { r = await api("/api/ui/devices"); } catch (e) { show(msg, e.message, "bad"); return; }
     // (no code to scan either: a phone paired now would have nothing to follow)
     document.getElementById("phone-help").hidden = !r.available;
     document.getElementById("pair-qr-show").parentElement.hidden = !r.available;
     if (!r.available) { qr.hidden = true; qr.replaceChildren(); }
-    if (!r.available) { waiting.innerHTML = ""; list.innerHTML = '<span class="hint">Your media is in plain folders, which cannot report playback. <a href="{{ base }}/watch">See facts as subtitles</a>, or connect Plex, Jellyfin or Emby to follow a player.</span>'; return; }
-    waiting.innerHTML = r.waiting.map(w => `<div class="choice" style="cursor:default"><div class="grow"><b>${esc(w.name)} wants to see what's playing</b><span>Approve only if the code on that device is <b style="font-size:20px;letter-spacing:2px">${esc(w.code)}</b></span></div>
+    if (!r.available) { drawn = waiting.innerHTML = ""; list.innerHTML = '<span class="hint">Your media is in plain folders, which cannot report playback. <a href="{{ base }}/watch">See facts as subtitles</a>, or connect Plex, Jellyfin or Emby to follow a player.</span>'; return; }
+    const asking = r.waiting.map(w => `<div class="choice" style="cursor:default"><div class="grow"><b>${esc(w.name)} wants to see what's playing</b><span>Approve only if the code on that device is <b style="font-size:20px;letter-spacing:2px">${esc(w.code)}</b></span></div>
       <div class="row"><button class="btn primary small" data-ok="${esc(w.request)}">Approve</button><button class="btn small" data-no="${esc(w.request)}">Refuse</button></div></div>`).join("");
     // Whose playback each device follows: the account this server reads (default), everyone, or one person
     // (a Plex Home member or a Jellyfin user following their own profile on their own phone).
@@ -140,10 +142,15 @@
       const opt = (v, label) => `<option value="${esc(v)}"${v === cur ? " selected" : ""}>${esc(label)}</option>`;
       return `<label class="hint" style="display:block;margin-top:4px">Follows <select data-follow="${esc(d.id)}">${opt("mine", "your own playback")}${opt("everyone", "everyone in your home")}${people.map(p => opt("u:" + p.id, p.name + "'s playback")).join("")}</select></label>`;
     };
-    list.innerHTML = r.devices.length ? r.devices.map(d => `<div class="row"><div class="grow"><b>${esc(d.name)}</b><div class="hint">Last used ${esc(ago(d.last_seen))}</div>${whose(d)}</div><button class="btn small" data-rm="${esc(d.id)}">Remove</button></div>`).join("")
+    const paired = r.devices.length ? r.devices.map(d => `<div class="row"><div class="grow"><b>${esc(d.name)}</b><div class="hint">Last used ${esc(ago(d.last_seen))}</div>${whose(d)}</div><button class="btn small" data-rm="${esc(d.id)}">Remove</button></div>`).join("")
       : '<span class="hint">No phones paired yet.</span>';
+    if (drawn === asking + paired) return;  // (asked every few seconds: only something new is drawn)
+    await pressed;
+    drawn = asking + paired;
+    keepFocus(() => { waiting.innerHTML = asking; list.innerHTML = paired; });
     list.querySelectorAll("[data-follow]").forEach(sel => sel.onchange = async () => {
       const v = sel.value, follow = v.startsWith("u:") ? [v.slice(2)] : v;
+      drawn = "";  // (if it can't be saved, the list goes back to what holds)
       try { await api("/api/ui/devices/" + encodeURIComponent(sel.dataset.follow) + "/follow", { method: "POST", body: { follow } });
         show(msg, "Saved. That device now follows " + sel.options[sel.selectedIndex].text + ".", "ok"); } catch (e) { show(msg, e.message, "bad"); }
     });
@@ -178,7 +185,7 @@
     <div class="row"><button class="btn" id="pw-save">Set password</button><button class="btn danger" id="pw-remove">Remove password</button>
       <button class="btn" id="pw-out">Sign out</button><div class="msg grow" id="pw-msg" role="status" hidden></div></div>
   </section>
-  <details class="card advanced" id="advanced"><summary><b>Advanced settings</b> <span class="hint">Other fact collections, subtitle track names, AI details and the schedule. Most people never need these.</span></summary>
+  <details class="card advanced" id="advanced"><summary><b>Advanced settings</b> <span class="hint">Backup, notifications, the schedule, other fact collections, subtitle track names and AI details.</span></summary>
   <div class="stack" style="margin-top:14px">
   <section class="card stack" id="community"><h2 tabindex="-1">Community facts</h2>
     <p class="hint" style="margin:0">Other Factrack users share their facts here. Checking them is free. The defaults work for almost everyone.</p>
@@ -190,7 +197,9 @@
       <div><label for="setting-community-url">Community tracks URL</label><input type="url" data-k="community_url" placeholder="https://raw.githubusercontent.com/cmgfender/factrack/dist" id="setting-community-url">
         <div class="hint">Where the ready-made files are read from. Only change this for a mirror or your own host.</div></div>
     </div>
-    <div><label for="ghtoken">GitHub token for private repositories</label><input type="password" data-k="github_token" id="ghtoken" autocomplete="off">
+    <div><label for="ghtoken">GitHub token for private repositories</label>
+      <div class="row"><input type="password" data-k="github_token" id="ghtoken" class="grow" autocomplete="off">
+        <button type="button" class="btn small" id="ghtoken-off" aria-label="Remove the GitHub token" hidden>Remove</button></div>
       <div class="hint">Only needed when a collection is private. A fine-grained token with read-only access to
         Contents is enough. It is sent to GitHub only.</div></div>
     <div><label>More fact collections</label>
@@ -228,7 +237,28 @@
     </div>
     <label class="choice"><input type="checkbox" data-k="nightly_scan"><div><b>Look for new titles</b><span>On each scheduled check. Whether the AI writes facts for them follows the choice above.</span></div></label>
     <label class="choice"><input type="checkbox" data-k="community_updates"><div><b>Bring in new community facts</b><span>On each scheduled check, titles that already have facts get community facts added since, and Plex is refreshed. Never uses the AI.</span></div></label>
-    <label class="choice"><input type="checkbox" data-k="auto_new_media"><div><b>Pick up new titles as they arrive</b><span>Asks Plex, Jellyfin or Emby every 10 minutes whether anything was added (no Plex Pass needed), and reacts at once to its webhook if you set one up. Media folders are looked at on each scheduled check.</span></div></label>
+    <label class="choice"><input type="checkbox" data-k="auto_new_media"><div><b>Pick up new titles as they arrive</b><span>Asks Plex, Jellyfin or Emby every 10 minutes whether anything was added (no Plex Pass needed), and reacts at once to its webhook if you set one up. Media folders are looked at on each scheduled check, or at once when Radarr or Sonarr says so.</span></div></label>
+  </section>
+  <section class="card stack" id="backup"><h2>Backup</h2>
+    <p class="hint" style="margin:0">One file with your settings, your facts and each title’s status. Use it to move to another server or to go back.</p>
+    <label class="choice"><input type="checkbox" id="bk-keys"><div><b>Include sign-ins and keys</b><span>Your Plex, Jellyfin or Emby sign-in, AI keys and paired phones. Keep that file private. Without this, you sign in again after restoring on a new server.</span></div></label>
+    <div id="bk-pw-wrap" hidden><label for="bk-pw">This server’s password</label><input type="password" id="bk-pw" autocomplete="current-password"></div>
+    <div class="row"><button class="btn" id="bk-get">Download backup</button><button class="btn" id="bk-put">Restore a backup</button>
+      <input type="file" id="bk-file" accept=".zip,application/zip" hidden aria-label="Backup file"></div>
+    <div class="msg" id="bk-msg" role="status" hidden></div>
+  </section>
+  <section class="card stack" id="notify"><h2>Notifications</h2>
+    <p class="hint" style="margin:0">A message when new facts are ready or something needs you. One for each batch of titles, not one per title.</p>
+    <div class="grid2">
+      <div><label for="notify-url">Webhook address</label><input type="password" id="notify-url" autocomplete="off">
+        <div class="hint">Discord: channel settings › Integrations › Webhooks › Copy URL. ntfy: <code>https://ntfy.sh/your-topic</code>. Keep it private: anyone who has it can post there.</div></div>
+      <div><label for="notify-kind">It is for</label><select id="notify-kind"><option value="">Tell from the address</option>
+        <option value="discord">Discord</option><option value="ntfy">ntfy</option><option value="json">Another program (JSON)</option></select></div>
+    </div>
+    <div class="row"><button class="btn" id="notify-save">Save and send a test</button><button class="btn ghost" id="notify-off" hidden>Turn off</button></div>
+    <div class="msg" id="notify-msg" role="status" hidden></div>
+    <label class="choice"><input type="checkbox" data-k="notify_facts"><div><b>New facts</b><span>Titles that now show facts, and AI facts waiting for your review.</span></div></label>
+    <label class="choice"><input type="checkbox" data-k="notify_problems"><div><b>Problems</b><span>Your media server stopped answering or signed Factrack out, or a title failed.</span></div></label>
   </section>
   </div></details>
   <div class="msg" id="msg" role="status" hidden></div>
@@ -238,20 +268,13 @@
 {% endblock %}
 {% block scripts %}
 <script>
-// The navigation can wrap at phone widths. Measure it instead of assuming a fixed height.
-const header = $(".top");
-function setHeaderOffset() {
-  document.documentElement.style.setProperty("--header-gap", Math.ceil(header.getBoundingClientRect().height + 14) + "px");
-}
-setHeaderOffset();
-new ResizeObserver(setHeaderOffset).observe(header);
+// Links to a setting, such as #amount, stop with it in view. One inside the advanced settings, such as #notify, opens them.
 function revealSection() {
-  const id = location.hash.slice(1);
-  if (!["doctor", "media", "facts", "amount", "ai", "community", "phones", "password", "advanced"].includes(id)) return;
-  if (id === "community" || id === "advanced") $("#advanced").open = true;
-  setHeaderOffset();
-  document.getElementById(id).scrollIntoView({ block: "start" });
-  if (id === "community") $("#community h2").focus({ preventScroll: true });
+  const el = document.getElementById(location.hash.slice(1)), advanced = $("#advanced");
+  if (!el || !el.closest(".settings-layout")) return;
+  if (advanced.contains(el)) advanced.open = true;
+  el.scrollIntoView({ block: "start" });
+  if (el.id === "community") $("h2", el).focus({ preventScroll: true });
 }
 addEventListener("hashchange", revealSection);
 // Mark the section being read. The links work without this.
@@ -264,6 +287,7 @@ addEventListener("hashchange", revealSection);
   };
   addEventListener("scroll", mark, { passive: true });
   mark();
+  links.find(a => a.hash === "#advanced").addEventListener("click", () => { $("#advanced").open = true; });
 }
 // The update notice is local to this browser and server. It works even
 // when the settings request is slow or the browser blocks storage.
@@ -427,10 +451,48 @@ addEventListener("hashchange", revealSection);
       + ["jellyfin", "emby"].filter(k => kinds.includes(k)).map(k => `<div><label>${mediaName(k)} webhook (optional) ${EXPERIMENTAL}</label>
         <input type="text" readonly aria-label="${mediaName(k)} webhook" value="${esc(hook.replace("/api/v1/plex/webhook?", `/api/v1/media/webhook?kind=${k}&`))}">
         <div class="hint">${k === "jellyfin" ? 'In Jellyfin’s Webhook plugin, add a Generic destination with this address. Enable Item Added for movies and episodes. Paste this into Template and save. <code style="display:block;overflow-wrap:anywhere;user-select:all">{% raw %}{"NotificationType":"{{NotificationType}}","ItemId":"{{ItemId}}"}{% endraw %}</code> Keep this webhook address private.'
-          : "In Emby, open Settings › Webhooks, add this address, and tick New media added."}</div></div>`).join("");
+          : "In Emby, open Settings › Webhooks, add this address, and tick New media added."}</div></div>`).join("")
+      + (kinds.includes("files") ? `<div><label>Radarr and Sonarr webhook (optional)</label>
+        <input type="text" readonly aria-label="Radarr and Sonarr webhook" value="${esc(hook.replace("/api/v1/plex/webhook?", "/api/v1/files/webhook?"))}">
+        <div class="hint">In each, open Settings › Connect, add a Webhook with this address, and tick On File Import, On File Upgrade and On Rename. New titles get facts within a minute, and Factrack knows exactly which film or episode each file is.</div></div>` : "")
+      + (ONLY_HERE && kinds.length ? `<div class="hint">${onlyHere("another container or computer", "in the webhook")}</div>` : "");
     return true;
   }
   const sourcesReady = showSources();
+  {
+    const url = $("#notify-url"), kind = $("#notify-kind"), msg = $("#notify-msg"), buttons = [$("#notify-save"), $("#notify-off")];
+    const draw = () => {
+      url.value = ""; url.placeholder = S.notify_url_set ? "Saved. Type to replace." : "Not set"; kind.value = S.notify_kind || "";
+      $("#notify-off").hidden = !S.notify_url_set; $("#notify-save").textContent = S.notify_url_set ? "Send a test" : "Save and send a test";
+    };
+    const ask = async body => {
+      buttons.forEach(b => b.disabled = true); show(msg, body.url === "" ? "Turning off…" : "Sending a test…");
+      try { const r = await api("/api/ui/notify", { method: "POST", body }); Object.assign(S, r); draw(); show(msg, r.message, "ok"); }
+      catch (e) { show(msg, e.message, "bad"); }
+      buttons.forEach(b => b.disabled = false);
+    };
+    url.oninput = () => { $("#notify-save").textContent = url.value.trim() || !S.notify_url_set ? "Save and send a test" : "Send a test"; };
+    $("#notify-save").onclick = () => ask({ ...(url.value.trim() || !S.notify_url_set ? { url: url.value.trim() || " " } : {}), kind: kind.value });
+    $("#notify-off").onclick = () => ask({ url: "" });
+    draw();
+  }
+  $("#bk-keys").onchange = e => { $("#bk-pw-wrap").hidden = !e.target.checked; };
+  $("#bk-get").onclick = async e => {
+    const keys = $("#bk-keys").checked;
+    e.target.disabled = true; show($("#bk-msg"), "Making the backup…");
+    try {
+      const r = await fetch(BASE + "/api/ui/backup", { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sign_ins: keys, password: $("#bk-pw").value }) });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || `The server answered ${r.status}.`);
+      const a = document.createElement("a"), url = URL.createObjectURL(await r.blob());
+      a.href = url; a.download = /filename="([^"]+)"/.exec(r.headers.get("Content-Disposition") || "")?.[1] || "factrack-backup.zip";
+      a.click(); setTimeout(() => URL.revokeObjectURL(url), 60000);
+      $("#bk-pw").value = "";
+      show($("#bk-msg"), keys ? "Downloaded. It holds your sign-ins and keys, so keep it private." : "Downloaded.", "ok");
+    } catch (err) { show($("#bk-msg"), err.message, "bad"); }
+    e.target.disabled = false;
+  };
+  restoreButton($("#bk-put"), $("#bk-file"), $("#bk-msg"));
   // Save in click order. A failed change stays visible next to its own field.
   const field = k => $(`[data-k="${k}"]`);
   const providers = ["ai_provider", "ai_base_url", "ai_model", "ai_api_key"];
@@ -469,6 +531,7 @@ addEventListener("hashchange", revealSection);
       else if (el.type === "password") {
         el.value = "";
         el.placeholder = S[key + "_set"] ? "Saved. Type to replace." : "Not set";
+        if (key === "github_token") $("#ghtoken-off").hidden = !S.github_token_set;
       } else el.value = S[key] ?? "";
     }
   }
@@ -537,6 +600,7 @@ addEventListener("hashchange", revealSection);
       }
     });
   }
+  $("#ghtoken-off").onclick = () => save("github_token", null);
   reflect("ai_when");
   radios.forEach(r => { r.onchange = () => save("ai_when", r.value); });
   let usageRequest = 0;

@@ -36,12 +36,12 @@ def test_schedule_skips_extraction_for_catalog_misses(tmp_path, policy):
     store.set_state("2", status="missing")
     store.set_state("3", status="new", message="Stopped by a restart.")
     store.save_track("movies/tt4", {"notes": []})
-    store.save_layer("movies/tt5", {})
+    store.save_layer("movies/tt5", {"hidden": ["a"]})  # (a community fact hidden here, of a title it no longer lists)
     store.set_state("6", status="no-subs")
     store.set_state("7", status="error")
-    assert run_scheduled(store, service) == ["1", "4", "5", "6", "7"]
+    assert run_scheduled(store, service) == ["1", "4", "6", "7"]
     assert requests == ["/notes/index.json"]
-    assert service.queue.qsize() == 5
+    assert service.queue.qsize() == 4
     for key in set(service.items) - set(service._triggers):
         state = store.get_state(key)
         assert state["status"] == "missing" and state["progress"] == 1
@@ -61,13 +61,19 @@ def test_schedule_does_not_rule_out_new_notes_or_other_repositories(tmp_path):
     assert run_scheduled(store, service) == ["2"]
 
 
-@pytest.mark.parametrize("case", ["automatic", "disabled", "offline", "unindexed", "unmatched", "local"])
+def test_schedule_opens_no_video_when_only_this_servers_own_facts_show(tmp_path):
+    store, service, requests = setup_library(tmp_path)
+    store.update_settings(community_enabled=False)
+    store.save_track("movies/tt2", {"notes": []})
+    assert run_scheduled(store, service) == ["2"] and not requests
+    assert store.get_state("1")["status"] == "missing"
+
+
+@pytest.mark.parametrize("case", ["automatic", "offline", "unindexed", "unmatched", "local"])
 def test_schedule_falls_back_to_the_worker(tmp_path, case):
     store, service, _ = setup_library(tmp_path)
     if case == "automatic":
         store.update_settings(ai_when="new")
-    elif case == "disabled":
-        store.update_settings(community_enabled=False)
     elif case == "offline":
         service.http_transport = httpx.MockTransport(lambda r: httpx.Response(503))
     elif case == "unindexed":
@@ -169,7 +175,7 @@ def test_community_only_schedule_cannot_start_generation(tmp_path, status):
     store, service, _ = setup_library(tmp_path)
     store.update_settings(nightly_scan=False, community_updates=True, ai_when="new")
     store.set_state("2", status=status, community_ids=["removed"])
-    service.copy_changed = lambda key, item: False
+    service.copy_changed = lambda key, item, names=None: False
     assert run_scheduled(store, service) == ["2"]
     assert service._triggers == {"2": "community"}
 
@@ -178,7 +184,7 @@ def test_community_update_never_generates_when_the_last_note_is_removed(tmp_path
     store, service, _ = setup_library(tmp_path)
     store.update_settings(ai_when="new")
     store.set_state("2", status="ready", community_ids=["removed"])
-    service.copy_changed = lambda key, item: False
+    service.copy_changed = lambda key, item, names=None: False
     assert run_scheduled(store, service) == ["1", "2"]
     assert service._triggers == {"1": "nightly", "2": "community"}
 
@@ -205,3 +211,26 @@ def test_community_check_does_not_initialize_a_provider(tmp_path):
     assert run_scheduled(store, service) == ["2"]
     assert service._triggers["2"] == "community"
     assert service.check_community("2")["status"] == "missing"
+
+
+def test_a_long_job_goes_on_after_a_restart_in_the_same_order(tmp_path):
+    store, service, _ = setup_library(tmp_path)
+    for key, trigger in (("2", "bulk"), ("1", "bulk")):
+        service.enqueue(key, trigger)
+    store.flush_state()
+
+    def restart():
+        again = Service(Store(tmp_path))
+        again._ensure_worker = lambda: None
+        assert {again.store.get_state(k)["status"] for k in "12"} == {"new"}  # nothing runs before the library is read
+        with again._scan_lock:
+            again._apply_scan(["plex"], [], dict(service.items), {})
+        return again
+    again = restart()
+    assert [again.queue.get_nowait() for _ in range(2)] == ["2", "1"]
+    assert again._triggers == {"1": "bulk", "2": "bulk"}
+    again.store.set_state("2", status="working")  # what was being made when it went down waits for the next check
+    again.store.flush_state()
+    again = restart()
+    assert again._triggers == {"1": "bulk"} and "next scheduled check" in again.store.get_state("2")["message"]
+    service.enqueue("1", "app")  # a player that asked then isn't waiting any more

@@ -40,12 +40,13 @@
   </div>
   <div id="share-links" hidden role="status" tabindex="-1" style="overflow-wrap:anywhere"></div>
 </section>
-<section class="card stack" id="fix" hidden><h2 style="margin:0">Fix match <span class="pill exp" title="Plain folders are newer and less tested than Plex">Experimental</span></h2>
+<section class="card stack" id="fix" hidden style="margin-bottom:18px"><h2 style="margin:0">Fix match <span class="pill exp" title="Plain folders are newer and less tested than Plex">Experimental</span></h2>
   <p class="hint" style="margin:0" id="fix-file"></p>
   <div class="row"><input type="text" class="grow" id="fix-q" placeholder="Title"><input type="number" id="fix-y" placeholder="Year" style="max-width:110px">
     <button class="btn" id="fix-go">Search</button></div>
   <div id="fix-ep" class="row" hidden><label>Season <input type="number" id="fix-s" min="0" style="max-width:90px"></label>
     <label>Episode <input type="number" id="fix-e" min="0" style="max-width:90px"></label></div>
+  <label class="choice" id="fix-all-row" hidden><input type="checkbox" id="fix-all" checked><div><b>Every episode in this show's folder</b><span id="fix-all-hint"></span></div></label>
   <div id="fix-res" class="stack"></div>
   <div class="row"><input type="text" class="grow" id="fix-imdb" placeholder="Or paste its IMDb link or id (tt0111161)"><button class="btn" id="fix-use">Use this id</button></div>
   <div class="row"><span class="grow"></span><button class="btn ghost small" id="fix-clear" hidden>Go back to guessing from the name</button></div>
@@ -53,6 +54,14 @@
 </section>
 <details class="howto" id="watch" style="margin-bottom:18px"><summary>How to see these facts while you watch</summary>
   <p id="watch-note" class="msg" hidden></p>
+  <div id="turn-on" class="stack" hidden>
+    <div class="row"><button class="btn" data-track="facts">Turn on facts in Plex</button>
+      <button class="btn" data-track="dialogue" id="turn-both">Turn on dialogue + facts</button>
+      <button class="btn ghost" data-track="off">Turn subtitles off</button></div>
+    <label id="turn-show" hidden><input type="checkbox" id="turn-all"> Every episode of this show that has facts</label>
+    <p class="hint" style="margin:0">This picks the track for the Plex account Factrack is signed in with, on all its devices. Other people pick it themselves, as below.</p>
+    <p class="msg" id="turn-msg" role="status" hidden></p>
+  </div>
   <div class="trackhelp"></div></details>
 <div class="card guide" id="guide" hidden style="margin-bottom:18px"></div>
 <div class="card stack" id="bak-card" hidden style="margin-bottom:18px"><h2>Backups</h2>
@@ -110,17 +119,19 @@ function fixMatch() {
   const box = $("#fix");
   box.hidden = D.source !== "files"; if (box.hidden) return;
   $("#fix-file").innerHTML = `File: <code>${esc((D.files || [])[0] || "")}</code>` + (D.track_key
-    ? ` · matched ${D.matched_by === "viewer" ? "by you" : D.matched_by === "name" ? "by searching its name" : D.matched_by === "hash" ? "by its hash" : "from its name"} to <code>${esc(D.track_key)}</code>. Wrong? Search below.` : "");
+    ? ` · matched ${D.matched_by === "viewer" ? "by you" : D.matched_by === "name" ? "by searching its name" : D.matched_by === "hash" ? "by its hash" : D.matched_by === "arr" ? "by Radarr or Sonarr" : "from its name"} to <code>${esc(D.track_key)}</code>. Wrong? Search below.` : "");
   if (!$("#fix-q").value) { $("#fix-q").value = D.kind === "episode" ? (D.show_title || "") : D.title; $("#fix-y").value = D.kind === "episode" ? "" : (D.year || ""); }
   $("#fix-ep").hidden = D.kind !== "episode"; $("#fix-s").value = D.season ?? ""; $("#fix-e").value = D.episode ?? "";
   $("#fix-clear").hidden = D.matched_by !== "viewer";
+  $("#fix-all-row").hidden = !D.fix_show;
+  if (D.fix_show) $("#fix-all-hint").textContent = `${D.fix_show.others ? `This one and ${D.fix_show.others} other${D.fix_show.others === 1 ? "" : "s"} in “${D.fix_show.folder}”` : `All of “${D.fix_show.folder}”`}, also episodes you add later. Season and episode numbers come from each file's name.`;
 }
 // Keep the original rejection until its replacement survives Save.
 const restored = new Map();
 const openNotes = new Set(), seenNotes = new Set();  // by id, kept across saves
 const rejectedNotes = () => (T.rejected || []).filter(r => !restored.has(r));
 let busy = false, unsaved = false, hideBar, nextPoll, savedText = new Map();
-let refreshBackups = false, backupRequest = 0;
+let refreshBackups = false, backupRequest = 0, lostTouch = false;
 function lockControls() {
   const locked = busy || unsaved || ["queued", "working"].includes(D?.state.status);
   $all("#title-actions button").forEach(b => b.disabled = locked);
@@ -150,8 +161,13 @@ function titleAction(action, allowEdits = false) {
   };
 }
 const useMatch = titleAction(async body => {
-  if (D.kind === "episode") Object.assign(body, { season: parseInt($("#fix-s").value), episode: parseInt($("#fix-e").value) });
-  try { await api(`/api/ui/items/${KEY}/match`, { method: "POST", body }); show($("#fix-msg"), "Matched. Press Get facts.", "ok"); await load(); }
+  if (D.kind === "episode") Object.assign(body, { season: parseInt($("#fix-s").value), episode: parseInt($("#fix-e").value), show: !$("#fix-all-row").hidden && $("#fix-all").checked });
+  try {
+    const got = await api(`/api/ui/items/${KEY}/match`, { method: "POST", body });
+    show($("#fix-msg"), !got.track_key ? "Back to guessing from the name." : body.show ? "Matched the whole show. Getting its facts now." : "Matched. Getting its facts now.", "ok");
+    if (got.rating_key !== KEY) { location.replace(BASE + "/title/" + encodeURIComponent(got.rating_key)); return; }
+    await load();
+  }
   catch (e) { show($("#fix-msg"), e.message, "bad"); }
 });
 document.addEventListener("DOMContentLoaded", () => {
@@ -177,8 +193,13 @@ async function load() {
     // A failed Undo leaves the draft intact. After a write, don't show stale saved notes.
     if (unsaved) throw new Error("Couldn't undo your changes. Your edits are still here. Try again.");
     $("#editor").hidden = $("#rej-card").hidden = $("#share-card").hidden = true;
-    throw new Error("Couldn't refresh this title. Reload the page to try again. " + e.message);
+    if ([401, 403, 404].includes(e.status)) throw new Error("Couldn't refresh this title. Reload the page to try again. " + e.message);
+    // The server restarting, or a phone changing networks, while facts are being made: go on when it answers.
+    lostTouch = true;
+    nextPoll = setTimeout(reload, 5000);
+    throw new Error("Couldn't refresh this title. Trying again shortly. " + e.message);
   }
+  if (lostTouch) { lostTouch = false; show($("#msg"), ""); }
   if (D.track_rev !== previousRevision) {
     ++copyRequest;
     $("#imp-manual").hidden = true;
@@ -239,15 +260,18 @@ async function load() {
   for (const id of ["#more", "#regen", "#dl"]) $(id).hidden = !T;
   if (!T) {
     const ai = SETTINGS.ai_provider !== "none";
+    const own = SETTINGS.notes_source === "server";  // the community's facts aren't shown here
     const press = $("#get").textContent;
     if (D.state.status === "no-subs") show($("#msg"), "");  // the line under the title says what to do, step by step
     else if (D.state.status !== "missing" || ai)
-      show($("#msg"), ai ? `No facts yet. ${press} checks the community first, which is free, then asks your AI.` : `No facts yet. ${press} checks the community, which is free.`);
+      show($("#msg"), own ? `No facts yet, and community facts are switched off in Settings.${ai ? ` ${press} asks your AI.` : ""}`
+        : ai ? `No facts yet. ${press} checks the community first, which is free, then asks your AI.` : `No facts yet. ${press} checks the community, which is free.`);
     else {
       $("#meta").innerHTML = pill("missing");  // the box below says it, with links
       $("#watch").hidden = true;
       show($("#msg"), " ");
-      $("#msg").innerHTML = `Nobody has added this title to the community yet. ${SETTINGS.nightly_scan ? "Factrack checks again by itself. " : ""}To add the first ones, press <b>Import facts</b>, or read
+      $("#msg").innerHTML = `${own ? `This server has no facts of its own for this title, and community facts are switched off: see
+        <a href="{{ base }}/settings#facts">Where facts come from</a>.` : `Nobody has added this title to the community yet.${SETTINGS.nightly_scan ? " Factrack checks again by itself." : ""}`} To add the first ones, press <b>Import facts</b>, or read
         <a href="https://github.com/cmgfender/factrack/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">how to contribute</a>. An AI can also write them: <a href="{{ base }}/settings#ai">set one up in Settings</a>.`;
     }
     return;
@@ -276,7 +300,8 @@ function noteTime(ms) {
   const fraction = ms % 1000;
   return fmt(ms - fraction) + (fraction ? "." + String(fraction).padStart(3, "0") : "");
 }
-function render() {
+function render() { keepFocus(drawFacts); }
+function drawFacts() {
   $("#editor").hidden = false;
   T.official = T.official || [];
   T.notes.forEach(n => { if (!T.official.includes(n.id)) T.official.push(n.id); });
@@ -431,7 +456,7 @@ function addNote(text = "", ms, quote = "", rejection = null) {
   const id = "n" + Date.now().toString(36);
   if (rejection) restored.set(rejection, id);
   T.notes.push({ id, start_ms: ms, duration_ms: 9000,
-    anchor: { text: l.text, cue_start_ms: l.start_ms }, lang: "en", text, category: "other",
+    anchor: { text: l.text, cue_start_ms: l.start_ms }, lang: SETTINGS.notes_lang || "en", text, category: "other",
     sources: [{ name: "", url: "", quote }], origin: "human", reviewed: false });
   T.notes.sort((a, b) => a.start_ms - b.start_ms); dirty(); render();
 }
@@ -460,9 +485,13 @@ $("#undo").onclick = titleAction(async () => {
 $("#add").onclick = () => addNote();
 $("#save").onclick = titleAction(async () => {
   if (!unsaved) return;
-  // Keep custom reading times for every note whose text did not change.
-  const notes = T.notes.map(n => savedText.get(n.id) === n.text ? n : {
-    ...n, duration_ms: Math.max(6000, Math.min(12000, Math.round(n.text.length * 1000 / 15)))
+  // Keep custom reading times for every note whose text did not change. Words typed here are in the language facts
+  // are shown in, and translations of the old words go: kept, they went on showing instead of what was typed.
+  const notes = T.notes.map(n => {
+    if (savedText.get(n.id) === n.text) return n;
+    const { translations, ...rest } = n;
+    return { ...rest, lang: SETTINGS.notes_lang || "en",
+             duration_ms: Math.max(6000, Math.min(12000, Math.round(n.text.length * 1000 / 15))) };
   });
   $("#dirty").textContent = "Saving…";
   let r;
@@ -538,6 +567,24 @@ $("#publish").onclick = titleAction(async () => {
   await load();
   show($("#msg"), r.status === "ready" ? `${D.source === "files" ? "Subtitle files updated" : "Sent to " + APP}. ${watchLine()}` : r.message, r.status === "ready" ? "ok" : "bad");
 });
+for (const b of $all("#turn-on button")) b.onclick = async () => {
+  const all = D.kind === "episode" && $("#turn-all").checked, off = b.dataset.track === "off";
+  const buttons = $all("#turn-on button"); buttons.forEach(x => x.disabled = true);
+  show($("#turn-msg"), "Asking Plex…");
+  try {
+    const ask = () => api(`/api/ui/items/${KEY}/turn-on?track=${b.dataset.track}&show=${all}`, { method: "POST" });
+    let r = await ask();
+    for (let i = 0; !r.done && r.waiting && i < 3; i++) {  // Plex takes a few seconds to see a new file
+      show($("#turn-msg"), "Plex is looking for the new subtitle file…");
+      await new Promise(ok => setTimeout(ok, 5000));
+      r = await ask();
+    }
+    const what = all ? `${r.done} episode${r.done === 1 ? "" : "s"}` : "this title";
+    const wait = r.waiting ? `${all ? r.waiting + " more: " : ""}Plex hasn’t noticed the new subtitle file yet. Factrack asked it to look. Try again in a minute.` : "";
+    show($("#turn-msg"), [r.done ? (off ? `Subtitles are off for ${what}.` : `On for ${what}. Press play in Plex and the facts appear. If it’s playing now, stop and start it again.`) : "", wait].filter(Boolean).join(" "), r.done ? "ok" : "bad");
+  } catch (e) { show($("#turn-msg"), e.message, "bad"); }
+  buttons.forEach(x => x.disabled = false);
+};
 // Open until someone closes it. When facts can't appear yet, say so before anyone goes looking for them.
 let toldWatch = false;
 function showWatch() {
@@ -552,6 +599,9 @@ function showWatch() {
     : "Nothing will appear for this title yet. Press Get facts first.";
   show($("#watch-note"), text, first !== null ? "ok" : "");
   $("#watch .trackhelp").hidden = !ready;
+  $("#turn-on").hidden = !ready || first === null || D.source !== "plex";
+  $("#turn-both").hidden = !SETTINGS.sub_combined || !!D.state.sync?.pictures;  // pictures: no words to show
+  $("#turn-show").hidden = D.kind !== "episode";
   if (toldWatch) return;
   toldWatch = true;
   let closed = false;

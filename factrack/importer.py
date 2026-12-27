@@ -329,6 +329,9 @@ def parse(text: str, cues: list[Cue], existing: list[dict], lang: str = "en", ru
         if not sources:
             why("No source. Each fact needs a source: its name, a link, and a quote that proves the fact.")
             continue
+        if any(not str(x.get("name") or "").strip() for x in sources):
+            why("The source needs a name, such as the site's, the book's or the interview's.")
+            continue
         if any(len(str(x.get("quote") or "")) < 25 for x in sources):
             why("The source quote is missing or too short (25 characters at least, copied word for word).")
             continue

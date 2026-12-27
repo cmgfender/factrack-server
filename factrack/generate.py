@@ -5,6 +5,7 @@ from __future__ import annotations
 from .client import CATEGORIES
 
 import difflib
+import math
 import re
 import unicodedata
 from dataclasses import dataclass, field
@@ -80,8 +81,22 @@ def contains_fuzzy(haystack: str, needle: str, threshold: float = 0.85) -> bool:
         return False
     if n in h:
         return True
-    m = difflib.SequenceMatcher(None, h, n, autojunk=False).find_longest_match(0, len(h), 0, len(n))
-    return m.size >= threshold * len(n)
+    # A run of `need` characters of n always takes in n's middle, so only the places where that middle is need a
+    # look. (Comparing every character with every other took a second for each passage a model made up.)
+    need = math.ceil(threshold * len(n))
+    first, last = len(n) - need, need
+    if first >= last:
+        return difflib.SequenceMatcher(None, h, n, autojunk=False).find_longest_match(0, len(h), 0, len(n)).size >= need
+    middle, at = n[first:last], -1
+    while (at := h.find(middle, at + 1)) >= 0:
+        before, after = 0, 0
+        while before < first and at > before and h[at - before - 1] == n[first - before - 1]:
+            before += 1
+        while last + after < len(n) and at + len(middle) + after < len(h) and h[at + len(middle) + after] == n[last + after]:
+            after += 1
+        if before + len(middle) + after >= need:
+            return True
+    return False
 
 
 def find_cue(cues: list[Cue], cue_number: int | None, quote: str, window: int = 8) -> Cue | None:
@@ -137,7 +152,7 @@ def generate_notes(
         f"SUBTITLE CUES ([number] time text):\n{format_cues(cues)}"
     )
     log(f"Asking the model for up to {max_notes} notes...")
-    raw = _listed(extract_json(llm.complete(GENERATE_SYSTEM, user)), "notes")
+    raw = _listed(extract_json(llm.complete(GENERATE_SYSTEM, user), "notes"), "notes")
     by_id = {s.id: s for s in sources}
 
     accepted: list[Note] = []
@@ -148,10 +163,10 @@ def generate_notes(
         note = Note(
             id=f"n{i + first_id - 1:02}",
             cue=cue or Cue(0, 0, 0, ""),
-            quote=str(item.get("quote", "")),
-            text=str(item.get("text", "")).strip(),
+            quote=_plain(item.get("quote", "")),
+            text=_plain(item.get("text", "")),
             source=src or Source("?", "unknown", None, ""),
-            evidence=str(item.get("evidence", "")),
+            evidence=_plain(item.get("evidence", "")),
             category=str(item.get("category", "other")) if str(item.get("category")) in CATEGORIES else "other",
         )
         if not note.text:
@@ -164,10 +179,10 @@ def generate_notes(
             note.rejected = "evidence quote too short to prove anything"
         elif not contains_fuzzy(src.text, note.evidence, 0.95):
             note.rejected = "evidence not found in the source (possibly invented)"
-        elif copied_from(note.text, note.evidence):
-            note.rejected = "copies the source wording instead of rephrasing it"
         elif len(note.text) > 200:
             note.rejected = "too long"
+        elif copied_from(note.text, note.evidence):
+            note.rejected = "copies the source wording instead of rephrasing it"
         (rejected if note.rejected else accepted).append(note)
 
     if verify and accepted:
@@ -175,7 +190,7 @@ def generate_notes(
         payload = "\n\n".join(
             f"id: {n.id}\nnote: {n.text}\nevidence: {n.evidence}" for n in accepted
         )
-        results = _listed(extract_json(llm.complete(VERIFY_SYSTEM, payload)), "results")
+        results = _listed(extract_json(llm.complete(VERIFY_SYSTEM, payload), "results"), "results")
         verdict = {r["id"]: r for r in results if isinstance(r.get("id"), str)}
         still = []
         for n in accepted:
@@ -234,6 +249,12 @@ def _listed(reply, name: str) -> list[dict]:
     word or number among the entries: that costs the stray entry, never the whole reply."""
     found = reply.get(name) if isinstance(reply, dict) else None
     return [entry for entry in found if isinstance(entry, dict)] if isinstance(found, list) else []
+
+
+def _plain(v) -> str:
+    """A model's words as one line of text. Half an emoji can't be saved: one in one note lost every note the answer
+    held, after it was paid for."""
+    return " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", str(v).encode("utf-8", "ignore").decode("utf-8")).split())
 
 
 def _int(v) -> int | None:

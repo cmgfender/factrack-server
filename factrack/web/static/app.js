@@ -1,8 +1,12 @@
 // window.BASE is the sub-path the pages are served under behind a reverse proxy (FACTRACK_BASE_PATH), or "".
 const BASE = window.BASE || "";
+// This page is open on the computer Factrack runs on. Another device, or another container, can't use this address.
+const ONLY_HERE = /^(localhost|127\.|\[::1\])/.test(location.hostname);
+const onlyHere = (who, use) => `This page is open as ${location.hostname}, which ${who} can't reach. Use this computer's network address
+  ${use}, like <code>http://192.168.1.10${location.port ? ":" + location.port : ""}</code>.`;
 async function api(path, opts = {}) {
   const o = { headers: {}, ...opts };
-  if (o.body && typeof o.body !== "string") { o.body = JSON.stringify(o.body); o.headers["Content-Type"] = "application/json"; }
+  if (o.body && typeof o.body !== "string" && !o.raw) { o.body = JSON.stringify(o.body); o.headers["Content-Type"] = "application/json"; }
   const r = await fetch(path.startsWith("/") ? (window.BASE || "") + path : path, o);
   let data = null;
   try { data = await r.json(); } catch (e) {
@@ -19,6 +23,22 @@ async function api(path, opts = {}) {
 function $(sel, el = document) { return el.querySelector(sel); }
 function $all(sel, el = document) { return [...el.querySelectorAll(sel)]; }
 function esc(s) { return String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+// A list is drawn again while a job runs, or when a box in it is ticked. The keyboard goes back to the control it was on.
+const spot = el => el.tagName + JSON.stringify(el.dataset) + (el.getAttribute("href") || el.id);
+function keepFocus(draw) {
+  const at = document.activeElement, was = at && at !== document.body && spot(at);
+  draw();
+  if (was && !at.isConnected) $all(at.tagName).find(el => spot(el) === was)?.focus({ preventScroll: true });
+}
+// And a click is lost when what's under it is drawn again between the press and the release: `await pressed` first.
+let pressed = null, letGo = () => {};
+addEventListener("pointerdown", () => { pressed = new Promise(ok => { letGo = ok; setTimeout(ok, 3000); }); }, true);
+for (const type of ["pointerup", "pointercancel"]) addEventListener(type, () => setTimeout(letGo), true);
+// The bar at the top can wrap on a phone. It is measured, so that what a link or the keyboard goes to stays clear of it.
+addEventListener("DOMContentLoaded", () => {
+  const bar = $(".top");
+  new ResizeObserver(() => document.documentElement.style.setProperty("--header-gap", Math.ceil(bar.offsetHeight + 14) + "px")).observe(bar, { box: "border-box" });
+});
 function show(el, text, kind = "") { el.className = "msg " + kind; el.textContent = text; el.hidden = !text; }
 function fmt(ms) { const s = Math.max(0, Math.round(ms / 1000)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60;
   return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0"); }
@@ -65,6 +85,9 @@ const PLAYERS = { plex: "Plex", jellyfin: "Jellyfin", emby: "Emby" };
 const playerName = () => PLAYERS[window.WATCH?.kind] || "your player";
 function watchTracks(w = window.WATCH) {
   const both = w.combined && w.combinedLang && w.combinedLang !== w.lang;
+  // Jellyfin shows the name Factrack gives the file, and Emby shows it (with the code) under "(SRT)"; Plex can't
+  if (w.kind === "jellyfin") return { facts: "Factrack", both: both ? "Subtitles + Factrack" : "" };
+  if (w.kind === "emby") return { facts: `Factrack.${w.lang}`, both: both ? `Subtitles+Factrack.${w.combinedLang}` : "" };
   return { facts: trackLabel(w.lang), both: both ? trackLabel(w.combinedLang) : "" };
 }
 // One sentence for places with no room for the steps.
@@ -74,7 +97,7 @@ function watchLine(title = "it") {
 // A sketch of the subtitles menu, so the odd track name is recognised when it turns up.
 function trackMenu(w = window.WATCH) {
   const t = watchTracks(w), tail = !w.kind || w.kind === "plex" ? " (SRT External)" : "";
-  const row = (name, what) => `<li class="pick"><b>${esc(name)}${tail}</b><span>${what}</span></li>`;
+  const row = (name, what) => `<li class="pick"><b>${w.kind === "emby" ? "(SRT) " : ""}${esc(name)}${tail}</b><span>${what}</span></li>`;
   return `<div class="trackmenu"><div class="cap">Subtitles</div><ul><li>Off</li><li>English</li>
     ${row(t.facts, "facts only")}${t.both ? row(t.both, "facts and the dialogue") : ""}</ul></div>`;
 }
@@ -83,17 +106,23 @@ function trackHelp(w = window.WATCH) {
   return `<div class="watchhow"><ol>
       <li><b>Play the title in ${app}</b> as you always do, on a TV, phone or computer.</li>
       <li><b>Open the subtitles menu</b> while it plays.</li>
-      <li><b>Pick “${esc(t.facts)}”.</b> That’s Factrack.${t.both ? ` Want normal subtitles too? Pick “${esc(t.both)}” instead.` : ""}</li>
+      <li><b>Pick “${esc(t.facts)}”.</b> ${w.kind === "jellyfin" ? "That’s the facts. It may be on already." : w.kind === "emby" ? "It’s the small line under “(SRT)”." : "That’s Factrack."}${t.both ? ` Want normal subtitles too? Pick “${esc(t.both)}” instead.` : ""}</li>
       <li><b>Keep watching.</b> Facts pop up where subtitles do${String(w.prefix || "").trim() ? `, starting with ${esc(w.prefix.trim())}` : ""}. There can be several minutes between them.</li>
     </ol>${trackMenu(w)}</div>
     <details class="watchmore"><summary>Can’t find it in the menu?</summary><ul>
-      <li>Some apps show only the code (${codes.join(" or ")}) or the word Unknown.</li>
+      ${w.kind === "emby" ? "<li>Some Emby apps show only “(SRT)”, twice: the first one is the facts. Emby 4.8 calls it “No linguistic content”.</li>"
+        : `<li>Some apps show only the code (${codes.join(" or ")}) or the word Unknown.</li>`}
       <li>The title must say <b>Ready</b> in the Factrack Library.</li>
       ${!w.kind || w.kind === "plex" ? "<li>In Plex, open the title’s ⋯ menu and choose Refresh Metadata. In the library’s settings, turn on “Use local assets”.</li>"
         : w.kind === "files" ? "<li>Close the video and open it again, so the player sees the new subtitle file.</li>"
         : `<li>In ${app}, open the title’s ⋯ menu and choose Refresh metadata.</li>`}
-      <li>Why the odd name? Players name a subtitle file after its language. Factrack uses codes that aren’t real languages, so it never replaces your own subtitles.</li>
-    </ul></details>`;
+      ${w.kind === "jellyfin" || w.kind === "emby" ? "" : `<li>Why the odd name? Players name a subtitle file after its language. Factrack uses codes that aren’t real languages, so it never replaces your own subtitles.</li>`}
+    </ul></details>
+    ${w.kind === "jellyfin" ? `<details class="watchmore"><summary>Facts always on, or never on by themselves</summary><ul>
+      <li>Jellyfin decides this for each person, in their own <b>Settings › Subtitles</b>. Unless you change it there, it turns on a subtitle file by itself when it finds one.</li>
+      ${w.lang === "zxx" ? "<li><b>Always on</b> (Jellyfin 12 or newer): set Preferred subtitle language to “No linguistic content”.</li>" : ""}
+      <li><b>Never by themselves</b>: set Subtitle mode to “Only Forced”. You can still pick Factrack while you watch.</li>
+    </ul></details>` : ""}`;
 }
 function renderTrackHelp(root = document) {
   $all(".trackhelp", root).forEach(el => {
@@ -123,6 +152,25 @@ function medal(tier, what = "Community facts") {
   const label = `${what}: ${TIER_NAME[tier]}`;
   return `<span class="medal ${tier}" role="img" aria-label="${esc(label)}" title="${esc(label)}"></span>`;
 }
+// Settings and setup: pick a backup file and put it back.
+function restoreButton(button, input, msg) {
+  button.onclick = () => input.click();
+  input.onchange = async () => {
+    const file = input.files[0];
+    input.value = "";
+    if (!file || !confirm(`Restore “${file.name}”? It replaces this server's settings, facts and history. What is here now is kept as before-restore.zip in Factrack's settings folder.`)) return;
+    button.disabled = true; show(msg, "Restoring…");
+    try {
+      const r = await api("/api/ui/restore-backup", { method: "POST", body: file, headers: { "Content-Type": "application/zip" }, raw: true });
+      show(msg, r.message + " Reloading…", "ok");
+      setTimeout(() => { location.href = BASE + (r.setup_complete && r.connected ? "/" : r.setup_complete ? "/settings#media" : "/setup"); }, 1500);
+    } catch (e) {
+      show(msg, e.status === 413 && !/Factrack/.test(e.message) ? "Your reverse proxy refused the file because of its size. Raise its limit (in nginx: client_max_body_size 100m;), or open Factrack at its home-network address and restore it there." : e.message, "bad");
+      button.disabled = false;
+    }
+  };
+}
+
 // Only manual requests can fall back to the configured provider.
 function allowProvider(provider, title) {
   if (!provider || provider === "none") return true;

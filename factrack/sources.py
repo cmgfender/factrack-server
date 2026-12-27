@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
 import httpx
+
+log = logging.getLogger("factrack")
+
 
 def _user_agent() -> str:
     """Wikimedia's User-Agent policy asks for a name, version and a way to reach whoever runs the tool."""
@@ -35,10 +39,22 @@ class Source:
         return p
 
 
+class NoAnswer(httpx.HTTPError):
+    """Wikipedia (or Wikidata, which finds the article) didn't answer, or not with data. Never "no article": a title
+    that had one was given up on."""
+
+
 def _get(client: httpx.Client, url: str, params: dict) -> dict:
-    r = client.get(url, params={**params, "format": "json"})
-    r.raise_for_status()
-    return r.json()
+    try:
+        r = client.get(url, params={**params, "format": "json"})
+        r.raise_for_status()
+        said = r.json()
+    except (httpx.HTTPError, ValueError) as e:
+        log.info("%s didn't answer: %s: %s", httpx.URL(url).host, type(e).__name__, str(e)[:200])
+        said = None
+    if not isinstance(said, dict) or "error" in said:  # (too busy is an answer with an error in it)
+        raise NoAnswer("Wikipedia didn't answer, so the AI has nothing to write facts from. Try again in a few minutes.")
+    return said
 
 
 def wikipedia_title_for_imdb(client: httpx.Client, imdb_id: str) -> str | None:
@@ -68,7 +84,7 @@ def wikipedia_article(client: httpx.Client, title: str) -> tuple[str, str, int |
         "action": "query", "prop": "extracts|revisions", "rvprop": "ids", "explaintext": 1, "redirects": 1,
         "titles": title,
     })
-    page = next(iter(data["query"]["pages"].values()))
+    page = next(iter((data.get("query", {}).get("pages") or {"": {}}).values()))
     final_title = page.get("title", title)
     revs = page.get("revisions") or [{}]
     return final_title, page.get("extract", ""), revs[0].get("revid")

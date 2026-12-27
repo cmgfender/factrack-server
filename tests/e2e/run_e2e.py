@@ -125,7 +125,7 @@ def check_library_place(browser):
     expect(page.locator("#q")).to_have_value("")
     page.goto(BASE + "/api/docs")
     expect(page.locator(".api-call").first).to_be_visible()
-    page.locator(".api-call", has_text="/healthz").locator("summary").click()
+    page.locator(".api-call", has_text="/healthz").locator("> summary").click()
     page.locator(".api-call", has_text="/healthz").get_by_role("button", name="Try it").click()
     expect(page.locator(".api-out").filter(has_text="200")).to_be_visible()
     assert not errors, errors
@@ -404,6 +404,15 @@ def check_library_filters(browser, shots):
     page.close()
 
 
+def readable(button) -> float:
+    """The contrast between a button's words and its own colour, as WCAG counts it."""
+    return button.evaluate("""b => {
+      const light = c => { const [r, g, b] = c.match(/[0-9.]+/g).map(v => v / 255)
+        .map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4); return .2126 * r + .7152 * g + .0722 * b; };
+      const s = getComputedStyle(b), [x, y] = [light(s.color), light(s.backgroundColor)].sort((p, q) => q - p);
+      return (x + .05) / (y + .05); }""")
+
+
 def check_library_jobs(browser, shots):
     """A preview never starts work. Keep failed, uncertain and successful outcomes distinct."""
     from urllib.parse import parse_qs, urlsplit
@@ -487,9 +496,104 @@ def check_library_jobs(browser, shots):
     expect(dialog).to_contain_text("may charge")
     expect(dialog.locator("[value=cancel]")).to_be_focused()
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+    for scheme in ("light", "dark"):  # (the red button had red words on it: it looked empty)
+        page.emulate_media(color_scheme=scheme)
+        page.wait_for_timeout(250)
+        assert readable(page.locator("#cw-go")) >= 4.5, scheme
+    page.screenshot(path=str(shots / "16-no-limits.png"))
     page.keyboard.press("Enter")
     expect(dialog).to_be_hidden()
+    stop = page.locator("#stop-ai")
+    expect(stop).to_be_hidden()
+    waiting = [2]
+    page.route("**/api/ui/items?*", lambda r: r.fulfill(json={"items": items, "queue": 3, "ai_waiting": waiting[0]}))
+    page.route("**/api/ui/stop-ai", lambda r: waiting.clear() or waiting.append(0) or r.fulfill(
+        json={"stopped": 2, "by_itself": True}))
+    page.route("**/api/ui/stop-ai", lambda r: r.abort(), times=1)
+    page.reload()
+    stop.click()
+    expect(message).to_contain_text("Couldn’t stop the AI")
+    stop.click()
+    expect(message).to_contain_text("The AI stops after the title it’s on")
+    expect(message.locator("a")).to_have_attribute("href", "/settings#ai")
+    expect(stop).to_be_hidden()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
     assert len(commits) == 3 and not errors, (commits, errors)
+    page.close()
+
+
+def check_keeping_the_place(browser):
+    """The Library is drawn again every few seconds while a job runs, and links into Settings stop below the top bar."""
+    from urllib.parse import parse_qs, urlsplit
+
+    page = browser.new_page(viewport={"width": 1100, "height": 800})
+    page.set_default_timeout(5_000)
+    page.goto(BASE + "/settings")
+    for width in (320, 390, 1100):
+        page.set_viewport_size({"width": width, "height": 800})
+        for name in ("doctor", "amount", "ai", "community", "advanced", "notify"):
+            page.goto(BASE + "/watch")
+            page.goto(BASE + "/settings#" + name)
+            page.wait_for_timeout(250)
+            top, bar = page.evaluate("""id => [document.getElementById(id).getBoundingClientRect().top,
+                document.querySelector(".top").getBoundingClientRect().bottom]""", name)
+            assert bar <= top < 800, f"#{name} is behind the top bar at {width} px: {top} < {bar}"
+        # (measured, as the bar can wrap; large text makes it higher still)
+        page.add_style_tag(content=".top { padding-bottom: 60px !important }")
+        page.wait_for_function("""() => getComputedStyle(document.documentElement).scrollPaddingTop
+            === document.querySelector(".top").offsetHeight + 14 + 'px'""")
+
+    def episode(key, library, n, series="tt1"):
+        return {"rating_key": key, "track_key": f"tv/{series}/s01e{n:02}", "kind": "episode", "show_title": "The Crossing", "season": 1,
+                "episode": n, "title": f"Part {n}", "label": f"Part {n}", "state": {}, "extra": {"library": library}}
+    items = [episode("1", "TV", 1), episode("2", "TV", 2), episode("3", "TV 4K", 1), episode("4", "TV", 1, "tt9")]
+    page.route("**/api/ui/community-matches", lambda r: r.fulfill(json={"sources": [], "matches": {}}))
+    page.route("**/api/ui/items?*", lambda r: r.fulfill(json={"items": items, "queue": 0}))
+    asked = []
+    page.route("**/api/ui/run-missing*", lambda r: asked.append(parse_qs(urlsplit(r.request.url).query)) or r.abort())
+    page.route("**/api/ui/items/*/run*", lambda r: asked.append(r.request.url) or r.fulfill(json={"status": "queued"}))
+    page.goto(BASE + "/")
+    # The same show in two libraries, and a remake with the same name: each keeps its own episodes, and gets facts by itself.
+    expect(page.locator(".show")).to_have_count(3)
+    page.locator(".showtoggle").first.click()
+    expect(page.locator(".show .eps tr td.t")).to_have_count(2)
+    expect(page.locator(".show.open")).to_have_count(1)
+    for library, series in (("TV 4K", "tt1"), ("TV", "tt9")):
+        page.locator(f"[data-show-run][data-library='{library}'][data-series='{series}']").click()
+        expect(page.locator("#job-status")).to_contain_text("Nothing was queued")
+        assert asked.pop() == {"preview": ["true"], "show": ["The Crossing"], "library": [library], "series": [series]}
+        assert not asked
+    # The keyboard stays on the control it was on.
+    for control in ("[data-tab='TV']", "[data-run='2']", ".show:nth-of-type(1) .showtoggle", "[data-f='ready']"):
+        page.locator(control).first.focus()
+        page.evaluate("render()")
+        expect(page.locator(control).first).to_be_focused()
+    # A click counts when the list is drawn again between the press and the release.
+    asked.clear()
+    page.on("dialog", lambda d: d.accept())  # (the AI is asked about first)
+    page.locator("[data-run='2']").hover()
+    page.mouse.down()
+    page.evaluate("void load()")
+    page.wait_for_timeout(300)
+    page.mouse.up()
+    expect(page.locator("#last-request")).to_be_visible()
+    assert len(asked) == 1 and "/items/2/run" in asked[0], asked
+    page.locator("#q").fill("nothing like it")
+    expect(page.locator("#groups .empty")).to_be_visible()
+    # The server is still reading the library after a start: said so, not called a failure.
+    page.route("**/api/ui/items?*", lambda r: r.fulfill(status=503, json={"detail": "Still reading your libraries."}))
+    page.reload()
+    expect(page.locator("#mediaerr")).to_contain_text("Still reading your libraries.")
+    expect(page.locator("#mediaerr")).not_to_contain_text("Couldn’t")
+    page.route("**/api/ui/items?*", lambda r: r.abort())
+    page.reload()
+    expect(page.locator("#mediaerr")).to_contain_text("Couldn’t load the library")
+    expect(page.locator("#summary")).to_have_text("")
+    page.unroute("**/api/ui/items?*")
+    page.route("**/api/ui/items?*", lambda r: r.fulfill(json={"items": items, "queue": 0}))
+    page.get_by_role("button", name="Try again").click()
+    expect(page.locator(".show")).to_have_count(3)
+    expect(page.locator("#mediaerr")).to_be_hidden()
     page.close()
 
 
@@ -976,6 +1080,55 @@ def check_editor_recovery(browser):
         page.close()
 
 
+def check_title_page_goes_on(browser):
+    """The server restarts, or a phone changes networks, while a title's facts are being made: the page goes on."""
+    page = browser.new_page(viewport={"width": 390, "height": 844})
+    title = {"label": "Harbour", "app": "Plex", "send_label": "Send to Plex", "state": {"status": "working", "message": "Reading"},
+             "track_key": "movies/tt9000001", "track_rev": "a", "track": None, "files": [], "from": {}, "levels": {}, "choice": {}}
+    answers = [lambda r: r.fulfill(json=title), lambda r: r.abort(), lambda r: r.fulfill(status=502, body="<html>Bad gateway</html>"),
+               lambda r: r.fulfill(json=dict(title, state={"status": "missing", "message": "Nobody has facts yet"}))]
+    page.route("**/api/ui/items/101", lambda r: answers.pop(0)(r) if len(answers) > 1 else answers[0](r))
+    page.goto(BASE + "/title/101")
+    expect(page.locator("#msg")).to_contain_text("Updating this title")
+    expect(page.locator("#msg")).to_contain_text("Trying again shortly", timeout=8000)
+    expect(page.locator("#get")).to_be_enabled(timeout=15000)
+    expect(page.locator("#msg")).not_to_contain_text("Trying again")
+    page.close()
+
+
+def check_editor_language(browser):
+    """What is typed here is saved in the language facts are shown in: as English it never showed for anyone else."""
+    page = browser.new_page(viewport={"width": 1200, "height": 900})
+    source = [{"name": "S", "url": "https://example.org", "quote": "A quote."}]
+    note = {"id": "one", "text": "The harbour was a set.", "lang": "en", "start_ms": 8125, "duration_ms": 10800, "sources": source,
+            "translations": {"fr": {"text": "Le port était un décor.", "origin": "human", "reviewed": True}}}
+    data = {"label": "Harbour", "app": "Plex", "send_label": "Send to Plex", "state": {"status": "ready"},
+            "track_key": "movies/tt9000001", "track_rev": "a", "levels": {}, "choice": {"source": "both", "level": "heavy", "lang": "fr"},
+            "from": {"one": "community", "two": "community"}, "track": {"official": [], "notes": [note, dict(note, id="two", start_ms=60000)]}}
+    puts = []
+
+    def in_french(route):
+        answer = route.fetch()
+        assert '"notes_lang": "en"' in answer.text()
+        route.fulfill(response=answer, body=answer.text().replace('"notes_lang": "en"', '"notes_lang": "fr"'))
+    page.route("**/title/101", in_french)
+    page.route("**/api/ui/items/101", lambda r: r.fulfill(json=data))
+    page.route("**/api/ui/items/101/subtitles", lambda r: r.fulfill(json=[{"text": "Hello.", "start_ms": t, "end_ms": t + 900}
+                                                                           for t in range(1000, 400000, 5000)]))
+    page.route("**/api/ui/items/101/backups", lambda r: r.fulfill(json=[]))
+    page.route("**/api/ui/items/101/track?*", lambda r: (puts.append(r.request.post_data_json), r.fulfill(json={"ok": True})))
+    page.goto(BASE + "/title/101")
+    open_facts(page)
+    page.locator("[data-text='0']").fill("Le port a été construit en studio.")
+    page.locator("#add").click()
+    page.locator("#save").click()
+    expect(page.locator("#savebar.done")).to_be_visible()
+    first, second, added = puts[0]["notes"]
+    assert first["lang"] == "fr" and "translations" not in first and second == data["track"]["notes"][1]
+    assert added["lang"] == "fr"
+    page.close()
+
+
 def check_rewind_history(browser):
     page = browser.new_page()
     current = {"id": "one", "item": "101", "title": "Example", "mine": True, "player": {"id": "tv"},
@@ -1225,10 +1378,14 @@ def main(root: Path) -> None:
         assert not store.settings.libraries and not store.settings.path_mappings
         page.locator("#retry-libs").click()
         expect(page.locator("#next-1")).to_be_enabled()
+        service.connection_revision = "as after a restart of the container"
+        page.locator("#next-1").click()
+        expect(page.locator("#lib-msg")).to_contain_text("read again")
+        expect(page.locator("#next-1")).to_be_enabled()
         page.locator("#next-1").click()
         expect(page.get_by_role("heading", name="Where facts come from")).to_be_visible()
         assert store.settings.libraries == ["1"] and store.settings.path_mappings["/movies"] == mapped
-        ok("a timed-out library save stays on the selection step and succeeds on retry")
+        ok("a timed-out library save stays on the selection step and succeeds on retry, and a list read before a restart is read again")
 
         # 4. AI provider
         expect(page.get_by_role("heading", name="Where facts come from")).to_be_visible()
@@ -1452,7 +1609,8 @@ def main(root: Path) -> None:
         shot("09b-when-notes-are-made")
         ok("Settings: choose when the AI writes notes (added / first play / only when asked), set limits, see usage")
         store.update_settings(ai_when="new", ai_daily_limit=10)
-        page.locator("#advanced > summary").click()  # the schedule lives under Advanced settings
+        page.locator('#jump a[href="#advanced"]').click()  # the link opens them: the schedule and backups live there
+        expect(page.locator("#bk-get")).to_be_visible()
         page.locator('[data-k="schedule_every_h"]').select_option("6")
         page.locator('[data-k="schedule_hour"]').select_option("22")
         # Each change saves on its own; wait for the saved values themselves, not a "Saved" message that an
@@ -1590,6 +1748,8 @@ def main(root: Path) -> None:
         ok("community tiers show as a small medal in the Library and on the title page, with what the next tier needs")
         check_library_jobs(browser, shots)
         ok("library scans, duplicate clicks, changed usage limits and interrupted submissions")
+        check_keeping_the_place(browser)
+        ok("the keyboard and clicks keep their place while the Library is drawn again; links into Settings stop in view")
         check_settings_saves(browser, shots)
         ok("Settings keeps limits and saved choices through invalid entries and interrupted saves")
         check_settings_updates(browser, shots)
@@ -1604,6 +1764,10 @@ def main(root: Path) -> None:
         ok("facts read as a list, open to edit, and keep an edit when closed")
         check_editor_recovery(browser)
         ok("the editor preserves drafts and timing across conflicting actions and failed saves")
+        check_title_page_goes_on(browser)
+        ok("a title's page goes on by itself when the server drops out while facts are being made")
+        check_editor_language(browser)
+        ok("facts typed on a title's page are saved in the language facts are shown in")
         check_rewind_history(browser)
         ok("rewound facts appear once and history survives a brief interruption on the same screen")
         check_screen_selection(browser)
