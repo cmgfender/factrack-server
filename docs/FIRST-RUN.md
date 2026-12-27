@@ -20,9 +20,9 @@ On **Where is your media?**, follow the row for your setup.
 
 | Choose | Do this | Check |
 | --- | --- | --- |
-| **Plex** | Choose **Sign in with Plex**. Approve the sign-in in the other tab, return and choose **Use this server**. | You see the right Plex server name. |
+| **[Plex](PLEX.md#connect-your-library)** | Choose **Sign in with Plex**. Approve the sign-in in the other tab, return and choose **Use this server**. | You see the right Plex server name. |
 | **Jellyfin** | Enter the server address. Choose **Connect**, then enter the code in a signed-in Jellyfin app under **Quick Connect**. [Full walkthrough](JELLYFIN.md) | Factrack advances after approval. |
-| **Emby** | Enter the Emby address, select **Connect** and sign in with an account that can see your movies. | The movie library is listed. |
+| **[Emby](EMBY.md#connect-your-library)** | Enter the Emby server address, choose **Connect** and sign in with a local Emby user who can see the movies. | The movie library is listed. |
 | **Just folders of video files** | Browse inside `/media`. Open your movies folder, choose **Add this folder**, check the path and choose **Use these folders**. | The path points to your films. [Folder matching](WATCHING.md#media-folders) |
 
 On **Pick libraries**, start with one movie library. Clear any other selected libraries for this trial. Compare the folder on the left with the matching path inside Factrack on the right. A green indicator means the folder was found. If a path is missing, [check the mount](INSTALL.md#map-the-same-files) before continuing.
@@ -39,7 +39,7 @@ On **Pick libraries**, start with one movie library. Clear any other selected li
 
 1. Open **Library**. If you used the wizard to prepare a movie, look under **Ready to watch**. Otherwise, select **Available to add** and choose **Get facts** beside one free match.
 2. Wait for **Ready**. Open the title, then expand **How to see these facts while you watch**. Write down the time of the first fact.
-3. Play that same version of the movie. Open **Subtitles** and choose **No linguistic content** in Plex, **Factrack** in Jellyfin or **Factrack.zxx** under **(SRT)** in Emby. With a local player, open the matching `.zxx.srt` file. [See all track names](WATCHING.md).
+3. Play that same version of the movie. Open **Subtitles** and choose [**No linguistic content** in Plex](PLEX.md#choose-a-track-in-plex), **Factrack** in Jellyfin or [**Factrack.zxx** under **(SRT)** in Emby](EMBY.md#choose-a-track-in-emby). With a local player, open the matching `.zxx.srt` file. [See all track names](WATCHING.md).
 4. Start ten seconds before the first fact. For example, if the page says `08:30`, seek to `08:20` and play through it. A line starting with **ⓘ** should appear. Open the fact in the Library to read its supporting passage.
 
 **Nothing appeared?** Check the [title status and subtitle menu](TROUBLESHOOTING.md). If no community track exists, try another movie from **Available to add**. A title can have a match and still need usable subtitles.

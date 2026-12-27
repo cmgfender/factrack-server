@@ -7,7 +7,11 @@
   <section class="card stack"><h2>On your screen, as subtitles</h2>
     <div class="preview small"><div class="cap">{{ settings.sub_prefix }}Morgan Freeman's character was written as an Irish redhead in the original novella.</div></div>
     <div class="trackhelp"></div>
-    <div class="row"><a class="btn" href="{{ base }}/#ready">Find a title marked Ready</a></div>
+    {% set guide = {"plex": "Plex", "jellyfin": "Jellyfin", "emby": "Emby"}.get(media_kind) %}
+    <div class="row">
+      <a class="btn" href="{{ base }}/#ready">Find a title marked Ready</a>
+      {% if guide %}<a href="https://github.com/cmgfender/factrack-server/blob/main/docs/{{ guide|upper }}.md" target="_blank" rel="noopener noreferrer">{{ guide }} guide on GitHub</a>{% endif %}
+    </div>
   </section>
   {% if media_kind != "files" %}
   <section class="card stack"><h2>On your phone, while you watch on TV</h2>
