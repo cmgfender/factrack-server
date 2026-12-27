@@ -1,423 +1,183 @@
-# Factrack server
+# Factrack Server
 
-### If your player shows subtitles, it shows Factrack.
+## Rediscover the movies and shows you already own
 
-**Rediscover the movies and shows you already own.** Facts pop up while you watch, and every fact shows its proof.
+**Catch the cameo. Spot the continuity mistake. Find out how they filmed that shot.** Factrack puts trivia on screen as the scene plays, right in Plex, Jellyfin, Emby or your favorite subtitle player.
 
-![A trivia fact popping up under the dialogue, as a subtitle](docs/demo.gif)
+**Free on Unraid and Docker.** Get community facts automatically. No Plex Pass, paid key or new TV app required.
 
-<sub>The subtitle file Factrack writes, playing over a made-up film.</sub>
+**[Install on Unraid](https://ca.unraid.net/apps/factrack-1cw3r1v1aerls7)** · [Run with Docker](https://github.com/cmgfender/factrack-server/blob/main/docs/INSTALL.md#docker-compose) · [Try your first movie](https://github.com/cmgfender/factrack-server/blob/main/docs/FIRST-RUN.md) · [Jellyfin guide](https://github.com/cmgfender/factrack-server/blob/main/docs/JELLYFIN.md)
 
-Keep the player you have. The server writes a small subtitle file next to each
-video, and your media server offers it like any other subtitle. So it works in the Plex app, Jellyfin, Emby, Infuse,
-Plezy, VLC or a smart TV, on your TV, phone or computer. Open the subtitles menu, pick the facts track (Plex lists it
-as "No linguistic content"), and facts appear on screen. No new app, nothing to install on your TV.
+![A fact appears beneath the dialogue as the scene plays](https://raw.githubusercontent.com/cmgfender/factrack-server/main/docs/demo.gif)
 
-- **Every fact is proved:** a word-for-word source quote and a link.
-- **Your whole library, automatically:** new titles get facts within minutes.
-- **Free, private, open source:** no account, no ads, no tracking.
+<sub>Factrack’s dialogue and facts track playing over a sample film.</sub>
 
-**[Install on Unraid](https://ca.unraid.net/apps/factrack-1cw3r1v1aerls7)** · [Docker](https://github.com/cmgfender/factrack-server#run-it-on-unraid-or-any-docker-host) ·
-[Official site](https://charleschuckcharlie.com/factrack/server) ·
-[Community](https://charleschuckcharlie.com/factrack/community)
+**If your player shows subtitles, it can show Factrack.** Keep watching on your smart TV, in Infuse, Plezy or VLC. Factrack adds a small subtitle file beside your movie. Your original video stays untouched.
 
-**First visit** · Open **Library → Available to add** and pick a title. **Get facts** there is free: the community already has them. **Community matches** includes titles already on your server and those that still need English text subtitles. **Ready to watch** shows prepared facts tracks. The counts overlap and each episode counts separately.
+- **Turn your library into a trivia night.** Find movies and episodes with community facts, add a whole show, or let Factrack pick up new arrivals.
+- **Watch together, your way.** See facts alone, mix them with dialogue, or keep the TV clear and read along on a phone.
+- **Go behind the scenes.** Open a fact to read the passage behind it and follow the source. Hide spoilers for a first watch.
+- **Host it yourself.** Keep your collection on your server. No Factrack account, ads or tracking.
 
-| The Library on your server | A title's facts, each with its proof | Optional: facts on your phone too |
-|---|---|---|
-| ![Library](https://raw.githubusercontent.com/cmgfender/factrack-server/main/unraid/screenshots/1-library.png) | ![Facts with proof](https://raw.githubusercontent.com/cmgfender/factrack-server/main/unraid/screenshots/2-notes-with-proof.png) | ![Now playing](https://raw.githubusercontent.com/cmgfender/factrack-server/main/unraid/screenshots/3-now-playing-phone.png) |
+**Already on Unraid?** Open **Apps → Factrack → Install**, point **Media** at your media share with read/write access and select **Apply**. Open **WebUI**, choose **Community facts only**, then try a movie from **Library → Available to add**.
 
-<sub>Screenshots from the end-to-end test, with made-up films.</sub>
+| Find a title | Read the evidence | Follow on a phone |
+| --- | --- | --- |
+| [![Library with title statuses](https://raw.githubusercontent.com/cmgfender/factrack-server/main/unraid/screenshots/1-library.png)](https://github.com/cmgfender/factrack-server/blob/main/docs/LIBRARY.md) | [![A fact with its supporting passage](https://raw.githubusercontent.com/cmgfender/factrack-server/main/unraid/screenshots/2-notes-with-proof.png)](https://github.com/cmgfender/factrack-server/blob/main/docs/LIBRARY.md#edit-a-fact-and-check-its-proof) | [![Now playing on a phone](https://raw.githubusercontent.com/cmgfender/factrack-server/main/unraid/screenshots/3-now-playing-phone.png)](https://github.com/cmgfender/factrack-server/blob/main/docs/WATCHING.md#follow-playback-on-a-phone) |
+
+<sub>Examples from the test library. [Official site](https://charleschuckcharlie.com/factrack/server) · [Community](https://charleschuckcharlie.com/factrack/community) · [Open standard](https://charleschuckcharlie.com/factrack/standard)</sub>
+
+## Start here
+
+[See what changed in 0.7.0](https://github.com/cmgfender/factrack-server/blob/main/docs/releases/v0.7.0.md) · [Update an existing server](https://github.com/cmgfender/factrack-server/blob/main/docs/ADMIN.md#update-factrack) · [Find a missing track](https://github.com/cmgfender/factrack-server/blob/main/docs/TROUBLESHOOTING.md)
+
+| What do you want to do? | Start with |
+| --- | --- |
+| Try one movie for free | [Go from installation to the first fact](https://github.com/cmgfender/factrack-server/blob/main/docs/FIRST-RUN.md). Choose **Community facts only**. |
+| Get facts automatically in Jellyfin | [Connect Jellyfin to Factrack Server](https://github.com/cmgfender/factrack-server/blob/main/docs/JELLYFIN.md#connect-jellyfin-to-factrack-server). No plugin required. |
+| Use Jellyfin without running Factrack Server | [Install the Jellyfin 12 preview](https://github.com/cmgfender/factrack-server/blob/main/integrations/jellyfin/README.md). Search for a trivia track by hand. |
+| Watch in Plex, Emby or a player that opens local files | [Pick the right subtitle track](https://github.com/cmgfender/factrack-server/blob/main/docs/WATCHING.md). |
+| Keep dialogue on the TV and facts on a phone | [Follow playback in the phone browser](https://github.com/cmgfender/factrack-server/blob/main/docs/WATCHING.md#follow-playback-on-a-phone). |
+| Add a show, change the frequency or hide spoilers | [Manage your library](https://github.com/cmgfender/factrack-server/blob/main/docs/LIBRARY.md). |
+| Correct, import or contribute a fact | [Edit a fact and check its proof](https://github.com/cmgfender/factrack-server/blob/main/docs/LIBRARY.md#edit-a-fact-and-check-its-proof). |
+| Update, move or monitor a server | [Backups, upgrades and automation](https://github.com/cmgfender/factrack-server/blob/main/docs/ADMIN.md). |
+| Build an integration | [API tutorial](https://github.com/cmgfender/factrack-server/blob/main/docs/API.md) · [Command line](https://github.com/cmgfender/factrack-server/blob/main/docs/COMMAND-LINE.md) · [Development](https://github.com/cmgfender/factrack-server#development) |
 
 ## How it works
 
-1. **Point it at your library.** Plex, or Jellyfin, Emby or plain folders (experimental). Setup takes about five minutes.
-2. **It gathers facts.** The community's checked facts first. An AI you choose can fill gaps with your own key;
-   any fact its source doesn't back up is thrown out.
-3. **It times them to your copy,** so facts land on the right line in any cut or rip.
-4. **Press play in your usual player** and pick the Factrack subtitle track.
+1. **Find a match.** Factrack reads your selected libraries and checks enabled community collections for each movie or episode. Coverage varies by title.
+2. **Match your copy.** English subtitles give Factrack a timeline. It can account for differences such as a longer intro. It skips facts that it cannot place confidently.
+3. **Choose how to watch.** The server writes small `.srt` files beside your video. The video stays unchanged. Your player can show facts alone or together with dialogue.
+4. **Check a source.** Open a title in the Library to see the facts, timestamps and available evidence. You can correct a fact or hide it locally.
 
-Also: Light, Medium or Heavy amounts, spoilers off for first-time viewers, and **Now playing** on any phone.
-Built on the open [Factrack standard](https://charleschuckcharlie.com/factrack/standard); the
-[Apple TV app](https://github.com/cmgfender/factrack-server#the-apple-tv-app) is in beta.
+The server contacts the collections you enable. Optional generation uses your chosen provider and can cost money. [What leaves your server](https://github.com/cmgfender/factrack-server/blob/main/docs/ADMIN.md#what-leaves-your-server)
+
+## Run it on Unraid (or any Docker host)
+
+**On Unraid**, keep **Config** on persistent storage. If your media server calls a share `/data` and Factrack calls it `/media`, the [folder mapping example](https://github.com/cmgfender/factrack-server/blob/main/docs/INSTALL.md#map-the-same-files) shows which folder goes where.
+
+**For Docker**, replace both example host paths with existing directories. Use a dedicated settings folder. Never use a shared appdata root as `/config` because startup can change file ownership. The default container user is `99:100`. [Choose the right permissions or use Compose](https://github.com/cmgfender/factrack-server/blob/main/docs/INSTALL.md).
+
+```bash
+docker run -d --name factrack --restart unless-stopped -p 8642:8642 \
+  --mount type=bind,src=/mnt/user/media,dst=/media \
+  --mount type=bind,src=/mnt/user/appdata/factrack,dst=/config \
+  ghcr.io/cmgfender/factrack-server:latest
+```
+
+Open `http://YOUR-SERVER:8642` on your home network. Set a password during setup and keep the port private. [Installation and network settings](https://github.com/cmgfender/factrack-server/blob/main/docs/INSTALL.md) · [Security](https://github.com/cmgfender/factrack-server/blob/main/SECURITY.md)
+
+### Watch your first fact
+
+1. Connect one library. Choose **Community facts only** and leave spoilers off.
+2. In **Try one title**, pick a match and choose **Get facts**. Already set up? Open **Library → Available to add** instead.
+3. Once the title says **Ready**, open **How to see these facts while you watch** on its title page. Note the time of the first fact.
+4. Play the same copy in your usual player. Choose the track below and start a few seconds before that time. Look for **ⓘ**.
+
+| Player | Facts only | Dialogue and facts |
+| --- | --- | --- |
+| Plex | No linguistic content (ZXX) | Uncoded language (MIS) |
+| Jellyfin | Factrack | Subtitles + Factrack |
+| Emby | Factrack.zxx under (SRT) | Subtitles+Factrack.mis under (SRT) |
+| Plezy or local files | ZXX or `.zxx.srt` | MIS or `.mis.srt` |
+
+These are the server’s default labels. The combined track needs English text subtitles. Some players display only a code or **Unknown**. [Find a missing track](https://github.com/cmgfender/factrack-server/blob/main/docs/TROUBLESHOOTING.md#ready-but-no-track-in-the-player)
+
+## Jellyfin
+
+**For automatic facts**, choose Jellyfin during setup, connect with Quick Connect or your Jellyfin credentials and map your media folders. The server writes the tracks. Jellyfin discovers them when it refreshes the title. If someone is watching, Factrack waits to add a new file so their subtitle selection stays put. [Walk through setup, playback and subtitle preferences](https://github.com/cmgfender/factrack-server/blob/main/docs/JELLYFIN.md)
+
+**For an occasional download**, the separate [Factrack plugin for Jellyfin 12](https://github.com/cmgfender/factrack-server/blob/main/integrations/jellyfin/README.md) adds a result to **Edit subtitles**. Choose **Factrack community** to use it on its own, or **My Factrack Server** to query a connected library. Search in **English**, download **Factrack trivia only**, then select it during playback. The preview ships separately and starts off.
+
+**For faster detection of new titles**, Jellyfin’s [optional Webhook plugin](https://github.com/cmgfender/factrack-server/blob/main/docs/JELLYFIN.md#tell-factrack-about-new-titles) tells Factrack Server when a movie or episode arrives. It does not download subtitles. Automatic library checks also work without it.
+
+## Where your media is
+
+Factrack reads one source at a time. Under **Settings → Where your media is**, switching replaces the connection. Existing subtitle files stay beside the videos.
+
+| Source | How titles are identified | Guide |
+| --- | --- | --- |
+| Plex | Plex matches and provider IDs | [Sign in and turn on a track](https://github.com/cmgfender/factrack-server/blob/main/docs/WATCHING.md#plex) |
+| Jellyfin · experimental | Jellyfin library items and provider IDs | [Quick Connect and folder paths](https://github.com/cmgfender/factrack-server/blob/main/docs/JELLYFIN.md) |
+| Emby · experimental | Emby library items and provider IDs | [Connect Emby and read the track labels](https://github.com/cmgfender/factrack-server/blob/main/docs/WATCHING.md#emby) |
+| Media folders · experimental | File or folder IDs, metadata and title lookup | [Name a file or fix a match](https://github.com/cmgfender/factrack-server/blob/main/docs/WATCHING.md#media-folders) |
+
+### On your dashboard, and messages when something happens
+
+[Connect Homepage or Home Assistant](https://github.com/cmgfender/factrack-server/blob/main/docs/ADMIN.md#dashboard-counts), [send notifications](https://github.com/cmgfender/factrack-server/blob/main/docs/ADMIN.md#send-notifications) or [set up library webhooks](https://github.com/cmgfender/factrack-server/blob/main/docs/ADMIN.md#new-titles-and-webhooks).
+
+## Where facts come from
+
+**Community matches** includes titles already prepared and titles that still need subtitles. **Available to add** narrows that list to matches you can request. **Ready to watch** shows prepared tracks. The counts overlap. Each episode counts separately.
+
+A **Listed by** filter helps you browse a particular collection. **Get facts** checks enabled collections in Settings order. [Choose collections and playback sources](https://github.com/cmgfender/factrack-server/blob/main/docs/LIBRARY.md#choose-which-facts-to-show)
+
+## Your facts and the community's
+
+Try [editing one fact](https://github.com/cmgfender/factrack-server/blob/main/docs/LIBRARY.md#edit-a-fact-and-check-its-proof), [importing a set](https://github.com/cmgfender/factrack-server/blob/main/docs/LIBRARY.md#import-facts) or [sharing with the community](https://github.com/cmgfender/factrack-server/blob/main/docs/LIBRARY.md#share-with-the-community). Changes stay local until you choose to share. Review the GitHub draft before submitting it.
+
+## How facts are made
+
+Community tracks already contain timed facts. For gaps, you can optionally have a provider draft facts from dialogue and reference material. Factrack checks the quoted material and can run a second review. Read the evidence before publishing. [Try one title and understand the limits](https://github.com/cmgfender/factrack-server/blob/main/docs/LIBRARY.md#try-optional-generation)
 
 ## The Apple TV app
 
-![A fact on screen over a film in the Factrack Apple TV app](docs/apple-tv/fact-card.jpg)
+![A fact on screen over a film in the Factrack Apple TV app](https://raw.githubusercontent.com/cmgfender/factrack-server/main/docs/apple-tv/fact-card.jpg)
 
-Subtitles put Factrack in any player. The Apple TV app shows how good it can get when a player is built around it:
-facts as pop-up cards over your own library, the proof one press away, every fact for a title in one place, and a tab
-for finding something to watch by its facts.
+The optional Apple TV app shows facts as cards over your video. Pause to see nearby facts, open a card to read its source, or browse titles by their facts.
 
 | Pause to see the facts around you | Open a fact for its proof |
 |---|---|
-| ![Paused, with the facts just before and coming up](docs/apple-tv/paused.jpg) | ![The Facts panel with a fact, its quote and a code to open the source](docs/apple-tv/proof.jpg) |
+| ![Paused, with the facts just before and coming up](https://raw.githubusercontent.com/cmgfender/factrack-server/main/docs/apple-tv/paused.jpg) | ![The Facts panel with a fact, its quote and a code to open the source](https://raw.githubusercontent.com/cmgfender/factrack-server/main/docs/apple-tv/proof.jpg) |
 
 <sub>Screenshots from the app's own tests, playing Night of the Living Dead (1968).</sub>
 
 **[Try the beta on TestFlight](https://testflight.apple.com/join/gxu6gt4T)**. It works with the community's facts on their own, or with
 this server too.
 
-It's meant to be an awesome way to watch, and it isn't the only way. Factrack is an open standard, so anyone can build
-their own app, for any screen, and make it better than ours. Start with the
-[open standard](https://github.com/cmgfender/factrack), the
-[ready-made libraries](https://github.com/cmgfender/factrack#show-factrack-in-your-app), the
-[open-source Swift player](https://github.com/cmgfender/factrack-player), or
-[this server's API](#for-app-developers).
-
-The Apple TV app is a separate app with a subscription, which helps pay for Factrack's development. This server, the
-standard and the community's facts stay free.
-
-## Run it on Unraid (or any Docker host)
-
-Images are built for amd64 and arm64. `:latest` is the newest [release](https://github.com/cmgfender/factrack-server/releases);
-pin one with its version (`:0.7.0`, or `:0.7` to get its fixes). `:main` follows every change as it's merged, for
-trying things out before a release.
-On Unraid, open **Apps**, search for **Factrack** and click **Install**: it's in Community Apps
-([its listing](https://ca.unraid.net/apps/factrack-1cw3r1v1aerls7); the template is
-[`unraid/factrack.xml`](https://github.com/cmgfender/factrack-server/blob/main/unraid/factrack.xml)). Set **Media** to the same share your media server uses, read/write, then
-**Apply**.
-
-```bash
-docker run -d --name factrack -p 8642:8642 \
-  -v /mnt/user/media:/media \
-  -v /mnt/user/appdata/factrack:/config \
-  ghcr.io/cmgfender/factrack-server:latest
-```
-
-Open `http://YOUR-SERVER:8642`. The setup wizard starts with **where your media is**: sign in to Plex, Jellyfin
-(with a Quick Connect code) or Emby, or pick folders of video files. Then it walks through picking libraries (it finds
-your media folders automatically), choosing where facts come from (community tracks only, Claude, Gemini, any
-OpenAI-compatible API, or Ollama), how it shows up, and making a first track. An Unraid template is in [`unraid/`](https://github.com/cmgfender/factrack-server/blob/main/unraid/factrack.xml).
-
-New titles get facts within minutes: the server asks Plex, Jellyfin or Emby every 10 minutes whether anything
-was added (no Plex Pass needed), and reacts at once to a webhook if you set one up. Media folders are looked at on
-each scheduled check (once a day at 3 AM by default, in the server's time zone: Unraid passes its own as `TZ`).
-
-When setup finishes, the server checks everything a first run depends on (your media server or folders, that it can see and write next to
-your video files, subtitles, fact repositories, AI settings) and says what to fix. Run it again any time from
-**Settings > Check setup**.
-
-It runs as user 99, group 100 (Unraid's `nobody:users`), so the files it writes match the rest of your shares. Set
-`PUID` and `PGID` to change that (`-e PUID=1000 -e PGID=1000`), or `PUID=0` to run as root. On first start it takes
-over its settings folder from older versions that ran as root. `UMASK` (such as `-e UMASK=002`) sets the
-permissions of the subtitle files it writes, as in other containers.
-
-**Password.** The last step of setup asks for a password for the pages; without one, anyone on your network can
-open them. Set or change it any time in **Settings > Password**. Plex apps, the Plex webhook and apps using the public API (`/api/v1`) keep working without
-it. Forgot it? Stop the container, delete the `ui_password_hash` line from `settings.json` in the settings folder,
-and start it again. Either way, the server refuses changes sent from other web sites.
-
-**Opening it at a web address.** Until a password is set, the pages only open at a home-network address: an IP
-address, a bare machine name (`tower`), or a name ending in `.local`, `.lan`, `.home.arpa` or `.ts.net`. That stops
-a web page from pointing its own domain at your server to read or change settings. Behind a reverse proxy with your
-own domain, set a password, or add `-e FACTRACK_ALLOWED_HOSTS=factrack.example.com`. Ten wrong passwords within
-10 minutes pause sign-in for 10 minutes.
-
-To serve it under a path of a domain (example.com/factrack) instead of its own address or subdomain, add
-`-e FACTRACK_BASE_PATH=/factrack`. It works whether your proxy passes the path on or strips it.
-
-If the pages open through your proxy but changes are refused, have the proxy pass on the address you typed. In nginx
-that is `proxy_set_header Host $http_host;`. Caddy, Traefik and Nginx Proxy Manager already do.
-
-Trying it for the first time? [docs/FIRST-RUN.md](https://github.com/cmgfender/factrack-server/blob/main/docs/FIRST-RUN.md) walks through it, with what you should see at
-each step.
-
-What it writes next to each video file (every version Plex has, each fitted to its own subtitles):
-
-| File | What it is | Plex app shows | Plezy shows |
-| --- | --- | --- | --- |
-| `Movie (Year).zxx.srt` | Facts only | No linguistic content | ZXX |
-| `Movie (Year).mis.srt` | The film's own dialogue and the facts together, so you don't have to choose | Uncoded language | MIS |
-
-In any Plex app, pick one of those from the subtitles menu while playing. Plex can't give a subtitle file its own
-name, so apps name the track after its language code (some just say Unknown). The codes aren't real languages, so
-Factrack's tracks never replace your real subtitles.
-
-Jellyfin and Emby can show a name, so there the files are `Movie (Year).Factrack.zxx.srt` and
-`Movie (Year).Subtitles + Factrack.mis.srt`. Jellyfin lists them as "Factrack" and "Subtitles + Factrack". Emby shows
-the name in small print under "(SRT)". With Jellyfin's usual settings, it turns on a subtitle file by itself when a
-film has one, so facts may be on when you press play. Each person can change that in Jellyfin under
-**Settings › Subtitles**: Subtitle mode **Only Forced** stops it, and (Jellyfin 12 or newer) Preferred subtitle
-language **No linguistic content** always turns facts on.
-
-## Where your media is
-
-| | How Factrack finds each title | Subtitles it writes | Status |
-| --- | --- | --- | --- |
-| **Plex** | Plex's own matches (IMDb, TMDB, TVDB ids) | Next to the video; Plex is asked to refresh | Recommended |
-| **Jellyfin** | Jellyfin's provider ids. Sign in with Quick Connect or a user name and password | Next to the video; Jellyfin is asked to refresh | Experimental |
-| **Emby** | Emby's provider ids. Sign in with a user name and password | Next to the video; Emby is asked to refresh | Experimental |
-| **Folders** | Ids in the folder or file name (`{imdb-tt0113277}`), `.nfo` files, then a search of Wikidata by name and year ([SPEC Appendix D](https://github.com/cmgfender/factrack/blob/main/SPEC.md#appendix-d-finding-the-title-of-a-video-file)). Wrong or missing? **Fix match** on the title page | Next to the video, for any player | Experimental |
-
-Factrack reads one place at a time: connecting another (Settings › Where your media is) replaces the current one, and facts already written are kept. Folders must be inside `/media` in the container.
-With an OpenSubtitles API key in settings (`opensubtitles_api_key`), a file's hash is tried before its name. For
-plain folders the server also plays the files to apps on your own network (`/api/v1/media/files/{id}/stream`); it
-refuses anything from outside your network, even behind a reverse proxy.
-
-### On your dashboard, and messages when something happens
-
-`http://your-server:8642/api/v1/status` gives this server's counts, with no titles in it and no sign-in. For
-[Homepage](https://gethomepage.dev), add to `services.yaml`:
-
-```yaml
-- Factrack:
-    href: http://tower:8642
-    widget:
-      type: customapi
-      url: http://tower:8642/api/v1/status
-      mappings:
-        - { field: with_facts, label: Titles with facts, format: number }
-        - { field: facts, label: Facts, format: number }
-        - { field: need_subtitles, label: Need subtitles, format: number }
-```
-
-In Home Assistant, a [RESTful sensor](https://www.home-assistant.io/integrations/sensor.rest/) with the same address and
-`value_template: "{{ value_json.with_facts }}"` does it.
-
-**Settings > Advanced > Notifications** sends one message a batch to Discord, ntfy or any program that takes JSON when new
-facts are ready, when AI facts wait for your review, or when your media server stops answering.
+The Apple TV app has a separate subscription. You can use the free server and community facts with your existing subtitle player.
 
 ## For app developers
 
-| Endpoint | Returns |
-| --- | --- |
-| `GET /api/v1/media/{library}/{item}/notes` | Notes already picked and timed to that exact file. The easiest integration. `library` is `plex`, `jellyfin`, `emby` or `files` (from `GET /api/v1/media`); `item` is that library's own id (Plex's ratingKey, Jellyfin's or Emby's item id, a file id from `GET /api/v1/media/files`). `GET /api/v1/plex/{ratingKey}/notes` still works. For media folders, send the same zero-based `version` to `/stream`, `/subtitles` and `/notes` to select a particular video. Omitting it selects the first available file |
-| `GET /api/v1/media/files` | The titles in the media folders, each with its `id` and a `stream` address. A big collection comes in pages: `?limit=` (200 unless you ask, 5,000 at most) and `?offset=`, and the answer carries `total` and `next_offset` (null on the last page). Answers only on your own network, like the videos |
-| `GET /api/v1/media/files/{id}/subtitles` | The subtitle files beside that video (`Movie.en.srt`, `Movie.en.forced.srt`, `Subs/English.srt`), each with `language`, `forced`, `sdh`, `format` (srt, ass, ssa or vtt) and a `url` that serves the file as it is on disk. Factrack's own trivia tracks are left out. Answers only on your own network |
-| `GET /api/v1/status` | Counts for a dashboard: `titles`, `with_facts`, `facts`, `need_subtitles`, `failed`, `in_progress`, and `ok` (false while the media server doesn't answer). Numbers only, no titles |
-| `GET /api/v1/match?name=&hash=&size=` | Which title a file is, from its path or name and/or its OpenSubtitles hash and size. `same_copy: true` means this server's notes were made on that exact file |
-| `GET /api/v1/tracks/{imdb_id}` | The ready-to-play track (the server's chosen level) |
-| `GET /api/v1/tracks/{imdb_id}/bundle` | Every note plus the ranked official master, for apps that offer their own choices |
-| `GET /api/v1/tracks/{imdb_id}/notes?from_ms=&to_ms=` | Notes in a time window |
-| `GET /api/v1/highlights` | Each of this server's titles: its kinds of fact and top spoiler-free notes, per language (factrack SPEC 9.4) |
-| `POST /api/v1/tracks/{imdb_id}/fit` | Send your copy's subtitles (SubRip or WebVTT text) and get the track fitted to it, with stats |
-| `GET /api/v1/tracks/{imdb_id}.srt` | Subtitle rendering per the spec |
-| `GET /api/v1/tracks/{imdb_id}/quality` | Each note repository's quality tier for the title (Bronze, Silver, Gold, Platinum, SPEC 3.8) and what its next tier needs. A repository's own tiers are passed on as published; one that grades nothing is graded here. This server's own notes never get a tier. `GET /api/v1/tracks` also gives each title the community's tiers as `quality` |
-| `POST /api/v1/plex/{ratingKey}/generate?from_ms=` | A title has no notes: have the AI write some now, starting with the 20 minutes from `from_ms` |
-| `POST /api/v1/plex/{ratingKey}/generate?fill=true` | Maximalist: the title keeps its notes, and the AI writes notes for stretches of dialogue with none for the server's fill time (default 2 minutes). Poll the same way |
-| `POST /api/v1/plex/{ratingKey}/generate?more=true` | Find more: the title keeps every note, and the AI looks for facts none of them covers, anywhere in the film, placed clear of the existing notes. Also at the spec's `POST /api/v1/tracks/{path}/more` (poll `GET` of the same address). Poll the same way |
-| `GET /api/v1/plex/{ratingKey}/generate` | How that's going: `state` (idle, queued, working, done, failed, unavailable), `message`, `progress` (0 to 1), `notes`, `covered`, `can_start` and `reason` |
+[Read notes for a playing item](https://github.com/cmgfender/factrack-server/blob/main/docs/API.md) · [Open format and client libraries](https://github.com/cmgfender/factrack#show-factrack-in-your-app) · [Swift player](https://github.com/cmgfender/factrack-player)
 
-The API and the open format call a fact a *note*. `/openapi.json` describes every answer, field by field, and `/api/docs`
-shows it with your own titles. Facts and lists carry an `ETag`: send it back as `If-None-Match`, and an unchanged answer is
-an empty `304`.
+Your server provides interactive examples at `/api/docs` and a schema at `/openapi.json`. Start with a title already marked **Ready**.
 
-**Notes for a title that has none.** If `/.well-known/factrack` says `"generate": true`, a player can offer a button
-before playback. `POST …/generate` queues the title ahead of everything else, and the AI writes the stretch the viewer
-is about to watch first, so they can press play right away. Poll `GET …/generate` every few seconds and show its
-`message` and `progress`, and poll `…/notes` to show each note as it arrives. These notes follow the same proof rule as
-every AI note (each cites a source and quotes it word for word) and arrive with `reviewed: false`, so say they're
-unreviewed. Requests count toward the server's AI limits, and the owner can turn them off (Settings › Let apps ask for
-notes); `can_start: false` comes with a `reason` to show.
+<a id="try-it"></a>
+<a id="extra-sources"></a>
+<a id="other-ai-providers"></a>
+<a id="research-on-the-web-too"></a>
+<a id="options"></a>
 
-Every endpoint except `/bundle` takes `?level=light|medium|heavy`, `?set=official|all` and `?lang=en`, so an app can
-just show the master or let its users choose. Every endpoint also takes `?categories=` (kinds of notes, e.g. `goofs` or `trivia,details`) and `?source=server|community|both`: only this
-server's notes, only the community's, or this server's plus every community note it doesn't have yet, fitted to this
-copy. Without it, the server uses its own setting (Settings › How many facts › Where facts come from; default `both`).
+### Command line and optional generation
 
-A film with more than one cut (a director's cut and a theatrical cut) is timed on one of them. An app with no
-subtitles for its copy can pass `?edition=Theatrical%20Cut` (the cut's name, as Plex, Jellyfin or Emby give it) and
-`?duration_ms=` (its running time) on `/api/v1/tracks/{id}`, `/notes`, `.srt` and `.vtt`: the notes move to that cut,
-and notes in scenes it doesn't have are left out. The fit endpoint doesn't need them: dialogue tells it the cut.
-
-Maximalist is a server Amount, not a spec level: it plays every note (`set=all`) at Heavy spacing, and `GET /api/v1/tracks` reports it as `default.set` `all`, `default.level` `heavy` and `default.amount` `maximalist`. An app that offers Maximalist asks for `set=all&level=heavy`, and can ask for the empty stretches to be filled with `generate?fill=true`.
-
-**Facts on a phone, whatever the player (now playing, factrack SPEC 10.1).** Every player that streams from your Plex,
-Jellyfin or Emby tells it what it's playing, so the server can tell your phone: open **Now playing** (`/now`) in any
-phone's browser, or pair an app. Pairing: the app calls `POST /api/v1/pair` with its name, shows the `code` it gets,
-and polls `GET /api/v1/pair/{request}`; you approve that code under **Settings › Phones and tablets**, and the app gets
-a token once. With it (`Authorization: Bearer …`), `GET /api/v1/now-playing` lists your own playback (player, item,
-`position_ms` moved on to now, `state`, and `notes_url` for that copy's notes), `GET /api/v1/now-playing/events` sends
-the same as Server-Sent Events, and `POST /api/v1/now-playing/hooks` with an `https` url has the server post it there
-with the next ten minutes of notes, for push notifications. What you watch is never readable by another web site and
-nothing about it is saved. The [libraries](https://github.com/cmgfender/factrack#show-factrack-in-your-app) have a
-`Follower` that keeps a smooth clock between reports (SPEC 10.2). Plain folders have no players to follow.
-
-Apps don't need this server at all to show Factrack: the [libraries](https://github.com/cmgfender/factrack#show-factrack-in-your-app)
-read the community directly by default, and take `source: "server"` or `"both"` plus this server's address to use it.
-
-For Plex, both notes routes accept `?version=N` for the zero-based position in the scanned Plex `Media` array. A split film occupies one position. Unavailable and optimized copies retain their positions and return 404 when requested. Refresh the library after changing copies. Without `version`, the first available file supplies the timing. This choice controls notes served to the player. Plex manages its own subtitle menu.
-
-When Plex reports a unique active Media ID for a title with multiple copies, Now Playing returns its zero-based `media_version` and a versioned `notes_url`. Follow that URL to use the same copy as the viewer. If the selection is ambiguous or the scan predates this information, the unversioned behavior applies. Refresh the library after upgrading to populate the IDs. During the first Plex scan, a Now Playing response can include `reading: true` with an empty session list. Retry on the next poll. Hooks and event streams wait for the session to be identified.
-
-Interactive docs at `/api/docs`. The `…/generate` endpoints above also live at `/api/v1/media/{library}/{item}/generate`.
-Jellyfin (Webhook plugin) and Emby can call `/api/v1/media/webhook?kind=jellyfin|emby&key=…` (Settings shows it)
-for new titles. With plain media folders, Radarr and Sonarr can call `/api/v1/files/webhook?key=…` (Settings > Connect >
-Webhook, with On File Import, On File Upgrade and On Rename ticked). They also say which film or episode each file is, so its
-name doesn't have to. Plex Pass owners can add a Plex webhook to get tracks for new titles right away:
-copy its address from **Settings** (it ends in a secret `?key=…`, so strangers can't trigger work) into Plex under
-Settings > Webhooks. Upgrading from 0.3.1 or earlier? Copy the address again, because the old one without a key is
-now refused.
-
-## How facts are made
-
-1. Reads the movie's own English subtitles: a file next to it, a text track inside it, or the subtitles Plex downloaded
-   for it. That's the timeline facts get pinned to.
-2. Gathers sources: the Wikipedia article (found exactly via the IMDb ID) plus any text files you add.
-3. Asks an AI for facts. Every fact must quote a subtitle line and copy its evidence word for word from a source.
-4. Code throws out any fact whose quote isn't in the subtitles or whose evidence isn't in the source.
-5. A second AI pass fact-checks each fact against its evidence and drops anything unsupported.
-6. Writes the track, a `.srt` of facts next to your video, and a report of what was kept and dropped and why.
-
-## Try it
-
-```bash
-pip install git+https://github.com/cmgfender/factrack-server
-export ANTHROPIC_API_KEY=...   # or see "Other AI providers"
-
-factrack generate \
-  --subs "/mnt/user/media/Movies/The Shawshank Redemption (1994)/The Shawshank Redemption (1994).en.srt" \
-  --imdb tt0111161 --title "The Shawshank Redemption"
-```
-
-This writes `The Shawshank Redemption (1994).zxx.srt` next to the video. In Plex, refresh the movie's metadata, then
-pick the extra subtitle track. Plex can't give a subtitle file its own name, so apps name it after the language code:
-the Plex app shows "No linguistic content" (`.zxx`, facts only) and "Uncoded language" (`.mis`, dialogue and facts),
-Plezy shows ZXX and MIS, and some apps say Unknown. The codes aren't real languages, so they never replace real subtitles.
-Read `tt0111161.report.txt` to see every fact, its evidence, and what was rejected.
-
-Use `--out ./out` to write somewhere else while testing.
-
-### Extra sources
-
-Save any page's text to a `.txt` file and pass it with `--source`, for example an interview or a magazine article.
-An optional first line `URL: https://...` records where it came from. Don't use IMDb or other trivia sites: the
-community doesn't accept them as proof, so facts that rest on them can't be shared.
-Facts are always rewritten in the AI's own words, never copied.
-
-## Where facts come from
-
-By default the server reads the shared repository, `cmgfender/factrack`. In **Settings > Advanced settings > Community facts** you can:
-
-- **Change the default** to a fork, your group's repository, or a mirror (any host serving the same `dist` files).
-  Leave it empty to go back. Shared facts go to whichever repository is the default.
-- **Add more repositories.** They are read after the default, in order. Each adds the facts the ones before it
-  don't have, fitted to your copy of the film using its dialogue. Switch one off, remove it, or make it the default.
-- **Read a private repository.** Add a GitHub token (fine-grained, read-only Contents). It is sent to GitHub hosts
-  over HTTPS only, never to a mirror or another host.
-
-## Your facts and the community's
-
-A title shows two layers, merged each time it's used:
-
-- **The community's facts**, read fresh from the repositories (cached for an hour). They are never copied onto your
-  server, so new facts and fixes from the community reach you on the next scheduled check.
-- **Your layer**: facts written here (by you, the AI or an import), your edits of community facts, and the community
-  facts you hid. It lives in `tracks/{title}.json` and `tracks/{title}.layer` in the settings folder, and a
-  repository never changes it.
-
-Community facts lead the ranking, your facts fill the gaps, and a fact of yours that says the same thing as a
-community fact is left out. On a title's page:
-
-- **Share with the community** appears when you have saved facts to contribute. Use **Share on GitHub** beside
-  one fact or **Review & share** for the group. Opening a draft sends the fact, timing and first eligible proof
-  to GitHub. All sources stay in your local copy. If a proof quote exceeds 400 characters, shorten it to the
-  sentence that backs the fact. Check any pair flagged as a possible duplicate. Sign in, review the draft and
-  confirm the licence before submitting. Each part creates a separate issue that may be public. If a draft is too long, copy the supplied
-  text into the **Notes** box. The community checks submissions before adding them.
-- **Import facts** lets you paste facts or start with a template. **Check facts** previews additions, updates,
-  repeats and problems. You can save the valid facts and fix the rest later. Matching IDs update existing facts.
-  To replace the whole local set, fix any problems first. Open **Replace all local facts instead** and select
-  **Review replacement** to compare the totals. **Keep current facts** cancels. The previous set is backed up
-  when you confirm. Community facts stay in place.
-- **Send to Plex** writes the subtitle files now. With *Show new AI facts automatically* off in Settings,
-  new AI facts wait there as *Ready to review*.
-- **More > Replace unchecked drafts** requests new drafts. Factrack keeps facts you wrote, imported or checked and
-  corrections saved since the server began recording edits. Older unchecked corrections may look like untouched drafts.
-  Use **Find more** to keep every fact, or **Backups** to restore a previous version.
-- **Settings > Advanced > Backup** downloads everything (settings, your facts, each title's status) as one file, and puts
-  it back on this server or another. It leaves out sign-ins and keys unless you tick them, which needs a password set.
-- **More > Backups** lists earlier versions of your facts (saved before the AI rewrites them or an import replaces them). **Restore** puts one
-  back and keeps the current facts as another backup.
-
-Settings > Advanced settings > *Schedule* > *Scheduled check* sets how often the server looks for new titles and new community facts (every
-hour to once a week, starting at an hour you pick).
-
-## Other AI providers
-
-| Provider | Settings |
-| --- | --- |
-| Claude (default) | `ANTHROPIC_API_KEY`; optional `FACTRACK_MODEL` (default `claude-opus-5-5`), `FACTRACK_EFFORT` |
-| Gemini (Google) | `FACTRACK_PROVIDER=gemini`, `GEMINI_API_KEY` (from aistudio.google.com); optional `FACTRACK_MODEL` (default `gemini-4-carbon`) |
-| Any OpenAI-compatible API (OpenAI, OpenRouter, LM Studio, vLLM) | `FACTRACK_PROVIDER=openai`, `FACTRACK_BASE_URL`, `FACTRACK_MODEL` (default `gpt-6.2-sol` on OpenAI itself), `FACTRACK_API_KEY` |
-| Ollama | `FACTRACK_PROVIDER=ollama`, `FACTRACK_MODEL=llama3.1:70b`, optional `FACTRACK_BASE_URL=http://unraid:11434/v1` |
-
-Local models invent more facts and are worse at copying evidence exactly, so expect more rejected facts.
-
-When Google or OpenAI retires a model, a saved setting that still names it moves to the replacement the next time the server starts, and the log says so (for example `gemini-2.5-pro` becomes `gemini-4-carbon`, `gpt-5` becomes `gpt-6.2-sol`). A retired `FACTRACK_MODEL` is swapped the same way, with a warning to update it.
-
-### Research on the web too
-
-By default the AI writes facts only from the title's Wikipedia article. Settings > *Research on the web too* also
-gives it up to 5 more articles: the ones Wikipedia cites, and (with Claude or Gemini) what their web search finds.
-The proof rules don't change:
-
-- The server fetches each page itself, and a fact is kept only if its proof quote is found word for word in that
-  page's text. The proof links to the page and records the day it was read.
-- IMDb and other trivia sites are never read (the community doesn't accept them as proof), nor Wikipedia mirrors,
-  social media or video sites. One page per site.
-- Only pages on the public internet: an address that leads to your home network, at any redirect, is refused.
-
-It costs more per title, because the AI reads more.
-
-## Options
-
-`factrack generate --help` lists everything. Useful ones: `--max-notes 20`, `--min-gap 60` (seconds between facts),
-`--no-verify` (skip the fact-check pass), `--lang zxx` (subtitle language code), `--source FILE` (repeatable).
+The [command-line tutorial](https://github.com/cmgfender/factrack-server/blob/main/docs/COMMAND-LINE.md) walks through rendering a saved track, fitting it to another copy and generating a track in a separate folder. See [extra sources](https://github.com/cmgfender/factrack-server/blob/main/docs/COMMAND-LINE.md#extra-sources), [provider settings](https://github.com/cmgfender/factrack-server/blob/main/docs/COMMAND-LINE.md#providers), [web research](https://github.com/cmgfender/factrack-server/blob/main/docs/LIBRARY.md#try-optional-generation) and [command options](https://github.com/cmgfender/factrack-server/blob/main/docs/COMMAND-LINE.md#options).
 
 ## Development
 
+From a checkout with Python 3.10 or newer and FFmpeg installed, use a virtual environment. CI uses Python 3.12. Run these commands on a development machine with test data.
+
 ```bash
-pip install -e '.[dev]' -c constraints.txt && pytest           # unit tests, offline
-python -m playwright install chromium
-python tests/e2e/run_e2e.py /tmp/e2e        # whole product in a real browser, screenshots in /tmp/e2e/shots
-factrack serve                              # web UI on :8642 with settings in ./data
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -e '.[dev]' -c constraints.txt
+python -m pytest -q
+python -m playwright install chromium webkit
+CHECK_WEBKIT=1 python tests/e2e/run_e2e.py /tmp/e2e
+python tests/e2e/survey.py
 ```
 
-The end-to-end test uses real video files (made with ffmpeg) and a simulated Plex, Wikipedia, community repo and AI.
+The walkthrough uses generated videos and simulated services. Find screenshots under `/tmp/e2e/shots`. Run `factrack serve` to open a development server on port 8642 with settings in `./data`. The [Jellyfin plugin checks](https://github.com/cmgfender/factrack-server/blob/main/integrations/jellyfin/README.md#build-and-check) use a separate project.
 
 ## FAQ
 
-**What is the Factrack server?**
-A free, open-source, self-hosted server that adds facts to the movies and shows in your library. Every fact
-carries its proof (the exact source passage and a link), and facts reach any player as an extra subtitle track.
+**Do I need Plex Pass, a paid account or a plugin?** Community facts work without all three. Plex Pass is relevant to the optional Plex webhook. Your media server may require its own sign-in.
 
-**How do I install it on Unraid?**
-Open **Apps** in the Unraid web UI, search for **Factrack** and click **Install** ([its Community Apps page](https://ca.unraid.net/apps/factrack-1cw3r1v1aerls7)). Point **Media** at the share your
-media server uses (read/write), apply, and open the WebUI on port 8642. The setup wizard does the rest.
+**What if I only have picture subtitles?** Factrack can use the times of Blu-ray PGS or DVD VobSub cues for community facts when they match clearly. Add English text for combined dialogue or generation.
 
-**Can I run it without Unraid?**
-Yes. Any machine with Docker works, amd64 or arm64: see [Run it](https://github.com/cmgfender/factrack-server#run-it-on-unraid-or-any-docker-host). It's one
-container with no database server.
+**Can I read facts without changing anyone’s subtitles?** Open [Now playing](https://github.com/cmgfender/factrack-server/blob/main/docs/WATCHING.md#follow-playback-on-a-phone) on your phone while streaming from Plex, Jellyfin or Emby.
 
-**Does it need Plex Pass?**
-No. New titles are found by asking your media server every 10 minutes. A Plex webhook (a Plex Pass feature) only
-makes it faster.
-
-**Do I need an AI key?**
-No. Community facts are free and need no key. An AI key (Claude, Gemini, any OpenAI-compatible API or Ollama) only
-lets the server write facts for titles the community hasn't covered, within daily and monthly limits you set.
-**Stop the AI**, in the Library while a long job runs, lets the rest of it go on without the AI.
-
-**Why can't I find the Factrack subtitle track?**
-Check that the server's media folder is the same share your media server uses, with read/write access, and that the
-Plex library uses local media assets. Then refresh the title's metadata. Plex can't name a subtitle file, so apps
-show it by its code: "No linguistic content" (ZXX) is facts only, "Uncoded language" (MIS) is dialogue and facts.
-**Settings > Check setup** says what to fix.
-
-**Which subtitles does it need?**
-Text English subtitles for each title: a `.srt` next to the video, a text track inside it, or ones Plex downloaded.
-If a rip only has picture subtitles (Blu-ray PGS, DVD VobSub), Factrack can't read the words, but it can use the times
-they appear to place community facts. When those times don't clearly match, it asks for a text file instead of guessing.
-The AI and the dialogue + facts track always need text.
-
-**Is there an Apple TV app?**
-Yes, in beta. [Factrack for Apple TV](https://github.com/cmgfender/factrack-server#the-apple-tv-app) shows facts as pop-ups over your Plex library.
-It's a separate app with a subscription, also when you use your own server. The server itself works with any player.
-
-**Is it free?**
-Yes. The server is MIT-licensed, with no accounts, ads or tracking, and everything stays in your settings folder.
+**Why is my title missing?** Check the [library match, mount and permissions](https://github.com/cmgfender/factrack-server/blob/main/docs/TROUBLESHOOTING.md). The community may have no track for that movie or episode yet.
 
 ## Support the project
 
@@ -435,11 +195,9 @@ source, so all of it can be read and checked.
 
 ## Help and problems
 
-- **Something broke?** Open **Settings > Check setup**, press **Download diagnostics** (it leaves out your tokens and
-  keys) and attach the zip to a [new issue](https://github.com/cmgfender/factrack-server/issues/new/choose). The log
-  is `logs/factrack.log` in the settings folder.
-- **A fact is wrong?** Edit or delete it on the title's page (that changes only your server). To fix it for everyone,
-  use [Report a wrong fact](https://github.com/cmgfender/factrack/issues/new?template=wrong-note.yml).
+- [Troubleshoot a missing track, timing problem or failed connection](https://github.com/cmgfender/factrack-server/blob/main/docs/TROUBLESHOOTING.md). Start with **Settings → Check setup → Check now**.
+- [Report a server bug](https://github.com/cmgfender/factrack-server/issues/new/choose). Include your server version, player, steps and what you expected. Review diagnostics for private details before sharing.
+- [Report a wrong community fact](https://github.com/cmgfender/factrack/issues/new?template=wrong-note.yml). Editing a fact on your own server only changes your copy.
 - **A security problem?** Please report it privately: see [SECURITY.md](https://github.com/cmgfender/factrack-server/blob/main/SECURITY.md).
 - **Anything else:** help@charleschuckcharlie.com for help, info@charleschuckcharlie.com for everything else.
 - **Unraid:** [the Community Apps listing](https://ca.unraid.net/apps/factrack-1cw3r1v1aerls7) links here; the template is [`unraid/factrack.xml`](https://github.com/cmgfender/factrack-server/blob/main/unraid/factrack.xml) and
@@ -453,7 +211,7 @@ The Docker image is built on the official Python image and holds a small FFmpeg 
 under its own license (FFmpeg: LGPL 2.1 or later). Python's source is at
 [hub.docker.com/_/python](https://hub.docker.com/_/python), FFmpeg's at
 [sources.debian.org](https://sources.debian.org/src/ffmpeg/), and how it is built is in
-[`docker/build-ffmpeg.sh`](docker/build-ffmpeg.sh). The image names the exact version and holds the license in
+[`docker/build-ffmpeg.sh`](https://github.com/cmgfender/factrack-server/blob/main/docker/build-ffmpeg.sh). The image names the exact version and holds the license in
 `/usr/local/share/doc/ffmpeg/`.
 
 When it researches on the web, factrack-server names itself
@@ -462,4 +220,3 @@ asks it not to read.
 
 Factrack is an independent project, not affiliated with or endorsed by Plex, Jellyfin, Emby, Unraid or any studio
 or TV channel. Their names are used only to say what Factrack works with.
-
