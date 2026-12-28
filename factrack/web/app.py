@@ -1250,6 +1250,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         return Response(data, media_type="application/zip",
                         headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
+    backup_lock = threading.Lock()
+
     @app.post("/api/ui/backup")
     def download_backup(body: dict = Body(default={})):
         """Settings, facts and each title's status in one file. Sign-ins and keys only with the server's password: on
@@ -1261,7 +1263,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                                     "could download your sign-ins and keys.")
             if not auth.check_password(str(body.get("password") or ""), store.settings.ui_password_hash):
                 raise HTTPException(403, "The password isn't right.")
-        data = backup_mod.make(store, with_secrets=sign_ins)
+        with backup_lock:
+            data = backup_mod.make(store, with_secrets=sign_ins)
         name = "factrack-backup-" + time.strftime("%Y%m%d-%H%M") + ".zip"
         log.info("Backup downloaded (%d KB, %s sign-ins and keys)", len(data) // 1024, "with" if sign_ins else "without")
         return Response(data, media_type="application/zip",
@@ -1271,15 +1274,21 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     async def restore_backup_file(request: Request):
         """Put a backup back (the .zip itself is the body). What was here is kept as before-restore.zip."""
         from starlette.concurrency import run_in_threadpool
-        return await run_in_threadpool(_restore_backup, await request.body())
+        def put_back(data):
+            if not backup_lock.acquire(blocking=False):
+                raise HTTPException(409, "A backup or restore is in progress. Wait for it to finish and try again.")
+            try:
+                return _restore_backup(data)
+            finally:
+                backup_lock.release()
+
+        return await run_in_threadpool(put_back, await request.body())
 
     def _restore_backup(data: bytes) -> dict:
         try:
             files = backup_mod.read(data)
         except backup_mod.BadBackup as e:
             raise HTTPException(400, str(e))
-        if not service.queue.empty() or service.current is not None:
-            raise HTTPException(409, "Factrack is working on titles just now. Restore when it's done.")
 
         def inside(folder: str) -> bool:
             try:
@@ -1295,13 +1304,17 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             raise HTTPException(400, f"A setting in this backup isn't right: {e.detail}.")
         before = {k: getattr(store.settings, k) for k in RENDER_KEYS}
         try:
-            backup_mod.restore(store, files, settings)
+            with service.restoring():
+                backup_mod.restore(store, files, settings)
+        except LibrarySelectionError as e:
+            raise HTTPException(409, str(e))
+        except backup_mod.IncompleteRestore as e:
+            raise HTTPException(500, str(e))
         except OSError as e:
             log.exception("Restoring a backup failed")
-            raise HTTPException(500, f"Couldn't write the backup: {e.strerror or e}. What was here before is in "
-                                "before-restore.zip in the settings folder.")
+            raise HTTPException(500, f"Couldn't finish restoring the backup. {e.strerror or e}. Check the settings "
+                                "folder's free space and permissions, then check the server log before retrying.")
         devices.reload()
-        service.restored()
 
         def catch_up():
             try:

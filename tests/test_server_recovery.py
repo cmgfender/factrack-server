@@ -200,6 +200,17 @@ class NotificationTests(LocalStore):
         self.drain()
         self.assertFalse(self.sent)
 
+    def test_problem_resolved_during_failed_send_is_not_retried(self):
+        def recover(request):
+            self.n.title("Film", "error", "ready")
+            return httpx.Response(503)
+        self.n.transport = httpx.MockTransport(recover)
+        self.n.title("Film", "new", "error", "Drive offline")
+        self.drain()
+        self.n.transport = httpx.MockTransport(self.receive)
+        self.drain()
+        self.assertEqual([b["event"] for _, b in self.sent], ["facts"])
+
 
 class PlaybackTests(unittest.TestCase):
     def setUp(self):

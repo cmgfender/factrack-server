@@ -84,6 +84,7 @@ class Notifier:
         self._thread: threading.Thread | None = None
         self._sources: dict[str, tuple[int, bool]] = {}  # source -> looks in a row it failed, and was that reported
         self._said: dict[str, tuple[str, float]] = {}  # source -> what was last reported about it, and when
+        self._sending: dict[int, dict] = {}  # a title may recover before an HTTP failure returns
         self._unsent: list[tuple] = []  # due time, tries, message, source and affected titles
 
     def reset(self) -> None:
@@ -111,6 +112,8 @@ class Notifier:
 
     def _discard(self, item) -> None:
         for rows in self._waiting.values():
+            rows.pop(item, None)
+        for rows in self._sending.values():
             rows.pop(item, None)
         for _, _, _, _, rows in self._unsent:
             if rows:
@@ -223,6 +226,8 @@ class Notifier:
             if source is not None and source not in self._sources:
                 return
             url, kind, _ = current
+            if rows is not None:
+                self._sending[id(rows)] = rows
         try:
             send(url, kind or kind_of(url), event, head, text, titles, transport=self.transport)
         except (httpx.HTTPError, ValueError, UnicodeError) as e:
@@ -232,11 +237,16 @@ class Notifier:
                         ". Trying again later" if again else "")
             if again:
                 with self._lock:
-                    if self._sync() is not current or (source is not None and source not in self._sources):
+                    if (self._sync() is not current or (source is not None and source not in self._sources)
+                            or (rows is not None and not rows)):
                         return
                     retry = (self.clock() + RETRY_S[tries], tries + 1, (event, head, text, titles), source, rows)
                     self._unsent = [*self._unsent, retry][-20:]
                     self._wake()
+        finally:
+            if rows is not None:
+                with self._lock:
+                    self._sending.pop(id(rows), None)
 
 
 def trouble(e: Exception) -> str:

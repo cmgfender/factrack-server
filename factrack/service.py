@@ -448,9 +448,13 @@ class Service:
                 self.notifier.reset()
             return [source for source in active if source != kind] if not disconnect else []
 
-    def restored(self) -> None:
-        """The settings folder was replaced by a backup: nothing read from the old one counts any more."""
+    @contextmanager
+    def restoring(self):
+        """Keep scans and late folder results out of the restore. Invalidate them only on success."""
         with self._scan_lock, self._media_lock:
+            if not self.queue.empty() or self.current is not None or self._triggers or self._rendering:
+                raise LibrarySelectionError("Factrack is working on titles just now. Restore when it's done.")
+            yield
             self._cancel_lookups()
             self.connection_revision = secrets.token_hex(12)
             self.index_loaded = False
