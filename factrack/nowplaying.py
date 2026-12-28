@@ -89,7 +89,7 @@ def server_sessions(rows, user_id: str) -> list[dict]:
                     "item": str(it.get("Id") or ""), "title": text(it.get("Name")), "episode": episode,
                     "state": "paused" if ps.get("IsPaused") else "playing",
                     "position_ms": max(0, (_int(ps.get("PositionTicks")) or 0) // 10_000),
-                    "rate": float(rate) if isinstance(rate, (int, float)) and rate > 0 else 1.0})
+                    "rate": float(rate) if type(rate) in (int, float) and 0 < rate <= 100 else 1.0})
     return [s for s in out if s["id"] and s["item"]]
 
 
@@ -663,6 +663,15 @@ class Follow:
             self._sending[url] = (future, (url, fk), w, version, now, failures)
 
     def _post(self, url: str, fk: str, watcher: Watcher, version: int, notes: dict) -> tuple[bool, float]:
+        # Name resolution can stall while playback stops, seeks or changes
+        # viewers. Finish it before taking the final snapshot and checking it.
+        if self._stop.is_set() or watcher.hook_version() != version:
+            return False, time.monotonic()
+        if getattr(self.devices, "resolves_inside", _resolves_inside)(urlsplit(url).hostname or ""):
+            # The name was public when the hook was added and has since been pointed at this network.
+            log.warning("Now-playing hook at %s now leads to this server's own network: not sent",
+                        urlsplit(url).hostname)
+            return False, time.monotonic()
         # Fitting and waiting for a worker both take time. Read the current clock
         # from memory at delivery, without another poll or another subtitle fit.
         follow = json.loads(fk)
@@ -675,11 +684,6 @@ class Follow:
         # A stop, seek, outage or change of receiver can invalidate queued work.
         if (self._stop.is_set() or self.watcher_for() is not watcher or (url, follow) not in self.devices.hooks()
                 or watcher.hook_version() != version):
-            return False, time.monotonic()
-        if getattr(self.devices, "resolves_inside", _resolves_inside)(urlsplit(url).hostname or ""):
-            # The name was public when the hook was added and has since been pointed at this network.
-            log.warning("Now-playing hook at %s now leads to this server's own network: not sent",
-                        urlsplit(url).hostname)
             return False, time.monotonic()
         try:
             response = self.client.post(url, json=body)

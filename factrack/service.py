@@ -225,7 +225,8 @@ class Service:
         self._lookup_todo: list[dict] = []
         self._lookup_lock = threading.Lock()
         self._lookup_thread: threading.Thread | None = None
-        self._lookup_wait = threading.Event().wait  # how a pause is taken when Wikidata doesn't answer
+        self._lookup_cancel = threading.Event()
+        self._lookup_wait = self._lookup_cancel.wait  # how a pause is taken when Wikidata doesn't answer
         self._told: dict[str, dict] = {}  # what Radarr and Sonarr said about files not read yet (folders.told)
         self.http_transport = http_transport
         self._repo_http: tuple | None = None  # (transport, client): the connection kept for reading repositories
@@ -443,17 +444,21 @@ class Service:
                 self._resume.clear()
                 self._resume_job.clear()
                 self._switched = True
+                self._cancel_lookups()
+                self.notifier.reset()
             return [source for source in active if source != kind] if not disconnect else []
 
     def restored(self) -> None:
         """The settings folder was replaced by a backup: nothing read from the old one counts any more."""
-        with self._media_lock:
+        with self._scan_lock, self._media_lock:
+            self._cancel_lookups()
             self.connection_revision = secrets.token_hex(12)
             self.index_loaded = False
             self.items, self.libraries, self.scan_errors = {}, [], {}
             self._title_groups = None
             self._resume.clear()
             self._resume_job.clear()
+        self.notifier.reset()
         with self._receipt_lock:
             self._receipts_by_digest = None
         self.forget_community(None)
@@ -708,6 +713,15 @@ class Service:
     LOOKUP_RETRY_S = 7 * 86400  # a title not found is tried again a week later (catalogues grow)
     LOOKUP_PAUSES_S = (60, 120, 300, 900, 1800)  # when Wikidata is too busy or can't be reached, then the next scan
 
+    def _cancel_lookups(self) -> None:
+        """A disconnected folder's pending requests and late replies no longer belong to this library."""
+        with self._lookup_lock:
+            self._lookup_todo.clear()
+            self._lookup_cancel.set()
+            self._lookup_cancel = threading.Event()
+            self._lookup_wait = self._lookup_cancel.wait
+            self._lookup_thread = None
+
     def _queue_lookups(self, todo: list[dict]) -> None:
         done = self.store.lookups()
         now = time.time()
@@ -720,17 +734,19 @@ class Service:
             queued = {t["path"] for t in self._lookup_todo}
             self._lookup_todo += [t for t in fresh if t["path"] not in queued]
             if self._lookup_thread is None or not self._lookup_thread.is_alive():
-                self._lookup_thread = threading.Thread(target=self._run_lookups, daemon=True)
+                self._lookup_thread = threading.Thread(target=self._run_lookups, args=(self._lookup_cancel,), daemon=True)
                 self._lookup_thread.start()
 
-    def _run_lookups(self) -> None:
+    def _run_lookups(self, cancel: threading.Event | None = None) -> None:
+        cancel = cancel or self._lookup_cancel
         searched: dict = {}  # every episode of a show has the same name to look up: once per run is enough
         failed = 0  # times in a row that nobody answered
         while True:
             with self._lookup_lock:
-                if not self._lookup_todo:
+                if cancel.is_set() or not self._lookup_todo:
                     return
                 t = self._lookup_todo.pop(0)
+                wait = self._lookup_wait
             before = self.store.lookups().get(t["path"])
             try:
                 found = self.look_up(t, searched)
@@ -742,6 +758,8 @@ class Service:
                 # Offline, or too many questions: wait, then go on with the same title. Asking about every other
                 # title right away got the same answer for all of them, and left them without facts until the next day.
                 with self._lookup_lock:
+                    if cancel.is_set():
+                        return
                     if failed >= len(self.LOOKUP_PAUSES_S):
                         self._lookup_todo.clear()
                     else:
@@ -761,22 +779,33 @@ class Service:
                 minutes = -(-pause // 60)
                 log.info("Wikidata didn't answer (%s). %d title%s waiting to be looked up; trying again in %d minute%s",
                          code or type(e).__name__, left, "" if left == 1 else "s", minutes, "" if minutes == 1 else "s")
-                self._lookup_wait(pause)
+                wait(pause)
                 continue
             failed = 0
-            if (self.store.lookups().get(t["path"]) or {}).get("by") == "arr":
-                continue  # Radarr or Sonarr said which title it is meanwhile
-            cached = found.pop("cached", False)
-            self.store.save_lookup(t["path"], found)
-            if found.get("ids"):
-                self._refresh_file(t["path"])
-            elif lookup_mod.outdated(before):  # a title it got wrong loses that title's notes
-                self._unmatched(t["path"], before)
-            for k, it in [(k, it) for k, it in list(self.items.items()) if t["path"] in it.files]:
-                if not self._known_at_last(k, it) and self.store.get_state(k).get("message") == LOOKING_UP:
-                    self.store.set_state(k, message=it.unmatched_reason())
+            # Serialize only the commit with scans. The remote request must
+            # never delay disconnecting or allow a late reply to repopulate it.
+            with self._scan_lock:
+                if cancel.is_set():
+                    return
+                if (self.store.lookups().get(t["path"]) or {}).get("by") == "arr":
+                    continue  # Radarr or Sonarr said which title it is meanwhile
+                cached = found.pop("cached", False)
+                try:
+                    self._apply_lookup(t["path"], found, before)
+                except OSError as e:
+                    log.warning("Couldn't apply the match for %s: %s. The next folder scan will try again.", t["path"], e)
             if not cached:
                 time.sleep(0.5)  # be gentle with Wikidata
+
+    def _apply_lookup(self, path: str, found: dict, before: dict | None) -> None:
+        self.store.save_lookup(path, found)
+        if found.get("ids"):
+            self._refresh_file(path)
+        elif lookup_mod.outdated(before):  # a title it got wrong loses that title's notes
+            self._unmatched(path, before)
+        for k, it in list(self.items.items()):
+            if path in it.files and not self._known_at_last(k, it) and self.store.get_state(k).get("message") == LOOKING_UP:
+                self.store.set_state(k, message=it.unmatched_reason())
 
     def _unmatched(self, path: str, before: dict) -> None:
         """An earlier lookup matched this file by name to a title it can't surely be (more than one has the name): the
@@ -4576,9 +4605,14 @@ class Service:
             finally:
                 try:
                     item = self.items.get(key)
-                    if item and trigger not in (None, "manual", "regenerate", "fill-manual", "more-manual"):
-                        st = self.store.get_state(key)  # (a button someone just pressed answers on the page)
-                        self.notifier.title(item.label, before, st.get("status"), str(st.get("message") or ""))
+                    if item and trigger is not None:
+                        st = self.store.get_state(key)
+                        if trigger in ("manual", "regenerate", "fill-manual", "more-manual"):
+                            # The page answers a button press. Forget superseded automatic alerts too.
+                            if before != st.get("status"):
+                                self.notifier.forget(item.label, key)
+                        else:
+                            self.notifier.title(item.label, before, st.get("status"), str(st.get("message") or ""), key)
                 except Exception:  # noqa: BLE001 - a notification never stops the titles after this one
                     log.exception("Noting %s for a notification failed", key)
                 self._stamps.pop(key, None)

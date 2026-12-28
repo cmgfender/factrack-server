@@ -52,7 +52,15 @@ def read_srt(path: str | Path) -> list[Cue]:
         return parse_srt(raw[4:].decode("utf-32-le" if raw[0] == 0xFF else "utf-32-be", errors="replace").rstrip("\ufffd"))
     if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
         return parse_srt(raw[2:].decode("utf-16-le" if raw[0] == 0xFF else "utf-16-be", errors="replace").rstrip("\ufffd"))
-    zeros = raw[:4096].count(b"\x00")
+    # Dense non-Latin dialogue may contain too few zero bytes to tell the
+    # encoding by counting. The timing arrow is ASCII even in those files.
+    sample = raw[:4096]
+    if b"\x00" in sample:
+        for enc, width in (("utf-32-le", 4), ("utf-32-be", 4), ("utf-16-le", 2), ("utf-16-be", 2)):
+            offset = sample.find("-->".encode(enc))
+            if offset >= 0 and offset % width == 0:
+                return parse_srt(raw.decode(enc, errors="replace").rstrip("\ufffd"))
+    zeros = sample.count(b"\x00")
     if len(raw) >= 4 and zeros * 3 > len(raw[:4096]):
         if raw[:4096].count(b"\x00\x00\x00") * 6 > len(raw[:4096]):
             enc = "utf-32-le" if raw[1:4] == b"\x00\x00\x00" else "utf-32-be"

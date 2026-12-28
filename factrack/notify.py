@@ -78,29 +78,65 @@ class Notifier:
     def __init__(self, store, idle, transport: httpx.BaseTransport | None = None, clock=time.monotonic):
         self.store, self.idle, self.transport, self.clock = store, idle, transport, clock
         self._lock = threading.Lock()
-        self._waiting: dict[str, list[tuple[str, str]]] = {"facts": [], "review": [], "problem": []}
+        self._destination = None
+        self._waiting: dict[str, dict[tuple[str, str], str]] = {"facts": {}, "review": {}, "problem": {}}
         self._first = self._last = 0.0
         self._thread: threading.Thread | None = None
         self._sources: dict[str, tuple[int, bool]] = {}  # source -> looks in a row it failed, and was that reported
         self._said: dict[str, tuple[str, float]] = {}  # source -> what was last reported about it, and when
-        self._unsent: list[tuple[float, int, tuple]] = []  # (when to try again, tries so far, what _send was given)
+        self._unsent: list[tuple] = []  # due time, tries, message, source and affected titles
+
+    def reset(self) -> None:
+        """A different library or a restored configuration starts with no old alerts."""
+        with self._lock:
+            self._destination = None
+            self._sync()
+
+    def _sync(self) -> tuple:
+        """With the lock held. Never forward pending titles to a different destination."""
+        with self.store._lock:
+            s = self.store.settings
+            current = (s.notify_url, s.notify_kind, self.store.notify_revision)
+        if self._destination != current:
+            self._destination = current
+            self._waiting = {k: {} for k in self._waiting}
+            self._unsent.clear()
+            self._sources.clear()
+            self._said.clear()
+        return self._destination
 
     def wanted(self, event: str) -> bool:
         s = self.store.settings
         return bool(s.notify_url) and (s.notify_problems if event == "problem" else s.notify_facts)
 
-    def title(self, label: str, before: str | None, after: str | None, message: str = "") -> None:
-        """A title the queue finished: worth a word when it newly shows facts, waits for a review, or newly failed."""
-        event = {"ready": "facts", "review": "review", "error": "problem"}.get(after or "")
-        if not event or before == after or (event == "facts" and before == "empty") or not self.wanted(event):
-            return
+    def _discard(self, item) -> None:
+        for rows in self._waiting.values():
+            rows.pop(item, None)
+        for _, _, _, _, rows in self._unsent:
+            if rows:
+                rows.pop(item, None)
+
+    def forget(self, label: str, key: str) -> None:
         with self._lock:
+            self._discard((label, key))
+
+    def title(self, label: str, before: str | None, after: str | None, message: str = "", key: str = "") -> None:
+        """Coalesce changes for a title without merging distinct library items with the same name."""
+        if before == after:
+            return
+        event = {"ready": "facts", "review": "review", "error": "problem"}.get(after or "")
+        with self._lock:
+            self._sync()
+            item = (label, key)
+            was_empty = not any(self._waiting.values())
+            self._discard(item)
+            if not event or (event == "facts" and before == "empty") or not self.wanted(event):
+                return
             now = self.clock()
-            if not any(self._waiting.values()):
+            if was_empty:
                 self._first = now
             self._last = now
-            if label not in (x for x, _ in self._waiting[event]):
-                self._waiting[event].append((label, message))
+            self._waiting[event][item] = message
             self._wake()
 
     def _run(self) -> None:
@@ -122,55 +158,73 @@ class Notifier:
     def retry(self) -> None:
         """Messages that didn't get through: the internet was down for a while, or Discord asked to slow down."""
         with self._lock:
+            destination = self._sync()
             now = self.clock()
             due = [u for u in self._unsent if u[0] <= now]
             self._unsent = [u for u in self._unsent if u[0] > now]
-        for _, tries, args in due:
-            over = args[0] == "problem" and not args[3] and not self._sources  # the media server is back since
-            if self.wanted(args[0]) and not over:
-                self._send(*args, tries=tries)
+        for _, tries, args, source, rows in due:
+            if rows is not None:
+                if rows:
+                    self._batch(args[0], rows, destination, tries)
+            else:
+                self._send(*args, tries=tries, destination=destination, source=source)
 
     def tick(self) -> None:
         """Send what's waiting once the queue has gone quiet, or it has waited long enough."""
         with self._lock:
+            destination = self._sync()
             now = self.clock()
             if not any(self._waiting.values()) or not (
                     (self.idle() and now - self._last >= QUIET_S) or now - self._first >= WAIT_S):
                 return
-            waiting, self._waiting = self._waiting, {k: [] for k in self._waiting}
+            waiting, self._waiting = self._waiting, {k: {} for k in self._waiting}
         for event, rows in waiting.items():
-            if not rows or not self.wanted(event):
-                continue
-            titles, n = [label for label, _ in rows], len(rows)
-            if event == "facts":
-                head, text = ("Facts are ready" if n == 1 else f"Facts are ready for {n} titles"), _named(titles)
-            elif event == "review":
-                head = "New facts are waiting for your review"
-                text = f"{_named(titles)}. Open the title in Factrack to check them."
-            else:
-                head = "A title needs a look" if n == 1 else f"{n} titles need a look"
-                text = f"{_named(titles)}. {rows[0][1]}"
-            self._send(event, head, text, titles)
+            if rows:
+                self._batch(event, rows, destination)
+
+    def _batch(self, event, rows, destination, tries=0):
+        titles, n = [label for label, _ in rows], len(rows)
+        if event == "facts":
+            head, text = ("Facts are ready" if n == 1 else f"Facts are ready for {n} titles"), _named(titles)
+        elif event == "review":
+            head = "New facts are waiting for your review"
+            text = f"{_named(titles)}. Open the title in Factrack to check them."
+        else:
+            head = "A title needs a look" if n == 1 else f"{n} titles need a look"
+            text = f"{_named(titles)}. {next(iter(rows.values()))}"
+        self._send(event, head, text, titles, tries, destination=destination, rows=rows)
 
     def sources(self, errors: dict[str, str]) -> None:
-        """Each look at the media server: said once when it has failed twice in a row (a restart fails one look),
-        and again only after it has worked in between, for the same trouble at most once a day."""
-        for source in list(self._sources):
-            if source not in errors:
-                del self._sources[source]
-        for source, why in errors.items():
-            looks, told = self._sources.get(source, (0, False))
-            before, at = self._said.get(source, ("", 0.0))
-            if (looks and not told and (why != before or self.clock() - at >= SAME_S)
-                    and self.wanted("problem")):
-                told, self._said[source] = True, (why, self.clock())
-                self._send("problem", "Factrack can't read your media", why)
-            self._sources[source] = looks + 1, told
+        """Report a source after two failed looks, at most once a day for the same trouble."""
+        pending = []
+        with self._lock:
+            destination = self._sync()
+            for source in list(self._sources):
+                if source not in errors:
+                    del self._sources[source]
+            self._unsent = [u for u in self._unsent if u[3] is None or errors.get(u[3]) == u[2][2]]
+            for source, why in errors.items():
+                looks, told = self._sources.get(source, (0, False))
+                before, at = self._said.get(source, ("", 0.0))
+                if (looks and not told and (why != before or self.clock() - at >= SAME_S)
+                        and self.wanted("problem")):
+                    told, self._said[source] = True, (why, self.clock())
+                    pending.append((source, why))
+                self._sources[source] = looks + 1, told
+        for source, why in pending:
+            self._send("problem", "Factrack can't read your media", why, destination=destination, source=source)
 
-    def _send(self, event: str, head: str, text: str, titles: list[str] = (), tries: int = 0) -> None:
-        s = self.store.settings
+    def _send(self, event: str, head: str, text: str, titles: list[str] = (), tries: int = 0,
+              *, destination=None, source=None, rows=None) -> None:
+        with self._lock:
+            current = self._sync()
+            if (destination is not None and current is not destination) or not self.wanted(event):
+                return
+            if source is not None and source not in self._sources:
+                return
+            url, kind, _ = current
         try:
-            send(s.notify_url, s.notify_kind or kind_of(s.notify_url), event, head, text, titles, transport=self.transport)
+            send(url, kind or kind_of(url), event, head, text, titles, transport=self.transport)
         except (httpx.HTTPError, ValueError, UnicodeError) as e:
             gone = isinstance(e, httpx.HTTPStatusError) and e.response.status_code < 500 and e.response.status_code != 429
             again = not gone and isinstance(e, httpx.HTTPError) and tries < len(RETRY_S)
@@ -178,7 +232,10 @@ class Notifier:
                         ". Trying again later" if again else "")
             if again:
                 with self._lock:
-                    self._unsent = [*self._unsent, (self.clock() + RETRY_S[tries], tries + 1, (event, head, text, titles))][-20:]
+                    if self._sync() is not current or (source is not None and source not in self._sources):
+                        return
+                    retry = (self.clock() + RETRY_S[tries], tries + 1, (event, head, text, titles), source, rows)
+                    self._unsent = [*self._unsent, retry][-20:]
                     self._wake()
 
 

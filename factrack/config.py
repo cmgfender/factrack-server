@@ -253,6 +253,7 @@ class Store:
         self._track_locks = [threading.RLock() for _ in range(128)]
         self._clear_unfinished()
         self.settings = self._load_settings()
+        self.notify_revision = 0  # removing and then re-adding the same address starts a new queue
         self.load_state(self._read_json(self.root / "state.json", {}))
         self._state_dirty, self._state_wake, self._state_io = False, threading.Event(), threading.Lock()
         self._state_size, self._state_written = 0, 0.0  # of state.json, and when
@@ -362,6 +363,8 @@ class Store:
                 for k, v in before.items():
                     setattr(self.settings, k, v)
                 raise
+            if any(k in before and before[k] != changes[k] for k in ("notify_url", "notify_kind")):
+                self.notify_revision += 1
             return self.settings
 
     # AI usage: one entry per title the AI wrote notes for
@@ -530,23 +533,40 @@ class Store:
     KEEP_BACKUPS = 20
 
     def backup_track(self, track_key: str) -> None:
-        p = self.track_path(track_key)
-        if p.exists():
-            import shutil
-            shutil.copy2(p, _new_backup(p))
-            for old in self.backups(track_key)[self.KEEP_BACKUPS:]:  # the newest ones are plenty; disks aren't endless
-                p.with_suffix(f".{old['id']}.bak").unlink(missing_ok=True)
+        with self.track_lock(track_key):
+            p = self.track_path(track_key)
+            if p.exists():
+                self._copy_backup(p)
+                self._trim_backups(p)
+
+    @staticmethod
+    def _copy_backup(p: Path) -> None:
+        import shutil
+        dest = _new_backup(p)
+        tmp = dest.with_name(f".{dest.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        try:
+            shutil.copy2(p, tmp)
+            tmp.replace(dest)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    def _trim_backups(self, p: Path) -> None:
+        # Prune only after a successful operation. An old copy that cannot be
+        # removed should not make a completed restore look as if it failed.
+        for _, old in sorted(_backup_files(p), reverse=True)[self.KEEP_BACKUPS:]:
+            try:
+                old.unlink(missing_ok=True)
+            except OSError as e:
+                log.warning("Couldn't remove old backup %s: %s", old, e)
 
     def backups(self, track_key: str) -> list[dict]:
         """A title's backup files (made by Regenerate, Replace and older cleanups), newest first."""
         p = self.track_path(track_key)
         out = []
-        for b in p.parent.glob(p.stem + ".*.bak"):
-            ts = b.name[len(p.stem) + 1:-len(".bak")]
-            if not ts.isdigit():
-                continue
+        for stamp, b in _backup_files(p):
             data = self._read_json(b, {})
-            out.append({"id": ts, "time": int(ts), "notes": len(data.get("notes") or []) if isinstance(data, dict) else 0})
+            notes = data.get("notes") if isinstance(data, dict) else None
+            out.append({"id": b.name[len(p.stem) + 1:-4], "time": stamp, "notes": len(notes) if isinstance(notes, list) else 0})
         return sorted(out, key=lambda x: -x["time"])
 
     def restore_backup(self, track_key: str, backup_id: str) -> None:
@@ -562,15 +582,16 @@ class Store:
             if not isinstance(data, dict):
                 raise ValueError("that backup can't be read")
             if p.exists():
-                import shutil
-                shutil.copy2(p, _new_backup(p))
+                self._copy_backup(p)
             self.save_track(track_key, data)
+            self._trim_backups(p)
 
     def delete_track(self, track_key: str) -> None:
         with self.track_lock(track_key):
             p = self.track_path(track_key)
             if p.exists():
                 p.rename(_new_backup(p))
+                self._trim_backups(p)
 
     def load_layer(self, track_key: str) -> dict:
         """What this server changed about a title's community notes: {"hidden": [note ids]}."""
@@ -678,7 +699,13 @@ class Store:
         with self._lock:
             if getattr(self, "_lookups", None) is None:
                 got = self._read_json(self.root / "lookups.json", {})
-                self._lookups = got if isinstance(got, dict) else {}
+                # One damaged row must not stop a folder scan or its retry queue.
+                self._lookups = {path: hit for path, hit in got.items()
+                                 if isinstance(hit, dict) and isinstance(hit.get("ids", {}), dict)
+                                 and type(hit.get("at", 0)) in (float, int) and 0 <= hit.get("at", 0) < 1e11
+                                 and type(hit.get("v", 0)) is int}
+                if len(self._lookups) != len(got):
+                    log.warning("Ignoring %d damaged file matches", len(got) - len(self._lookups))
             return dict(self._lookups)
 
     def save_lookup(self, path: str, found: dict) -> None:
@@ -686,9 +713,10 @@ class Store:
 
     def save_lookups(self, found: dict[str, dict]) -> None:
         with self._lock:
-            self.lookups()
-            self._lookups.update(found)
-            self._write_json(self.root / "lookups.json", self._lookups)
+            updated = self.lookups()
+            updated.update(found)
+            self._write_json(self.root / "lookups.json", updated)
+            self._lookups = updated
 
     @staticmethod
     def _read_json(path: Path, default):
@@ -751,10 +779,14 @@ class Store:
             raise
 
 
+def _backup_files(p: Path):
+    for b in p.parent.glob(p.stem + ".*.bak"):
+        ts = b.name[len(p.stem) + 1:-4]
+        if ts.isdecimal():
+            yield int(ts), b
+
+
 def _new_backup(p: Path) -> Path:
-    """A backup name for a track that no other backup has (two in the same second get the next number)."""
-    import time as _t
-    stamp = int(_t.time())
-    while p.with_suffix(f".{stamp}.bak").exists():
-        stamp += 1
-    return p.with_suffix(f".{stamp}.bak")
+    """Keep undo in save order even after a clock correction or a move to another NAS."""
+    latest = max((stamp for stamp, _ in _backup_files(p)), default=0)
+    return p.with_suffix(f".{max(int(time.time()), latest + 1)}.bak")
