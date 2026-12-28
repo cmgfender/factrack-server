@@ -1067,16 +1067,19 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         s = store.settings
         if not getattr(s, f"{_kind(kind)}_token"):
             raise HTTPException(400, f"Connect to {kind.title()} first")
+        server = service.media_server(kind)
         try:
-            libs = service.media_server(kind).libraries()
+            libs = server.libraries()
+            chosen = {jfmod.canonical_id(kind, k) for k in getattr(s, f"{kind}_libraries")}
+            for lib in libs:
+                lib["selected"] = jfmod.canonical_id(kind, lib["key"]) in chosen
+                lib["connection"] = revision
+                lib["paths"] = _library_paths(lib, server)
+            return libs
         except httpx.HTTPError as e:
             raise HTTPException(502, media_trouble(kind, e, TRY_AGAIN))
-        chosen = set(getattr(s, f"{kind}_libraries"))
-        for lib in libs:
-            lib["selected"] = lib["key"] in chosen
-            lib["connection"] = revision
-            lib["paths"] = _library_paths(lib, service.media_server(kind))
-        return libs
+        finally:
+            server.client.close()
 
     @app.post("/api/ui/{kind}/libraries")
     def media_server_save_libraries(kind: str, body: dict = Body(...)):
@@ -3700,8 +3703,9 @@ def library_watch(store: Store, service: Service, last: dict) -> list[str]:
     arrived, now = [], time.time()
     # A selected library that was successfully read and has no titles
     # still needs a baseline. Otherwise its very first arrival is missed.
-    empty_read = (source in jfmod.KINDS and service.index_loaded and not service.scan_errors
-                  and any(lib.get("key") in chosen[2:] for lib in service.libraries))
+    selected = {jfmod.canonical_id(source, key) for key in chosen[2:]} if source in jfmod.KINDS else set()
+    empty_read = (bool(selected) and service.index_loaded and not service.scan_errors
+                  and any(jfmod.canonical_id(source, lib.get("key")) in selected for lib in service.libraries))
     if last.get("chosen") != chosen:
         last.pop("elsewhere", None)
     if service.items or empty_read:

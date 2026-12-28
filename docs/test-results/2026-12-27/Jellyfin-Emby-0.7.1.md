@@ -15,12 +15,16 @@ The starting point was server review commit `10d578b3`. All network traffic in t
 | The first arrival in an empty library was missed, or a temporary error hid a replacement title. | Distinguish a confirmed empty scan from startup. Keep the last successful scan position on error and retry missing IDs. |
 | A delayed event from a previous server could cause work on the next one. | Bind the batch to the active connection and recheck automatic processing at delivery. End the previous playback stream when the connection changes. |
 | An unexpected sessions response looked like a stop. | Treat a wrong response shape as a failed read. Only a confirmed empty list ends playback. During the initial version lookup the web page identifies the correct media server. |
+| A selected Jellyfin library appeared unchecked or empty after its ID changed format. | Resolve the saved selection, Settings and the first arrival check by GUID identity. Use the server’s original spelling for requests. Keep Emby IDs exact. |
+| A page with one valid title and a missing, malformed or duplicate ID passed the count check. | Require one distinct usable ID per row. Incomplete reads now preserve the previous index even when the reported count matches. |
 
 ## Verification
 
-- All eight original adapter regression tests failed on the starting code and passed after the fixes. Twelve adapter tests and 93 previous local checks passed together.
+- All eight original adapter regression tests failed on the starting code and passed after the fixes. Fourteen adapter tests and 93 previous local checks passed together.
 - Tested the library polling logic separately with each provider. Both missed-arrival scenarios failed before the change and passed afterward. A first library scan remained a baseline.
 - Loaded 15,005 synthetic movies across 31 pages per run. Both servers returned all titles with and without a total count. The checks also resolved 31 alternate sources in each run.
 - Simultaneous playback fixtures returned the first fact at 20 seconds for one copy and 40 seconds for another. Changing the cut while playback stayed at zero updated the schedule. Removing a file from a split film did not renumber another cut.
+- On `614fe886`, a saved compact Jellyfin library ID and a dashed ID from Views produced zero titles and an unchecked library. The scan and selection now both return the one expected title. Emby still treats these IDs as different. Both providers rejected all five damaged page fixtures that they had accepted on that commit.
+- Tested three tiny FFmpeg-generated MKV files with simulated HTTP responses for each provider. A one-second cue from the second file appeared at four seconds after a three-second first part. The alternate edition retained its own one-second cue. Both adapters skipped a withdrawn subtitle (410), and a second read reused all three successful downloads independently.
 - Run `pytest -q tests/test_jellyfin_emby.py tests/test_jellyfin_emby_web.py tests/test_edition_fit.py` for the focused adapter, HTTP and playback checks.
 - Physical Jellyfin and Emby installations remain unverified. Before releasing, try two cuts on real players and confirm track selection across pause, resume and a seek. Clients that provide no usable version information can still fall back to default timing.

@@ -375,15 +375,17 @@ class Service:
         s = self.store.settings
         srv = self.plex() if source == "plex" else self.media_server(source)
         field = "libraries" if source == "plex" else f"{source}_libraries"
-        wanted = set(getattr(s, field) if selected is None else selected)
+        # Compare Jellyfin GUIDs by identity, but send the server's spelling
+        # back as ParentId. Plex and Emby keys are opaque.
+        wanted = {canonical_id(source, key) for key in (getattr(s, field) if selected is None else selected)}
         try:
             libs = srv.libraries()
-            if selected is not None and wanted.difference(lib["key"] for lib in libs):
+            if selected is not None and wanted.difference(canonical_id(source, lib["key"]) for lib in libs):
                 raise LibrarySelectionError("A selected library is no longer available. Reload the list and choose again.")
             items: dict[str, PlexItem] = {}
             for lib in libs:
                 lib["source"] = source
-                if lib["key"] in wanted:
+                if canonical_id(source, lib["key"]) in wanted:
                     try:
                         rows = srv.items(lib)
                     except httpx.HTTPError as e:

@@ -242,14 +242,14 @@ class MediaServer:
             rows = body.get("Items") if isinstance(body, dict) else None
             if not isinstance(rows, list):
                 raise MediaServerError(f"{self.name} sent something unexpected for a library's titles.")
-            page = [r for r in rows if isinstance(r, dict) and r.get("Id")]
-            ids = {canonical_id(self.kind, r["Id"]) for r in page}
-            # Do not publish a partial index if a proxy repeats a page or the
-            # media server stops mid-scan. Service.scan keeps the last good one.
-            if (rows and not ids) or seen.intersection(ids):
+            ids = {canonical_id(self.kind, r.get("Id")) for r in rows
+                   if isinstance(r, dict) and text(r.get("Id")).strip()}
+            # Count distinct usable IDs, not just rows. A broken entry or a
+            # duplicate can otherwise hide a missing title even when totals agree.
+            if len(ids) != len(rows) or seen.intersection(ids):
                 raise MediaServerError(f"{self.name} returned an invalid or repeated page of titles. Try a fresh scan.")
             seen.update(ids)
-            out.extend(page)
+            out.extend(rows)
             total = _int(body.get("TotalRecordCount"))
             if total is not None and total > 0:
                 expected = max(expected or 0, total)

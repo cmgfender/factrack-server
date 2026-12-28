@@ -124,3 +124,26 @@ def test_bad_session_response_is_not_a_confirmed_stop(library, monkeypatch):
     rows = []
     assert watcher.poll()
     assert watcher.answer()["sessions"] == []
+
+
+def test_settings_and_first_arrival_agree_on_saved_library_id(library):
+    kind, store, service = library
+    saved = "0123456789ab4def89abcdef01234567"
+    returned = "01234567-89AB-4DEF-89AB-CDEF01234567"
+    store.update_settings(**{kind + "_libraries": [saved]})
+    service.libraries[0]["key"] = returned
+
+    def respond(req):
+        if req.url.path.endswith("/Views"):
+            return httpx.Response(200, json={"Items": [{"Id": returned, "Name": "Movies"}]})
+        return httpx.Response(200, json=[])
+
+    service.media_transport = httpx.MockTransport(respond)
+    client = TestClient(web.create_app(store, service, background=False))
+    row, = client.get(f"/api/ui/{kind}/libraries").json()
+    assert row["key"] == returned
+    assert row["selected"] == (kind == "jellyfin")
+    service.library_print = lambda: (kind, 0)
+    last = {}
+    assert web.library_watch(store, service, last) == []
+    assert ("known" in last) == (kind == "jellyfin")

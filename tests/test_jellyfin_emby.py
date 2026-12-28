@@ -240,3 +240,31 @@ class MediaTests(unittest.TestCase):
                 paths[1].unlink()
                 self.assertIsNone(service.media_version(movie, 0))
                 self.assertEqual(service.media_version(movie, 1), paths[2])
+
+    def test_matching_saved_library_keeps_server_spelling_for_requests(self):
+        def get(req):
+            if req.url.path.endswith("/Views"):
+                return httpx.Response(200, json={"Items": [{"Id": GUID, "CollectionType": "movies"}]})
+            if req.url.path == "/Library/VirtualFolders":
+                return httpx.Response(200, json=[{"ItemId": COMPACT, "Locations": ["/media"]}])
+            self.assertEqual(req.url.params["ParentId"], GUID)
+            rows = [] if req.url.params["IncludeItemTypes"] == "Series" else [{"Id": "1", "Type": "Movie"}]
+            return httpx.Response(200, json={"Items": rows})
+
+        service = Service(self.store, media_transport=httpx.MockTransport(get))
+        self.store.update_settings(jellyfin_url="http://media.example", jellyfin_user_id="viewer",
+                                   jellyfin_token="test", jellyfin_libraries=[COMPACT])
+        self.assertEqual(service.scan(), 1)
+        self.assertEqual(list(service.items), ["jellyfin-1"])
+        self.assertEqual(service.libraries[0]["locations"], ["/media"])
+        self.assertEqual(service.select_libraries("jellyfin", [COMPACT], {}), 1)
+
+    def test_bad_entry_in_an_otherwise_valid_page_never_shortens_a_scan(self):
+        for kind in jf.KINDS:
+            for broken in (None, {}, {"Id": "   "}, {"Id": ["bad"]}, {"Id": "1"}):
+                with self.subTest(kind=kind, broken=broken):
+                    rows = [{"Id": "1"}, broken]
+                    page = {"Items": rows, "TotalRecordCount": 2}
+                    media = self.client(kind, lambda req: httpx.Response(200, json=page))
+                    with self.assertRaises(jf.MediaServerError):
+                        media._all()
