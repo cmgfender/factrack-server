@@ -139,3 +139,28 @@ class RestoreRecovery(unittest.TestCase):
             self.restore()
         self.assertFalse(service._lookup_todo)
         self.assertNotEqual(service.connection_revision, revision)
+
+    def test_undo_returns_to_empty_history_and_an_empty_pairing_list(self):
+        with TemporaryDirectory() as empty:
+            destination = Store(Path(empty))
+            destination.STATE_WRITE_S = 0
+            incoming = dict(self.files)
+            incoming["usage.json"] = b'[{"time":1,"calls":4}]'
+            incoming["devices.json"] = b'{"devices":[{"id":"screen"}]}'
+            incoming["factrack-backup.json"] = json.dumps({"format": backup.FORMAT, "sign_ins": True}).encode()
+            backup.restore(destination, incoming, asdict(destination.settings))
+            self.assertTrue(destination.lookups())
+            undo = backup.read((destination.root / "before-restore.zip").read_bytes())
+            backup.restore(destination, undo, asdict(destination.settings))
+            reopened = Store(destination.root)
+            self.assertEqual(reopened.lookups(), {})
+            self.assertEqual(reopened.usage()["recent"], [])
+            self.assertEqual(json.loads((destination.root / "devices.json").read_bytes())["devices"], [])
+
+    def test_default_backup_leaves_devices_on_the_destination_alone(self):
+        paired = self.root / "devices.json"
+        original = b'{"devices":[{"id":"living-room"}]}'
+        paired.write_bytes(original)
+        self.assertNotIn("devices.json", self.files)
+        self.restore()
+        self.assertEqual(paired.read_bytes(), original)

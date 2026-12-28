@@ -72,11 +72,18 @@ def make(store: Store, with_secrets: bool = False) -> bytes:
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("factrack-backup.json", json.dumps({"format": FORMAT, "made": int(time.time()), "sign_ins": with_secrets}))
         z.writestr("settings.json", json.dumps(settings, ensure_ascii=False))
-        for name in ("state.json", "usage.json", "lookups.json", *(("devices.json",) if with_secrets else ())):
+        # Absence used to mean both "empty here" and "preserve the destination".
+        # Save explicit empty history so undoing a restore can clear imported
+        # matches, usage and pairings. Ordinary backups still omit devices.
+        defaults = {"state.json": b"{}", "usage.json": b"[]", "lookups.json": b"{}"}
+        if with_secrets:
+            defaults["devices.json"] = b'{"devices":[]}'
+        for name, empty in defaults.items():
             try:
-                z.writestr(name, (store.root / name).read_bytes())
+                data = (store.root / name).read_bytes()
             except FileNotFoundError:
-                pass
+                data = empty
+            z.writestr(name, data)
         for p in [*sorted((store.root / "tracks").rglob("*")), *sorted((store.root / "edited-files").glob("*"))]:
             name = p.relative_to(store.root).as_posix()
             if not _allowed(name) or not p.is_file() or p.is_symlink():
