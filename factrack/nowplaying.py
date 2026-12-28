@@ -69,7 +69,7 @@ def plex_sessions(mc: dict, version_for=None) -> list[dict]:
     return [s for s in out if s["id"] and s["item"]]
 
 
-def server_sessions(rows, user_id: str) -> list[dict]:
+def server_sessions(rows, user_id: str, copy_for=None) -> list[dict]:
     """Jellyfin's or Emby's /Sessions as sessions. Mine: signed in as the user this server reads the library as."""
     me = (user_id or "").replace("-", "").lower()
     out = []
@@ -79,6 +79,7 @@ def server_sessions(rows, user_id: str) -> list[dict]:
             continue
         ps = r.get("PlayState") if isinstance(r.get("PlayState"), dict) else {}
         rate = ps.get("PlaybackRate")
+        item, slot = copy_for(it, ps) if copy_for else (str(it.get("Id") or ""), None)
         episode = ({"show": text(it.get("SeriesName")) or None, "season": _int(it.get("ParentIndexNumber")),
                     "number": _int(it.get("IndexNumber"))} if it.get("Type") == "Episode" else None)
         out.append({"id": str(r.get("Id") or ""),
@@ -86,10 +87,12 @@ def server_sessions(rows, user_id: str) -> list[dict]:
                     "user": {"id": str(r.get("UserId") or "").replace("-", "").lower(), "name": text(r.get("UserName"))},
                     "player": {"id": str(r.get("DeviceId") or ""), "name": text(r.get("DeviceName")),
                                "product": text(r.get("Client"))},
-                    "item": str(it.get("Id") or ""), "title": text(it.get("Name")), "episode": episode,
+                    "item": item, "title": text(it.get("Name")), "episode": episode,
                     "state": "paused" if ps.get("IsPaused") else "playing",
                     "position_ms": max(0, (_int(ps.get("PositionTicks")) or 0) // 10_000),
                     "rate": float(rate) if type(rate) in (int, float) and 0 < rate <= 100 else 1.0})
+        if slot is not None:
+            out[-1]["media_version"] = slot
     return [s for s in out if s["id"] and s["item"]]
 
 

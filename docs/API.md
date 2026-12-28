@@ -30,6 +30,8 @@ curl -fsS "$base/api/v1/media/$library/$item/notes?lang=en&spoilers=false"
 
 For Plex, both `/api/v1/plex/{ratingKey}/notes` and `/api/v1/media/plex/{item}/notes` accept `version=N`. Use the zero-based index in the scanned Plex Media array. A split film occupies one position. Optimized and unavailable copies retain their positions and can return 404. When omitted, the first available file supplies the timing. Refresh the library after changing copies.
 
+For Jellyfin and Emby, follow the session’s `notes_url`. When the server can identify a cut, `version=N` is its zero-based position in the scanned `MediaSources` list. Extra parts of a split film stay together. An explicitly requested copy that is unavailable returns 404. Refresh the library after changing copies. A request without a version keeps the first available file as its default.
+
 For folder media, keep the same version across the video, dialogue subtitles and notes requests. Follow the returned URLs and preserve their query strings.
 
 ## Look up a community or saved track

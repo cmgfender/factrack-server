@@ -514,3 +514,62 @@ def test_first_plex_session_waits_for_the_first_scan(editions, monkeypatch, outc
     expected = 0 if outcome == "switch" else 1
     assert session["media_version"] == expected
     assert times(sent[0]["upcoming"]["a"])["0"] == [20000, 40000][expected]
+
+
+@pytest.mark.parametrize("kind", ["jellyfin", "emby"])
+def test_media_source_choice_reaches_notes_api_and_hooks(editions, monkeypatch, kind):
+    import httpx
+    import json
+    from factrack.jellyfin import MediaServer
+
+    service, client, root = editions
+    service.store.update_settings(**{kind + "_url": "http://media.test", kind + "_token": "test",
+                                     kind + "_user_id": "user"})
+    sources = [{"Id": key, "Path": str(root / (name + ".mkv"))}
+               for key, name in [("7", "short"), ("73", "extended")]]
+    title = {"Id": "7", "Name": "Example", "Type": "Movie", "ProviderIds": {"Imdb": "tt1234567"},
+             "MediaSources": sources}
+    sessions = [{"Id": sid, "UserId": "user", "NowPlayingItem": {"Id": "7", "Type": "Movie", "Name": "Example"},
+                 "PlayState": {"MediaSourceId": key, "PositionTicks": 0}} for sid, key in [("a", "7"), ("b", "73")]]
+
+    def get(server, path, **params):
+        if path == "/Sessions":
+            return sessions
+        return {"Items": [title] if params.get("IncludeItemTypes") == "Movie,Episode" else []}
+
+    monkeypatch.setattr(MediaServer, "_get", get)
+    server = service.media_server(kind)
+    try:
+        movie, = server.items({"key": "movies"})
+    finally:
+        server.client.close()
+    service.items = {movie.rating_key: movie}
+    follow = client.app.state.follow
+    sent = []
+    monkeypatch.setattr(follow.devices, "hooks", lambda: [("https://push.example/show", "mine")])
+    monkeypatch.setattr(follow.devices, "resolves_inside", lambda host: False)
+
+    def receive(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(204)
+
+    with httpx.Client(transport=httpx.MockTransport(receive)) as transport:
+        monkeypatch.setattr(follow, "client", transport)
+        follow.tick()
+        follow.flush()
+        expected = {"a": 20000, "b": 40000}
+        assert {k: times(rows)["0"] for k, rows in sent[0]["upcoming"].items()} == expected
+        for s in sent[0]["sessions"]:
+            assert s["notes_url"] == f"/api/v1/media/{kind}/7/notes?version={s['media_version']}"
+            assert times(client.get(s["notes_url"]).json()["notes"])["0"] == expected[s["id"]]
+        assert ".mkv" not in json.dumps(sent)
+        sessions[0]["PlayState"]["MediaSourceId"] = "73"
+        follow.tick()
+        follow.flush()
+        assert times(sent[1]["upcoming"]["a"])["0"] == 40000
+        (root / "short.mkv").unlink()
+        base = f"/api/v1/media/{kind}/7/notes"
+        for version in [-1, 0, 2]:
+            assert client.get(base, params={"version": version}).status_code == 404
+        assert times(client.get(base).json()["notes"])["0"] == 40000
+        assert times(client.get(base + "?version=1").json()["notes"])["0"] == 40000

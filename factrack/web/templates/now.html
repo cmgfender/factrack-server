@@ -144,8 +144,10 @@ async function tick() {
   const t = performance.now();
   if (r.reading && !r.error) {
     disconnect();
-    announce("Reading your Plex library…");
-    body.innerHTML = '<div class="np-empty"><h1>Reading your Plex library…</h1><p>Finding the version you’re watching.</p></div>';
+    const name = r.library === "jellyfin" ? "Jellyfin" : r.library === "emby" ? "Emby" : "Plex";
+    const heading = "Reading your " + name + " library…";
+    announce(heading);
+    body.innerHTML = '<div class="np-empty"><h1>' + heading + '</h1><p>Finding the version you’re watching.</p></div>';
     return;
   }
   // With nothing to follow (plain folders), "Start something in any app... facts appear here" would promise what can't happen.

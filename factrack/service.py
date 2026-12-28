@@ -38,7 +38,7 @@ from .media import (NoSubtitles, UnreadSubtitles, edition_name, embedded_text_st
 from .notify import Notifier
 from .pictures import WHERE as PICTURES_WHERE, fit as fit_pictures, line_times, picture_streams
 from .plex import PlexItem, PlexServer, _files, _rows, map_path, media_app, optimized_copy, own_subtitle_streams, plex_subtitle_streams
-from .jellyfin import KINDS as SERVER_KINDS, MediaServer, item_key
+from .jellyfin import KINDS as SERVER_KINDS, MediaServer, canonical_id, item_key
 from . import folders as folders_mod
 from . import lookup as lookup_mod
 from . import posters
@@ -444,6 +444,7 @@ class Service:
                 self._resume.clear()
                 self._resume_job.clear()
                 self._switched = True
+                self._playing.clear()
                 self._cancel_lookups()
                 self.notifier.reset()
             return [source for source in active if source != kind] if not disconnect else []
@@ -455,6 +456,7 @@ class Service:
             if not self.queue.empty() or self.current is not None or self._triggers or self._rendering:
                 raise LibrarySelectionError("Factrack is working on titles just now. Restore when it's done.")
             yield
+            self._playing.clear()
             self._cancel_lookups()
             self.connection_revision = secrets.token_hex(12)
             self.index_loaded = False
@@ -1332,8 +1334,11 @@ class Service:
         return [p for p in self._mapped(item) if p.is_file()]
 
     def plex_version(self, item: PlexItem, version: int) -> Path | None:
-        """Resolve a zero-based Plex Media slot against the scanned files, before filtering unavailable copies."""
-        versions = item.extra.get("plex_versions")
+        return self.media_version(item, version)
+
+    def media_version(self, item: PlexItem, version: int) -> Path | None:
+        """Resolve the scanned version slot before filtering files that cannot be read here."""
+        versions = item.extra.get("server_versions" if item.source in SERVER_KINDS else "plex_versions")
         if versions is None and len(item.files) == 1:
             versions = [item.files]
         if not isinstance(versions, list) or not 0 <= version < len(versions):
@@ -1594,7 +1599,11 @@ class Service:
             if item.source == "plex":
                 self.plex().refresh(item.rating_key)
             elif item.source in SERVER_KINDS:
-                self.media_server(item.source).refresh(item.extra.get("id") or item.rating_key.split("-", 1)[-1])
+                srv = self.media_server(item.source)
+                try:
+                    srv.refresh(item.extra.get("id") or item.rating_key.split("-", 1)[-1])
+                finally:
+                    srv.client.close()
         except Exception as e:  # noqa: BLE001 - only a nudge: the files are written either way
             log.warning("%s: couldn't ask %s to refresh: %s", item.label, item.app, e)
             self._tell_later(item)
@@ -2331,19 +2340,27 @@ class Service:
 
     def server_dialogue(self, video: Path, item: PlexItem) -> tuple[list, str]:
         """Subtitles Jellyfin or Emby keeps for the file (downloaded by its plugins), as text."""
-        srv = self.media_server(item.source)
         mappings = self.store.settings.path_mappings
         file = next((f for f in item.files if map_path(f, mappings) == video), None)
         if file is None:
             raise NoSubtitles("No matching video path for this edition")
-        # A later part of a film in several files is an item of its own there, with its own subtitles
+        # A later part has its own item ID and downloads.
         part_id = (item.extra.get("part_ids") or {}).get(file)
-        meta = srv.item(part_id or item.extra.get("id") or item.rating_key.split("-", 1)[-1])
-        for st in srv.subtitle_streams(meta, file):
-            cues = self._download_dialogue(srv, item.rating_key, file, st)
-            if cues:
-                return cues, f"the subtitles {srv.name} downloaded ({st['title'] or st['lang']})"
-        raise NoSubtitles(f"{srv.name} has no English text subtitles for this file either")
+        srv = self.media_server(item.source)
+        try:
+            meta = srv.item(part_id or item.extra.get("id") or item.rating_key.split("-", 1)[-1])
+            for st in srv.subtitle_streams(meta, file):
+                try:
+                    cues = self._download_dialogue(srv, item.rating_key, file, st)
+                except httpx.HTTPStatusError as exc:
+                    if exc.response.status_code not in (404, 410):
+                        raise
+                    continue  # the index still lists a subtitle that was removed
+                if cues:
+                    return cues, f"the subtitles {srv.name} downloaded ({st['title'] or st['lang']})"
+            raise NoSubtitles(f"{srv.name} has no English text subtitles for this file either")
+        finally:
+            srv.client.close()
 
     def plex_dialogue(self, video: Path, rating_key: str) -> tuple[list, str]:
         px = self.plex()
@@ -3810,7 +3827,12 @@ class Service:
         until, rows = self._playing.get(item.source, (float("-inf"), []))
         if (began := time.monotonic()) >= until:
             try:
-                got = self.media_server(item.source)._get("/Sessions")
+                srv = self.media_server(item.source)
+                try:
+                    got = srv._get("/Sessions")
+                finally:
+                    if getattr(srv, "client", None) is not None:
+                        srv.client.close()
                 rows = [r for r in got if isinstance(r, dict) and isinstance(r.get("NowPlayingItem"), dict)]
             except Exception as e:  # noqa: BLE001 - facts never wait for an answer that doesn't come
                 log.info("Couldn't ask %s who is watching: %s", item.app, type(e).__name__)
@@ -3818,11 +3840,16 @@ class Service:
             ended = time.monotonic()
             took = ended - began  # (a slow one is asked less often: the job waits for each answer)
             self._playing[item.source] = (ended + max(SESSIONS_S, 3 * took if took > self.APP_SLOW_S else 0), rows)
-        ours = str(item.extra.get("id") or item.rating_key.split("-", 1)[-1]).replace("-", "").lower()
+        ours = {canonical_id(item.source, i) for i in (
+            item.extra.get("id") or item.rating_key.split("-", 1)[-1],
+            *item.extra.get("source_ids", []), *item.extra.get("part_ids", {}).values())}
+        ours.discard("")
         for r in rows:
             now = r["NowPlayingItem"]
-            if str(now.get("Id") or "").replace("-", "").lower() == ours or (
-                    now.get("Path") and now["Path"] in item.files):  # another version of it goes by its own id
+            play = r.get("PlayState") if isinstance(r.get("PlayState"), dict) else {}
+            if (canonical_id(item.source, now.get("Id")) in ours
+                    or canonical_id(item.source, play.get("MediaSourceId")) in ours
+                    or now.get("Path") and now["Path"] in item.files):
                 return True
         return False
 
@@ -4868,8 +4895,11 @@ class Service:
                 return "downloaded by Plex"
             if item.source in SERVER_KINDS:
                 srv = self.media_server(item.source)
-                if srv.subtitle_streams(srv.item(item.extra.get("id") or "")):
-                    return f"downloaded by {item.app}"
+                try:
+                    if srv.subtitle_streams(srv.item(item.extra.get("id") or "")):
+                        return f"downloaded by {item.app}"
+                finally:
+                    srv.client.close()
         except httpx.HTTPError:
             pass
         return PICTURES_INSIDE if picture_streams(video) else None

@@ -2313,10 +2313,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     def _notes_video(it, version: int | None) -> Path | None:
         if it is None or version is None:
             return None  # keep the default first available video
-        if it.source == "plex":
-            video = service.plex_version(it, version)
+        if it.source in ("plex", *jfmod.KINDS):
+            video = service.media_version(it, version)
             if video is None:
-                raise HTTPException(404, "That Plex version is unavailable. Check the file and refresh the library.")
+                raise HTTPException(404, f"That {it.app} version is unavailable. Check the file and refresh the library.")
             return video
         return _file_version(it, version) if it.source == "files" and version else None
 
@@ -2681,15 +2681,15 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         event = str(payload.get("NotificationType") or payload.get("Event") or "")
         it = payload.get("Item") if isinstance(payload.get("Item"), dict) else {}
         item_id = str(payload.get("ItemId") or it.get("Id") or "")
-        # Handlebars formats Jellyfin GUIDs with hyphens. Its library endpoints use compact IDs.
-        if kind == "jellyfin" and re.fullmatch(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}", item_id):
-            item_id = item_id.replace("-", "").lower()
+        active = store.settings.sources()
+        if active and kind not in active:
+            return {"ok": True}  # old webhook after a switch
         key = jfmod.item_key(kind, item_id) if item_id else ""
         log.info("%s webhook: %s for %s", kind.title(), event, key or "nothing")
         if event in ("ItemAdded", "library.new") and store.settings.auto_new_media:
             with new_lock:
                 if len(new_pending) < 500:
-                    new_pending.append((key, {}))
+                    new_pending.append((service.connection_revision, key, {}))
                 start = not new_busy
                 new_busy[:] = [True]
             if start:
@@ -2770,7 +2770,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if payload.get("event") == "library.new" and store.settings.auto_new_media:
             with new_lock:  # a burst of events (a whole season, or someone flooding the address) means one Plex scan
                 if len(new_pending) < 500:
-                    new_pending.append((key, meta))
+                    new_pending.append((service.connection_revision, key, meta))
                 start = not new_busy
                 new_busy[:] = [True]
             if start:
@@ -2802,13 +2802,17 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 if not batch:
                     new_busy.clear()
                     return
+            if not store.settings.auto_new_media or not any(rev == service.connection_revision for rev, _, _ in batch):
+                continue
             try:
                 service.scan()
             except Exception as e:  # any failure: this worker must live on, or every later webhook is ignored
                 log.warning("Webhook: couldn't read the libraries (%s). The next scheduled check picks the new "
                             "titles up.", e)
                 continue
-            for key, meta in batch:
+            for revision, key, meta in batch:
+                if revision != service.connection_revision or not store.settings.auto_new_media:
+                    continue
                 try:
                     _webhook_new(key, meta)
                 except Exception:
@@ -2947,7 +2951,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             it = service.items.get(key)
             ok = False
             if it is not None:
-                video = service.plex_version(it, version) if version is not None else service.local_video(it)
+                video = service.media_version(it, version) if version is not None else service.local_video(it)
                 if video:
                     from ..media import NoSubtitles
                     try:
@@ -2997,7 +3001,26 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 listen = server
             else:
                 server = service.media_server(src)
-                fetch = lambda: np_mod.server_sessions(server._get("/Sessions"), server.user_id)
+                copies = jfmod.SessionCopies(src)
+
+                def fetch():
+                    rows = server._get("/Sessions")
+                    if not isinstance(rows, list):
+                        raise jfmod.MediaServerError("Expected a list of playback sessions.")
+                    # A cold start can see playback before the library scan.
+                    # An early, unscoped hook would time a second cut to the first.
+                    if (rows and not service.items and not service.index_loaded
+                            and getattr(store.settings, f"{src}_libraries")
+                            and any(isinstance(r, dict) and isinstance(r.get("PlayState"), dict)
+                                    and r["PlayState"].get("MediaSourceId") for r in rows)):
+                        if time.monotonic() - last_scan_try[0] >= RESCAN_EVERY_S:
+                            ensure_scanned(wait=False)
+                            return None
+                        if scan_lock.locked():
+                            return None
+                    items = service.items
+                    return np_mod.server_sessions(rows, server.user_id, lambda it, ps: copies.resolve(items, it, ps))
+
                 listen = None
 
             def key_for(item, src=src):
@@ -3091,20 +3114,23 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         async def stream():
             sent_version, sent_at = -1, 0.0
             while not await request.is_disconnected():
-                if not any(d is device for d in devices.devices):
-                    break  # removed in Settings (or paired again): an open stream must not go on telling it what plays
+                if not any(d is device for d in devices.devices) or watcher_for() is not w:
+                    break  # removed device, new media server or disconnected library
                 w.wanted()
                 if time.monotonic() - w._last_poll >= np_mod.POLL_S:  # also at once after a push (Watcher.kick)
                     await run_in_threadpool(w.poll)
-                if w.version != sent_version or time.monotonic() - sent_at >= 10:
+                version = w.version
+                if version != sent_version or time.monotonic() - sent_at >= 10:
                     body = w.answer(follow=device.get("follow"))
+                    if not any(d is device for d in devices.devices) or watcher_for() is not w:
+                        break  # the connection changed while reading a slow player
                     if body.get("reading") and not w.error:
                         await asyncio.sleep(0.5)
                         continue  # hold the stream open without sending a false stop
                     if w.error:
                         body["error"] = w.error
                     yield f"data: {json.dumps(body, ensure_ascii=False)}\n\n"
-                    sent_version, sent_at = w.version, time.monotonic()
+                    sent_version, sent_at = version, time.monotonic()
                 await asyncio.sleep(0.5)
         return StreamingResponse(stream(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
@@ -3206,6 +3232,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             return {"sessions": [], "unavailable": "Your media is in plain folders, which have no players to "
                                                   "follow. Connect Plex, Jellyfin or Emby in Settings."}
         out = _now(w)
+        if out.get("reading"):
+            out["library"] = w.library
         for s in out["sessions"]:
             key = _media_key(w.library, s["item"])
             s["rating_key"], s["poster"] = key, poster_version(service.items[key]) if key in service.items else None
@@ -3670,7 +3698,13 @@ def library_watch(store: Store, service: Service, last: dict) -> list[str]:
     chosen = (service.connection_revision, *_chosen_libraries(s))
     known = last.get("known") if last.get("chosen") == chosen else None
     arrived, now = [], time.time()
-    if service.items:  # (not read yet: there is nothing to note, and it must not look like a library of new titles)
+    # A selected library that was successfully read and has no titles
+    # still needs a baseline. Otherwise its very first arrival is missed.
+    empty_read = (source in jfmod.KINDS and service.index_loaded and not service.scan_errors
+                  and any(lib.get("key") in chosen[2:] for lib in service.libraries))
+    if last.get("chosen") != chosen:
+        last.pop("elsewhere", None)
+    if service.items or empty_read:
         if "chosen" not in last:
             arrived = arrived_while_off(store, service)
         last["chosen"], last["known"] = chosen, set(service.items)
@@ -3679,7 +3713,7 @@ def library_watch(store: Store, service: Service, last: dict) -> list[str]:
     # (a title read before the media server had matched it: matching it later doesn't always count as a change)
     unmatched = any(not it.track_key and time.time() - (store.get_state(k).get("skipped_at") or 0) < UNMATCHED_S
                     for k, it in list(service.items.items()))
-    if mark is None or before is None or not service.items:
+    if mark is None or before is None or not (service.items or empty_read):
         return arrived  # first look, media folders, or the library wasn't read yet (then all are new)
     # (those a read didn't bring are in a library that wasn't chosen)
     elsewhere = last.setdefault("elsewhere", set())
@@ -3698,6 +3732,11 @@ def library_watch(store: Store, service: Service, last: dict) -> list[str]:
     except httpx.HTTPError:
         last["print"], last["known"], last["looked"] = before, known, since  # look again next time
         raise
+    if source in service.scan_errors:
+        # scan() kept a cached index. A missing page is not evidence that
+        # any of the newly announced titles belong to a different library.
+        last["print"], last["known"], last["looked"] = before, known, since
+        return arrived
     last["known"] = set(service.items)
     elsewhere |= unread - last["known"]
     queued = list(arrived)
