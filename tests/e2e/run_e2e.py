@@ -376,6 +376,10 @@ def check_first_day(browser, root: Path):
             page.locator("#notify-token").press("Enter")
             expect(page.locator("#notify-msg")).to_contain_text("BotFather")
             page.goto(f"{url}/title/{key}")
+            for scheme in ("light", "dark"):  # the buttons that turn facts on in Plex, wherever they are shown
+                page.emulate_media(color_scheme=scheme, reduced_motion="reduce")
+                for name in ("facts", "dialogue"):
+                    assert readable(page.locator(f"#turn-on [data-track={name}]")) >= 4.5, (scheme, name)
             with page.expect_request("**/api/ui/lookup?*"):
                 page.locator("#fix-q").press("Enter")
             # Nothing in the library: no count to choose. A show nobody could match has nothing to get.

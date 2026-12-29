@@ -532,7 +532,7 @@ h1 .skel { margin: .2em 0; }
 .api-answer { margin: 0 0 12px; }
 .api-answer summary { cursor: pointer; padding: 3px 0; }
 #turn-on { margin-top: 12px; }
-#turn-on .btn:not(.ghost) { background: var(--panel); }
+#turn-on .btn:not(.ghost, .primary) { background: var(--panel); }
 
 /* Keep a full title action within reach on first use. */
 .library-tools :is(input, select), #settings-form :is(input[type=text], input[type=url], input[type=password], select) {
