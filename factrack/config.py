@@ -788,7 +788,7 @@ class Store:
             tmp.replace(path)
         except OSError as e:
             tmp.unlink(missing_ok=True)
-            if e.filename is None:  # a full disk (see write_replacing in track.py)
+            if e.errno and e.filename is None:  # a full disk (see write_replacing in track.py)
                 raise OSError(e.errno, e.strerror, str(path)) from e
             raise
 
