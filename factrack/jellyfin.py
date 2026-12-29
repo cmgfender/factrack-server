@@ -264,16 +264,18 @@ class MediaServer:
                         "locations": where.get(canonical_id(self.kind, v["Id"]), [])})
         return out
 
-    def _all(self, **params) -> list[dict]:
+    def _all(self, make=list, **params) -> list:
         """Every title of one kind in a library. A read that doesn't add up is made again: titles shift between pages
         while the server is still adding them. The same titles twice means its count is wrong, not the list. Real
         servers do that for good (jellyfin/jellyfin#15186: 1,074 counted, 1,071 listed), and refusing those would leave
-        the library without any facts. A list with half of it missing is refused: the one read before stays."""
+        the library without any facts. A list with half of it missing is refused: the one read before stays.
+        make(rows): what to keep of each, a page at a time. A title is up to 10 KB as sent, and 30,000 of those were
+        more than a small NAS has memory for."""
         found, before = {}, None
         for again in range(READS):
             if again:
                 time.sleep(READ_AGAIN_S)
-            got, said = self._read_all(params)
+            got, said = self._read_all(params, make)
             found.update(got)
             if len(got) >= said:
                 return list(got.values())
@@ -285,7 +287,7 @@ class MediaServer:
         log.info("%s counts %d titles in a library and lists %d: going on with those", self.name, said, len(found))
         return list(found.values())
 
-    def _read_all(self, params: dict) -> tuple[dict[str, dict], int]:
+    def _read_all(self, params: dict, make) -> tuple[dict, int]:
         """(the titles by id, how many there should be)"""
         found, start, said = {}, 0, 0
         while True:
@@ -295,14 +297,15 @@ class MediaServer:
             rows = body.get("Items") if isinstance(body, dict) else None
             if not isinstance(rows, list):
                 raise MediaServerError(f"{self.name} sent something unexpected for a library's titles.")
-            had = len(found)
+            new = {}
             for r in rows:
-                if isinstance(r, dict) and text(r.get("Id")).strip():
-                    found.setdefault(canonical_id(self.kind, r["Id"]), r)
+                if isinstance(r, dict) and text(r.get("Id")).strip() and (i := canonical_id(self.kind, r["Id"])) not in found:
+                    new.setdefault(i, r)
+            found.update(zip(new, make(new.values())))
             total = _int(body.get("TotalRecordCount"))
             if total is not None:
                 said = max(said, total)
-            if len(found) == had:  # the end, or a server that sends the same page whatever is asked for
+            if not new:  # the end, or a server that sends the same page whatever is asked for
                 return found, max(said, start)
             start += len(rows)
             if start >= said if said else len(rows) < PAGE:  # (some omit totals: a full page may have a successor)
@@ -359,10 +362,17 @@ class MediaServer:
         lib = library["key"]
         shows = {canonical_id(self.kind, s["Id"]): (text(s.get("Name")), _ids(s), _poster(s))
                  for s in self._all(ParentId=lib, IncludeItemTypes="Series", Fields="ProviderIds")}
-        out = []
-        rows = self._all(ParentId=lib, IncludeItemTypes="Movie,Episode", Fields=self._fields())
+        titles = self._all(lambda rows: self._titles(list(rows), shows), ParentId=lib, IncludeItemTypes="Movie,Episode",
+                           Fields=self._fields())
+        return [t for of_one in titles for t in of_one]
+
+    def _titles(self, rows: list[dict], shows: dict) -> list[list[MediaItem]]:
+        """What each row is here: one title, or one for each episode its file holds."""
         self._links_kept(rows)
+        made = []
         for it in rows:
+            out = []
+            made.append(out)
             sources, files = _rows(it, "MediaSources"), self._version_files(it)
             ids = _ids(it)
             extra = {"id": str(it["Id"]), **self._parts(it, files)}
@@ -399,7 +409,7 @@ class MediaServer:
                                          **dict(common, rating_key=key, extra=dict(extra))))
             elif it.get("Type") == "Movie":
                 out.append(MediaItem(kind="movie", extra={**extra, **_poster(it)}, **common))
-        return out
+        return made
 
     def _links_kept(self, rows: list[dict]) -> None:
         """Each version's path as it is in the library. Where a video there is a link to a file somewhere else,

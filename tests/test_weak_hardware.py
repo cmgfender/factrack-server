@@ -1,0 +1,157 @@
+"""A big library on a small machine: little memory for reading it, few writes, and nothing done once per title that
+goes through the whole library. No network."""
+
+import subprocess
+import time
+from pathlib import Path
+
+import httpx
+import pytest
+
+from factrack import jellyfin, linetimes, media, posters, service as service_mod
+from factrack.config import Store
+from factrack.jellyfin import MediaServer
+from factrack.plex import PlexBadAnswer, PlexItem, PlexServer
+
+
+class PagedPlex:
+    """A Plex that answers a page at a time, as the real one does when asked to."""
+
+    def __init__(self, n, pages=True):
+        self.rows = [self.row(i) for i in range(n)]
+        self.pages, self.sizes, self.before = pages, [], None
+
+    @staticmethod
+    def row(i):
+        return {"ratingKey": str(i), "title": f"Film {i}", "year": 2001, "Guid": [{"id": f"imdb://tt{i:07}"}],
+                "grandparentRatingKey": "s", "parentIndex": 1, "index": i, "Media": [{"Part": [{"file": f"/m/{i}.mkv"}]}]}
+
+    def __call__(self, request):
+        q = request.url.params
+        if self.before:
+            self.before(self, int(q["X-Plex-Container-Start"]))
+        rows = [{"ratingKey": "s", "title": "Show", "Guid": [{"id": "imdb://tt0000001"}]}] if q["type"] == "2" else self.rows
+        if not self.pages:
+            return httpx.Response(200, json={"MediaContainer": {"size": len(rows), "Metadata": rows}})
+        start, size = int(q["X-Plex-Container-Start"]), int(q["X-Plex-Container-Size"])
+        page = rows[start:start + size]
+        self.sizes.append(len(page))
+        return httpx.Response(200, json={"MediaContainer": {"size": len(page), "totalSize": len(rows), "offset": start,
+                                                            **({"Metadata": page} if page else {})}})
+
+    def server(self):
+        return PlexServer("http://plex:32400", "t", "x", transport=httpx.MockTransport(self))
+
+
+@pytest.mark.parametrize("n", [0, 1, PlexServer.PAGE, PlexServer.PAGE + 1, 2 * PlexServer.PAGE + 7])
+def test_a_plex_library_is_read_a_page_at_a_time(n):
+    plex = PagedPlex(n)
+    assert [i.rating_key for i in plex.server().movies("1")] == [str(i) for i in range(n)]
+    assert max(plex.sizes) <= PlexServer.PAGE and len(plex.sizes) <= n // PlexServer.PAGE + 1
+    episodes = plex.server().episodes("2")
+    assert len(episodes) == n and all(e.show_title == "Show" and e.show_imdb == "tt0000001" for e in episodes)
+
+
+def test_a_plex_that_ignores_pages_is_read_whole():
+    assert len(PagedPlex(PlexServer.PAGE + 50, pages=False).server().movies("1")) == PlexServer.PAGE + 50
+
+
+def _drop_first(server, start):
+    if start:  # a title went away between two pages: everything after it moved up one, and one was never seen
+        server.before = None
+        server.rows = server.rows[1:]
+
+
+def _swap(server, start):
+    if start:  # one gone and one new, further on: the total says nothing
+        server.before = None
+        server.rows = [*server.rows[1:], server.row(9_999)]
+
+
+def _add_first(server, start):
+    server.rows = [server.row(20_000 + len(server.rows)), *server.rows]
+
+
+def _add_last(server, start):
+    server.rows = [*server.rows, server.row(20_000 + len(server.rows))]
+
+
+class PagedJellyfin(PagedPlex):
+    @staticmethod
+    def row(i):
+        return {"Id": str(i), "Name": f"Film {i}", "Type": "Movie", "Path": f"/m/{i}.mkv"}
+
+    def __call__(self, request):
+        q = request.url.params
+        if q.get("IncludeItemTypes") != "Movie,Episode":
+            return httpx.Response(200, json={"Items": [], "TotalRecordCount": 0})
+        start, size = int(q["StartIndex"]), int(q["Limit"])
+        if self.before:
+            self.before(self, start)
+        self.sizes.append(size)
+        return httpx.Response(200, json={"Items": self.rows[start:start + size], "TotalRecordCount": len(self.rows)})
+
+    def titles(self):
+        server = MediaServer("jellyfin", "http://jf:8096", "t", "u", transport=httpx.MockTransport(self))
+        return [i.rating_key.removeprefix("jellyfin-") for i in server.items({"key": "1"})]
+
+
+def titles(server):
+    return server.titles() if isinstance(server, PagedJellyfin) else [i.rating_key for i in server.server().movies("1")]
+
+
+def name(row):
+    return row.get("ratingKey") or row.get("Id")
+
+
+@pytest.mark.parametrize("kind, change", [(PagedPlex, _drop_first), (PagedPlex, _swap), (PagedJellyfin, _drop_first)])
+def test_a_library_that_loses_a_title_while_it_is_read_is_read_again(kind, change, monkeypatch):
+    monkeypatch.setattr(jellyfin, "READ_AGAIN_S", 0)
+    server = kind(PlexServer.PAGE + 20)
+    server.before = change
+    got = titles(server)
+    assert len(got) == len(set(got)) and set(got) == {name(r) for r in server.rows}
+
+
+@pytest.mark.parametrize("kind", [PagedPlex, PagedJellyfin])
+@pytest.mark.parametrize("change", [_add_first, _add_last])
+def test_a_library_still_being_filled_is_read_all_the_same(kind, change, monkeypatch):
+    """A media app takes hours over a big new library on a small machine."""
+    monkeypatch.setattr(jellyfin, "READ_AGAIN_S", 0)
+    server = kind(3 * PlexServer.PAGE)
+    there = {name(r) for r in server.rows}
+    server.before = change
+    got = titles(server)
+    assert len(got) == len(set(got)) and there <= set(got)
+    assert kind is PagedJellyfin or len(server.sizes) <= 5  # in one go
+
+
+def test_a_jellyfin_library_is_never_held_whole_as_it_was_sent(monkeypatch):
+    """30,000 titles took 350 MB, more than a small NAS has."""
+    server, most = PagedJellyfin(2_000), []
+    real = MediaServer._titles
+    monkeypatch.setattr(MediaServer, "_titles", lambda self, rows, shows: (most.append(len(rows)), real(self, rows, shows))[1])
+    assert len(titles(server)) == 2_000 and max(most) <= jellyfin.PAGE
+
+
+def test_a_plex_library_that_keeps_losing_titles_is_no_scan():
+    server = PagedPlex(3 * PlexServer.PAGE)
+    server.before = lambda s, start: s.rows.pop(0)
+    with pytest.raises(httpx.HTTPError, match="changed while"):
+        titles(server)
+
+
+@pytest.mark.parametrize("rows, total", [(lambda start, size: [PagedPlex.row(0)] if not start else [], 9),
+                                         (lambda start, size: [PagedPlex.row(0)], 9),
+                                         (lambda start, size: [PagedPlex.row(i) for i in range(size)], 5_000)])
+def test_a_plex_that_stops_halfway_or_repeats_itself_is_no_scan(rows, total):
+    def answer(request):
+        q = request.url.params
+        page = rows(int(q["X-Plex-Container-Start"]), int(q["X-Plex-Container-Size"]))
+        return httpx.Response(200, json={"MediaContainer": {"totalSize": total, "Metadata": page}})
+    with pytest.raises(PlexBadAnswer, match="stopped after|changed while"):
+        PlexServer("http://plex:32400", "t", "x", transport=httpx.MockTransport(answer)).movies("1")
+
+
+def test_a_plex_that_knows_no_pages_and_fills_one_exactly_ends():
+    assert len(titles(PagedPlex(PlexServer.PAGE, pages=False))) == PlexServer.PAGE

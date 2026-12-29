@@ -156,6 +156,55 @@ class PlexBadAnswer(httpx.HTTPError):
     """Plex (or something at its address) answered, but not with what Plex sends."""
 
 
+class LibraryMoved(Exception):
+    """Titles went away between two pages of a library, and others may have been missed."""
+
+
+def in_pages(app: str, fetch, key, size: int, bad=PlexBadAnswer):
+    """Every title of a library, a page at a time. fetch(start, size) gives (rows, how many there are or None);
+    key(row) is what tells one title from another, None for a row that isn't one.
+
+    Asked for all at once, 30,000 episodes came as one 90 MB answer that took 500 MB to read: a small NAS or a
+    Raspberry Pi ran out of memory at every start. But a media app still reading in a new library changes it all the
+    time, and each title it adds moves the later ones down. So each page starts at the last title of the one before.
+    What was added before that is passed over (the next scan has it). When that title isn't there, some went away and
+    others may have moved up unseen: LibraryMoved."""
+    start, last, seen, nameless, fewest = 0, None, set(), 0, None
+    while True:
+        rows, total = fetch(start, size)
+        keys = [key(r) for r in rows]
+        if last is not None and last not in keys:
+            raise LibraryMoved
+        after = keys.index(last) + 1 if last is not None else 0
+        fresh = [r for r, k in zip(rows[after:], keys[after:]) if k is not None and k not in seen]
+        nameless += keys[after:].count(None)
+        seen.update(k for k in keys if k is not None)
+        yield fresh
+        if total is None:  # it may not know pages, and sent everything; or this was the last one
+            if len(rows) != size or not fresh:
+                return
+        else:
+            fewest = total if fewest is None else min(fewest, total)
+            if start + len(rows) >= total:
+                if len(seen) + nameless < fewest:
+                    raise LibraryMoved
+                return
+            if not fresh:
+                raise bad(f"{app} stopped after {len(seen)} of {total} titles. Try again.")
+        at = max(i for i, k in enumerate(keys) if k is not None)
+        start, last = start + at, keys[at]
+
+
+def whole(app: str, read, bad=PlexBadAnswer):
+    """`read` until it gets through without titles going away under it."""
+    for _ in range(3):
+        try:
+            return read()
+        except LibraryMoved:
+            pass
+    raise bad(f"{app}'s library changed while it was being read. Try again.")
+
+
 def _json(r: httpx.Response):
     try:
         return r.json()
@@ -345,11 +394,27 @@ class PlexServer:
                                **{"X-Plex-Container-Start": 0, "X-Plex-Container-Size": 5}), "Metadata")
         return [f for m in rows[:5] for f in _files(m)]
 
+    PAGE = 500
+
+    def _titles(self, section_key: str, kind: int):
+        def fetch(start, size):
+            mc = self._get(f"/library/sections/{section_key}/all", type=kind, includeGuids=1,
+                           **{"X-Plex-Container-Start": start, "X-Plex-Container-Size": size})
+            rows = mc.get("Metadata")
+            return rows if isinstance(rows, list) else [], _int(mc.get("totalSize"))
+        for rows in in_pages("Plex", fetch, lambda r: str(r["ratingKey"]) if isinstance(r, dict)
+                             and r.get("ratingKey") is not None else None, self.PAGE):
+            yield from rows
+
     def movies(self, section_key: str) -> list[PlexItem]:
+        return whole("Plex", lambda: self._movies(section_key))
+
+    def episodes(self, section_key: str) -> list[PlexItem]:
+        return whole("Plex", lambda: self._episodes(section_key))
+
+    def _movies(self, section_key: str) -> list[PlexItem]:
         items = []
-        for m in _rows(self._get(f"/library/sections/{section_key}/all", type=1, includeGuids=1), "Metadata"):
-            if m.get("ratingKey") is None:
-                continue
+        for m in self._titles(section_key, 1):
             ids = parse_guids(m)
             items.append(PlexItem(
                 rating_key=str(m["ratingKey"]), title=text(m.get("title")), year=_int(m.get("year")), kind="movie",
@@ -359,16 +424,11 @@ class PlexServer:
             ))
         return items
 
-    def episodes(self, section_key: str) -> list[PlexItem]:
-        shows = {
-            str(s["ratingKey"]): (text(s.get("title")), parse_guids(s), s.get("thumb"))
-            for s in _rows(self._get(f"/library/sections/{section_key}/all", type=2, includeGuids=1), "Metadata")
-            if s.get("ratingKey") is not None
-        }
+    def _episodes(self, section_key: str) -> list[PlexItem]:
+        shows = {str(s["ratingKey"]): (text(s.get("title")), parse_guids(s), s.get("thumb"))
+                 for s in self._titles(section_key, 2)}
         items = []
-        for e in _rows(self._get(f"/library/sections/{section_key}/all", type=4, includeGuids=1), "Metadata"):
-            if e.get("ratingKey") is None:
-                continue
+        for e in self._titles(section_key, 4):
             show_title, show_ids, show_thumb = shows.get(str(e.get("grandparentRatingKey")),
                                                          (text(e.get("grandparentTitle")), {}, None))
             ids = parse_guids(e)
