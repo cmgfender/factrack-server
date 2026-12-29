@@ -10,17 +10,26 @@ import json
 import logging
 import os
 import re
+import shutil
+import tempfile
 import time
 import zipfile
 from dataclasses import asdict
 from pathlib import Path
 
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+
 from .addresses import shown
-from .config import TRACK_KEY, Settings, Store
+from .config import TRACK_KEY, Settings, Store, read_json
 from .track import playable
 
 log = logging.getLogger("factrack")
 
+# In a restore's own folder: held while it runs, what it is moving, and "don't tidy this up"
+BUSY, PLAN, KEEP = "busy", "plan.json", "KEEP.json"
 FORMAT = "factrack-backup/1"
 MAX_BYTES = 200 << 20         # the file as uploaded
 MAX_OPEN_BYTES = 1 << 30      # and unpacked: a small file can unpack to fill a disk
@@ -41,6 +50,10 @@ class BadBackup(ValueError):
     pass
 
 
+class IncompleteRestore(OSError):
+    """Some original files could not be put back automatically."""
+
+
 def _without_passwords(settings: dict) -> dict:
     """An address can hold a password too: https://me:secret@notes.example.org"""
     out = {k: shown(v) if k.endswith("_url") and isinstance(v, str) else v for k, v in settings.items()}
@@ -54,6 +67,7 @@ def _without_passwords(settings: dict) -> dict:
 
 def make(store: Store, with_secrets: bool = False) -> bytes:
     store.flush_state()
+    store.flush_lookups()
     buf = io.BytesIO()
     settings = asdict(store.settings)
     for k in NEVER:
@@ -66,11 +80,18 @@ def make(store: Store, with_secrets: bool = False) -> bytes:
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("factrack-backup.json", json.dumps({"format": FORMAT, "made": int(time.time()), "sign_ins": with_secrets}))
         z.writestr("settings.json", json.dumps(settings, ensure_ascii=False))
-        for name in ("state.json", "usage.json", "lookups.json", *(("devices.json",) if with_secrets else ())):
+        # Absence used to mean both "empty here" and "preserve the destination".
+        # Save explicit empty history so undoing a restore can clear imported
+        # matches, usage and pairings. Ordinary backups still omit devices.
+        defaults = {"state.json": b"{}", "usage.json": b"[]", "lookups.json": b"{}"}
+        if with_secrets:
+            defaults["devices.json"] = b'{"devices":[]}'
+        for name, empty in defaults.items():
             try:
-                z.writestr(name, (store.root / name).read_bytes())
+                data = (store.root / name).read_bytes()
             except FileNotFoundError:
-                pass
+                data = empty
+            z.writestr(name, data)
         for p in [*sorted((store.root / "tracks").rglob("*")), *sorted((store.root / "edited-files").glob("*"))]:
             name = p.relative_to(store.root).as_posix()
             if not _allowed(name) or not p.is_file() or p.is_symlink():
@@ -200,44 +221,154 @@ def merged_settings(now: Settings, saved: dict, sign_ins: bool, inside) -> dict:
     return {**current, **new}
 
 
+def _stage(folder: Path, store: Store, files: dict[str, bytes], settings: dict) -> tuple[set[str], dict]:
+    """Write every incoming file before changing anything in the live library."""
+    staged = {n for n in files if n.startswith(("tracks/", "edited-files/"))
+              or n in ("usage.json", "lookups.json", "devices.json")}
+    for name in sorted(staged):
+        _write(folder / name, files[name])
+    if "devices.json" in staged:
+        (folder / "devices.json").chmod(0o600)
+    for name, digests in json.loads(files.get("subtitle-files.json", b"{}")).items():
+        if (_DIGEST.fullmatch(name) and isinstance(digests, list) and digests
+                and all(isinstance(d, str) and _DIGEST.fullmatch(d) for d in digests)
+                and not _says_something(store.root / "sidecars" / name)):
+            _write(folder / "sidecars" / name, "\n".join(digests[:3]).encode())
+            staged.add("sidecars/" + name)
+    state = read_json(files.get("state.json", b"{}"))
+    for entry in state.values():  # what was being made then isn't now
+        if isinstance(entry, dict) and entry.get("status") in ("queued", "working"):
+            entry["status"] = entry.pop("before", None) or "new"
+    store._write_text(folder / "state.json", json.dumps(state, ensure_ascii=False, separators=(",", ":")) + "\n")
+    store._write_json(folder / "settings.json", settings, private=True)
+    return staged, state
+
+
 def restore(store: Store, files: dict[str, bytes], settings: dict) -> None:
-    """Put a checked backup in place of what's here, which is kept as before-restore.zip in the settings folder. The
-    caller makes sure nothing is being made meanwhile."""
-    kept = store.root / "before-restore.zip"
-    tmp = kept.with_suffix(".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with open(fd, "wb") as f:
-        f.write(make(store, with_secrets=True))
-    tmp.replace(kept)
-    with store._lock:
-        tracks = store.root / "tracks"
-        wanted = {n for n in files if n.startswith("tracks/")}
-        for name in sorted(wanted | {n for n in files if n.startswith("edited-files/")}):
-            _write(store.root / name, files[name])
-        for p in list(tracks.rglob("*")):
-            if p.is_file() and "tracks/" + p.relative_to(tracks).as_posix() not in wanted:
-                p.unlink()
-        for name in ("usage.json", "lookups.json", "devices.json"):
-            if name in files:
-                _write(store.root / name, files[name])
-        store._lookups = None
-        folder = store.root / "sidecars"
-        folder.mkdir(exist_ok=True)
-        for name, digests in json.loads(files.get("subtitle-files.json", b"{}")).items():
-            if (_DIGEST.fullmatch(name) and isinstance(digests, list) and digests
-                    and all(isinstance(d, str) and _DIGEST.fullmatch(d) for d in digests)
-                    and not _says_something(folder / name)):
-                _write(folder / name, "\n".join(digests[:3]).encode())
-        store._write_json(store.root / "settings.json", settings, private=True)
-        store.settings = store._load_settings()
-        state = json.loads(files.get("state.json", b"{}"))
-        for entry in state.values():  # what was being made then isn't now
-            if isinstance(entry, dict) and entry.get("status") in ("queued", "working"):
-                entry["status"] = entry.pop("before", None) or "new"
-        store.load_state(state)
-        store._state_changed()
-    log.info("Restored a backup: %d titles' facts, %d titles' status. What was here is kept in %s", len(wanted),
-             len(store.state), kept)
+    """Prepare a complete restore on the settings volume. Keep the previous files until the last rename succeeds."""
+    root = store.root
+    work = Path(tempfile.mkdtemp(prefix=".restore-", dir=root))
+    incoming = work / "incoming"
+    kept = root / "before-restore.zip"
+    cleanup, busy = True, None
+    try:
+        busy = _hold(work / BUSY)
+        incoming.mkdir()
+        staged, state = _stage(incoming, store, files, settings)
+        # A power interruption still has a separate recovery archive. A failed
+        # preparation leaves even the previous recovery archive alone.
+        archive = work / kept.name
+        with open(os.open(archive, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+            f.write(make(store, with_secrets=True))
+            f.flush()
+            os.fsync(f.fileno())
+        # Use the same lock order as flush_state. An older, deferred state
+        # write must never overtake a completed restore.
+        with store._state_io, store._lock:
+            obsolete = {p.relative_to(root).as_posix() for p in (root / "tracks").rglob("*")
+                        if p.is_file() and _allowed(p.relative_to(root).as_posix())} - staged
+            names = [*sorted(staged | obsolete), "state.json", "settings.json"]
+            # Whole on the disk before anything moves, and with it what a start after a power cut needs (put_back).
+            store._write_json(work / PLAN, {"names": names, "new": [n for n in names if not os.path.lexists(root / n)]})
+            if hasattr(os, "sync"):
+                os.sync()
+            archive.replace(kept)
+            changes = []
+            try:
+                for name in names:
+                    dest = root / name
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    saved = None
+                    if dest.is_file() or dest.is_symlink():
+                        saved = work / "previous" / name
+                        saved.parent.mkdir(parents=True, exist_ok=True)
+                        dest.replace(saved)
+                    elif dest.exists():
+                        raise OSError(f"An existing folder or special file blocks {name}")
+                    changes.append((dest, saved))
+                    if name not in obsolete:
+                        (incoming / name).replace(dest)
+                loaded = store._load_settings()
+                (work / PLAN).unlink()  # from here on it is done, whatever happens to the leftovers
+            except Exception:
+                for dest, saved in reversed(changes):
+                    try:
+                        if saved is not None:
+                            saved.replace(dest)
+                        else:
+                            dest.unlink(missing_ok=True)
+                    except OSError:
+                        cleanup = False  # keep all remaining originals for recovery
+                        log.exception("Could not undo restore of %s. Recovery files kept in %s", dest, work)
+                if not cleanup:
+                    (work / PLAN).replace(work / KEEP)  # it's for the owner to look at: no start tidies it up
+                    raise IncompleteRestore("Restore stopped and some original files could not be put back. "
+                                            f"Keep before-restore.zip and {work.name} in the settings folder. "
+                                            "Check the server log before making further changes.")
+                raise
+            store.settings = loaded
+            store.notify_revision += 1
+            store._lookups, store._lookups_dirty = None, False
+            store.load_state(state)
+            store._state_dirty = False
+    finally:
+        if busy is not None:
+            os.close(busy)
+        if cleanup:
+            try:
+                (work / PLAN).unlink(missing_ok=True)
+                shutil.rmtree(work)
+            except OSError as e:
+                log.warning("Could not remove the temporary restore folder %s: %s", work, e)
+    log.info("Restored a backup: %d track files, %d titles' status. What was here is kept in %s",
+             sum(n.startswith("tracks/") for n in staged), len(store.state), kept)
+
+
+def _hold(lock: Path) -> int | None:
+    """A lock in a restore's folder while the restore runs: a command (factrack doctor) may open the same settings folder
+    beside the server, and must not take it for one that was cut off. None when another program has it."""
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    if fcntl is not None:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            return None
+        except OSError:  # a drive without locks
+            pass
+    return fd
+
+
+def put_back(root: Path) -> None:
+    """At the start: a restore the power went out on, or whose container was killed, left some files from the backup,
+    some from before, and perhaps no settings at all, which looks like a server nobody has set up. Everything goes back
+    to how it was before the restore, which can then be done again."""
+    for work in root.glob(".restore-*"):
+        if not work.is_dir() or work.is_symlink() or (work / KEEP).exists():
+            continue
+        plan, busy = work / PLAN, None
+        try:
+            if (busy := _hold(work / BUSY)) is None:
+                continue
+            if plan.exists():
+                todo = json.loads(plan.read_text(encoding="utf-8"))
+                for name in reversed(todo["names"]):
+                    dest, saved = root / name, work / "previous" / name
+                    if os.path.lexists(saved):
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        saved.replace(dest)
+                    elif name in todo["new"] and not (work / "incoming" / name).exists():
+                        dest.unlink(missing_ok=True)
+                plan.unlink()
+                log.warning("Restoring a backup was cut off when Factrack stopped. Everything is as it was before: "
+                            "restore the backup again.")
+            shutil.rmtree(work)
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            log.error("Couldn't put back what a restore that was cut off left in %s: %s. What was here before is also in "
+                      "before-restore.zip.", work, e)
+        finally:
+            if busy is not None:
+                os.close(busy)
 
 
 def _says_something(receipt: Path) -> bool:
@@ -251,6 +382,5 @@ def _says_something(receipt: Path) -> bool:
 
 def _write(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name[:200]}.restore")
-    tmp.write_bytes(data)
-    tmp.replace(path)
+    # The private staging folder is discarded in full if a write fails.
+    path.write_bytes(data)

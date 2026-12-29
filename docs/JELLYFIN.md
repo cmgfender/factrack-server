@@ -12,7 +12,7 @@
 | A manual English trivia download from inside Jellyfin | [Factrack plugin](../integrations/jellyfin/README.md) · preview | Jellyfin downloads a facts-only subtitle from the selected source. |
 | Faster detection of new titles on a connected server | [Jellyfin Webhook plugin](#tell-factrack-about-new-titles) · optional | Jellyfin sends Factrack Server a new item ID. The regular checks still work. |
 
-The server connection is experimental in 0.7.0. The **Jellyfin 12** requirement applies to the standalone provider. You can use the server connection on Jellyfin 10.11. If you already see **Factrack** in the movie’s subtitles, [go straight to playback](#watch-and-check-the-timing).
+The server connection is experimental in 0.8.0. The **Jellyfin 12** requirement applies to the standalone provider. You can use the server connection on Jellyfin 10.11. If you already see **Factrack** in the movie’s subtitles, [go straight to playback](#watch-and-check-the-timing).
 
 ## Connect Jellyfin to Factrack Server
 

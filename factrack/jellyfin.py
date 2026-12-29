@@ -7,6 +7,7 @@ Jellyfin's sign-in with a code, which Emby doesn't have (Emby signs in with a us
 
 from __future__ import annotations
 
+import logging
 import re
 import time
 from email.utils import parsedate_to_datetime
@@ -16,9 +17,13 @@ import httpx
 from .media import partial_track
 from .plex import MediaItem, PlexBadAnswer, _int, _rows, number, text, token as token_of
 
+log = logging.getLogger("factrack")
+
 KINDS = ("jellyfin", "emby")
 PAGE = 500
+READS, READ_AGAIN_S = 3, 1  # a list of titles that doesn't add up is read again
 VERSIONS_AT_ONCE = 100  # ids in one address
+SAVED_AT_ONCE = 100  # titles saved since the last look that are compared one by one
 MAX_EPISODES_PER_FILE = 10  # a file said to hold more is taken as its first episode alone (a numbering mistake)
 # A file named as the first of several parts (Jellyfin's and Emby's stacking names: cd1, dvd1, part1, pt1, disc1,
 # disk1, or part a): its other parts are worth asking for even when the item doesn't say how many there are.
@@ -67,11 +72,11 @@ def _ids(item: dict) -> dict:
     raw = item.get("ProviderIds") if isinstance(item.get("ProviderIds"), dict) else {}
     low = {str(k).lower(): str(v).strip() for k, v in raw.items() if v not in (None, "")}
     out: dict = {}
-    if low.get("imdb", "").startswith("tt") and low["imdb"][2:].isdigit():
+    if re.fullmatch(r"tt[0-9]{1,12}", low.get("imdb", "")):
         out["imdb"] = low["imdb"]
     for k in ("tmdb", "tvdb"):
         n = _int(low.get(k))
-        if n and n > 0:
+        if n and 0 < n < 10 ** 12:
             out[k] = n
     return out
 
@@ -85,9 +90,85 @@ def _poster(item: dict) -> dict:
     return {"poster": f"/Items/{iid}/Images/Primary?tag={tag}"}
 
 
+def canonical_id(kind: str, value) -> str:
+    """Only Jellyfin GUIDs have interchangeable dashed and compact spellings."""
+    raw = text(value)
+    if kind == "jellyfin" and re.fullmatch(r"[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", raw, re.I):
+        return raw.replace("-", "").lower()
+    return raw
+
+
 def item_key(kind: str, item_id: str) -> str:
     """The key this server uses for a Jellyfin or Emby title (Plex titles keep Plex's own ratingKey)."""
-    return f"{kind}-{item_id}"
+    return f"{kind}-{canonical_id(kind, item_id)}"
+
+
+class SessionCopies:
+    """What a session plays, among the scanned titles: the title, and which of its versions. Told by the player's
+    MediaSourceId, whatever the order in a session. A version (and each later part of a split film) is an item of its
+    own there, and some players name that one: Jellyfin then says "Video" for its type and nothing else about it."""
+
+    def __init__(self, kind: str):
+        self.kind = kind
+        self._index = (None, {})
+
+    def _aliases(self, items: dict) -> dict[str, tuple[str, str, int] | None]:
+        """Other ids a title plays under: {id: (the title's id, its version's source id, where it starts in ms)}. Made
+        once per snapshot, never by looking through the library at each poll."""
+        snapshot, aliases = self._index
+        if snapshot is items:
+            return aliases
+        aliases, tracks = {}, {}
+        for item in list(items.values()):
+            ids, extra = item.extra.get("source_ids") or [], item.extra
+            parent = canonical_id(self.kind, extra.get("id"))
+            if not ids or not parent or item.rating_key != item_key(self.kind, parent):
+                continue
+            found = [(a, ids[slot], 0) for names in (ids, extra.get("source_items") or [])
+                     for slot, a in enumerate(names[:len(ids)])]
+            lengths, part_ids = extra.get("lengths") or {}, extra.get("part_ids") or {}
+            for slot, files in enumerate((extra.get("server_versions") or [])[:len(ids)]):
+                start = 0
+                for before, path in zip(files, files[1:]):
+                    if before not in lengths:
+                        break  # where this part begins isn't known: better nothing than facts at the wrong time
+                    start += lengths[before]
+                    if part_ids.get(path):
+                        found.append((canonical_id(self.kind, part_ids[path]), ids[slot], start))
+            for alias, source, start in found:
+                if not alias or alias == parent:
+                    continue
+                if alias not in aliases:
+                    aliases[alias], tracks[alias] = (parent, source, start), item.track_key
+                elif aliases[alias] and aliases[alias][0] != parent and tracks[alias] != item.track_key:
+                    aliases[alias] = None  # two different titles say it's theirs
+        self._index = (items, aliases)
+        return aliases
+
+    def alias(self, items: dict, item_id) -> tuple[str, str, int] | None:
+        """(title's id, version's source id, start in ms) for a version or later part played as an item of its own."""
+        item_id = canonical_id(self.kind, item_id)
+        if not item_id or item_key(self.kind, item_id) in items:
+            return None
+        return self._aliases(items).get(item_id)
+
+    def resolve(self, items: dict, playing: dict, state: dict) -> tuple[str, int | None]:
+        item_id = canonical_id(self.kind, playing.get("Id"))
+        source = canonical_id(self.kind, state.get("MediaSourceId"))
+        item = items.get(item_key(self.kind, item_id))
+        if found := self.alias(items, item_id):
+            item_id, own_source, start = found
+            item = items.get(item_key(self.kind, item_id))
+            source = own_source if start or not source else source
+        ids = item.extra.get("source_ids") if item else None
+        if not ids or len(ids) < 2:
+            return item_id, None
+        if source and ids.count(source) == 1:
+            return item_id, ids.index(source)
+        path = playing.get("Path")
+        versions = item.extra.get("server_versions") or []
+        matches = [i for i, group in enumerate(versions) if path and path in group]
+        return item_id, matches[0] if len(matches) == 1 and not source else None
 
 
 class MediaServer:
@@ -168,7 +249,7 @@ class MediaServer:
             folders = self._get("/Library/VirtualFolders")
         except httpx.HTTPError:
             folders = []
-        where = {str(f.get("ItemId")): [p for p in f["Locations"] if isinstance(p, str)]
+        where = {canonical_id(self.kind, f.get("ItemId")): [p for p in f["Locations"] if isinstance(p, str)]
                  for f in folders if isinstance(f, dict) and isinstance(f.get("Locations"), list)
                  } if isinstance(folders, list) else {}
         out = []
@@ -180,11 +261,35 @@ class MediaServer:
                 continue
             out.append({"key": str(v["Id"]), "title": text(v.get("Name")) or "Library",
                         "type": "show" if ctype == "tvshows" else "movie" if ctype == "movies" else "mixed",
-                        "locations": where.get(str(v["Id"]), [])})
+                        "locations": where.get(canonical_id(self.kind, v["Id"]), [])})
         return out
 
-    def _all(self, **params) -> list[dict]:
-        out, start = [], 0
+    def _all(self, make=list, **params) -> list:
+        """Every title of one kind in a library. A read that doesn't add up is made again: titles shift between pages
+        while the server is still adding them. The same titles twice means its count is wrong, not the list. Real
+        servers do that for good (jellyfin/jellyfin#15186: 1,074 counted, 1,071 listed), and refusing those would leave
+        the library without any facts. A list with half of it missing is refused: the one read before stays.
+        make(rows): what to keep of each, a page at a time. A title is up to 10 KB as sent, and 30,000 of those were
+        more than a small NAS has memory for."""
+        found, before = {}, None
+        for again in range(READS):
+            if again:
+                time.sleep(READ_AGAIN_S)
+            got, said = self._read_all(params, make)
+            found.update(got)
+            if len(got) >= said:
+                return list(got.values())
+            if got.keys() == before:
+                break
+            before = got.keys()
+        if len(found) * 2 <= said:
+            raise MediaServerError(f"{self.name} listed only {len(found)} of {said} titles. Try a fresh scan.")
+        log.info("%s counts %d titles in a library and lists %d: going on with those", self.name, said, len(found))
+        return list(found.values())
+
+    def _read_all(self, params: dict, make) -> tuple[dict, int]:
+        """(the titles by id, how many there should be)"""
+        found, start, said = {}, 0, 0
         while True:
             body = self._get(f"/Users/{self.user_id}/Items", StartIndex=start, Limit=PAGE, Recursive="true",
                              EnableImages="true", EnableImageTypes="Primary", ImageTypeLimit=1, EnableUserData="false",
@@ -192,11 +297,19 @@ class MediaServer:
             rows = body.get("Items") if isinstance(body, dict) else None
             if not isinstance(rows, list):
                 raise MediaServerError(f"{self.name} sent something unexpected for a library's titles.")
-            out += [r for r in rows if isinstance(r, dict) and r.get("Id")]
+            new = {}
+            for r in rows:
+                if isinstance(r, dict) and text(r.get("Id")).strip() and (i := canonical_id(self.kind, r["Id"])) not in found:
+                    new.setdefault(i, r)
+            found.update(zip(new, make(new.values())))
             total = _int(body.get("TotalRecordCount"))
+            if total is not None:
+                said = max(said, total)
+            if not new:  # the end, or a server that sends the same page whatever is asked for
+                return found, max(said, start)
             start += len(rows)
-            if not rows or total is None or start >= total:
-                return out
+            if start >= said if said else len(rows) < PAGE:  # (some omit totals: a full page may have a successor)
+                return found, max(said, start)
 
     def saved_since(self, when: float) -> set[str]:
         """Ids of the films and episodes this server has saved since then, newest first and no more than a hundred.
@@ -204,6 +317,33 @@ class MediaServer:
         its own: one five minutes behind never seemed to have saved anything, so then it's asked again by that one."""
         out = self._saved_since(when)
         return out | self._saved_since(when - self.clock_behind) if self.clock_behind > 60 else out
+
+    def _fields(self) -> str:
+        """Emby gives a title's year, its other versions and its number of parts in a list only when asked: without
+        AlternateMediaSources a film kept in 4K and 1080p looked like one file, and the other never got facts."""
+        return "ProviderIds,Path,MediaSources" + (
+            ",ProductionYear,AlternateMediaSources,PartCount" if self.kind == "emby" else "")
+
+    @staticmethod
+    def _version_files(it: dict) -> list[str]:
+        """The first file of each version of a title (the later parts of a split film aren't in a list)."""
+        files = list(dict.fromkeys(m["Path"] for m in _rows(it, "MediaSources")
+                                   if isinstance(m.get("Path"), str) and m["Path"]))
+        return files or ([it["Path"]] if isinstance(it.get("Path"), str) else [])
+
+    def saved_versions(self, when: float) -> dict[str, list[str]] | None:
+        """The titles this server has saved since then, each with the files of its versions. None when there are too
+        many to look at one by one: it has gone through a whole library (Jellyfin then saves every title again)."""
+        body = self._get("/Items", Recursive="true", IncludeItemTypes="Movie,Episode", Fields=self._fields(),
+                         StartIndex=0, Limit=SAVED_AT_ONCE, EnableTotalRecordCount="false", EnableImages="false",
+                         EnableUserData="false", **({"UserId": self.user_id} if self.user_id else {}),
+                         MinDateLastSaved=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(
+                             when - (self.clock_behind if self.clock_behind > 60 else 0))))
+        rows = [r for r in _rows(body, "Items") if r.get("Id")]
+        if len(rows) >= SAVED_AT_ONCE:
+            return None
+        self._links_kept(rows)
+        return {str(r["Id"]): self._version_files(r) for r in rows}
 
     def _saved_since(self, when: float) -> set[str]:
         body = self._get("/Items", Recursive="true", IncludeItemTypes="Movie,Episode", SortBy="DateCreated",
@@ -220,25 +360,40 @@ class MediaServer:
 
     def items(self, library: dict) -> list[MediaItem]:
         lib = library["key"]
-        shows = {str(s["Id"]): (text(s.get("Name")), _ids(s), _poster(s))
+        shows = {canonical_id(self.kind, s["Id"]): (text(s.get("Name")), _ids(s), _poster(s))
                  for s in self._all(ParentId=lib, IncludeItemTypes="Series", Fields="ProviderIds")}
-        out = []
-        fields = "ProviderIds,Path,MediaSources" + (",ProductionYear" if self.kind == "emby" else "")  # (only when asked)
-        rows = self._all(ParentId=lib, IncludeItemTypes="Movie,Episode", Fields=fields)
+        titles = self._all(lambda rows: self._titles(list(rows), shows), ParentId=lib, IncludeItemTypes="Movie,Episode",
+                           Fields=self._fields())
+        return [t for of_one in titles for t in of_one]
+
+    def _titles(self, rows: list[dict], shows: dict) -> list[list[MediaItem]]:
+        """What each row is here: one title, or one for each episode its file holds."""
         self._links_kept(rows)
+        made = []
         for it in rows:
-            files = [m["Path"] for m in _rows(it, "MediaSources") if isinstance(m.get("Path"), str)]
-            if not files and isinstance(it.get("Path"), str):
-                files = [it["Path"]]
+            out = []
+            made.append(out)
+            sources, files = _rows(it, "MediaSources"), self._version_files(it)
             ids = _ids(it)
             extra = {"id": str(it["Id"]), **self._parts(it, files)}
+            if len(sources) > 1 or extra.get("parts"):
+                # Keep the original version slots, even for a copy with no
+                # visible file. A split movie still occupies only one slot.
+                stacks = {group[0]: group for group in extra.get("parts", [])}
+                extra["source_ids"] = [canonical_id(self.kind, m.get("Id")) for m in sources]
+                if self.kind == "emby":  # (Jellyfin's version ids are its items' ids; Emby's are "mediasource_21")
+                    extra["source_items"] = [text(m.get("ItemId")) for m in sources]
+                extra["server_versions"] = [stacks.get(p, [p]) if isinstance(p, str) and p else []
+                                            for p in (m.get("Path") for m in sources)]
+                if not sources and files:
+                    extra["server_versions"] = [stacks.get(files[0], [files[0]])]
             for stack in extra.get("parts") or []:
                 files = files + [f for f in stack if f not in files]
             common = dict(rating_key=item_key(self.kind, str(it["Id"])), title=text(it.get("Name")),
                           year=_int(it.get("ProductionYear")), files=files, imdb=ids.get("imdb"), tmdb=ids.get("tmdb"),
                           source=self.kind)
             if it.get("Type") == "Episode":
-                show_title, show_ids, poster = shows.get(str(it.get("SeriesId")), (text(it.get("SeriesName")), {}, {}))
+                show_title, show_ids, poster = shows.get(canonical_id(self.kind, it.get("SeriesId")), (text(it.get("SeriesName")), {}, {}))
                 extra.update(poster)
                 first, last = number(it.get("IndexNumber")), number(it.get("IndexNumberEnd"))
                 # One file holding several episodes (S01E01-E02) is one item here, numbered first to last. Plex lists
@@ -254,7 +409,7 @@ class MediaServer:
                                          **dict(common, rating_key=key, extra=dict(extra))))
             elif it.get("Type") == "Movie":
                 out.append(MediaItem(kind="movie", extra={**extra, **_poster(it)}, **common))
-        return out
+        return made
 
     def _links_kept(self, rows: list[dict]) -> None:
         """Each version's path as it is in the library. Where a video there is a link to a file somewhere else,
@@ -270,7 +425,7 @@ class MediaServer:
                     if isinstance(it.get("Path"), str) and it["Path"]:
                         src["Path"] = it["Path"]
                 elif src.get("Id"):  # another version is an item of its own, and only that says where it is
-                    others.setdefault(str(src["Id"]), []).append(src)
+                    others.setdefault(canonical_id(self.kind, src["Id"]), []).append(src)
         ids = list(others)
         for at in range(0, len(ids), VERSIONS_AT_ONCE):
             try:
@@ -280,7 +435,7 @@ class MediaServer:
             found = body.get("Items") if isinstance(body, dict) else None
             for v in found if isinstance(found, list) else []:
                 if isinstance(v, dict) and isinstance(v.get("Path"), str) and v["Path"]:
-                    for src in others.get(str(v.get("Id")), []):
+                    for src in others.get(canonical_id(self.kind, v.get("Id")), []):
                         src["Path"] = v["Path"]
 
     def _parts(self, it: dict, files: list[str]) -> dict:
@@ -304,7 +459,9 @@ class MediaServer:
             if not named and not (own and count > 1):
                 continue
             try:
-                body = self._get(f"/Videos/{it['Id'] if own else src.get('Id')}/AdditionalParts", userId=self.user_id)
+                # (Emby leaves out where each part is unless asked: a film's second file never got its facts)
+                body = self._get(f"/Videos/{it['Id'] if own else src.get('ItemId') or src.get('Id')}/AdditionalParts",
+                                 userId=self.user_id, Fields="Path,MediaSources")
             except (httpx.HTTPError, ValueError):
                 continue
             rows = body.get("Items") if isinstance(body, dict) else None
@@ -349,14 +506,21 @@ class MediaServer:
                     continue
                 codec = str(s.get("Codec") or "").lower()
                 lang = str(s.get("Language") or "").lower()
-                title = str(s.get("Title") or s.get("DisplayTitle") or "").lower()
-                own = f"{meta.get('Name') or ''} {meta.get('SeriesName') or ''} {src.get('Path') or ''}"
-                if (codec not in SUB_CODECS or s.get("IsForced") or partial_track(title, own)
-                        or lang.split("-")[0] not in ("en", "eng") or _int(s.get("Index")) is None):
+                # The display label and the filename can say "forced" or
+                # "commentary" even when Title says only "English".
+                filename = text(s.get("Path")).replace("\\", "/").rsplit("/", 1)[-1]
+                labels = (text(s.get("Title")), text(s.get("DisplayTitle")), filename)
+                own = f"{text(meta.get('Name'))} {text(meta.get('SeriesName'))} {text(src.get('Path'))}"
+                index = s.get("Index")
+                if (codec not in SUB_CODECS or s.get("IsForced") or s.get("IsCommentary")
+                        or any(partial_track(label, own) or re.search(r"\bfactrack\b", label, re.I) for label in labels)
+                        or re.split("[-_]", lang)[0] not in ("en", "eng")
+                        or not src.get("Id") or not meta.get("Id")
+                        or type(index) not in (int, str) or not re.fullmatch("[0-9]+", str(index))):
                     continue
-                out.append({"id": f"{src.get('Id')}-{s['Index']}", "ext": "srt", "lang": lang,
-                            "title": s.get("DisplayTitle") or "",
-                            "key": f"/Videos/{meta.get('Id')}/{src.get('Id')}/Subtitles/{s['Index']}/Stream.srt"})
+                out.append({"id": f"{src['Id']}-{index}", "ext": "srt", "lang": lang,
+                            "title": text(s.get("DisplayTitle")) or text(s.get("Title")),
+                            "key": f"/Videos/{meta['Id']}/{src['Id']}/Subtitles/{index}/Stream.srt"})
         return out
 
     def download(self, path: str) -> bytes:

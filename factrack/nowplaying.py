@@ -54,9 +54,11 @@ def plex_sessions(mc: dict, version_for=None) -> list[dict]:
             continue
         episode = ({"show": text(m.get("grandparentTitle")) or None, "season": _int(m.get("parentIndex")),
                     "number": _int(m.get("index"))} if m.get("type") == "episode" else None)
+        # (a player let in without signing in, on Plex's list of allowed networks, can come with an empty User)
+        who = str(user.get("id") or player.get("userID") or "")
         out.append({"id": str(sess.get("id") or m.get("sessionKey") or player.get("machineIdentifier") or ""),
-                    "mine": str(user.get("id")) == "1",
-                    "user": {"id": str(user.get("id") or ""), "name": text(user.get("title"))},
+                    "mine": who == "1",
+                    "user": {"id": who, "name": text(user.get("title"))},
                     "player": {"id": str(player.get("machineIdentifier") or ""),
                                "name": text(player.get("title")) or text(player.get("device")),
                                "product": text(player.get("product"))},
@@ -69,16 +71,22 @@ def plex_sessions(mc: dict, version_for=None) -> list[dict]:
     return [s for s in out if s["id"] and s["item"]]
 
 
-def server_sessions(rows, user_id: str) -> list[dict]:
+def server_sessions(rows, user_id: str, copy_for=None, alias_of=None) -> list[dict]:
     """Jellyfin's or Emby's /Sessions as sessions. Mine: signed in as the user this server reads the library as."""
     me = (user_id or "").replace("-", "").lower()
     out = []
     for r in rows if isinstance(rows, list) else []:
         it = r.get("NowPlayingItem") if isinstance(r, dict) else None
-        if not isinstance(it, dict) or it.get("Type") not in ("Movie", "Episode"):
+        if not isinstance(it, dict):
+            continue
+        # alias_of(id): (the library's title, where this file starts in it) for a version or later part of a title that
+        # plays as an item of its own. Jellyfin calls that one "Video", so it looked as if nothing was playing.
+        known, start = (alias_of(it.get("Id")) if alias_of else None) or (None, 0)
+        if it.get("Type") not in ("Movie", "Episode") and known is None:
             continue
         ps = r.get("PlayState") if isinstance(r.get("PlayState"), dict) else {}
         rate = ps.get("PlaybackRate")
+        item, slot = copy_for(it, ps) if copy_for else (str(it.get("Id") or ""), None)
         episode = ({"show": text(it.get("SeriesName")) or None, "season": _int(it.get("ParentIndexNumber")),
                     "number": _int(it.get("IndexNumber"))} if it.get("Type") == "Episode" else None)
         out.append({"id": str(r.get("Id") or ""),
@@ -86,10 +94,12 @@ def server_sessions(rows, user_id: str) -> list[dict]:
                     "user": {"id": str(r.get("UserId") or "").replace("-", "").lower(), "name": text(r.get("UserName"))},
                     "player": {"id": str(r.get("DeviceId") or ""), "name": text(r.get("DeviceName")),
                                "product": text(r.get("Client"))},
-                    "item": str(it.get("Id") or ""), "title": text(it.get("Name")), "episode": episode,
+                    "item": item, "title": text(it.get("Name")) if known is None else known.title, "episode": episode,
                     "state": "paused" if ps.get("IsPaused") else "playing",
-                    "position_ms": max(0, (_int(ps.get("PositionTicks")) or 0) // 10_000),
-                    "rate": float(rate) if isinstance(rate, (int, float)) and rate > 0 else 1.0})
+                    "position_ms": start + max(0, (_int(ps.get("PositionTicks")) or 0) // 10_000),
+                    "rate": float(rate) if type(rate) in (int, float) and 0 < rate <= 100 else 1.0})
+        if slot is not None:
+            out[-1]["media_version"] = slot
     return [s for s in out if s["id"] and s["item"]]
 
 
@@ -663,6 +673,15 @@ class Follow:
             self._sending[url] = (future, (url, fk), w, version, now, failures)
 
     def _post(self, url: str, fk: str, watcher: Watcher, version: int, notes: dict) -> tuple[bool, float]:
+        # Name resolution can stall while playback stops, seeks or changes
+        # viewers. Finish it before taking the final snapshot and checking it.
+        if self._stop.is_set() or watcher.hook_version() != version:
+            return False, time.monotonic()
+        if getattr(self.devices, "resolves_inside", _resolves_inside)(urlsplit(url).hostname or ""):
+            # The name was public when the hook was added and has since been pointed at this network.
+            log.warning("Now-playing hook at %s now leads to this server's own network: not sent",
+                        urlsplit(url).hostname)
+            return False, time.monotonic()
         # Fitting and waiting for a worker both take time. Read the current clock
         # from memory at delivery, without another poll or another subtitle fit.
         follow = json.loads(fk)
@@ -675,11 +694,6 @@ class Follow:
         # A stop, seek, outage or change of receiver can invalidate queued work.
         if (self._stop.is_set() or self.watcher_for() is not watcher or (url, follow) not in self.devices.hooks()
                 or watcher.hook_version() != version):
-            return False, time.monotonic()
-        if getattr(self.devices, "resolves_inside", _resolves_inside)(urlsplit(url).hostname or ""):
-            # The name was public when the hook was added and has since been pointed at this network.
-            log.warning("Now-playing hook at %s now leads to this server's own network: not sent",
-                        urlsplit(url).hostname)
             return False, time.monotonic()
         try:
             response = self.client.post(url, json=body)

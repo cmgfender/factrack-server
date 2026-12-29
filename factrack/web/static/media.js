@@ -30,7 +30,7 @@ function plexConnect(el, onDone) {
   el.innerHTML = `<div class="stack">
     <button class="btn primary" data-x="signin">Sign in with Plex</button>
     <div class="hint">Opens Plex in a new tab. Factrack only uses this to read your libraries and refresh titles.</div>
-    <details><summary class="hint" style="cursor:pointer">Use a server URL and token instead</summary>
+    <details data-enter="[data-x=manual]"><summary class="hint" style="cursor:pointer">Use a server URL and token instead</summary>
       <div class="stack" style="margin-top:12px">
         <div><label>Server URL</label><input type="url" autocapitalize="off" autocorrect="off" spellcheck="false" data-x="url" placeholder="http://192.168.1.10:32400"></div>
         <div><label>Plex token</label><input type="password" data-x="token"></div>
@@ -78,7 +78,7 @@ function serverConnect(el, kind, onDone) {
   const name = mediaName(kind);
   el.innerHTML = `<div class="stack">
     <div class="msg">${esc(name)} support is experimental: it works, but it's newer and less tested than Plex.</div>
-    <div><label>${esc(name)} address</label><div class="row"><input type="url" autocapitalize="off" autocorrect="off" spellcheck="false" class="grow" data-x="url" placeholder="http://192.168.1.10:8096">
+    <div><label>${esc(name)} address</label><div class="row" data-enter="[data-x=check]"><input type="url" autocapitalize="off" autocorrect="off" spellcheck="false" class="grow" data-x="url" placeholder="http://192.168.1.10:8096">
       <button class="btn" data-x="check">Connect</button></div>
       <div class="hint">The address you open ${esc(name)} at in a browser, with its port (usually 8096).</div></div>
     <div class="msg" data-x="msg" hidden></div>
@@ -87,7 +87,7 @@ function serverConnect(el, kind, onDone) {
       <div class="hint">In any ${esc(name)} app where you're signed in, open your profile, then <b>Quick Connect</b>, and type this code.
         This page carries on by itself once you have.</div>
       <a href="#" class="hint" data-x="usepw">Use a user name and password instead</a></div>
-    <div data-x="pw" class="stack" hidden>
+    <div data-x="pw" class="stack" data-enter="[data-x=signin]" hidden>
       <div class="grid2"><div><label>User name</label><input type="text" data-x="user" autocomplete="username"></div>
         <div><label>Password</label><input type="password" data-x="pass" autocomplete="current-password"></div></div>
       <button class="btn primary" data-x="signin">Sign in</button>

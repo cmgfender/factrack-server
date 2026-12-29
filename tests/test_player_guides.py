@@ -1,6 +1,7 @@
 """The watching page links to the guide for the connected server, even behind a proxy."""
 
 from pathlib import Path
+from types import SimpleNamespace
 
 from jinja2 import Environment, FileSystemLoader
 
@@ -13,7 +14,7 @@ def test_watch_guide_matches_source():
     watch = env.get_template("watch.html")
     docs = "https://github.com/cmgfender/factrack-server/blob/main/docs/"
     for source in ("plex", "jellyfin", "emby", "files", ""):
-        page = watch.render(base="/prefix", media_kind=source, settings=Settings(setup_complete=True).public())
+        page = watch.render(request=SimpleNamespace(state=SimpleNamespace(nonce="n")), base="/prefix", media_kind=source, settings=Settings(setup_complete=True).public())
         assert 'href="/prefix/#ready"' in page
         if source in ("files", ""):
             assert docs not in page

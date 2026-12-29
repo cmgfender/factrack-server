@@ -15,7 +15,17 @@
   <Overview>Turn movie night into trivia night with facts that pop up as you watch in Plex, Jellyfin or Emby.[br][br]Catch a hidden cameo, learn how a stunt was filmed or spot a continuity mistake at the moment it happens. Keep the player you already use. Factrack adds a subtitle file beside the video and leaves the movie untouched.[br][br]Choose facts alone, dialogue and facts together, or read along on your phone while the TV stays clear. Open a fact to check its source. Hide spoilers for a first watch.[br][br]Start with one movie or add a whole show. Factrack finds community matches, times facts to your copy and watches for new titles. Community facts are free. No Plex Pass, paid key or new TV app needed. Optional generation uses your own provider and can cost money.[br][br]Connect Plex, Jellyfin, Emby or plain folders. Plex is recommended. The other sources are experimental. Jellyfin needs no plugin for automatic tracks. The separate Jellyfin 12 preview offers manual subtitle search.[br][br]To get started, set Media to the same share your player uses, with read/write access. Apply, open the WebUI and choose Community facts only. Read Me First includes tutorials for every player.[br][br]AI disclosure: Factrack is written with the help of AI coding assistants (Anthropic's Claude), directed and reviewed by its maintainer. Every change passes the test suite before an image is published, and the code is open source under the MIT license.[br][br]Not affiliated with Plex, Jellyfin, Emby or Lime Technology.</Overview>
   <Requires>The Media path must be the same share your media server uses, read/write: Factrack writes a small .srt of facts next to each video. Your media server needs to read the subtitle files beside each video.</Requires>
   <Category>MediaApp:Video Tools:Utilities</Category>
-  <Changes>### 0.7.0 (2026-12-26)
+  <Changes>### 0.8.0 (2026-12-29)
+- One address for Radarr, Sonarr, Seerr, Tautulli and Bazarr, with Plex, Jellyfin, Emby or plain folders. The old address keeps working.
+- Notifications also go to Telegram, Slack, Pushover, Gotify, Apprise and private ntfy topics.
+- A Home Assistant integration and a Kodi add-on, both installed separately.
+- In Jellyfin and Emby, Now playing follows the version each person is watching.
+- Facts land at the right moment when a subtitle file is from another cut. Subtitle files refresh once after updating.
+- A restore that can’t finish puts everything back as it was. Notifications no longer go to an old address or name titles that recovered.
+- Setup is clearer, big libraries need far less memory, and starting no longer touches other apps’ files when Config is a shared folder.
+- Security fixes. If you show Factrack inside a dashboard such as Organizr or Homarr, set Allowed dashboards to its address.
+
+### 0.7.0 (2026-12-26)
 - Turn on facts in Plex with a button on each title’s page, for one title or a whole show.
 - Blu-ray and DVD rips with picture subtitles can show facts. New titles no longer get stuck waiting for them.
 - Setup names the PUID and PGID to use when it can’t write to your media share, and takes an address pasted from the browser.
@@ -66,5 +76,6 @@ Earlier versions: https://github.com/cmgfender/factrack-server/releases
   <Config Name="PGID" Target="PGID" Default="100" Mode="" Description="Group the server runs as (100 is Unraid's users)." Type="Variable" Display="advanced" Required="false" Mask="false">100</Config>
   <Config Name="UMASK" Target="UMASK" Default="" Mode="" Description="Optional. Permissions for the subtitle files it writes next to your videos, as in other containers: 000 lets anyone on your shares change or delete them, 022 (the default when empty) only the owner." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
   <Config Name="Allowed web addresses" Target="FACTRACK_ALLOWED_HOSTS" Default="" Mode="" Description="Only needed behind a reverse proxy with your own domain and no password: the domain, e.g. factrack.example.com. Home-network addresses always work." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="Allowed dashboards" Target="FACTRACK_ALLOWED_FRAMES" Default="" Mode="" Description="Only needed to show Factrack inside a dashboard such as Organizr or Homarr: the dashboard's address, e.g. http://192.168.1.9:7575. Separate several with commas." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
   <Config Name="Sub-path" Target="FACTRACK_BASE_PATH" Default="" Mode="" Description="Only needed behind a reverse proxy that serves Factrack under a path of your domain, like example.com/factrack: put /factrack here. Leave empty for its own address or subdomain." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
 </Container>

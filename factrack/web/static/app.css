@@ -70,7 +70,7 @@ html { scroll-padding-top: var(--header-gap, 100px); }
 .pill { display: inline-block; padding: 2px 9px; border-radius: 99px; font-size: 12px; font-weight: 600;
   background: var(--panel-2); border: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
 .pill.ready { color: var(--ok); } .pill.error, .pill.no-subs, .pill.no-sources { color: var(--bad); }
-.pill.working, .pill.queued { color: var(--info); } .pill.missing, .pill.empty { color: var(--warn); }
+.pill.working, .pill.queued, .pill.looking { color: var(--info); } .pill.missing, .pill.empty { color: var(--warn); }
 .choice { display: flex; gap: 12px; align-items: flex-start; padding: 14px; border: 1px solid var(--line);
   border-radius: 10px; cursor: pointer; background: var(--panel-2); font-weight: 400; }
 .choice:has(input:checked) { border-color: var(--accent); }
@@ -532,7 +532,7 @@ h1 .skel { margin: .2em 0; }
 .api-answer { margin: 0 0 12px; }
 .api-answer summary { cursor: pointer; padding: 3px 0; }
 #turn-on { margin-top: 12px; }
-#turn-on .btn:not(.ghost) { background: var(--panel); }
+#turn-on .btn:not(.ghost, .primary) { background: var(--panel); }
 
 /* Keep a full title action within reach on first use. */
 .library-tools :is(input, select), #settings-form :is(input[type=text], input[type=url], input[type=password], select) {
