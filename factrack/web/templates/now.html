@@ -34,7 +34,7 @@
 </div>
 {% endblock %}
 {% block scripts %}
-<script>
+<script nonce="{{ request.state.nonce }}">
 {
 // SPEC 10.2, as the reference libraries do it: jump past 1.5 s, ease smaller differences over 2 s, hold on pause.
 const JUMP = 1500, EASE = 2000, STALE = 30000;

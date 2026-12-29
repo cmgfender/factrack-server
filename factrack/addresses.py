@@ -26,8 +26,9 @@ def usable(url) -> bool:
 
 
 def sign_in(url) -> list[str]:
-    """The password in an address ("https://me:secret@notes.example.org"), as it is written there and as it is meant."""
-    m = re.match(r"https?://[^/?#@:]*:([^/?#]*)@", url, re.I) if isinstance(url, str) else None
+    """The password in an address ("https://me:secret@notes.example.org"), as it is written there and as it is meant. A
+    token on its own ("https://token@notes.example.org") is one too."""
+    m = re.match(r"https?://(?:[^/?#@:]*:)?([^/?#]*)@", url, re.I) if isinstance(url, str) else None
     return sorted({m[1], unquote(m[1])}) if m and m[1] else []
 
 
@@ -45,6 +46,25 @@ def pasted(key) -> str:
 def shown(url: str) -> str:
     """An address without its user name and password, for anyone to see."""
     return re.sub(r"^(https?://)[^/?#]*@", r"\1", url, flags=re.I)
+
+
+HIDDEN = "***"
+
+
+def masked(url):
+    """An address as Settings shows it: that it has a sign-in in it, and not which."""
+    return re.sub(r"^(https?://)[^/?#]*@", rf"\1{HIDDEN}@", url, flags=re.I) if isinstance(url, str) else url
+
+
+def unmasked(url, saved) -> str:
+    """What `masked` hid, back in an address that came from a page: the saved address it was shown for. An address that
+    isn't one of `saved` gets no sign-in: ValueError."""
+    if not isinstance(url, str) or masked(url) != url or f"://{HIDDEN}@" not in url:
+        return url
+    for real in saved:
+        if isinstance(real, str) and masked(real).rstrip("/") == url.strip().rstrip("/"):
+            return real
+    raise ValueError("Type the user name and password in that address again: they stay with the address they were saved for.")
 
 
 def tidy(url) -> str:

@@ -21,6 +21,7 @@ if [ "$(id -u)" = "0" ] && [ "$PUID" != "0" ]; then
   # thousands of files here, and chown -R writes to every one at every start.)
   find "${FACTRACK_CONFIG:-/config}" \( ! -uid "$PUID" -o ! -gid "$PGID" \) -exec chown -h "$PUID:$PGID" {} + 2>/dev/null || true
   export HOME="${FACTRACK_CONFIG:-/config}"
-  exec setpriv --reuid="$PUID" --regid="$PGID" --clear-groups "$@"
+  # no-new-privs: nothing it starts, ffmpeg included, can become root again through a setuid program.
+  exec setpriv --reuid="$PUID" --regid="$PGID" --clear-groups --inh-caps=-all --no-new-privs "$@"
 fi
 exec "$@"

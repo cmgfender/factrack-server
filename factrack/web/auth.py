@@ -71,10 +71,22 @@ def allowed_hosts() -> set[str]:
     return {h.strip().lower() for h in os.environ.get("FACTRACK_ALLOWED_HOSTS", "").split(",") if h.strip()}
 
 
+_HOST = re.compile(r"(\[[0-9a-f:.%]+\]|[a-z0-9._-]+)(:[0-9]{1,5})?|[0-9a-f:]+")  # an address or a name, and a port
+
+
+def allowed_frames() -> list[str]:
+    """Addresses listed in FACTRACK_ALLOWED_FRAMES (comma-separated, such as https://dash.example.com): a dashboard that
+    may show Factrack's pages inside its own. "*" is any."""
+    listed = [f.strip().rstrip("/") for f in os.environ.get("FACTRACK_ALLOWED_FRAMES", "").split(",")]
+    return [f for f in listed if f == "*" or re.fullmatch(r"https?://[A-Za-z0-9*.\[\]:_-]+", f)]
+
+
 def host_is_local(host_header: str) -> bool:
     """True for an IP address, localhost, a bare machine name (tower), a home-network name (tower.local), or a name
     listed in FACTRACK_ALLOWED_HOSTS (comma-separated, for a reverse proxy's domain)."""
     host = (host_header or "").strip().lower()
+    if not _HOST.fullmatch(host) and "*" not in allowed_hosts():
+        return False  # nothing a browser would send ("[::1].evil.example", "tower/x")
     if host.startswith("["):  # [::1]:8642
         host = host[1:].split("]", 1)[0]
     elif host.count(":") == 1:
