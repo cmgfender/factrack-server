@@ -624,9 +624,13 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 changes.pop(secret)  # blank means "keep what's saved"
         try:  # an address the page got without its password (Settings.public) comes back with it
             known = store.settings.addresses()
+            chosen = str(changes.get("ai_provider", store.settings.ai_provider))
+            profile, switched = store.settings.ai_profiles.get(chosen), chosen != store.settings.ai_provider
+            first = {"community_url": store.settings.community_url,
+                     "ai_base_url": profile.get("base_url") if switched and isinstance(profile, dict) else store.settings.ai_base_url}
             for k in ("ai_base_url", "community_url"):
-                if k in changes:
-                    changes[k] = unmasked(changes[k], known)
+                if k in changes:  # (two services behind one gateway look the same masked: the one it was shown for first)
+                    changes[k] = unmasked(changes[k], [first[k], *known])
             if isinstance(changes.get("community_extra"), list):
                 changes["community_extra"] = [
                     {**e, "url": unmasked(e.get("url"), known), "name": shown(e["name"]) if isinstance(e.get("name"), str) else e.get("name")}
