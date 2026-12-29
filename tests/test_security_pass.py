@@ -109,3 +109,40 @@ def test_a_name_cannot_write_its_own_log_line_or_color_a_terminal(made):
     lines = (store.root / "logs" / "factrack.log").read_text().splitlines()
     assert not any(line.startswith("2026-01-01") for line in lines)
     assert "\x1b" not in "".join(lines) and "forged \\x1b[31m" in lines[-1]
+
+
+# ---- guessing the password ----
+
+def test_guesses_sent_all_at_once_meet_the_limit(made, monkeypatch):
+    app, _, _ = made
+    client(app).post("/api/ui/password", json={"new": "correct horse"})
+    checked = []
+    real = auth.check_password
+    monkeypatch.setattr(auth, "check_password", lambda *a: checked.append(1) or real(*a))
+    with ThreadPoolExecutor(30) as pool:
+        codes = list(pool.map(lambda i: client(app).post("/api/ui/login", json={"password": f"no {i}"}).status_code, range(30)))
+    assert len(checked) == 10 and codes.count(401) == 10 and codes.count(429) == 20
+
+
+def test_an_ipv6_connection_is_one_visitor_and_cannot_lock_out_a_device_at_home(made):
+    app, _, _ = made
+    client(app).post("/api/ui/password", json={"new": "correct horse"})
+    codes = [client(app, f"2a00:1450:4001:81b::{i:x}").post("/api/ui/login", json={"password": "x"}).status_code for i in range(1, 12)]
+    assert codes == [401] * 10 + [429]
+    for n in range(1, 11):  # many connections at once: the limit for all is met
+        for _ in range(10):
+            client(app, f"2a00:1450:4001:{n:x}::1").post("/api/ui/login", json={"password": "x"})
+    assert client(app, "2a00:1450:4001:99::1").post("/api/ui/login", json={"password": "correct horse"}).status_code == 429
+    # an address someone only claims to have doesn't count as home
+    assert client(app).post("/api/ui/login", json={"password": "correct horse"},
+                            headers={"X-Forwarded-For": "10.0.0.9"}).status_code == 429
+    assert client(app).post("/api/ui/login", json={"password": "correct horse"}).status_code == 200
+
+
+def test_a_borrowed_browser_cannot_guess_the_password_from_settings(made):
+    app, _, _ = made
+    c = client(app)
+    c.post("/api/ui/password", json={"new": "correct horse"})
+    codes = [c.post("/api/ui/backup", json={"sign_ins": True, "password": f"no {i}"}).status_code for i in range(5)]
+    codes += [c.post("/api/ui/password", json={"new": "", "current": f"no {i}"}).status_code for i in range(6)]
+    assert codes == [403] * 10 + [429]

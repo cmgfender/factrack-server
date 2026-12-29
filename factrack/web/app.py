@@ -451,18 +451,26 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         (a private address) is every visitor's address at once, so the address it reports for the visitor counts
         instead: the last one in X-Forwarded-For, the one the proxy itself added. Anything else, and anyone
         reaching the server directly, counts as the address they connect from, so the header can't be used to
-        pose as someone else."""
+        pose as someone else. An IPv6 connection has billions of addresses of its own: it counts as one visitor."""
+        def one(host: str) -> str:
+            try:
+                ip = ipaddress.ip_address(host.strip("[]"))
+            except ValueError:
+                return host
+            if ip.version == 4 or ip.ipv4_mapped or not ip.is_global:
+                return host
+            return str(ipaddress.ip_network((int(ip), 64), strict=False))
         peer = request.client.host if request.client else ""
         last = (request.headers.get("x-forwarded-for") or "").split(",")[-1].strip()
         if not last:
-            return peer
+            return one(peer)
         try:
             near = ipaddress.ip_address(peer)
             near = getattr(near, "ipv4_mapped", None) or near
             ipaddress.ip_address(last.strip("[]"))
         except ValueError:
-            return peer
-        return f"{peer} for {last}" if near.is_private or near.is_loopback or near.is_link_local else peer
+            return one(peer)
+        return f"{peer} for {one(last)}" if near.is_private or near.is_loopback or near.is_link_local else one(peer)
 
     scan_lock, last_scan_try = threading.Lock(), [float("-inf")]
 
@@ -1267,7 +1275,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     backup_lock = threading.Lock()
 
     @app.post("/api/ui/backup")
-    def download_backup(body: dict = Body(default={})):
+    def download_backup(request: Request, body: dict = Body(default={})):
         """Settings, facts and each title's status in one file. Sign-ins and keys only with the server's password: on
         a server without one, anyone on the network could take them."""
         sign_ins = body.get("sign_ins") is True
@@ -1275,7 +1283,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             if not store.settings.ui_password_hash:
                 raise HTTPException(400, "Set a password first (Settings › Password). Without one, anyone on your network "
                                     "could download your sign-ins and keys.")
-            if not auth.check_password(str(body.get("password") or ""), store.settings.ui_password_hash):
+            if not _right_password(request, body.get("password")):
                 raise HTTPException(403, "The password isn't right.")
         with backup_lock:
             data = backup_mod.make(store, with_secrets=sign_ins)
@@ -2866,24 +2874,42 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     # lock the owner out from their own devices. Guessing from many addresses at once meets a higher limit for all.
     wrong_tries: dict[str, list[float]] = {}
     WRONG_EACH, WRONG_ALL, WRONG_WINDOW_S = 10, 100, 600
+    tries_lock = threading.Lock()
+
+    def _right_password(request: Request, password) -> bool:
+        """Every place that asks for the password counts here. A try counts before it is checked: a burst sent all at
+        once was checked whole, before the first of it had counted."""
+        now, addr = time.time(), _visitor(request)
+        # A device at home that connects directly meets its own limit only: guessing from outside can't lock it out.
+        # (One a proxy speaks for may be anyone.)
+        try:
+            ip = ipaddress.ip_address(addr)
+            home = ip.is_private or ip.is_loopback or ip.is_link_local
+        except ValueError:
+            home = False
+        with tries_lock:
+            for a in list(wrong_tries):
+                wrong_tries[a] = [t for t in wrong_tries[a] if 0 <= now - t < WRONG_WINDOW_S]
+                if not wrong_tries[a]:
+                    del wrong_tries[a]
+            if len(wrong_tries.get(addr, [])) >= WRONG_EACH or not home and sum(map(len, wrong_tries.values())) >= WRONG_ALL:
+                raise HTTPException(429, "Too many wrong passwords. Wait 10 minutes, then try again.")
+            wrong_tries.setdefault(addr, []).append(now)
+        if auth.check_password(str(password or ""), store.settings.ui_password_hash):
+            with tries_lock:
+                if now in wrong_tries.get(addr, []):
+                    wrong_tries[addr].remove(now)
+            return True
+        time.sleep(1)  # slows down guessing
+        log.warning("Wrong password from %s", addr or "an unknown address")
+        return False
 
     @app.post("/api/ui/login")
     def login(request: Request, body: dict = Body(...)):
         s = store.settings
         if not s.ui_password_hash:
             return {"ok": True}
-        now = time.time()
-        for a in list(wrong_tries):
-            wrong_tries[a] = [t for t in wrong_tries[a] if 0 <= now - t < WRONG_WINDOW_S]
-            if not wrong_tries[a]:
-                del wrong_tries[a]
-        addr = _visitor(request)
-        if len(wrong_tries.get(addr, [])) >= WRONG_EACH or sum(map(len, wrong_tries.values())) >= WRONG_ALL:
-            raise HTTPException(429, "Too many wrong passwords. Wait 10 minutes, then try again.")
-        if not auth.check_password(str(body.get("password") or ""), s.ui_password_hash):
-            wrong_tries.setdefault(addr, []).append(now)
-            time.sleep(1)  # slows down guessing
-            log.warning("Wrong password on the sign-in page from %s", addr or "an unknown address")
+        if not _right_password(request, body.get("password")):
             raise HTTPException(401, "That password isn't right.")
         return _signed_in(JSONResponse({"ok": True}), request)
 
@@ -2900,7 +2926,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         new = body.get("new")
         if not isinstance(new, str):
             raise HTTPException(400, "Enter a new password or choose Remove password.")
-        if s.ui_password_hash and not auth.check_password(str(body.get("current") or ""), s.ui_password_hash):
+        if s.ui_password_hash and not _right_password(request, body.get("current")):
             raise HTTPException(403, "The current password isn't right.")
         if new and len(new) < 8:
             raise HTTPException(400, "Use at least 8 characters.")
