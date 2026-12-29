@@ -766,7 +766,7 @@ def match_to_video(sub: Path, video: Path, workdir: Path, tag: str, progress=Non
             fits = {}
         starts = [c.start_ms for c in read_srt(sub) if spoken(c.text)]
         fit = linetimes.fit_times(starts, video_ms)
-        known = {"fit": fit, "against": fit is None and linetimes.contradicts(starts, video_ms)}
+        known = {"fit": fit, "against": fit is None and linetimes.contradicts(starts, video_ms, video_duration_ms(video))}
         kept = [(k, v) for k, v in fits.items() if k != stamp][-7:] if isinstance(fits, dict) else []
         saved = {"video": mtime, "video_ms": video_ms, "fits": {**dict(kept), stamp: known}}
         try:
@@ -778,8 +778,9 @@ def match_to_video(sub: Path, video: Path, workdir: Path, tag: str, progress=Non
             pass
     fit = known["fit"]
     if not fit:
-        return (None, f"{called[0].upper()}{called[1:]} doesn't match this video: its lines come at other times than "
-                "the video's own subtitles, so facts would come at the wrong moment.") if known["against"] else plain
+        many = called.startswith("the subtitles ")
+        return (None, f"{called[0].upper()}{called[1:]} {'don' if many else 'doesn'}'t match this video: {'their' if many else 'its'} "
+                "lines come at other times than the video's own subtitles, so facts would come at the wrong moment.") if known["against"] else plain
     cues = read_srt(sub)
     moves = [linetimes.moved_by(fit, c.start_ms) for c in cues]
     if all(d is not None and abs(d) < MATCH_IGNORE_MS for d in moves):

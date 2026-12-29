@@ -293,9 +293,12 @@ def valid(fit) -> bool:
     return True
 
 
-def contradicts(file_ms: list[int], video_ms: list[int]) -> bool:
+def contradicts(file_ms: list[int], video_ms: list[int], length_ms: int | None = None) -> bool:
     """With no match: do the video's own subtitles really speak against the file? Not when either has too few lines, or
-    the video's are only some of the film's (signs, the foreign parts, a track that stops early)."""
+    the video's are only some of the film's (signs, the foreign parts, a track that stops early). `length_ms`: how long
+    the video runs; a whole film's file beside one episode is judged by its lines up to there."""
+    if length_ms:
+        file_ms = [t for t in file_ms if t <= length_ms]
     if len(file_ms) < FEWEST or len(video_ms) < max(FEWEST, len(file_ms) / 2):
         return False
     return (max(video_ms) - min(video_ms)) * 2 >= max(file_ms) - min(file_ms)

@@ -104,6 +104,12 @@ def test_a_track_with_only_some_of_the_lines_speaks_against_nothing():
     assert not linetimes.contradicts(lines[:12], film(2))
 
 
+def test_a_whole_films_file_beside_one_episode_is_told_by_the_episodes_length():
+    lines, episode = film(1, minutes=130), film(2, minutes=22)
+    assert not linetimes.contradicts(lines, episode)
+    assert linetimes.contradicts(lines, episode, 23 * MIN)
+
+
 # ---- which subtitles a video gets ----
 
 @pytest.fixture
@@ -114,6 +120,7 @@ def video(tmp_path, monkeypatch):
     monkeypatch.setattr(media, "reference_stream", lambda v: {"index": 2, "codec_name": "hdmv_pgs_subtitle"})
     monkeypatch.setattr(media, "stream_start_times", lambda v, *a: loosely(film(1), 1))
     monkeypatch.setattr(media, "embedded_text_streams", lambda v: [])
+    monkeypatch.setattr(media, "video_duration_ms", lambda v: 101 * MIN)
     return path
 
 
@@ -232,5 +239,5 @@ def test_subtitles_plex_downloaded_are_checked_against_the_videos_own(video, tmp
     cues, where = svc.file_dialogue(video, "7")
     assert "Plex downloaded" in where and "moved 20.0 s earlier" in where and abs(cues[0].start_ms - film(1)[0]) < 200
     del rows[1]
-    with pytest.raises(media.OtherTimes, match="The subtitles Plex downloaded"):
+    with pytest.raises(media.OtherTimes, match="The subtitles Plex downloaded .* don't match"):
         svc.file_dialogue(video, "7")
