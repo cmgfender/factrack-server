@@ -18,6 +18,13 @@
 $("#f").onsubmit = async e => {
   e.preventDefault();
   try { await api("/api/ui/login", { method: "POST", body: { password: $("#pw").value } });
+    // In a dashboard at another address the browser may not keep the sign-in, and this page came back without a word.
+    if (window.top !== window && !(await fetch(BASE + "/api/ui/settings")).ok) {
+      const own = Object.assign(document.createElement("a"), { href: BASE + "/", target: "_blank", textContent: "Open Factrack in its own tab" });
+      show($("#msg"), "The password is right, but your browser doesn’t keep the sign-in inside another site’s page. ", "bad");
+      $("#msg").append(own, ".");
+      return;
+    }
     location.href = {{ (base ~ next) | tojson }}; }
   catch (err) { show($("#msg"), err.message, "bad"); }
 };

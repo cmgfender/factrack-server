@@ -203,6 +203,14 @@ def test_a_dashboard_can_be_allowed_to_show_the_pages(tmp_path, monkeypatch):
     assert "x-frame-options" not in r.headers
 
 
+def test_a_dashboards_address_works_as_it_was_copied_and_a_mistake_is_said(monkeypatch, caplog):
+    from factrack.web.auth import allowed_frames
+    monkeypatch.setenv("FACTRACK_ALLOWED_FRAMES",
+                       "http://192.168.1.9:7575/board/1, 192.168.1.9:7575,dash.example.com/, *, https:, my dash, https://a.example/;x *")
+    assert allowed_frames() == ["http://192.168.1.9:7575", "192.168.1.9:7575", "dash.example.com", "*", "https://a.example"]
+    assert "'https:'" in caplog.text and "'my dash'" in caplog.text and "left out" in caplog.text
+
+
 def test_two_services_behind_one_gateway_keep_their_own_sign_in(made):
     app, store, _ = made
     store.update_settings(ai_provider="ollama", ai_model="m", ai_base_url="https://one:first@gateway.example/v1",

@@ -218,6 +218,11 @@ class ConfigNotWritable(OSError):
             return super().__init__(
                 f"Factrack can't start: the disk holding its settings folder {root} is full. Free some space (on "
                 "Unraid: the disk or pool holding appdata), then start the container again. Nothing was lost.")
+        if cause.errno == errno.EROFS:
+            return super().__init__(
+                f"Factrack can't write to its settings folder {root}: it is read-only here. Make the Config path "
+                "read/write (no :ro on the -v line; on Unraid, Access Mode: Read/Write in the template), then start the "
+                "container again. If it already is, the disk may have failed or been set read-only by the system.")
         super().__init__(
             f"Factrack can't write to its settings folder {root} ({cause.strerror or cause}). It runs as {who}. "
             "Check that the folder exists and that this user may write to it: on Unraid, the Config path in the "
@@ -815,8 +820,10 @@ class Store:
                 f.flush()
                 os.fsync(f.fileno())
             tmp.replace(path)
-        except OSError:
+        except OSError as e:
             tmp.unlink(missing_ok=True)
+            if e.errno and e.filename is None:  # a full disk (see write_replacing in track.py)
+                raise OSError(e.errno, e.strerror, str(path)) from e
             raise
 
 

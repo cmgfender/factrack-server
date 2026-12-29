@@ -227,8 +227,11 @@ def test_facts_an_older_version_timed_to_another_films_file_go(home, said, stays
     assert ("still show in your player" in state["message"]) is stays
 
 
-def test_subtitles_plex_downloaded_are_checked_against_the_videos_own(video, tmp_path, monkeypatch):
+@pytest.mark.parametrize("full", [False, True], ids=["room", "settings disk full"])
+def test_subtitles_plex_downloaded_are_checked_against_the_videos_own(video, tmp_path, monkeypatch, full):
     svc = Service(Store(tmp_path / "config"))
+    if full:
+        monkeypatch.setattr(media, "cannot_write", lambda folder: OSError(28, "No space left on device", str(folder)))
     video = video.resolve()
     rows = [dict(title="English", lang="eng", id=str(n), key=f"/s/{n}", ext="srt") for n in (1, 2)]
     sent = {"/s/1": srt(film(9)), "/s/2": srt([t + 20_000 for t in film(1)])}
@@ -241,3 +244,4 @@ def test_subtitles_plex_downloaded_are_checked_against_the_videos_own(video, tmp
     del rows[1]
     with pytest.raises(media.OtherTimes, match="The subtitles Plex downloaded .* don't match"):
         svc.file_dialogue(video, "7")
+    assert not full or not list((tmp_path / "config" / "cache").glob("*"))
