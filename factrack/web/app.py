@@ -3725,9 +3725,14 @@ def library_watch(store: Store, service: Service, last: dict) -> list[str]:
     if mark == before and not unmatched:
         try:
             unread = service.unread_titles(since - 120) - elsewhere
+            changed = False
+            if not unread and (service.current is not None or not service.queue.empty()):
+                last["looked"] = since  # (each title written is saved there again: compared once they're all done)
+            elif not unread:
+                changed = service.versions_changed(since - 120)
         except (httpx.HTTPError, OSError, ValueError):
-            last["looked"] = since  # look again next time
-        if not unread:
+            last["looked"], changed = since, False  # look again next time
+        if not unread and not changed:
             return arrived
     had = set(service.items)
     known = had if known is None else known

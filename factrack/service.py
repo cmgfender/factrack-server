@@ -371,6 +371,28 @@ class Service:
         finally:
             srv.client.close()
 
+    def versions_changed(self, since: float) -> bool:
+        """Whether a title already read has got, lost or renamed one of its versions since then. Another version of a
+        film is no new title in Jellyfin: the counts stay as they were and only the film itself is saved again, so a
+        4K copy put beside a 1080p one had no facts until the next scheduled check."""
+        source = (self.store.settings.sources() or [None])[0]
+        if source not in SERVER_KINDS:
+            return False
+        srv = self.media_server(source)
+        try:
+            saved = srv.saved_versions(since)
+        finally:
+            srv.client.close()
+        if saved is None:
+            return True
+        for item_id, files in saved.items():
+            if (item := self.items.get(item_key(source, item_id))) is None:
+                continue
+            later = {f for stack in item.extra.get("parts") or [] for f in stack[1:]}
+            if set(files) != set(item.files) - later:
+                return True
+        return False
+
     def _scan_server(self, source: str, selected: list[str] | None = None) -> tuple[list[dict], dict[str, PlexItem]]:
         s = self.store.settings
         srv = self.plex() if source == "plex" else self.media_server(source)
@@ -975,7 +997,10 @@ class Service:
                 if len(now) == 1:
                     self._clear_beside_gone(key, now[0], old.files)
                 continue
-            if not videos or any(v.exists() or not v.parent.is_dir() for v in videos):
+            # A title with several versions that comes back under another id (the version Jellyfin named it by was
+            # renamed or deleted) leaves the ones still there to that title: only those that are gone are cleared.
+            videos = [v for v in videos if not v.exists()]
+            if not videos or not all(v.parent.is_dir() for v in videos):
                 continue
             with self._sidecar_lock:
                 for video in videos:
@@ -3844,7 +3869,8 @@ class Service:
             self._playing[item.source] = (ended + max(SESSIONS_S, 3 * took if took > self.APP_SLOW_S else 0), rows)
         ours = {canonical_id(item.source, i) for i in (
             item.extra.get("id") or item.rating_key.split("-", 1)[-1],
-            *item.extra.get("source_ids", []), *item.extra.get("part_ids", {}).values())}
+            *item.extra.get("source_ids", []), *item.extra.get("source_items", []),
+            *item.extra.get("part_ids", {}).values())}
         ours.discard("")
         for r in rows:
             now = r["NowPlayingItem"]
