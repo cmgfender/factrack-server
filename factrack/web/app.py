@@ -807,22 +807,22 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 ident = px.identity()
             except httpx.HTTPError as e:
                 errors.append(f"{url} ({trouble(e)})")
+                if isinstance(e, httpx.HTTPStatusError) and e.response.status_code in (401, 403):
+                    refused = refused or url
                 silent = silent or own_machine(url) and isinstance(e, httpx.TransportError)
                 continue
             switched = _change_media("plex", server_id=ident.pop("machine_id", ""), plex_url=url,
-                if isinstance(e, httpx.HTTPStatusError) and e.response.status_code in (401, 403):
-                    refused = refused or url
                                      plex_token=token, plex_name=ident.get("name") or "")
             return {"ok": True, "url": url, **ident, **switched}
-        raise HTTPException(502, "Couldn't reach the server. Tried: " + "; ".join(errors) + (
-            ". " + LOCALHOST_HELP.format("Plex", 32400) if silent else ""))
-
         if refused:  # it's there: the address is right and the token isn't
             raise HTTPException(502, f"Found Plex at {refused}, but it didn't accept "
                                 + ("that token. Check it was copied whole, or use Sign in with Plex instead." if pasted
                                    else "Factrack's sign-in. Sign in with Plex again."))
         if not errors:
             raise HTTPException(400, "Enter your Plex server's address, such as http://192.168.1.10:32400")
+        raise HTTPException(502, "Couldn't reach the server. Tried: " + "; ".join(errors) + (
+            ". " + LOCALHOST_HELP.format("Plex", 32400) if silent else ""))
+
     def _token_may_go(url: str) -> bool:
         try:
             u = httpx.URL(url)
@@ -1378,6 +1378,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         for source in data["sources"]:
             source["name"] = friendly(source["name"])
         if suggest:
+            data["looking_up"] = service.looking_up()
+            data["unmatched"] = sum(1 for it in library.values() if not it.track_key)
+            data["titles"] = len(library)
             data["waiting"] = sum(1 for it in library.values() if it.track_key in data["matches"]
                                   and (store.get_state(it.rating_key).get("status") or "new") in ("new", "missing"))
             # Offer one per title in setup, preferring titles that don't need a subtitle fix.
