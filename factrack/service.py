@@ -3604,7 +3604,22 @@ class Service:
                 index.setdefault(now, set()).add(receipt)
 
     def _write_receipt(self, path: Path, text: str) -> None:
+        self._keep_moved_record(path, text)
         self._change_receipt(self._receipt(path), text)
+
+    def _keep_moved_record(self, path: Path, text: str) -> None:
+        """A folder moved elsewhere ("Movies" to "4K"), and another copy saved where it was: the new file's record took
+        the place of the old one's, the only proof that the files in the moved folder are ours. That title showed an
+        error for good, and its facts were never brought up to date. Their record stays, under a name of its own."""
+        was = self._receipt(path)
+        try:
+            if os.path.lexists(path) or not (digest := self._committed_digest(was)) or digest.decode() in text:
+                return
+            kept = was.with_name(hashlib.sha256(b"moved:" + digest).hexdigest())
+            if not kept.exists():
+                self._change_receipt(kept, was.read_text())
+        except OSError as e:  # (a full disk: the write that follows says so)
+            log.debug("Couldn't keep the record of %s: %s", path.name, e)
 
     _SUBTITLE_CONFLICT = "already exists and isn't a Factrack file we can verify"
 

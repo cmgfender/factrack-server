@@ -1709,6 +1709,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             raise HTTPException(404)
         return store.backups(it.track_key) if it.track_key else []
 
+    LEFT = "The title left the library just now. Your facts are saved, and show when it is back."
+
     @app.post("/api/ui/items/{key}/restore")
     def item_restore(key: str, backup: str, rev: str | None = None):
         it = service.items.get(key)
@@ -1722,7 +1724,12 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         except ValueError as e:
             raise HTTPException(400, str(e))
         log.info("%s: restored notes from backup %s", it.label, backup)
-        return service.send(key, origin="edited")
+        try:
+            return service.send(key, origin="edited")
+        except KeyError:
+            if key in service.items:
+                raise
+            return {"status": "error", "message": LEFT}
 
     def _publish_saved(key, **kwargs):
         """The edit is on disk even if the player's subtitle file cannot be updated."""
@@ -1730,6 +1737,11 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             store.set_state(key, origin=kwargs["origin"])
         try:
             state = service.send(key, **kwargs)
+        except KeyError:
+            if key in service.items:
+                raise
+            # (its file was renamed or removed while this was being saved: the next look at the library finds it again)
+            return {"warning": LEFT}
         except OSError as e:
             log.exception("Updating subtitles after saving %s failed", key)
             state = store.set_state(key, status="error", message=disk_trouble(e) or "Check subtitle files and storage permissions.")

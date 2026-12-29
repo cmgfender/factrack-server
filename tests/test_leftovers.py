@@ -1817,3 +1817,31 @@ def test_a_number_without_end_in_the_settings_file_doesnt_stop_the_server(tmp_pa
     (tmp_path / "settings.json").write_text('{"max_notes": %s, "plex_token": "keep-me"}' % number)
     st = Store(tmp_path)
     assert (st.settings.max_notes, st.settings.plex_token) == (40, "keep-me")
+
+
+def test_a_moved_folder_keeps_its_files_ours_when_another_copy_takes_its_place(home):
+    """The film's folder moved, and Radarr saved another copy where it was, before anyone looked."""
+    old = home.film(1).parent
+    moved = old.rename(old.with_name(old.name + " moved"))
+    shutil.copytree(moved, old, ignore=lambda _, names: [n for n in names if ".zxx." in n or ".mis." in n])
+    home.repo.bundles["movies/tt0000001"]["notes"][0]["text"] = "Corrected."
+    home.svc.forget_community(None)
+    home.day()
+    assert [i["state"]["status"] for i in home.c.get("/api/ui/items").json()["items"]] == ["ready"] * len(home.svc.items)
+    for folder in (old, moved):
+        assert "Corrected." in (folder / "Film 1.zxx.srt").read_text(encoding="utf-8")
+
+
+def test_an_edit_saved_while_its_title_leaves_the_library_is_kept_and_said(home, monkeypatch):
+    key = next(k for k, i in home.svc.items.items() if i.title.startswith("Film 1"))
+    detail = home.c.get(f"/api/ui/items/{key}").json()
+    detail["track"]["notes"][0]["text"] = "My own fact."
+    send = home.svc.send
+
+    def gone(*a, **k):
+        home.svc.items = {k: v for k, v in home.svc.items.items() if k != key}
+        return send(*a, **k)
+    monkeypatch.setattr(home.svc, "send", gone)
+    r = home.c.put(f"/api/ui/items/{key}/track?rev={detail.get('track_rev', '')}", json=detail["track"])
+    assert r.status_code == 200 and "saved" in r.json()["warning"]
+    assert "My own fact." in json.dumps(home.store.load_track("movies/tt0000001"))
