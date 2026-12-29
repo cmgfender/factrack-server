@@ -209,5 +209,9 @@ def write_replacing(path: str | Path, text: str, durable: bool = False, new: boo
             if new:
                 path.unlink(missing_ok=True)
             raise
+    except OSError as e:  # a full disk fails as the text goes out, without a name: which folder needs room, and which to
+        if e.filename is None:  # look at again once there is, was then unknown and the title waited for the daily check
+            raise OSError(e.errno, e.strerror, str(path)) from e
+        raise
     finally:
         tmp.unlink(missing_ok=True)

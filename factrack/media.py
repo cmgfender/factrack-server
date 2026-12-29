@@ -10,12 +10,14 @@ import shutil
 import subprocess
 import threading
 import tempfile
+from contextlib import contextmanager, suppress
 from functools import lru_cache
 from pathlib import Path
 
 from . import mkvindex
 from .client import VIDEO_EXTENSIONS
 from .srt import Cue, format_time
+from .writing import cannot_write
 
 ENGLISH = {"en", "eng", "english"}
 TEXT_CODECS = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"}
@@ -550,6 +552,24 @@ def _embedded_for_copy(video: Path, tag: str) -> tuple[tuple[int, str], ...]:
     return tuple((s["index"], (s.get("tags") or {}).get("language", "und")) for s in streams)
 
 
+@contextmanager
+def making(folder: Path):
+    """A folder to make a cache file in, and how to keep what was made. When the settings disk is full or read-only the
+    file is made in the system's temporary folder and not kept: a title was said to have no readable subtitles, and
+    after three of the daily checks it was given up for good."""
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        spare = cannot_write(folder) is not None
+    except OSError:
+        spare = True
+    with tempfile.TemporaryDirectory(prefix="factrack-", dir=None if spare else folder) as made:
+        def keep(part: Path, dest: Path) -> None:
+            if not spare:
+                with suppress(OSError):  # (made again next time)
+                    part.replace(dest)
+        yield Path(made), keep
+
+
 def find_subtitles(video: Path, workdir: Path | None = None, progress=None, skip=None) -> tuple[Path, str]:
     """Return (path to an .srt with the dialogue, description of where it came from). `progress(message)` hears
     about slow steps, such as reading a subtitle track out of a large video file."""
@@ -562,7 +582,6 @@ def find_dialogue(video: Path, workdir: Path | None = None, progress=None, skip=
     from .srt import read_srt
     side = sidecar_candidates(video, skip=skip)
     workdir = workdir or Path(tempfile.mkdtemp(prefix="factrack-"))
-    workdir.mkdir(parents=True, exist_ok=True)
     # A replacement video may keep its old pathname and have an earlier modification time.
     def identity(path: Path) -> str:
         try:
@@ -577,9 +596,9 @@ def find_dialogue(video: Path, workdir: Path | None = None, progress=None, skip=
         try:
             cues = read_srt(candidate)
             if cues:
-                path, where = match_to_video(candidate, video, workdir, tag, progress)
+                path, where, moved = match_to_video(candidate, video, workdir, tag, progress)
                 if path != candidate:
-                    cues = read_srt(path)
+                    cues = moved
                 if cues:
                     return path, where, cues
         except OSError as e:
@@ -600,13 +619,13 @@ def find_dialogue(video: Path, workdir: Path | None = None, progress=None, skip=
         else:
             try:
                 # Concurrent title previews and publishing must never share a partial file.
-                with tempfile.TemporaryDirectory(dir=workdir) as folder:
-                    part = Path(folder) / "dialogue.srt"
+                with making(workdir) as (folder, keep):
+                    part = folder / "dialogue.srt"
                     make(part)
                     cues = read_srt(part)
                     if not cues:
                         raise NoSubtitles(f"No dialogue in {source.name}")
-                    part.replace(dest)
+                    keep(part, dest)
             except subprocess.TimeoutExpired as e:
                 raise NoSubtitles(f"Reading the subtitles inside {source.name} took over {e.timeout // 60} minutes, so "
                                   "Factrack stopped. Put an .srt next to the video, or let Plex download one.") from e
@@ -824,10 +843,11 @@ def _valid_fit(fit) -> bool:
     return True
 
 
-def match_to_video(sub: Path, video: Path, workdir: Path, tag: str, progress=None) -> tuple[Path, str]:
-    """The subtitle file next to a video, its times moved to match the video's own subtitles when they differ."""
-    from .srt import read_srt
-    plain = (sub, f"the subtitle file {sub.name}")
+def match_to_video(sub: Path, video: Path, workdir: Path, tag: str, progress=None) -> tuple[Path, str, list[Cue]]:
+    """The subtitle file next to a video, its times moved to match the video's own subtitles when they differ. With the
+    moved lines, or none when they stay as they are."""
+    from .srt import parse_srt, read_srt
+    plain = (sub, f"the subtitle file {sub.name}", [])
     try:
         mtime = int(video.stat().st_mtime)
         stamp = f"7-{hashlib.sha1(sub.read_bytes()).hexdigest()}-{mtime}"  # 7: italics kept
@@ -863,10 +883,10 @@ def match_to_video(sub: Path, video: Path, workdir: Path, tag: str, progress=Non
         saved = {"stamp": stamp, "fit": fit, "checked": bool(video_ms), "video": mtime,
                  "video_ms": video_ms}
         try:
-            with tempfile.TemporaryDirectory(dir=workdir) as folder:
-                partial = Path(folder) / "timing.json"
+            with making(workdir) as (folder, keep):
+                partial = folder / "timing.json"
                 partial.write_text(json.dumps(saved), encoding="utf-8")
-                partial.replace(note)
+                keep(partial, note)
         except OSError:
             pass
     if not saved.get("checked"):
@@ -874,7 +894,7 @@ def match_to_video(sub: Path, video: Path, workdir: Path, tag: str, progress=Non
     fit = saved.get("fit")
     if not fit:
         return sub, (f"the subtitle file {sub.name}. Its times don't match the video's own subtitles, so facts "
-                     "may come at the wrong moment. A subtitle file made for this release fixes that")
+                     "may come at the wrong moment. A subtitle file made for this release fixes that"), []
     cues = read_srt(sub)
     diffs = [moved_by(fit, t) for t in [0] + [t for t, _ in fit["points"]] + [cues[-1].start_ms if cues else 0]]
     if all(abs(d) < MATCH_IGNORE_MS for d in diffs):
@@ -886,12 +906,16 @@ def match_to_video(sub: Path, video: Path, workdir: Path, tag: str, progress=Non
         if c.end_ms + d > 0:
             blocks.append(f"{len(blocks) + 1}\n{format_time(c.start_ms + d)} --> {format_time(c.end_ms + d)}\n"
                           + "\n".join(c.styled or c.lines or (c.text,)) + "\n")  # italics kept
-    with tempfile.TemporaryDirectory(dir=workdir) as folder:
-        part = Path(folder) / "matched.srt"
-        part.write_text("\n".join(blocks), encoding="utf-8")
-        part.replace(dest)
+    text = "\n".join(blocks)
+    try:
+        with making(workdir) as (folder, keep):
+            part = folder / "matched.srt"
+            part.write_text(text, encoding="utf-8")
+            keep(part, dest)
+    except OSError:
+        pass  # made again next time
     a, b = diffs[0], diffs[-1]
     lo, hi = sorted((abs(a), abs(b)))
     later = a + b > 0
     how = (f"{abs(a + b) / 2000:.1f} s" if hi - lo < 1000 else f"{abs(a) / 1000:.0f} to {abs(b) / 1000:.0f} s")
-    return dest, f"the subtitle file {sub.name}, moved {how} {'later' if later else 'earlier'} to match the video"
+    return dest, f"the subtitle file {sub.name}, moved {how} {'later' if later else 'earlier'} to match the video", parse_srt(text)

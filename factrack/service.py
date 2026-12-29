@@ -17,7 +17,6 @@ import secrets
 import shutil
 import stat
 import subprocess
-import tempfile
 import threading
 import time
 import traceback
@@ -33,7 +32,7 @@ from . import client as client_mod, llm as llm_mod
 from .addresses import shown
 from .config import UNFINISHED, Settings, Store, read_json, remove_if_old
 from .generate import generate_notes
-from .media import (NoSubtitles, UnreadSubtitles, edition_name, embedded_text_streams, find_dialogue, named_otherwise, sidecar_candidates, stacked, unplaced_parts, video_duration_ms, known_duration_ms,
+from .media import (NoSubtitles, UnreadSubtitles, edition_name, embedded_text_streams, find_dialogue, making, named_otherwise, sidecar_candidates, stacked, unplaced_parts, video_duration_ms, known_duration_ms,
                     VIDEO_EXTS)
 from .arrivals import Soon
 from .notify import Notifier
@@ -2384,27 +2383,26 @@ class Service:
     def _download_dialogue(self, client, item: str, file: str, stream: dict) -> list:
         """Only cache a complete, readable subtitle for the exact server, copy and stream."""
         cache = self.store.root / "cache"
-        cache.mkdir(parents=True, exist_ok=True)
         key = (str(client.url), self.store.state_key(item), file, stream["id"], stream["key"], stream["ext"])
         dest = cache / (hashlib.sha256(json.dumps(key).encode()).hexdigest() + ".srt")
         if dest.is_file():
             cues = read_srt(dest)
             if cues:
                 return cues
-        with tempfile.TemporaryDirectory(dir=cache) as folder:
-            part = Path(folder) / "dialogue.srt"
+        with making(cache) as (folder, keep):
+            part = folder / "dialogue.srt"
             if stream["ext"] == "srt":
                 part.write_bytes(client.download(stream["key"]))
             else:
                 if not shutil.which("ffmpeg"):
                     return []
-                raw = Path(folder) / ("raw." + stream["ext"])
+                raw = folder / ("raw." + stream["ext"])
                 raw.write_bytes(client.download(stream["key"]))
                 subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(raw), "-f", "srt", str(part)],
                                check=True, timeout=300)
             cues = read_srt(part)
             if cues:
-                part.replace(dest)
+                keep(part, dest)
             return cues
 
     def title_groups(self) -> dict[str, list[PlexItem]]:
