@@ -278,3 +278,19 @@ def test_a_job_that_starts_while_it_is_still_being_queued_reads_ahead_all_the_sa
         service.queue.put(k)
     service._read_ahead(service.queue.get())
     assert set(read) == {"movies/tt0000002", "movies/tt0000003"}
+
+
+def test_the_first_library_page_works_out_each_row_once(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from factrack.web.app import create_app
+    store = Store(tmp_path)
+    store.update_settings(setup_complete=True)
+    service = service_mod.Service(store)
+    service.items = {str(i): PlexItem(str(i), f"F{i}", 2000, "movie", [], imdb=f"tt{i:07}") for i in range(20)}
+    service.index_loaded = True
+    made = []
+    real = service.library_row
+    monkeypatch.setattr(service, "library_row", lambda it: (made.append(it.rating_key), real(it))[1])
+    got = TestClient(create_app(store, service, background=False)).get(
+        "/api/ui/items", params={"compact": True, "include_quality": False, "since": ""}).json()
+    assert len(got["items"]) == 20 and got["mark"] and len(made) == 20

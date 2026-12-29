@@ -1509,15 +1509,16 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                           and "unchecked" not in store.get_state(it.rating_key)
                           and store.get_state(it.rating_key).get("status") in ("ready", "review", "empty")})
         out = []
-        mark, changed = None, None
+        mark, changed, rows = None, None, {}
         if since is not None and compact and not (q or status or limit or include_quality):
-            mark, changed = _changed_rows({it.rating_key: service.library_row(it) for it in list(service.items.values())}, since)
+            rows = {it.rating_key: service.library_row(it) for it in list(service.items.values())}
+            mark, changed = _changed_rows(rows, since)
             if changed is not None:
                 return JSONResponse({"changed": changed, "mark": mark, "queue": service.queue.qsize(), "current": service.current,
                                      "ai_waiting": service.ai_waiting(), "media_errors": sorted(set(service.scan_errors.values()))})
         lang = store.settings.notes_lang or "en"
         for it in list(service.items.values()):
-            d = service.library_row(it) if compact else service.item_dict(it)
+            d = rows.get(it.rating_key) or (service.library_row(it) if compact else service.item_dict(it))
             st = d["state"]
             if include_quality and d.get("track_key"):  # the Library reads all communities separately
                 tier = service.index_quality(d["track_key"]).get(lang)
