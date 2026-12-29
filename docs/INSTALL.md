@@ -87,7 +87,7 @@ If setup suggests IDs, check that they match the intended account. Adjust the ma
 | --- | --- |
 | `:latest` | Latest published release |
 | `:0.7` | Most recent 0.7 update |
-| `:0.7.0` | The exact 0.7.0 release |
+| `:0.8.0` | The exact 0.8.0 release |
 | `:main` | A development build from merged changes |
 
 A tag selects the image to pull. [Update the running container](ADMIN.md#update-factrack) to use it.

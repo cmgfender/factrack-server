@@ -194,3 +194,73 @@ def test_the_waiting_message_is_sent_without_anyone_asking(tmp_path, monkeypatch
         if thread:
             thread.join(10)
         assert len(sent) == i and n._thread is None
+
+
+# ---- what each service is sent, and what it needs ----
+
+def sent_by(kind, *given, event="facts", title="Facts are ready", text="Amélie <!channel> & @everyone"):
+    got = []
+    url = notify.address(kind, *given)
+    assert notify.kind_of(url) in (kind, "json")
+    notify.send(url, kind, event, title, text, ["Amélie"], transport=httpx.MockTransport(lambda r: got.append(r) or httpx.Response(200)))
+    return got[0]
+
+
+def test_gotify_gets_its_token_in_a_header():
+    for address in ("http://nas:8080", "http://nas:8080/", "http://nas:8080/message", "http://nas:8080/message?token=old"):
+        r = sent_by("gotify", address, "Abc.123")
+        assert str(r.url) == "http://nas:8080/message" and r.headers["x-gotify-key"] == "Abc.123"
+    assert str(sent_by("gotify", "https://home.example/gotify", "Abc.123").url) == "https://home.example/gotify/message"
+    assert json.loads(r.content)["message"].startswith("Amélie") and json.loads(r.content)["priority"] == 4
+    assert json.loads(sent_by("gotify", "http://nas:8080", "x", event="problem").content)["priority"] == 7
+    with pytest.raises(ValueError, match="token of your Gotify"):
+        notify.address("gotify", "http://nas:8080")
+
+
+def test_pushover_and_telegram_need_no_address():
+    r = sent_by("pushover", "", " app-token\n", "user-key", text="x" * 5000)
+    form = dict(httpx.QueryParams(r.content.decode()))
+    assert str(r.url) == notify.PUSHOVER and (form["token"], form["user"]) == ("app-token", "user-key") and len(form["message"]) == 1024
+    r = sent_by("telegram", "", "123456:AAE-x_y", "-100200")
+    body = json.loads(r.content)
+    assert str(r.url) == "https://api.telegram.org/bot123456:AAE-x_y/sendMessage" and body["chat_id"] == "-100200"
+    for bad in (("telegram", "", "", "1"), ("telegram", "", "123456:AAE", ""), ("telegram", "", "nonsense", "1"),
+                ("telegram", "", "1:a/../../x", "1"), ("pushover", "", "a", ""), ("pushover", "", "", "b")):
+        with pytest.raises(ValueError):
+            notify.address(*bad)
+
+
+def test_a_private_ntfy_topic():
+    import base64
+    r = sent_by("ntfy", "http://nas/films", "tk_abc")
+    assert r.headers["authorization"] == "Basic " + base64.b64encode(b":tk_abc").decode() and str(r.url).endswith("nas/films")
+    assert "authorization" not in sent_by("ntfy", "https://ntfy.sh/films").headers
+
+
+def test_slack_rings_nobody_and_apprise_says_when_nobody_was_told():
+    r = sent_by("slack", "https://hooks.slack.com/services/T/B/x")
+    assert json.loads(r.content)["text"] == "*Facts are ready*\nAmélie &lt;!channel&gt; &amp; @everyone"
+    r = sent_by("apprise", "http://nas:8000/notify/films", event="problem")
+    assert json.loads(r.content) == {"title": "Facts are ready", "body": "Amélie <!channel> & @everyone", "type": "warning"}
+    with pytest.raises(httpx.HTTPStatusError) as e:
+        notify.send("http://nas:8000/notify/typo", "apprise", "facts", "T", "M", transport=httpx.MockTransport(lambda r: httpx.Response(204)))
+    assert "nothing saved" in notify.trouble(e.value, "apprise")
+
+
+def test_saved_from_what_a_service_gives_you_and_none_of_it_is_shown(tmp_path, caplog):
+    store, answer = Store(tmp_path / "config"), [400]
+    store.update_settings(setup_complete=True, community_enabled=False)
+    service = Service(store, http_transport=httpx.MockTransport(lambda r: httpx.Response(answer[0])))
+    service.scan = lambda: 0
+    web = TestClient(create_app(store, service))
+    body = {"kind": "telegram", "token": "123456:SECRETbot", "to": "42"}
+    r = web.post("/api/ui/notify", json=body)
+    assert r.status_code == 502 and "message first" in r.json()["detail"] and not store.settings.notify_url
+    answer[0] = 200
+    r = web.post("/api/ui/notify", json=body)
+    assert r.json()["message"] == "Telegram took the test message." and r.json()["notify_kind"] == "telegram"
+    assert "SECRETbot" not in r.text + web.get("/api/ui/settings").text + caplog.text
+    assert "123456:SECRETbot" in store.settings.secrets()  # and so it is masked in logs, on its own too
+    assert web.post("/api/ui/notify", json={}).status_code == 200  # tests the saved one
+    r = web.post("/api/ui/notify", json={"kind": "gotify", "url": " "})
+    assert r.status_code == 400 and store.settings.notify_kind == "telegram"

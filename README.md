@@ -31,7 +31,7 @@
 
 ## Start here
 
-[See what changed in 0.7.0](https://github.com/cmgfender/factrack-server/blob/main/docs/releases/v0.7.0.md) · [Update an existing server](https://github.com/cmgfender/factrack-server/blob/main/docs/ADMIN.md#update-factrack) · [Find a missing track](https://github.com/cmgfender/factrack-server/blob/main/docs/TROUBLESHOOTING.md)
+[See what changed in 0.8.0](https://github.com/cmgfender/factrack-server/blob/main/docs/releases/v0.8.0.md) · [Update an existing server](https://github.com/cmgfender/factrack-server/blob/main/docs/ADMIN.md#update-factrack) · [Find a missing track](https://github.com/cmgfender/factrack-server/blob/main/docs/TROUBLESHOOTING.md)
 
 | What do you want to do? | Start with |
 | --- | --- |
@@ -114,9 +114,20 @@ Factrack reads one source at a time. Under **Settings → Where your media is**,
 | Emby · experimental | Emby library items and provider IDs | [Connect Emby and read the track labels](https://github.com/cmgfender/factrack-server/blob/main/docs/EMBY.md) |
 | Media folders · experimental | File or folder IDs, metadata and title lookup | [Name a file or fix a match](https://github.com/cmgfender/factrack-server/blob/main/docs/WATCHING.md#media-folders) |
 
-### On your dashboard, and messages when something happens
+## Works with the apps you already run
 
-[Connect Homepage or Home Assistant](https://github.com/cmgfender/factrack-server/blob/main/docs/ADMIN.md#dashboard-counts), [send notifications](https://github.com/cmgfender/factrack-server/blob/main/docs/ADMIN.md#send-notifications) or [set up library webhooks](https://github.com/cmgfender/factrack-server/blob/main/docs/ADMIN.md#new-titles-and-webhooks).
+Everything here is optional. **Settings** gives each address to copy and the steps for each app.
+
+| App | What it adds |
+| --- | --- |
+| [Radarr and Sonarr](https://github.com/cmgfender/factrack-server/blob/main/docs/ADMIN.md#connect-a-sender) | New films, episodes and better copies get their facts within minutes, with any media server or plain folders. |
+| [Seerr, Overseerr and Jellyseerr](https://github.com/cmgfender/factrack-server/blob/main/docs/ADMIN.md#connect-a-sender) | A request gets its facts soon after it becomes available. |
+| [Bazarr](https://github.com/cmgfender/factrack-server/blob/main/docs/ADMIN.md#connect-a-sender) | A title that waited for subtitles gets its facts once Bazarr saves them. |
+| [Tautulli](https://github.com/cmgfender/factrack-server/blob/main/docs/ADMIN.md#connect-a-sender) | Tells Factrack about new and playing titles in Plex, without Plex Pass. |
+| [Kodi](https://github.com/cmgfender/factrack-server/blob/main/integrations/kodi/README.md) | An add-on that shows facts in a card over the video, with or without this server. |
+| [Home Assistant](https://github.com/cmgfender/factrack-server/blob/main/integrations/home-assistant/README.md) | Your library in numbers, what is playing and the fact on screen, for dashboards and automations. |
+| [Homepage](https://github.com/cmgfender/factrack-server/blob/main/docs/ADMIN.md#dashboard-counts) | Library counts on your dashboard. |
+| [Discord, Slack, Telegram, Pushover, ntfy, Gotify and Apprise](https://github.com/cmgfender/factrack-server/blob/main/docs/ADMIN.md#send-notifications) | One message when facts are ready or something needs you. |
 
 ## Where facts come from
 

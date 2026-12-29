@@ -15,7 +15,14 @@
   <Overview>Turn movie night into trivia night with facts that pop up as you watch in Plex, Jellyfin or Emby.[br][br]Catch a hidden cameo, learn how a stunt was filmed or spot a continuity mistake at the moment it happens. Keep the player you already use. Factrack adds a subtitle file beside the video and leaves the movie untouched.[br][br]Choose facts alone, dialogue and facts together, or read along on your phone while the TV stays clear. Open a fact to check its source. Hide spoilers for a first watch.[br][br]Start with one movie or add a whole show. Factrack finds community matches, times facts to your copy and watches for new titles. Community facts are free. No Plex Pass, paid key or new TV app needed. Optional generation uses your own provider and can cost money.[br][br]Connect Plex, Jellyfin, Emby or plain folders. Plex is recommended. The other sources are experimental. Jellyfin needs no plugin for automatic tracks. The separate Jellyfin 12 preview offers manual subtitle search.[br][br]To get started, set Media to the same share your player uses, with read/write access. Apply, open the WebUI and choose Community facts only. Read Me First includes tutorials for every player.[br][br]AI disclosure: Factrack is written with the help of AI coding assistants (Anthropic's Claude), directed and reviewed by its maintainer. Every change passes the test suite before an image is published, and the code is open source under the MIT license.[br][br]Not affiliated with Plex, Jellyfin, Emby or Lime Technology.</Overview>
   <Requires>The Media path must be the same share your media server uses, read/write: Factrack writes a small .srt of facts next to each video. Your media server needs to read the subtitle files beside each video.</Requires>
   <Category>MediaApp:Video Tools:Utilities</Category>
-  <Changes>### 0.7.0 (2026-12-26)
+  <Changes>### 0.8.0 (2026-12-29)
+- One address for Radarr, Sonarr, Seerr, Tautulli and Bazarr, with Plex, Jellyfin, Emby or plain folders. The old address keeps working.
+- Notifications also go to Telegram, Slack, Pushover, Gotify, Apprise and private ntfy topics.
+- A Home Assistant integration and a Kodi add-on, both installed separately.
+- In Jellyfin and Emby, Now playing follows the version each person is watching.
+- A restore that can’t finish puts everything back as it was. Notifications no longer go to an old address or name titles that recovered.
+
+### 0.7.0 (2026-12-26)
 - Turn on facts in Plex with a button on each title’s page, for one title or a whole show.
 - Blu-ray and DVD rips with picture subtitles can show facts. New titles no longer get stuck waiting for them.
 - Setup names the PUID and PGID to use when it can’t write to your media share, and takes an address pasted from the browser.
