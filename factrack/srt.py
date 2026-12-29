@@ -46,27 +46,9 @@ def read_srt(path: str | Path) -> list[Cue]:
         raw = f.read(FILE_MAX + 1)
     if len(raw) > FILE_MAX:
         return []
-    # UTF-32 and UTF-16, with a byte-order mark (Windows subtitle tools write these) or without one (zero bytes give
-    # them away). A file cut short or damaged is read as far as it goes, never an error.
-    if raw[:4] in (b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff"):
-        return parse_srt(raw[4:].decode("utf-32-le" if raw[0] == 0xFF else "utf-32-be", errors="replace").rstrip("\ufffd"))
-    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
-        return parse_srt(raw[2:].decode("utf-16-le" if raw[0] == 0xFF else "utf-16-be", errors="replace").rstrip("\ufffd"))
-    # Dense non-Latin dialogue may contain too few zero bytes to tell the
-    # encoding by counting. The timing arrow is ASCII even in those files.
-    sample = raw[:4096]
-    if b"\x00" in sample:
-        for enc, width in (("utf-32-le", 4), ("utf-32-be", 4), ("utf-16-le", 2), ("utf-16-be", 2)):
-            offset = sample.find("-->".encode(enc))
-            if offset >= 0 and offset % width == 0:
-                return parse_srt(raw.decode(enc, errors="replace").rstrip("\ufffd"))
-    zeros = sample.count(b"\x00")
-    if len(raw) >= 4 and zeros * 3 > len(raw[:4096]):
-        if raw[:4096].count(b"\x00\x00\x00") * 6 > len(raw[:4096]):
-            enc = "utf-32-le" if raw[1:4] == b"\x00\x00\x00" else "utf-32-be"
-        else:
-            enc = "utf-16-le" if raw[1:2] == b"\x00" else "utf-16-be"
-        return parse_srt(raw.decode(enc, errors="replace").rstrip("\ufffd"))
+    enc, mark = wide_charset(raw)
+    if enc:  # a file cut short or damaged is read as far as it goes, never an error
+        return parse_srt(raw[mark:].decode(enc, errors="replace").rstrip("\ufffd"))
     for enc in ("utf-8-sig", "cp1252", "latin-1"):
         try:
             text = raw.decode(enc)
@@ -74,6 +56,28 @@ def read_srt(path: str | Path) -> list[Cue]:
         except UnicodeDecodeError:
             continue
     return parse_srt(text)
+
+
+def wide_charset(raw: bytes) -> tuple[str | None, int]:
+    """(UTF-32 or UTF-16 with its byte order, length of the byte-order mark), or (None, 0). Windows subtitle tools write
+    these with a mark or without one."""
+    if raw[:4] in (b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff"):
+        return ("utf-32-le" if raw[0] == 0xFF else "utf-32-be"), 4
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return ("utf-16-le" if raw[0] == 0xFF else "utf-16-be"), 2
+    # Dense non-Latin dialogue may contain too few zero bytes to tell the
+    # encoding by counting. The timing arrow is ASCII even in those files.
+    sample = raw[:4096]
+    if b"\x00" in sample:
+        for enc, width in (("utf-32-le", 4), ("utf-32-be", 4), ("utf-16-le", 2), ("utf-16-be", 2)):
+            offset = sample.find("-->".encode(enc))
+            if offset >= 0 and offset % width == 0:
+                return enc, 0
+    if len(raw) >= 4 and sample.count(b"\x00") * 3 > len(sample):
+        if sample.count(b"\x00\x00\x00") * 6 > len(sample):
+            return ("utf-32-le" if raw[1:4] == b"\x00\x00\x00" else "utf-32-be"), 0
+        return ("utf-16-le" if raw[1:2] == b"\x00" else "utf-16-be"), 0
+    return None, 0
 
 
 def _timing(line: str) -> bool:

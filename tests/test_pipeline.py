@@ -2002,10 +2002,10 @@ def test_a_subtitle_file_from_another_release_is_moved_to_match_the_video(tmp_pa
     side.write_text(srt([s - 12_000 for s in starts]), encoding="utf-8")
     assert find_subtitles(video, cache)[1].endswith("moved 12.0 s later to match the video")
 
-    # a different title altogether: say so instead of claiming the notes fit
+    # a different title altogether: the video's own subtitles are used, never this file
     side.write_text(srt(sorted(rng.randint(0, 590_000) for _ in starts)), encoding="utf-8")
     dest, where = find_subtitles(video, cache)
-    assert dest == side and "don't match the video's own subtitles" in where
+    assert "inside" in where and len(read_srt(dest)) == len(starts) and side.is_file()
 
 
 def test_library_counts_unchecked_ai_notes_per_title():

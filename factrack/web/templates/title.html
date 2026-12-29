@@ -42,20 +42,20 @@
 </section>
 <section class="card stack" id="fix" hidden style="margin-bottom:18px"><h2 style="margin:0">Fix match <span class="pill exp" title="Plain folders are newer and less tested than Plex">Experimental</span></h2>
   <p class="hint" style="margin:0" id="fix-file"></p>
-  <div class="row"><input type="text" class="grow" id="fix-q" placeholder="Title"><input type="number" id="fix-y" placeholder="Year" style="max-width:110px">
+  <div class="row" data-enter="#fix-go"><input type="text" class="grow" id="fix-q" placeholder="Title"><input type="number" id="fix-y" placeholder="Year" style="max-width:110px">
     <button class="btn" id="fix-go">Search</button></div>
   <div id="fix-ep" class="row" hidden><label>Season <input type="number" id="fix-s" min="0" style="max-width:90px"></label>
     <label>Episode <input type="number" id="fix-e" min="0" style="max-width:90px"></label></div>
   <label class="choice" id="fix-all-row" hidden><input type="checkbox" id="fix-all" checked><div><b>Every episode in this show's folder</b><span id="fix-all-hint"></span></div></label>
   <div id="fix-res" class="stack"></div>
-  <div class="row"><input type="text" class="grow" id="fix-imdb" placeholder="Or paste its IMDb link or id (tt0111161)"><button class="btn" id="fix-use">Use this id</button></div>
+  <div class="row" data-enter="#fix-use"><input type="text" class="grow" id="fix-imdb" placeholder="Or paste its IMDb link or id (tt0111161)"><button class="btn" id="fix-use">Use this id</button></div>
   <div class="row"><span class="grow"></span><button class="btn ghost small" id="fix-clear" hidden>Go back to guessing from the name</button></div>
   <div class="msg" id="fix-msg" hidden></div>
 </section>
 <details class="howto" id="watch" style="margin-bottom:18px"><summary>How to see these facts while you watch</summary>
   <p id="watch-note" class="msg" hidden></p>
   <div id="turn-on" class="stack" hidden>
-    <div class="row"><button class="btn" data-track="facts">Turn on facts in Plex</button>
+    <div class="row"><button class="btn primary" data-track="facts">Turn on facts in Plex</button>
       <button class="btn" data-track="dialogue" id="turn-both">Turn on dialogue + facts</button>
       <button class="btn ghost" data-track="off">Turn subtitles off</button></div>
     <label id="turn-show" hidden><input type="checkbox" id="turn-all"> Every episode of this show that has facts</label>
@@ -255,6 +255,7 @@ async function load() {
   // One name for one action: Get facts until this title's files exist, the send button once they do (or wait for review).
   const made = T && (["ready", "review", "empty"].includes(D.state.status) || D.state.sidecar);
   $("#get").hidden = !!made; $("#publish").hidden = !made;
+  $("#publish").classList.toggle("primary", D.state.status !== "ready");  // already sent: not the next step
   $("#get").textContent = D.state.status === "missing" && !T ? "Check again" : ["no-subs", "error"].includes(D.state.status) ? "Try again" : "Get facts";
   showWatch();  // (it names the button above, so it comes after)
   for (const id of ["#more", "#regen", "#dl"]) $(id).hidden = !T;
@@ -323,6 +324,7 @@ function drawFacts() {
     : ` The timeline highlights ${gaps} where Maximalist can look for more facts.`;
   const summary = communityOnly
     ? `${noteCount(selected.size)} selected from the community. Your local facts and edits stay here. Playback uses the community originals.`
+    : D.state.status === "no-subs" ? `${selected.size} of ${noteCount(T.notes.length)} will show once this title has English subtitles.`
     : `${selected.size} of ${noteCount(T.notes.length)} selected for playback.`;
   $("#levels-hint").innerHTML = `<b>${summary}</b> <a href="{{ base }}/settings#amount">Change playback settings</a> · ${esc(lvlName)}.` +
     (communityOnly ? "" : " Open a fact to see its proof, change it or report a problem.") + gapLine;
