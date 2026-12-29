@@ -15,7 +15,7 @@ from pathlib import Path
 
 from . import mkvindex
 from .client import VIDEO_EXTENSIONS
-from .srt import Cue, format_time
+from .srt import Cue, format_time, wide_charset
 
 ENGLISH = {"en", "eng", "english"}
 TEXT_CODECS = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"}
@@ -243,15 +243,9 @@ def text_charset(p: Path) -> str:
     accented line of a Windows-1252 or UTF-16 file came out garbled in any player that goes by the header."""
     with p.open("rb") as f:
         raw = f.read()
-    if raw[:4] in (b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff"):
-        return "utf-32"
-    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
-        return "utf-16"
-    head = raw[:4096]
-    if len(raw) >= 4 and head.count(b"\x00") * 3 > len(head):  # UTF-16 or UTF-32 with no mark (as srt.read_srt)
-        if head.count(b"\x00\x00\x00") * 6 > len(head):
-            return "utf-32le" if raw[1:4] == b"\x00\x00\x00" else "utf-32be"
-        return "utf-16le" if raw[1:2] == b"\x00" else "utf-16be"
+    enc, mark = wide_charset(raw)
+    if enc:
+        return enc[:6] if mark else enc[:6] + enc[-2:]  # with a mark, the mark says which byte comes first
     try:
         raw.decode("utf-8")
         return "utf-8"
