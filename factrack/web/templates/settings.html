@@ -120,7 +120,7 @@
     <div id="pair-list" class="stack"><span class="hint">Loading…</span></div>
     <div class="msg" id="pair-msg" hidden></div>
   </section>
-<script>
+<script nonce="{{ request.state.nonce }}">
 {
   const waiting = document.getElementById("pair-waiting"), list = document.getElementById("pair-list"), msg = document.getElementById("pair-msg");
   const ago = t => { if (!t) return "never"; const m = Math.round((Date.now() / 1000 - t) / 60); return m < 2 ? "just now" : m < 120 ? m + " minutes ago" : Math.round(m / 60) + " hours ago"; };
@@ -271,7 +271,7 @@
 </div>
 {% endblock %}
 {% block scripts %}
-<script>
+<script nonce="{{ request.state.nonce }}">
 // Links to a setting, such as #amount, stop with it in view. One inside the advanced settings, such as #notify, opens them.
 function revealSection() {
   const el = document.getElementById(location.hash.slice(1)), advanced = $("#advanced");

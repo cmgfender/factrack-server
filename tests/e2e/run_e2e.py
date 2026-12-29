@@ -36,6 +36,14 @@ PORT = 8765
 BASE = f"http://127.0.0.1:{PORT}"
 
 
+def until(page, js: str, arg=None, timeout_s: float = 30) -> None:
+    """page.wait_for_function, without the eval() the pages' own rules (Content-Security-Policy) refuse."""
+    end = time.monotonic() + timeout_s
+    while not page.evaluate(js, arg):
+        assert time.monotonic() < end, f"never true: {js}"
+        page.wait_for_timeout(50)
+
+
 def find_subtitles_check(video: Path) -> bool:
     from factrack.media import find_subtitles
     _, where = find_subtitles(video)
@@ -111,7 +119,7 @@ def check_library_place(browser):
     page.wait_for_url("**/title/e20")
     page.go_back()
     expect(page.locator(".eps tbody tr")).to_have_count(30)
-    page.wait_for_function("y => Math.abs(scrollY - y) < 40", arg=y)
+    until(page, "y => Math.abs(scrollY - y) < 40", arg=y)
     tv = page.locator("#libtabs").get_by_role("button", name="TV")
     tv.focus()
     tv.press("Enter")
@@ -540,7 +548,7 @@ def check_keeping_the_place(browser):
             assert bar <= top < 800, f"#{name} is behind the top bar at {width} px: {top} < {bar}"
         # (measured, as the bar can wrap; large text makes it higher still)
         page.add_style_tag(content=".top { padding-bottom: 60px !important }")
-        page.wait_for_function("""() => getComputedStyle(document.documentElement).scrollPaddingTop
+        until(page, """() => getComputedStyle(document.documentElement).scrollPaddingTop
             === document.querySelector(".top").offsetHeight + 14 + 'px'""")
 
     def episode(key, library, n, series="tt1"):
@@ -1340,7 +1348,7 @@ def main(root: Path) -> None:
             };
         }""")
         page.get_by_role("button", name="Use this server").click()
-        page.wait_for_function("typeof window.releaseLibraries === 'function'")
+        until(page, "typeof window.releaseLibraries === 'function'")
         expect(page.locator("#next-1")).to_be_visible()
         expect(page.locator("#next-1")).to_be_disabled()
         page.locator("section[data-s='1'] [data-back]").click()

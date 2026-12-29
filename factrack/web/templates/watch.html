@@ -25,7 +25,7 @@
   {% endif %}
 </div>
 {% endblock %}
-{% block scripts %}<script>
+{% block scripts %}<script nonce="{{ request.state.nonce }}">
 const nowUrl = $("#now-url");
 if (nowUrl) {
   nowUrl.textContent = location.origin + BASE + "/now";
