@@ -1,0 +1,61 @@
+# Kodi Media Center language file
+msgid ""
+msgstr ""
+"Language: en_GB\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgctxt "#32001"
+msgid "Facts"
+msgstr ""
+
+msgctxt "#32002"
+msgid "Show facts while watching"
+msgstr ""
+
+msgctxt "#32003"
+msgid "How many facts"
+msgstr ""
+
+msgctxt "#32004"
+msgid "Show facts that give away what happens later"
+msgstr ""
+
+msgctxt "#32005"
+msgid "Where on screen"
+msgstr ""
+
+msgctxt "#32006"
+msgid "Your Factrack server"
+msgstr ""
+
+msgctxt "#32007"
+msgid "Server address (optional)"
+msgstr ""
+
+msgctxt "#32008"
+msgid "Leave empty to use the community's facts. With your own Factrack server, type its address, for example http://192.168.1.20:8642, to get its facts too."
+msgstr ""
+
+msgctxt "#32011"
+msgid "Light"
+msgstr ""
+
+msgctxt "#32012"
+msgid "Medium"
+msgstr ""
+
+msgctxt "#32013"
+msgid "Heavy"
+msgstr ""
+
+msgctxt "#32014"
+msgid "Top"
+msgstr ""
+
+msgctxt "#32015"
+msgid "Bottom"
+msgstr ""
+
+msgctxt "#32020"
+msgid "AI, not checked"
+msgstr ""

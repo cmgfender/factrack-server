@@ -4,7 +4,7 @@
 
 **Already have a title marked Ready?** Play it in Emby, open **Subtitles** and look for the small line under **(SRT)**. Choose **Factrack.zxx** for trivia alone or **Subtitles+Factrack.mis** to keep the dialogue too. [If the tracks look identical, try this playback check.](#choose-a-track-in-emby)
 
-Emby support is experimental in Factrack Server 0.7.0. Factrack adds subtitle files beside your movies and episodes. You can use your usual Emby app. No plugin is needed to get community facts.
+Emby support is experimental in Factrack Server 0.8.0. Factrack adds subtitle files beside your movies and episodes. You can use your usual Emby app. No plugin is needed to get community facts.
 
 ## Connect your library
 
