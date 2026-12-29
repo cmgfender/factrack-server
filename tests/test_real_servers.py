@@ -245,3 +245,11 @@ def test_a_file_renamed_in_plex_is_noticed(tmp_path):
     plex.scanned, plex.file = 300, "/data/movies/B.mkv"
     library_watch(store, svc, last)
     assert svc.items["5"].files == ["/data/movies/B.mkv"]
+
+
+def test_a_plex_player_let_in_without_signing_in_is_the_owner():
+    row = {"type": "movie", "ratingKey": "5", "title": "A", "sessionKey": "3", "viewOffset": 9000, "User": {},
+           "Player": {"state": "playing", "machineIdentifier": "tv", "userID": 1}}
+    assert np.plex_sessions({"Metadata": [row]})[0]["mine"] is True
+    assert np.plex_sessions({"Metadata": [{**row, "User": {"id": "42"}}]})[0]["mine"] is False
+    assert np.plex_sessions({"Metadata": [{**row, "Player": {**row["Player"], "userID": 42}}]})[0]["mine"] is False

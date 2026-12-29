@@ -54,9 +54,11 @@ def plex_sessions(mc: dict, version_for=None) -> list[dict]:
             continue
         episode = ({"show": text(m.get("grandparentTitle")) or None, "season": _int(m.get("parentIndex")),
                     "number": _int(m.get("index"))} if m.get("type") == "episode" else None)
+        # (a player let in without signing in, on Plex's list of allowed networks, can come with an empty User)
+        who = str(user.get("id") or player.get("userID") or "")
         out.append({"id": str(sess.get("id") or m.get("sessionKey") or player.get("machineIdentifier") or ""),
-                    "mine": str(user.get("id")) == "1",
-                    "user": {"id": str(user.get("id") or ""), "name": text(user.get("title"))},
+                    "mine": who == "1",
+                    "user": {"id": who, "name": text(user.get("title"))},
                     "player": {"id": str(player.get("machineIdentifier") or ""),
                                "name": text(player.get("title")) or text(player.get("device")),
                                "product": text(player.get("product"))},
