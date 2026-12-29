@@ -22,6 +22,7 @@
 - In Jellyfin and Emby, Now playing follows the version each person is watching.
 - Facts land at the right moment when a subtitle file is from another cut. Subtitle files refresh once after updating.
 - A restore that can’t finish puts everything back as it was. Notifications no longer go to an old address or name titles that recovered.
+- Setup is clearer, big libraries need far less memory, and starting no longer touches other apps’ files when Config is a shared folder.
 - Security fixes. If you show Factrack inside a dashboard such as Organizr or Homarr, set Allowed dashboards to its address.
 
 ### 0.7.0 (2026-12-26)
