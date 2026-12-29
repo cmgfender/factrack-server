@@ -127,7 +127,7 @@
 </div>
 {% endblock %}
 {% block scripts %}
-<script>
+<script nonce="{{ request.state.nonce }}">
 restoreButton($("#bk-put"), $("#bk-file"), $("#bk-msg"));
 let step = 0, S = {};
 const AI_DEFAULTS = {{ ai_defaults | tojson }};  // the server's own defaults, so setup and Settings always agree
