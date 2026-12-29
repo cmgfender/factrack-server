@@ -1810,3 +1810,10 @@ def test_only_the_same_episode_is_pointed_out_in_a_season_folder(tmp_path):
     (tmp_path / "Show - S01E01.fr.srt").write_text("1\n00:00:01,000 --> 00:00:02,000\nSalut.\n")
     assert media.named_otherwise(tmp_path / "Show - S01E01.mkv") is None
     assert media.named_otherwise(tmp_path / "Show - S01E02.mkv") == tmp_path / "show.s01e02.web.srt"
+
+
+@pytest.mark.parametrize("number", ["1e999", "-1e999", "NaN", "1" + "0" * 400])
+def test_a_number_without_end_in_the_settings_file_doesnt_stop_the_server(tmp_path, number):
+    (tmp_path / "settings.json").write_text('{"max_notes": %s, "plex_token": "keep-me"}' % number)
+    st = Store(tmp_path)
+    assert (st.settings.max_notes, st.settings.plex_token) == (40, "keep-me")

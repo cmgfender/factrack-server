@@ -295,7 +295,8 @@ class Store:
             if isinstance(want, bool):
                 ok = isinstance(v, bool)
             elif isinstance(want, (int, float)):
-                ok = isinstance(v, (int, float)) and not isinstance(v, bool)
+                # (JSON's 1e999 reads as infinity, which has no whole number: the server didn't start)
+                ok = isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) < 1e15
                 v = type(want)(v) if ok else v
             else:
                 ok = isinstance(v, type(want))
