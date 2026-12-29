@@ -9,7 +9,7 @@ Use the CLI to inspect a track, turn it into a subtitle file, or time it to anot
 Use Git and Python 3.10 or newer. These steps use a POSIX shell and a fresh directory. Install FFmpeg as well if you plan to extract embedded subtitles with `--video`.
 
 ```bash
-git clone --depth 1 --branch v0.7.0 https://github.com/cmgfender/factrack-server.git
+git clone --depth 1 --branch v0.8.0 https://github.com/cmgfender/factrack-server.git
 cd factrack-server
 python3 -m venv .venv
 . .venv/bin/activate
