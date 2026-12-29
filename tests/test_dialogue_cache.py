@@ -134,6 +134,7 @@ def test_invalid_cached_conversion_retries_from_the_source(tmp_path, monkeypatch
     monkeypatch.setattr(media.shutil, "which", lambda tool: tool)
     convert = Mock(side_effect=lambda args, **kw: Path(args[-1]).write_bytes(subtitles("Converted")))
     monkeypatch.setattr(media.subprocess, "run", convert)
+    monkeypatch.setattr(media, "reference_stream", lambda _: None)
     cache = tmp_path / "cache"
     first, _ = media.find_subtitles(video, cache)
     first.write_bytes(b"bad conversion")
@@ -165,16 +166,18 @@ def timed_copy(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("broken", [
-    {"fit": {"rate": 1}}, {"fit": {"rate": 1, "shift": 1, "points": []}},
-    {"fit": {"rate": 1, "shift": 700, "points": [[0, "late"]]}},
-    {"fit": {"rate": 1, "shift": float("nan"), "points": [[0, 0]]}},
-    {"video_ms": ["bad"], "stamp": "old"}, {"video_ms": True, "stamp": "old"},
+    {"fit": {"rate": 1}}, {"fit": {"rate": 1, "pieces": []}}, {"fit": "yes"}, {"against": "maybe"},
+    {"fit": {"rate": 1, "pieces": [{"from": 0, "to": 9, "points": [[0, "late"]]}]}},
+    {"fit": {"rate": float("nan"), "pieces": [{"from": 0, "to": 9, "points": [[0, 0]]}]}},
+    {"fits": None}, {"fits": []}, {"video_ms": ["bad"]}, {"video_ms": True},
 ])
 def test_damaged_timing_cache_cannot_break_a_title(timed_copy, broken):
     import json
     video, sub, cache, probe, read, expected = timed_copy
     timing = next(cache.glob("*.timing.json"))
     saved = json.loads(timing.read_text())
+    if not {"fits", "video_ms"} & set(broken):
+        broken = {"fits": {stamp: dict(known, **broken) for stamp, known in saved["fits"].items()}}
     timing.write_text(json.dumps(dict(saved, **broken)))
     path, where = media.find_subtitles(video, cache)
     assert path.read_bytes() == expected and "9.0 s later" in where

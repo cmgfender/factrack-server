@@ -38,8 +38,9 @@ def test_a_file_beside_the_video_is_still_moved_to_match(tmp_path, monkeypatch, 
     video, cache = video_with_subtitles(tmp_path), tmp_path / "cache"
     cache.mkdir()
     (tmp_path / "Film.en.srt").write_text(SRT)
-    monkeypatch.setattr(media, "fit_times", lambda a, b: {"points": [[0, 7000]], "speed": 1.0, "shift": 7000})
-    monkeypatch.setattr(media, "moved_by", lambda fit, t: 7000)
+    fit = {"pieces": [{"points": [[0, 7000]]}]}
+    monkeypatch.setattr(media.linetimes, "fit_times", lambda a, b: fit)
+    monkeypatch.setattr(media.linetimes, "moved_by", lambda fit, t: 7000)
     _, where, cues = find_dialogue(video, cache)
     assert "moved 7.0 s later" in where and cues[0].start_ms == 8000
     assert not list(cache.iterdir())

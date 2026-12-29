@@ -32,7 +32,7 @@ from . import client as client_mod, llm as llm_mod
 from .addresses import shown
 from .config import UNFINISHED, Settings, Store, read_json, remove_if_old
 from .generate import generate_notes
-from .media import (NoSubtitles, UnreadSubtitles, edition_name, embedded_text_streams, find_dialogue, making, named_otherwise, sidecar_candidates, stacked, unplaced_parts, video_duration_ms, known_duration_ms,
+from .media import (NoSubtitles, OtherTimes, UnreadSubtitles, copy_tag, edition_name, embedded_text_streams, find_dialogue, making, match_to_video, named_otherwise, sidecar_candidates, stacked, unplaced_parts, video_duration_ms, known_duration_ms,
                     VIDEO_EXTS)
 from .arrivals import Soon
 from .notify import Notifier
@@ -623,7 +623,8 @@ class Service:
         return True
 
     # Changed whenever an update writes subtitle files differently: titles already sent are written again once.
-    SUBTITLE_FORMAT = "2026-12-23.12"  # .11: Jellyfin shows the track as "Factrack"; .12: a fact whose line is broken up another way moves to its place
+    # 12-29.13: a subtitle file of another cut is followed scene by scene, and another film's isn't used
+    SUBTITLE_FORMAT = "2026-12-29.13"  # .11: Jellyfin shows the track as "Factrack"; .12: a fact whose line is broken up another way moves to its place
 
     UPGRADE_RETRY_S = 600  # titles the rewrite couldn't reach are tried again at a later scan, this far apart
 
@@ -2340,6 +2341,8 @@ class Service:
                 if item is not None and item.source in SERVER_KINDS:
                     return self.server_dialogue(video, item)
                 return self.plex_dialogue(video, rating_key)
+            except OtherTimes as other:
+                raise first if isinstance(first, (OtherTimes, UnreadSubtitles)) else other
             except (NoSubtitles, httpx.HTTPError, OSError, ValueError, subprocess.SubprocessError):
                 raise first
 
@@ -2351,7 +2354,7 @@ class Service:
             raise NoSubtitles("No matching video path for this edition")
         # A later part has its own item ID and downloads.
         part_id = (item.extra.get("part_ids") or {}).get(file)
-        srv = self.media_server(item.source)
+        srv, against = self.media_server(item.source), None
         try:
             meta = srv.item(part_id or item.extra.get("id") or item.rating_key.split("-", 1)[-1])
             for st in srv.subtitle_streams(meta, file):
@@ -2362,8 +2365,12 @@ class Service:
                         raise
                     continue  # the index still lists a subtitle that was removed
                 if cues:
-                    return cues, f"the subtitles {srv.name} downloaded ({st['title'] or st['lang']})"
-            raise NoSubtitles(f"{srv.name} has no English text subtitles for this file either")
+                    try:
+                        return self._on_its_clock(video, self._download_path(srv, item.rating_key, file, st), cues,
+                                                  f"the subtitles {srv.name} downloaded ({st['title'] or st['lang']})")
+                    except OtherTimes as e:
+                        against = against or e
+            raise against or NoSubtitles(f"{srv.name} has no English text subtitles for this file either")
         finally:
             srv.client.close()
 
@@ -2374,17 +2381,33 @@ class Service:
         plex_file = next((f for f in _files(meta) if map_path(f, mappings) == video), None)
         if plex_file is None:
             raise NoSubtitles("No matching Plex file for this edition")
+        against = None
         for s in plex_subtitle_streams(meta, plex_file):
             cues = self._download_dialogue(px, rating_key, plex_file, s)
             if cues:
-                return cues, f"the subtitles Plex downloaded ({s['title'] or s['lang']})"
-        raise NoSubtitles("Plex has no English text subtitles for this file either")
+                try:
+                    return self._on_its_clock(video, self._download_path(px, rating_key, plex_file, s), cues,
+                                              f"the subtitles Plex downloaded ({s['title'] or s['lang']})")
+                except OtherTimes as e:
+                    against = against or e
+        raise against or NoSubtitles("Plex has no English text subtitles for this file either")
+
+    def _on_its_clock(self, video: Path, path: Path, cues: list, called: str) -> tuple[list, str]:
+        """Subtitles the media app downloaded are as often from another release as a file next to the video, so the
+        video's own subtitles check and move them the same way. Raises OtherTimes when those say they aren't for it."""
+        moved, where, cues = match_to_video(path, cues, video, path.parent, copy_tag(video), called=called)
+        if moved is None:
+            raise OtherTimes(where)
+        return cues, where
+
+    def _download_path(self, client, item: str, file: str, stream: dict) -> Path:
+        key = (str(client.url), self.store.state_key(item), file, stream["id"], stream["key"], stream["ext"])
+        return self.store.root / "cache" / (hashlib.sha256(json.dumps(key).encode()).hexdigest() + ".srt")
 
     def _download_dialogue(self, client, item: str, file: str, stream: dict) -> list:
         """Only cache a complete, readable subtitle for the exact server, copy and stream."""
         cache = self.store.root / "cache"
-        key = (str(client.url), self.store.state_key(item), file, stream["id"], stream["key"], stream["ext"])
-        dest = cache / (hashlib.sha256(json.dumps(key).encode()).hexdigest() + ".srt")
+        dest = self._download_path(client, item, file, stream)
         if dest.is_file():
             cues = read_srt(dest)
             if cues:
@@ -3045,7 +3068,7 @@ class Service:
                     pictures = True
                     if self.picture_fit(track, track, v, rating_key):
                         return self.publish(rating_key, cues=[], where=PICTURES_WHERE, cue_video=v)
-            if pictures:
+            if pictures and not isinstance(missing, OtherTimes):
                 return st(rating_key, status="no-subs", unread=None, message=(
                     f"The only English subtitles inside {video.name} are pictures, and the times they appear don't match "
                     "these facts closely enough to place them. A text subtitle file fixes that. " + no_subs_help(item)
@@ -3225,7 +3248,10 @@ class Service:
         help_ = no_subs_help(item) if not near else (
             f"{near[1].name} is in the same folder, but its name doesn't match the video's. If it's the English subtitles "
             f"of this copy, rename it to {near[0].stem}.en{near[1].suffix}.")
-        return dict(status="no-subs", progress=1, unread=tries, message=(
+        # Versions before 0.8 timed facts to a file whose times "don't match the video's own subtitles", and said so
+        gone = (isinstance(why, OtherTimes) and "don't match the video's own" in (self.store.get_state(key).get("subtitles") or "")
+                and self._withdraw_files(item))
+        return dict(status="no-subs", progress=1, unread=tries, **(dict(sidecar=None, subtitles=None) if gone else {}), message=(
             f"{str(why).removesuffix(' Add an .srt next to it.') if near else why} "
             + ("Factrack tries again by itself. " if again else "") + help_
             + self._still_showing(item)))
