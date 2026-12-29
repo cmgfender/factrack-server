@@ -39,6 +39,8 @@ def test_the_subtitles_that_time_the_facts(title):
     assert title.dialogue_file("Film.mkv", ["Film.fr.srt", "Film.zxx.srt"]) == "Film.fr.srt"
     assert title.dialogue_file("Film.mkv", ["Film.zxx.srt", "Film.Factrack.zxx.srt", "film.MIS.srt"]) is None
     assert title.dialogue_file("Film.mkv", []) is None
+    assert title.dialogue_file("Alien.mkv", ["Alien 3.en.srt", "Aliens.en.srt", "Alien-trailer.srt"]) is None
+    assert title.dialogue_file("Alien.mkv", ["Alien 3.srt", "Alien.English.srt"]) == "Alien.English.srt"
 
 
 def test_the_fact_on_screen(title):

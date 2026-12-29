@@ -37,7 +37,8 @@ def which(path: str, kind: str = "", imdb: str = "", show_imdb: str = "", season
 def dialogue_file(video_name: str, names: list[str]) -> str | None:
     """The subtitle file beside the video to time the facts by: English before any other, never one of Factrack's."""
     stem = re.sub(r"\.[^.]+$", "", video_name).casefold()
-    mine = [n for n in names if SUBTITLE_NAMES.search(n) and n.casefold().startswith(stem) and not OURS.search(n[len(stem):])]
+    # (the dot matters: "Alien 3.en.srt" in the same folder is another film's, and timed Alien's facts to it)
+    mine = [n for n in names if SUBTITLE_NAMES.search(n) and n.casefold().startswith(stem + ".") and not OURS.search(n[len(stem):])]
     if not mine:
         return None
     return min(mine, key=lambda n: (not ENGLISH.search(n[len(stem):]), "forced" in n.casefold(), len(n), n))

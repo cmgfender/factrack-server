@@ -624,9 +624,13 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 changes.pop(secret)  # blank means "keep what's saved"
         try:  # an address the page got without its password (Settings.public) comes back with it
             known = store.settings.addresses()
+            chosen = str(changes.get("ai_provider", store.settings.ai_provider))
+            profile, switched = store.settings.ai_profiles.get(chosen), chosen != store.settings.ai_provider
+            first = {"community_url": store.settings.community_url,
+                     "ai_base_url": profile.get("base_url") if switched and isinstance(profile, dict) else store.settings.ai_base_url}
             for k in ("ai_base_url", "community_url"):
-                if k in changes:
-                    changes[k] = unmasked(changes[k], known)
+                if k in changes:  # (two services behind one gateway look the same masked: the one it was shown for first)
+                    changes[k] = unmasked(changes[k], [first[k], *known])
             if isinstance(changes.get("community_extra"), list):
                 changes["community_extra"] = [
                     {**e, "url": unmasked(e.get("url"), known), "name": shown(e["name"]) if isinstance(e.get("name"), str) else e.get("name")}
@@ -1719,6 +1723,8 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             raise HTTPException(404)
         return store.backups(it.track_key) if it.track_key else []
 
+    LEFT = "The title left the library just now. Your facts are saved, and show when it is back."
+
     @app.post("/api/ui/items/{key}/restore")
     def item_restore(key: str, backup: str, rev: str | None = None):
         it = service.items.get(key)
@@ -1732,7 +1738,12 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         except ValueError as e:
             raise HTTPException(400, str(e))
         log.info("%s: restored notes from backup %s", it.label, backup)
-        return service.send(key, origin="edited")
+        try:
+            return service.send(key, origin="edited")
+        except KeyError:
+            if key in service.items:
+                raise
+            return {"status": "error", "message": LEFT}
 
     def _publish_saved(key, **kwargs):
         """The edit is on disk even if the player's subtitle file cannot be updated."""
@@ -1740,6 +1751,11 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             store.set_state(key, origin=kwargs["origin"])
         try:
             state = service.send(key, **kwargs)
+        except KeyError:
+            if key in service.items:
+                raise
+            # (its file was renamed or removed while this was being saved: the next look at the library finds it again)
+            return {"warning": LEFT}
         except OSError as e:
             log.exception("Updating subtitles after saving %s failed", key)
             state = store.set_state(key, status="error", message=disk_trouble(e) or "Check subtitle files and storage permissions.")

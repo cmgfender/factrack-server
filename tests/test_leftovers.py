@@ -1810,3 +1810,80 @@ def test_only_the_same_episode_is_pointed_out_in_a_season_folder(tmp_path):
     (tmp_path / "Show - S01E01.fr.srt").write_text("1\n00:00:01,000 --> 00:00:02,000\nSalut.\n")
     assert media.named_otherwise(tmp_path / "Show - S01E01.mkv") is None
     assert media.named_otherwise(tmp_path / "Show - S01E02.mkv") == tmp_path / "show.s01e02.web.srt"
+
+
+@pytest.mark.parametrize("number", ["1e999", "-1e999", "NaN", "1" + "0" * 400])
+def test_a_number_without_end_in_the_settings_file_doesnt_stop_the_server(tmp_path, number):
+    (tmp_path / "settings.json").write_text('{"max_notes": %s, "plex_token": "keep-me"}' % number)
+    st = Store(tmp_path)
+    assert (st.settings.max_notes, st.settings.plex_token) == (40, "keep-me")
+
+
+@pytest.mark.parametrize("same_first", [False, True])
+def test_a_moved_folder_keeps_its_files_ours_when_another_copy_takes_its_place(home, same_first):
+    """The film's folder moved, and Radarr saved another copy where it was, before anyone looked."""
+    old = home.film(1).parent
+    moved = old.rename(old.with_name(old.name + " moved"))
+    shutil.copytree(moved, old, ignore=lambda _, names: [n for n in names if ".zxx." in n or ".mis." in n])
+    if same_first:  # the copy gets the very same files, and others later, while the moved folder is still unread
+        home.svc.rerender_all()
+    home.repo.bundles["movies/tt0000001"]["notes"][0]["text"] = "Corrected."
+    home.svc.forget_community(None)
+    if same_first:
+        home.svc.rerender_all()
+    home.day()
+    assert [i["state"]["status"] for i in home.c.get("/api/ui/items").json()["items"]] == ["ready"] * len(home.svc.items)
+    for folder in (old, moved):
+        assert "Corrected." in (folder / "Film 1.zxx.srt").read_text(encoding="utf-8")
+
+
+def test_an_edit_saved_while_its_title_leaves_the_library_is_kept_and_said(home, monkeypatch):
+    key = next(k for k, i in home.svc.items.items() if i.title.startswith("Film 1"))
+    detail = home.c.get(f"/api/ui/items/{key}").json()
+    detail["track"]["notes"][0]["text"] = "My own fact."
+    send = home.svc.send
+
+    def gone(*a, **k):
+        home.svc.items = {k: v for k, v in home.svc.items.items() if k != key}
+        return send(*a, **k)
+    monkeypatch.setattr(home.svc, "send", gone)
+    r = home.c.put(f"/api/ui/items/{key}/track?rev={detail.get('track_rev', '')}", json=detail["track"])
+    assert r.status_code == 200 and "saved" in r.json()["warning"]
+    assert "My own fact." in json.dumps(home.store.load_track("movies/tt0000001"))
+
+
+def test_a_copy_written_while_the_collections_changed_and_went_silent_is_written_again(home, monkeypatch):
+    """The first copy's file had every fact; the second one's was made after a change in Settings had emptied what was
+    known, with one collection out of reach. The title counted as up to date."""
+    video = home.film(1)
+    shutil.copy(video, video.with_name("Film 1 - 4K.mkv"))
+    shutil.copy(video.parent / "Film 1.en.srt", video.parent / "Film 1 - 4K.en.srt")
+    extra = Repo()
+    extra.bundles = {"movies/tt0000001": dict(extra.bundles["movies/tt0000001"], official=["b"], notes=[
+        dict(_note("b", "From the other collection."), start_ms=60_000, anchor={"text": "Goodbye."})])}
+    main = home.repo.handler
+    home.svc.http_transport = httpx.MockTransport(lambda r: extra.handler(r) if "/other/" in r.url.path else main(r))
+    home.set(notes_level="maximalist", notes_set="all", community_extra=[
+        {"name": "other", "repo": "x/other", "url": "https://raw.githubusercontent.com/x/other/dist", "enabled": True}])
+    home.day()
+    files = [video.parent / f"{stem}.zxx.srt" for stem in ("Film 1", "Film 1 - 4K")]
+    whole = [f.read_text(encoding="utf-8") for f in files]
+    assert all("other collection" in t and "about film 1" in t for t in whole)
+
+    write, wrote = home.svc.write_sidecar, []
+
+    def once(*a, **k):
+        done = write(*a, **k)
+        if not wrote:
+            home.repo.down = True
+            home.svc.forget_community(None)
+        wrote.append(a[0])
+        return done
+    monkeypatch.setattr(home.svc, "write_sidecar", once)
+    key = next(k for k, i in home.svc.items.items() if i.title.startswith("Film 1"))
+    home.svc._rerender(key, home.svc.items[key], vars(home.store.settings).copy())
+    assert len(wrote) == 2
+    home.repo.down = False
+    home.svc.forget_community(None)
+    home.day()
+    assert [f.read_text(encoding="utf-8") for f in files] == whole

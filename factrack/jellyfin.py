@@ -7,6 +7,7 @@ Jellyfin's sign-in with a code, which Emby doesn't have (Emby signs in with a us
 
 from __future__ import annotations
 
+import logging
 import re
 import time
 from email.utils import parsedate_to_datetime
@@ -16,8 +17,11 @@ import httpx
 from .media import partial_track
 from .plex import MediaItem, PlexBadAnswer, _int, _rows, number, text, token as token_of
 
+log = logging.getLogger("factrack")
+
 KINDS = ("jellyfin", "emby")
 PAGE = 500
+READS, READ_AGAIN_S = 3, 1  # a list of titles that doesn't add up is read again
 VERSIONS_AT_ONCE = 100  # ids in one address
 SAVED_AT_ONCE = 100  # titles saved since the last look that are compared one by one
 MAX_EPISODES_PER_FILE = 10  # a file said to hold more is taken as its first episode alone (a numbering mistake)
@@ -261,8 +265,29 @@ class MediaServer:
         return out
 
     def _all(self, **params) -> list[dict]:
-        out, start, expected = [], 0, None
-        seen = set()
+        """Every title of one kind in a library. A read that doesn't add up is made again: titles shift between pages
+        while the server is still adding them. The same titles twice means its count is wrong, not the list. Real
+        servers do that for good (jellyfin/jellyfin#15186: 1,074 counted, 1,071 listed), and refusing those would leave
+        the library without any facts. A list with half of it missing is refused: the one read before stays."""
+        found, before = {}, None
+        for again in range(READS):
+            if again:
+                time.sleep(READ_AGAIN_S)
+            got, said = self._read_all(params)
+            found.update(got)
+            if len(got) >= said:
+                return list(got.values())
+            if got.keys() == before:
+                break
+            before = got.keys()
+        if len(found) * 2 <= said:
+            raise MediaServerError(f"{self.name} listed only {len(found)} of {said} titles. Try a fresh scan.")
+        log.info("%s counts %d titles in a library and lists %d: going on with those", self.name, said, len(found))
+        return list(found.values())
+
+    def _read_all(self, params: dict) -> tuple[dict[str, dict], int]:
+        """(the titles by id, how many there should be)"""
+        found, start, said = {}, 0, 0
         while True:
             body = self._get(f"/Users/{self.user_id}/Items", StartIndex=start, Limit=PAGE, Recursive="true",
                              EnableImages="true", EnableImageTypes="Primary", ImageTypeLimit=1, EnableUserData="false",
@@ -270,23 +295,18 @@ class MediaServer:
             rows = body.get("Items") if isinstance(body, dict) else None
             if not isinstance(rows, list):
                 raise MediaServerError(f"{self.name} sent something unexpected for a library's titles.")
-            ids = {canonical_id(self.kind, r.get("Id")) for r in rows
-                   if isinstance(r, dict) and text(r.get("Id")).strip()}
-            # Count distinct usable IDs, not just rows. A broken entry or a
-            # duplicate can otherwise hide a missing title even when totals agree.
-            if len(ids) != len(rows) or seen.intersection(ids):
-                raise MediaServerError(f"{self.name} returned an invalid or repeated page of titles. Try a fresh scan.")
-            seen.update(ids)
-            out.extend(rows)
+            had = len(found)
+            for r in rows:
+                if isinstance(r, dict) and text(r.get("Id")).strip():
+                    found.setdefault(canonical_id(self.kind, r["Id"]), r)
             total = _int(body.get("TotalRecordCount"))
-            if total is not None and total > 0:
-                expected = max(expected or 0, total)
+            if total is not None:
+                said = max(said, total)
+            if len(found) == had:  # the end, or a server that sends the same page whatever is asked for
+                return found, max(said, start)
             start += len(rows)
-            if not rows and expected is not None and start < expected:
-                raise MediaServerError(f"{self.name} stopped after {start} of {expected} titles. Try a fresh scan.")
-            # Some servers omit totals. A full page may have a successor.
-            if (start >= expected if expected is not None else len(rows) < PAGE):
-                return out
+            if start >= said if said else len(rows) < PAGE:  # (some omit totals: a full page may have a successor)
+                return found, max(said, start)
 
     def saved_since(self, when: float) -> set[str]:
         """Ids of the films and episodes this server has saved since then, newest first and no more than a hundred.

@@ -267,9 +267,9 @@ class Store:
         self._lock = threading.RLock()
         # Bound memory even in large libraries. Only the final disk operations need these locks.
         self._track_locks = [threading.RLock() for _ in range(128)]
+        from .backup import put_back
+        put_back(self.root)
         self._clear_unfinished()
-        from .backup import undo_interrupted
-        undo_interrupted(self.root)
         self.settings = self._load_settings()
         self.notify_revision = 0  # removing and then re-adding the same address starts a new queue
         self.load_state(self._read_json(self.root / "state.json", {}))
@@ -311,7 +311,8 @@ class Store:
             if isinstance(want, bool):
                 ok = isinstance(v, bool)
             elif isinstance(want, (int, float)):
-                ok = isinstance(v, (int, float)) and not isinstance(v, bool)
+                # (JSON's 1e999 reads as infinity, which has no whole number: the server didn't start)
+                ok = isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) < 1e15
                 v = type(want)(v) if ok else v
             else:
                 ok = isinstance(v, type(want))

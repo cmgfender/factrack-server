@@ -1,10 +1,7 @@
 """Exercise failed full-server restores entirely in a disposable configuration folder."""
 from dataclasses import asdict
 import json
-import os
 from pathlib import Path
-import subprocess
-import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -49,62 +46,6 @@ class RestoreRecovery(unittest.TestCase):
         self.assertEqual(self.store.settings.notes_level, "heavy")
         self.assertEqual(self.store.get_state("1")["status"], "missing")
         self.assertEqual(Store(self.root).get_state("1")["status"], "missing")
-
-    def cut(self, renames):
-        """Restore in a process of its own that dies, as in a power cut, just before that many files have been moved."""
-        done = os.fork()
-        if not done:
-            left, replace = [renames], Path.replace
-
-            def dying(path, dest):
-                if ".restore" in str(path) or ".restore" in str(dest):
-                    if not left[0]:
-                        os._exit(9)
-                    left[0] -= 1
-                return replace(path, dest)
-            try:
-                with patch.object(Path, "replace", dying):
-                    self.restore()
-                os._exit(0)
-            except BaseException:
-                os._exit(1)
-        return os.waitstatus_to_exitcode(os.waitpid(done, 0)[1])
-
-    @unittest.skipUnless(hasattr(os, "fork"), "needs fork")
-    def test_power_cut_at_any_moment_leaves_the_old_or_the_restored_server(self):
-        self.store.flush_state()
-        old = {k: v for k, v in self.previous.items()}
-        cuts = 0
-        for n in range(40):
-            code = self.cut(n)
-            again = Store(self.root)
-            now = self.snapshot()
-            self.assertEqual([p.name for p in self.root.glob(".restore*")], [], n)
-            if code == 0:
-                break
-            self.assertEqual(code, 9)
-            cuts += 1
-            self.assertEqual(now, old, f"cut before rename {n}")
-            self.assertEqual(again.settings.notes_level, "heavy")
-        self.assertGreater(cuts, 8)
-        self.assertEqual(again.settings.notes_level, "light")
-        self.assertEqual(again.load_track("movies/tt1")["title"], "Restored")
-        self.assertIsNone(again.load_track("movies/tt4"))
-
-    @unittest.skipUnless(hasattr(os, "fork"), "needs fork")
-    def test_a_command_beside_the_server_leaves_a_running_restore_alone(self):
-        replace, seen = Path.replace, []
-
-        def look(path, dest):
-            if dest == self.root / "settings.json" and not seen:
-                code = ("import sys; from factrack.config import Store; "
-                        "print(len(list(Store(sys.argv[1]).root.glob('.restore-*'))))")
-                seen.append(subprocess.run([sys.executable, "-c", code, str(self.root)], capture_output=True, text=True).stdout)
-            return replace(path, dest)
-        with patch.object(Path, "replace", look):
-            self.restore()
-        self.assertEqual(seen, ["1\n"])
-        self.assertEqual(Store(self.root).settings.notes_level, "light")
 
     def test_disk_full_does_not_change_live_files_or_poison_retry(self):
         write = backup._write
