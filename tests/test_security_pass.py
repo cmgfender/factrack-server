@@ -1,4 +1,4 @@
-"""The 0.7.1 security pass: each of these worked against 0.7.0."""
+"""The 0.8.0 security pass: each of these worked against 0.7.0."""
 
 import logging
 import re
