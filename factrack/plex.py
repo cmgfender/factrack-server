@@ -385,6 +385,13 @@ class PlexServer:
     def items(self, library: dict) -> list[PlexItem]:
         return self.movies(library["key"]) if library["type"] == "movie" else self.episodes(library["key"])
 
+    def files_now(self, library_key: str, show: bool) -> dict[str, list[str]]:
+        """Every title's files, by its key: `items` without the rest, for a quick comparison."""
+        rows = _rows(self._get(f"/library/sections/{library_key}/all", type=4 if show else 1,
+                               excludeElements="Genre,Country,Director,Writer,Role,Image,UltraBlurColors",
+                               excludeFields="summary,tagline"), "Metadata")
+        return {str(m["ratingKey"]): _files(m) for m in rows if m.get("ratingKey") is not None}
+
     def item(self, rating_key: str) -> dict:
         md = _rows(self._get(f"/library/metadata/{rating_key}"), "Metadata")
         return md[0] if md else {}

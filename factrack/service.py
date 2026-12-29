@@ -212,6 +212,7 @@ class Service:
         self._media_lock = threading.Lock()
         self._rendering = 0
         self.connection_revision = secrets.token_hex(12)
+        self._plex_looks: dict[tuple, object] = {}  # when Plex last looked through each library, at our last comparison
         self._sidecar_lock = threading.Lock()
         self._receipt_lock = threading.Lock()
         self._receipts_by_digest: dict[bytes, set[Path]] | None = None
@@ -371,6 +372,54 @@ class Service:
             return {item_key(source, i) for i in srv.saved_since(since)} - self.items.keys()
         finally:
             srv.client.close()
+
+    def versions_changed(self, since: float) -> bool:
+        """Whether a title already read has got, lost or renamed one of its versions since then. Another version of a
+        film is no new title in Jellyfin: the counts stay as they were and only the film itself is saved again, so a
+        4K copy put beside a 1080p one had no facts until the next scheduled check."""
+        source = (self.store.settings.sources() or [None])[0]
+        if source == "plex":
+            return self._plex_files_changed()
+        if source not in SERVER_KINDS:
+            return False
+        srv = self.media_server(source)
+        try:
+            saved = srv.saved_versions(since)
+        finally:
+            srv.client.close()
+        if saved is None:
+            return True
+        for item_id, files in saved.items():
+            if not files or (item := self.items.get(item_key(source, item_id))) is None:
+                continue
+            later = {f for stack in item.extra.get("parts") or [] for f in stack[1:]}
+            if set(files) != set(item.files) - later:
+                return True
+        return False
+
+    def _plex_files_changed(self) -> bool:
+        """Plex says nothing about a file that got another name (its title keeps its key and its dates, and the library
+        its "content changed"): only that it looked through the library again. The files are compared after each such
+        look. Titles that differ keep the answer True until they have been read."""
+        px = self.plex()
+        try:
+            wanted = set(self.store.settings.libraries)
+            looked = {str(d.get("key")): (d.get("scannedAt"), d.get("type") == "show")
+                      for d in _rows(px._get("/library/sections"), "Directory") if str(d.get("key")) in wanted}
+            revision = self.connection_revision
+            for key, (at, show) in looked.items():
+                seen = self._plex_looks.get((revision, key))
+                if at is None or seen == at:
+                    continue
+                if seen is not None:
+                    for title, files in px.files_now(key, show).items():
+                        item = self.items.get(title)
+                        if item is not None and files and set(files) != set(item.files):
+                            return True
+                self._plex_looks[(revision, key)] = at
+            return False
+        finally:
+            px.client.close()
 
     def _scan_server(self, source: str, selected: list[str] | None = None) -> tuple[list[dict], dict[str, PlexItem]]:
         s = self.store.settings
@@ -979,7 +1028,10 @@ class Service:
                 if len(now) == 1:
                     self._clear_beside_gone(key, now[0], old.files)
                 continue
-            if not videos or any(v.exists() or not v.parent.is_dir() for v in videos):
+            # A title with several versions that comes back under another id (the version Jellyfin named it by was
+            # renamed or deleted) leaves the ones still there to that title: only those that are gone are cleared.
+            videos = [v for v in videos if not v.exists()]
+            if not videos or not all(v.parent.is_dir() for v in videos):
                 continue
             with self._sidecar_lock:
                 for video in videos:
@@ -1244,6 +1296,17 @@ class Service:
         done = self.store.lookups()
         return "not-found" if any(f in done for f in item.files) else "searching" if (
             self._lookup_thread and self._lookup_thread.is_alive()) else "not-found"
+
+    def looking_up(self) -> int:
+        """How many titles in the library are still having their names looked up."""
+        with self._lookup_lock:
+            todo = {t["path"] for t in self._lookup_todo}
+            busy = bool(self._lookup_thread and self._lookup_thread.is_alive())
+        if not todo and not busy:
+            return 0
+        done = self.store.lookups()  # (the one being asked about is in neither list)
+        return sum(1 for it in list(self.items.values()) if it.source == "files" and not it.track_key and it.files
+                   and (any(f in todo for f in it.files) or busy and not any(f in done for f in it.files)))
 
     def show_files(self, item: PlexItem) -> tuple[Path | None, str, list[str]]:
         """For an episode in a media folder: its show's folder, what the files there call the show, and the other
@@ -3872,7 +3935,8 @@ class Service:
             self._playing[item.source] = (ended + max(SESSIONS_S, 3 * took if took > self.APP_SLOW_S else 0), rows)
         ours = {canonical_id(item.source, i) for i in (
             item.extra.get("id") or item.rating_key.split("-", 1)[-1],
-            *item.extra.get("source_ids", []), *item.extra.get("part_ids", {}).values())}
+            *item.extra.get("source_ids", []), *item.extra.get("source_items", []),
+            *item.extra.get("part_ids", {}).values())}
         ours.discard("")
         for r in rows:
             now = r["NowPlayingItem"]
