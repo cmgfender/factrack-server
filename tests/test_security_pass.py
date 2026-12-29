@@ -87,3 +87,25 @@ def test_the_ai_address_keeps_its_password_when_the_provider_changes_and_back(ma
 @pytest.mark.parametrize("url", ["https://a.example/x", "", None, "https://a.example/@user"])
 def test_an_address_without_a_password_is_shown_as_it_is(url):
     assert masked(url) == url and unmasked(url, []) == url
+
+
+# ---- the log ----
+
+def test_the_log_hides_keys_and_passwords_it_was_never_told_about(made):
+    _, store, _ = made
+    log = logging.getLogger("factrack")
+    log.warning("x http://plex:32400/?X-Plex-Token=neversaved1 and https://tokenonly1@h.example/x")
+    try:
+        raise ValueError("for url 'https://p.example/a?api_key=neversaved2'")
+    except ValueError:
+        log.exception("failed")
+    text = (store.root / "logs" / "factrack.log").read_text()
+    assert "[hidden]" in text and not re.search("neversaved1|tokenonly1|neversaved2", text)
+
+
+def test_a_name_cannot_write_its_own_log_line_or_color_a_terminal(made):
+    _, store, _ = made
+    logging.getLogger("factrack").info("Plex webhook: %s", "Heat\r\n2026-01-01 00:00:00 ERROR factrack: forged \x1b[31m")
+    lines = (store.root / "logs" / "factrack.log").read_text().splitlines()
+    assert not any(line.startswith("2026-01-01") for line in lines)
+    assert "\x1b" not in "".join(lines) and "forged \\x1b[31m" in lines[-1]
