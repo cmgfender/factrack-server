@@ -294,3 +294,41 @@ def test_the_first_library_page_works_out_each_row_once(tmp_path, monkeypatch):
     got = TestClient(create_app(store, service, background=False)).get(
         "/api/ui/items", params={"compact": True, "include_quality": False, "since": ""}).json()
     assert len(got["items"]) == 20 and got["mark"] and len(made) == 20
+
+
+def _jpeg(width, height, sof=b"\xff\xc0"):
+    return (b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00" + sof + b"\x00\x11\x08"
+            + height.to_bytes(2, "big") + width.to_bytes(2, "big") + b"\x03\x01\x22\x00\x02\x11\x01\x03\x11\x01")
+
+
+@pytest.mark.parametrize("width, asked", [(300, []), (899, []), (900, ["-lowres", "1"]), (2000, ["-lowres", "2"]),
+                                          (6000, ["-lowres", "3"])])
+def test_large_posters_are_read_at_a_fraction_of_their_size(width, asked):
+    assert posters._fraction(_jpeg(width, width * 3 // 2)) == asked
+    assert posters._fraction(_jpeg(width, width * 3 // 2, b"\xff\xc2")) == asked
+
+
+@pytest.mark.parametrize("data", [b"", b"\xff\xd8", b"\xff\xd8\xff", b"\xff\xd8\xff\xe0\x00\x00" * 9, b"\x89PNG\r\n\x1a\n" + b"0" * 40,
+                                  b"\xff\xd8\xff\xe0\xff\xff" + b"\0" * 20])
+def test_a_picture_without_a_readable_width_is_read_whole(data):
+    assert posters._fraction(data) == []
+
+
+def test_a_shrunk_poster_keeps_its_colours(tmp_path):
+    """The image's own small ffmpeg scrambled them. This one may not, so what it is asked is checked as well."""
+    asked = []
+    real = subprocess.run
+    picture = tmp_path / "poster.jpg"
+    real(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=red:s=1200x1800:d=1:r=1,noise=alls=40:allf=t",
+          "-frames:v", "1", "-q:v", "2", str(picture)], check=True)
+    assert picture.stat().st_size > 100_000
+    posters.subprocess.run, keep = lambda cmd, **k: (asked.append(cmd), real(cmd, **k))[1], posters.subprocess.run
+    try:
+        small = posters._small(picture)
+    finally:
+        posters.subprocess.run = keep
+    assert small and posters._jpeg_width(small) == posters.WIDTH
+    assert "bitexact" in " ".join(asked[0])
+    raw = real(["ffmpeg", "-v", "error", "-i", "pipe:0", "-vf", "scale=1:1", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"],
+               input=small, capture_output=True, check=True).stdout
+    assert raw[0] > 180 and raw[1] < 60 and raw[2] < 60

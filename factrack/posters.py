@@ -87,6 +87,25 @@ def beside(item: MediaItem) -> Path | None:
     return None
 
 
+def _jpeg_width(data: bytes) -> int:
+    """From the picture's own header; 0 when it isn't there."""
+    at = 2
+    while data[:2] == b"\xff\xd8" and at + 9 < len(data) and data[at] == 0xFF:
+        if data[at + 1] in (0xC0, 0xC1, 0xC2):
+            return int.from_bytes(data[at + 7:at + 9], "big")
+        at += 2 + int.from_bytes(data[at + 2:at + 4], "big")
+    return 0
+
+
+def _fraction(data: bytes) -> list[str]:
+    """Have ffmpeg read a large JPEG at a half, a quarter or an eighth of its size: a page of posters took a Raspberry Pi
+    half a minute, nearly all of it to work out pixels that were then thrown away."""
+    width, n = _jpeg_width(data), 0
+    while n < 3 and width >> (n + 1) >= WIDTH * 3 // 2:
+        n += 1
+    return ["-lowres", str(n)] if n else []
+
+
 def _small(path: Path) -> bytes | None:
     """The picture at the size the pages use. Artwork beside a video is often several megabytes."""
     if path.stat().st_size > MAX_BYTES:
@@ -97,7 +116,9 @@ def _small(path: Path) -> bytes | None:
         return None
     if len(data) > 100_000 and shutil.which("ffmpeg"):
         try:
-            out = subprocess.run(["ffmpeg", "-v", "error", "-i", "pipe:0", "-vf", f"scale='min({WIDTH},iw)':-2",
+            out = subprocess.run(["ffmpeg", "-v", "error", *_fraction(data), "-i", "pipe:0", "-vf",
+                                  # bitexact: without it the PC image's small ffmpeg (no nasm) scrambled every colour
+                                  f"scale='min({WIDTH},iw)':-2:flags=bicubic+bitexact",
                                   "-frames:v", "1", "-q:v", "4", "-c:v", "mjpeg", "-f", "image2pipe", "pipe:1"],
                                  input=data, capture_output=True, timeout=TIMEOUT_S).stdout
             if kind_of(out):
