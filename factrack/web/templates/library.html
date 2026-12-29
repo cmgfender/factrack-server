@@ -127,6 +127,7 @@ function noteCell(it) {
   return (n ?? "") + (u ? ` <span class="badge warn" title="Written by AI and not yet checked by a person. Open the title to check them.">${u} AI, not checked</span>` : "");
 }
 function action(it) {
+  if (!it.track_key && it.lookup === "searching") return "";  // nothing to fix while its name is being looked up
   if (!it.track_key) return `<a class="btn small ghost" href="{{ base }}/title/${it.rating_key}" title="${it.source === "files" ? "Factrack couldn't tell which title this file is" : esc(it.app) + " hasn't matched this title"}, so there are no facts to get. Open it to see how to fix that.">${it.source === "files" ? "Fix match" : "How to fix"}</a>`;
   const s = status(it);
   if (s === "no-subs") return `<a class="btn small" href="{{ base }}/title/${it.rating_key}">Subtitle help</a>`;
@@ -155,7 +156,7 @@ function row(it, name, art = false) {
   const plain = status(it) === "no-subs" && /^No English text subtitles found for /.test(it.state.message || "");
   const message = available || usual || plain ? "" : it.state.message || "";
   return `<tr${art ? ' class="art"' : ""}><td class="t"><div class="named"><div class="grow"><a href="{{ base }}/title/${it.rating_key}">${esc(name)}</a>${unlisted(it) ? '<div class="m">No community match</div>' : communityLine(it, catalog)}${w ? `<div class="m">${esc(w)}</div>` : ""}</div>${art ? `<a class="toposter" href="{{ base }}/title/${it.rating_key}" tabindex="-1" aria-hidden="true">${poster(it)}</a>` : ""}</div></td>
-    <td>${available ? '<span class="pill available">Available to add</span>' : pill(!it.track_key && status(it) === "new" ? "unmatched" : status(it))}${it.state.notes ? `<span class="mobile-notes"> · ${it.state.notes} shown</span>` : ""}${message ? `<div class="m clip" title="${esc(message)}">${esc(message)}</div>` : ""}</td>
+    <td>${available ? '<span class="pill available">Available to add</span>' : pill(!it.track_key && status(it) === "new" ? (it.lookup === "searching" ? "looking" : "unmatched") : status(it))}${it.state.notes ? `<span class="mobile-notes"> · ${it.state.notes} shown</span>` : ""}${message ? `<div class="m clip" title="${esc(message)}">${esc(message)}</div>` : ""}</td>
     <td>${noteCell(it)}</td><td style="text-align:right">${action(it)}</td></tr>`;
 }
 const HEAD = `<thead><tr><th>Title</th><th>Status</th><th title="How many facts pop up at your current amount">Facts shown</th><th><span class="sr">Action</span></th></tr></thead>`;
@@ -206,7 +207,7 @@ function showsHTML(list, all, autoOpen) {
       (matches ? ` · <span class="match-count">${matches} community match${matches === 1 ? "" : "es"}</span>` : "") +
       (un ? ` · <span class="badge warn">${un} AI, not checked</span>` : "") + (bad ? ` · ${bad}` : "") +
       (busy ? ` · ${busy} in progress` : "") + `</span></span></button>
-      ` + (withNotes + busy < whole.length ?  // (every episode has facts or is getting them: nothing to offer)
+      ` + (whole.some(e => e.track_key && !["has", "progress"].includes(BUCKET[status(e)])) ?  // (else nothing it could fetch)
       `<button class="btn small" data-show-run="${esc(name)}" data-library="${esc(libOf(first))}" data-series="${esc(seriesOf(first))}" title="Get facts for every episode of this show that has none yet">Get facts for this show</button>` : "") + `
       </div><div class="eps" ${isOpen ? "" : "hidden"}>${isOpen ? episodesHTML(eps) : ""}</div></div>`;
   }).join("");
@@ -273,7 +274,7 @@ function overview(scope) {
     "no-subs": "Add English text subtitles to these titles so Factrack can time the facts."
   };
   const matchedReady = list.filter(it => covered(it) && status(it) === "ready").length;
-  const hint = counts.community === number(0) ? "Choose a count to see those titles."
+  const hint = !scope.length ? "No titles to match yet." : counts.community === number(0) ? "Choose a count to see those titles."
     : `${number(matchedReady)} of ${counts.community} community match${counts.community === number(1) ? "" : "es"} ready. Choose a count to see titles.`;
   let text = catalogError ? "Community lists unavailable. Your library is still accessible."
     : !catalog ? "Checking community catalogs…"
@@ -434,11 +435,14 @@ async function load(force = false) {
   await pressed;
   if (id !== loadId) return;
   mark = r.mark || "";
+  const known = new Map(itemsLoaded ? ITEMS.map(it => [it.rating_key, it.track_key]) : []);
   if (r.changed) {  // only what changed since the last answer
     const news = new Map(r.changed.map(it => [it.rating_key, it]));
     if (news.size) ITEMS = ITEMS.map(it => news.get(it.rating_key) || it);
   } else ITEMS = r.items;
   const same = r.changed && !r.changed.length;
+  // A title that's new, or whose name was only now found: ask which facts it has, or it says Not started for a minute.
+  if (known.size && !same && ITEMS.some(it => it.track_key && known.get(it.rating_key) !== it.track_key)) loadCatalog(true);
   itemsLoaded = true;
   if (!same) showRequest();
   const errs = r.media_errors || [];
@@ -453,7 +457,7 @@ async function load(force = false) {
   // Check often only while something is being made; otherwise once a minute, and not while the tab is hidden. A slow
   // server is asked less often: it has the titles to make.
   const pause = Math.min(15000, Math.max(2000, 20 * took));
-  clearTimeout(timer); timer = setTimeout(tick, (r.queue || r.current) ? pause : 60000);
+  clearTimeout(timer); timer = setTimeout(tick, (r.queue || r.current) ? pause : ITEMS.some(it => it.lookup === "searching") ? Math.max(5000, pause) : 60000);
 }
 function tick() { if (document.hidden) timer = setTimeout(tick, 5000); else load(); }
 $("#clear-filters").onclick = () => {

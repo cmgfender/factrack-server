@@ -50,7 +50,8 @@ function parseTime(t) {  // 1:23:45, 83:45, 83m, 1h23m, 1h 23m 45s
   const p = s.replace(",", ".").split(":").map(Number);
   return Math.round(p.reduce((a, v) => a * 60 + v, 0) * 1000); }
 const STATUS = { new: "Not started", queued: "Queued", working: "Working", ready: "Ready", review: "Ready to review", missing: "No facts yet",
-  empty: "No facts", "no-subs": "No subtitles", "no-sources": "No sources", error: "Error", skipped: "Skipped", unmatched: "Not matched" };
+  empty: "No facts", "no-subs": "No subtitles", "no-sources": "No sources", error: "Error", skipped: "Skipped", unmatched: "Not matched",
+  looking: "Looking up" };
 function pill(status) { status = status || "new"; return `<span class="pill ${esc(status)}">${esc(STATUS[status] || status)}</span>`; }
 
 // A title's poster, or a plain tile when there is none. Lists are drawn again often: remember which pictures came and
