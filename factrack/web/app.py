@@ -788,7 +788,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             token = matches[0]["token"]
         if not token:
             raise HTTPException(400, "Sign in with Plex or paste a token first")
-        errors, silent = [], False
+        errors, silent, refused = [], False, ""
         for url in [tidy(u) for u in urls if u and u.strip()]:
             if not usable(url):
                 errors.append(f"{url} (not an address: it looks like http://192.168.1.10:32400)")
@@ -807,11 +807,19 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 silent = silent or own_machine(url) and isinstance(e, httpx.TransportError)
                 continue
             switched = _change_media("plex", server_id=ident.pop("machine_id", ""), plex_url=url,
+                if isinstance(e, httpx.HTTPStatusError) and e.response.status_code in (401, 403):
+                    refused = refused or url
                                      plex_token=token, plex_name=ident.get("name") or "")
             return {"ok": True, "url": url, **ident, **switched}
         raise HTTPException(502, "Couldn't reach the server. Tried: " + "; ".join(errors) + (
             ". " + LOCALHOST_HELP.format("Plex", 32400) if silent else ""))
 
+        if refused:  # it's there: the address is right and the token isn't
+            raise HTTPException(502, f"Found Plex at {refused}, but it didn't accept "
+                                + ("that token. Check it was copied whole, or use Sign in with Plex instead." if pasted
+                                   else "Factrack's sign-in. Sign in with Plex again."))
+        if not errors:
+            raise HTTPException(400, "Enter your Plex server's address, such as http://192.168.1.10:32400")
     def _token_may_go(url: str) -> bool:
         try:
             u = httpx.URL(url)
