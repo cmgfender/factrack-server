@@ -1,6 +1,9 @@
 """What someone meets on their first day: a first title that works, no silent wait, and one rule per action."""
+import httpx
+import pytest
 from fastapi.testclient import TestClient
 
+from factrack import doctor
 from factrack.config import Store
 from factrack.media import NoSubtitles
 from factrack.plex import PlexItem
@@ -175,3 +178,56 @@ def test_a_media_server_that_is_still_starting_is_said_so(tmp_path):
         said = r.json()["detail"]
         assert r.status_code == 502 and "still starting" in said and "in a minute" in said, said
         assert "503" not in said and "own container" not in said, said
+
+
+# ---- what a first look at a plain folder, a wrong token or an unmatched library says ----
+
+def checked(service):
+    return next(c for c in doctor.run(service) if c["name"] == "Libraries")
+
+
+def test_a_library_nothing_can_be_told_apart_in_is_a_problem_not_a_tick(tmp_path):
+    _, service, _ = library(tmp_path)
+    service.scan = lambda: None
+    assert checked(service)["status"] == "ok"
+    for it in service.items.values():
+        it.imdb = None
+    check = checked(service)
+    assert check["status"] == "fail" and "any of your 4 videos" in check["detail"] and "Fix match" in check["fix"]
+    for it in service.items.values():
+        it.source = "jellyfin"
+    assert "metadata downloader" in checked(service)["fix"] and "Fix match" not in checked(service)["fix"]
+
+
+def test_names_still_being_looked_up_are_counted_and_never_called_a_problem(tmp_path):
+    _, service, c = library(tmp_path)
+    service.scan = lambda: None
+    for it in service.items.values():
+        it.imdb = None
+    service._lookup_todo = [{"path": it.files[0]} for it in list(service.items.values())[:3]]
+    assert service.looking_up() == 3
+    check = checked(service)
+    assert check["status"] == "ok" and "3 still being looked up by name" in check["detail"]
+    r = c.get("/api/ui/community-matches?suggest=true").json()
+    assert (r["looking_up"], r["unmatched"], r["titles"]) == (3, 4, 4)
+    service._lookup_todo = []
+    assert service.looking_up() == 0
+
+
+@pytest.mark.parametrize("code", [401, 403])
+def test_plex_answering_with_a_wrong_token_is_not_called_unreachable(tmp_path, code):
+    store = Store(tmp_path / "config")
+    service = Service(store, plex_transport=httpx.MockTransport(lambda r: httpx.Response(code)))
+    c = TestClient(create_app(store, service, background=False), client=("192.168.1.2", 1234))
+    r = c.post("/api/ui/plex/connect", json={"url": "http://192.168.1.10:32400", "token": "half-of-it"})
+    assert r.status_code == 502 and "Found Plex at http://192.168.1.10:32400" in r.json()["detail"]
+    assert "didn't accept that token" in r.json()["detail"] and "half-of-it" not in r.text
+    r = c.post("/api/ui/plex/connect", json={"url": "", "token": "x"})
+    assert r.status_code == 400 and "Enter your Plex server's address" in r.json()["detail"]
+
+
+@pytest.mark.parametrize("kind, asks", [("telegram", "BotFather"), ("pushover", "Pushover application"), ("slack", "address"), ("", "address")])
+def test_notifications_with_nothing_filled_in_ask_for_what_that_service_needs(tmp_path, kind, asks):
+    c = library(tmp_path)[2]
+    r = c.post("/api/ui/notify", json={"url": " ", "kind": kind})
+    assert r.status_code == 400 and asks in r.json()["detail"]

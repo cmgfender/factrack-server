@@ -755,7 +755,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         try:
             given = {k: str(body.get(k) or "").strip() for k in ("url", "token", "to")}
             new = any(k in body for k in given)
-            url = s.notify_url if not new else notify.address(kind or notify.kind_of(given["url"]), **given) if any(given.values()) else ""
+            url = s.notify_url
+            if new:  # (Telegram and Pushover have no address to ask for: address() says what is missing)
+                url = (notify.address(kind or notify.kind_of(given["url"]), **given)
+                       if any(given.values()) or kind in ("telegram", "pushover") else "")
         except ValueError as e:
             raise HTTPException(400, str(e))
         if not url:
@@ -841,7 +844,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             token = matches[0]["token"]
         if not token:
             raise HTTPException(400, "Sign in with Plex or paste a token first")
-        errors, silent = [], False
+        errors, silent, refused = [], False, ""
         for url in [tidy(u) for u in urls if u and u.strip()]:
             if not usable(url):
                 errors.append(f"{url} (not an address: it looks like http://192.168.1.10:32400)")
@@ -857,11 +860,19 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 ident = px.identity()
             except httpx.HTTPError as e:
                 errors.append(f"{url} ({trouble(e)})")
+                if isinstance(e, httpx.HTTPStatusError) and e.response.status_code in (401, 403):
+                    refused = refused or url
                 silent = silent or own_machine(url) and isinstance(e, httpx.TransportError)
                 continue
             switched = _change_media("plex", server_id=ident.pop("machine_id", ""), plex_url=url,
                                      plex_token=token, plex_name=ident.get("name") or "")
             return {"ok": True, "url": url, **ident, **switched}
+        if refused:  # it's there: the address is right and the token isn't
+            raise HTTPException(502, f"Found Plex at {refused}, but it didn't accept "
+                                + ("that token. Check it was copied whole, or use Sign in with Plex instead." if pasted
+                                   else "Factrack's sign-in. Sign in with Plex again."))
+        if not errors:
+            raise HTTPException(400, "Enter your Plex server's address, such as http://192.168.1.10:32400")
         raise HTTPException(502, "Couldn't reach the server. Tried: " + "; ".join(errors) + (
             ". " + LOCALHOST_HELP.format("Plex", 32400) if silent else ""))
 
@@ -1420,6 +1431,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         for source in data["sources"]:
             source["name"] = friendly(source["name"])
         if suggest:
+            data["looking_up"] = service.looking_up()
+            data["unmatched"] = sum(1 for it in library.values() if not it.track_key)
+            data["titles"] = len(library)
             data["waiting"] = sum(1 for it in library.values() if it.track_key in data["matches"]
                                   and (store.get_state(it.rating_key).get("status") or "new") in ("new", "missing"))
             # Offer one per title in setup, preferring titles that don't need a subtitle fix.

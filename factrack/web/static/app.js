@@ -39,6 +39,39 @@ addEventListener("DOMContentLoaded", () => {
   const bar = $(".top");
   new ResizeObserver(() => document.documentElement.style.setProperty("--header-gap", Math.ceil(bar.offsetHeight + 14) + "px")).observe(bar, { box: "border-box" });
 });
+// Enter in a box presses the button it belongs to: data-enter names it, on whatever holds them both.
+addEventListener("keydown", e => {
+  const box = e.key === "Enter" && !e.isComposing && !e.repeat && e.target.matches?.("input:not([type=checkbox], [type=radio], [type=file], [readonly])")
+    && !e.target.form && e.target.closest("[data-enter]");
+  if (!box) return;
+  const button = $(box.dataset.enter, box) || $(box.dataset.enter);
+  if (button && button.offsetParent && !button.disabled) { e.preventDefault(); button.click(); }
+});
+// "Show" beside a new password: nobody can check dots, and a slip there locks the owner out.
+addEventListener("DOMContentLoaded", () => $all("input[data-peek]").forEach(box => {
+  const button = document.createElement("button"), row = document.createElement("div");
+  button.type = "button"; button.className = "btn"; button.textContent = "Show"; button.setAttribute("aria-label", "Show password");
+  row.className = "row"; box.classList.add("grow"); box.replaceWith(row); row.append(box, button);
+  button.onclick = () => {
+    const hidden = box.type === "text";
+    box.type = hidden ? "password" : "text"; button.textContent = hidden ? "Show" : "Hide";
+    button.setAttribute("aria-label", hidden ? "Show password" : "Hide password");
+  };
+}));
+// A Copy button beside an address too long to see or select on a phone. Plain http has no clipboard, so there's a second way.
+function copyButton(box) {
+  const button = document.createElement("button"), row = document.createElement("div");
+  button.type = "button"; button.className = "btn"; button.textContent = "Copy";
+  button.setAttribute("aria-label", `Copy ${box.getAttribute("aria-label") || ""}`.trim());
+  row.className = "row"; box.classList.add("grow"); box.replaceWith(row); row.append(box, button);
+  button.onclick = async () => {
+    let done = false;
+    try { await navigator.clipboard.writeText(box.value); done = true; }
+    catch (e) { box.select(); box.setSelectionRange(0, box.value.length); done = document.execCommand("copy"); }
+    button.textContent = done ? "Copied" : "Selected";
+    setTimeout(() => { button.textContent = "Copy"; }, 2000);
+  };
+}
 function show(el, text, kind = "") { el.className = "msg " + kind; el.textContent = text; el.hidden = !text; }
 function fmt(ms) { const s = Math.max(0, Math.round(ms / 1000)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60;
   return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(x).padStart(2, "0"); }
@@ -50,7 +83,8 @@ function parseTime(t) {  // 1:23:45, 83:45, 83m, 1h23m, 1h 23m 45s
   const p = s.replace(",", ".").split(":").map(Number);
   return Math.round(p.reduce((a, v) => a * 60 + v, 0) * 1000); }
 const STATUS = { new: "Not started", queued: "Queued", working: "Working", ready: "Ready", review: "Ready to review", missing: "No facts yet",
-  empty: "No facts", "no-subs": "No subtitles", "no-sources": "No sources", error: "Error", skipped: "Skipped", unmatched: "Not matched" };
+  empty: "No facts", "no-subs": "No subtitles", "no-sources": "No sources", error: "Error", skipped: "Skipped", unmatched: "Not matched",
+  looking: "Looking up" };
 function pill(status) { status = status || "new"; return `<span class="pill ${esc(status)}">${esc(STATUS[status] || status)}</span>`; }
 
 // A title's poster, or a plain tile when there is none. Lists are drawn again often: remember which pictures came and

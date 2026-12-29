@@ -1246,6 +1246,17 @@ class Service:
         return "not-found" if any(f in done for f in item.files) else "searching" if (
             self._lookup_thread and self._lookup_thread.is_alive()) else "not-found"
 
+    def looking_up(self) -> int:
+        """How many titles in the library are still having their names looked up."""
+        with self._lookup_lock:
+            todo = {t["path"] for t in self._lookup_todo}
+            busy = bool(self._lookup_thread and self._lookup_thread.is_alive())
+        if not todo and not busy:
+            return 0
+        done = self.store.lookups()  # (the one being asked about is in neither list)
+        return sum(1 for it in list(self.items.values()) if it.source == "files" and not it.track_key and it.files
+                   and (any(f in todo for f in it.files) or busy and not any(f in done for f in it.files)))
+
     def show_files(self, item: PlexItem) -> tuple[Path | None, str, list[str]]:
         """For an episode in a media folder: its show's folder, what the files there call the show, and the other
         episodes of it. No folder when it can't be told apart from other shows."""

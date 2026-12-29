@@ -96,12 +96,25 @@ def run(service, sample: int = 12) -> list[dict]:
         return out
     items = list(service.items.values())
     no_id = sum(1 for it in items if not it.track_key)
-    out.append(_check("Libraries", OK if items else WARN,
-                      f"{len(items)} title{'' if len(items) == 1 else 's'}"
-                      + (f" in {chosen} librar{'y' if chosen == 1 else 'ies'}" if chosen else "")
-                      + (f"; {no_id} not matched to a title yet, which will be skipped" if no_id else ""),
-                      "" if items else mount_help(bare) if bare and "files" in sources
-                      else "Check the chosen libraries have titles"))
+    looking = service.looking_up()
+    if items and no_id == len(items) and not looking:
+        # Nothing can get facts. "41 not matched to a title yet" with a tick beside it didn't say so.
+        app, many = items[0].app, len(items) > 1
+        detail = (f"Factrack can't tell which title any of your {len(items)} videos is, so none of them can get facts"
+                  if many else "Factrack can't tell which title your video is, so it can't get facts")
+        fix = ("Put the title and year in each file or folder name, like Heat (1995), or use Fix match in the Library"
+               if items[0].source == "files" else
+               f"{app} has no IMDb or TMDB ID for {'them' if many else 'it'}. In {app}, turn on a metadata downloader "
+               "such as TheMovieDb for the library and refresh its metadata")
+        out.append(_check("Libraries", FAIL, detail, fix))
+    else:
+        out.append(_check("Libraries", OK if items else FAIL if bare and "files" in sources else WARN,
+                          f"{len(items)} title{'' if len(items) == 1 else 's'}"
+                          + (f" in {chosen} librar{'y' if chosen == 1 else 'ies'}" if chosen else "")
+                          + (f"; {looking} still being looked up by name" if looking else
+                             f"; {no_id} not matched to a title yet, which will be skipped" if no_id else ""),
+                          "" if items else mount_help(bare) if bare and "files" in sources
+                          else "Check the chosen libraries have titles"))
     if not items:
         return out
 
