@@ -45,7 +45,7 @@ Use this option for a collection of local files with a player such as VLC, Kodi 
 
 Factrack can look up a name and year on Wikidata. If configured, an OpenSubtitles API key (`opensubtitles_api_key`) allows a file hash lookup before a name search. [How title matching works](https://github.com/cmgfender/factrack/blob/main/SPEC.md#appendix-d-finding-the-title-of-a-video-file)
 
-For new files, use [scheduled checks or Radarr and Sonarr](ADMIN.md#new-titles-and-webhooks). A local player opening a plain file does not report playback to Factrack.
+For new files, use [scheduled checks or Radarr and Sonarr](ADMIN.md#connect-a-sender). A local player opening a plain file does not report playback to Factrack.
 
 ## Follow playback on a phone
 

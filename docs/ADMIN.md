@@ -17,7 +17,7 @@ For one title, use **More → Backups** on its page instead of restoring a whole
 Back up first. Confirm `/config` is persistent and record the current image tag, ports, mounts and user IDs. Choose a time when nobody is watching.
 
 - **Unraid.** Under **Docker**, check for updates and update **Factrack**. Keep the existing configuration and media mounts.
-- **Docker Compose.** In the project directory, check the image tag in `compose.yaml`, then run the commands below. An exact tag such as `:0.7.0` stays at that version until you change it.
+- **Docker Compose.** In the project directory, check the image tag in `compose.yaml`, then run the commands below. An exact tag such as `:0.8.0` stays at that version until you change it.
 
 ```bash
 docker compose pull factrack
@@ -27,7 +27,7 @@ docker compose ps
 
 - **Docker run.** Pull the chosen image, then recreate the container with the same port, configuration folder, media mounts and environment. Keep the old configuration and backup until the new installation is verified. Restarting an existing container alone keeps its old image.
 
-Reload open pages, verify the version in the footer and check a familiar title. **Upgrading to 0.7.0** refreshes managed subtitle files once and changes the Jellyfin and Emby filenames. This refresh uses no generation. Edited files are left alone. Older releases can show duplicate labels if you roll back. See the [release notes](releases/v0.7.0.md) before reverting.
+Reload open pages, verify the version in the footer and check a familiar title. **Upgrading from 0.6.1 or earlier** refreshes managed subtitle files once and changes the Jellyfin and Emby filenames. This refresh uses no generation. Edited files are left alone. Older releases can show duplicate labels if you roll back. See the [release notes](releases/v0.7.0.md) before reverting.
 
 ## New titles and webhooks
 
@@ -39,7 +39,7 @@ Open **Settings → Advanced settings → Schedule**. The initial schedule is da
 | **Bring in new community facts** | Refreshes community facts for existing titles during the scheduled check. |
 | **Pick up new titles as they arrive** | Checks Plex, Jellyfin or Emby about every ten minutes and responds to configured new-item webhooks. |
 
-For a manual check choose **Library → Library actions → Find new titles**. Folders use the scheduled scan or a Radarr/Sonarr event. An event can arrive before the library match or subtitle file is ready.
+For a manual check choose **Library → Library actions → Find new titles**. Folders use the scheduled scan or an event from Radarr or Sonarr. An event can arrive before the library match or subtitle file is ready.
 
 ### Connect a sender
 
@@ -50,7 +50,17 @@ Copy the full webhook URL from **Settings → Where your media is** for your cur
 | Plex | [Add a Plex webhook and check delivery](PLEX.md#pick-up-new-titles). Requires Plex Pass. Replace an old unkeyed URL from 0.3.1 or earlier. |
 | Jellyfin | Follow the [Generic destination and JSON template](JELLYFIN.md#tell-factrack-about-new-titles). |
 | Emby | [Add a Webhooks notification in Emby](EMBY.md#pick-up-new-titles) for **New Media Added**. Requires Emby Premiere. |
-| Media folders | In Radarr and Sonarr, open **Settings → Connect**, add **Webhook**, paste the URL and enable **On File Import**, **On File Upgrade** and **On Rename**. |
+
+Radarr, Sonarr, Seerr, Tautulli and Bazarr share one address, whatever your media server. Open **Radarr, Sonarr, Seerr… or Bazarr (optional)** under **Where your media is** and copy **Address for other apps**. The older Radarr and Sonarr address keeps working.
+
+| App | Setup |
+| --- | --- |
+| Radarr and Sonarr | Open **Settings → Connect**, add **Webhook**, paste the address and enable **On File Import**, **On File Upgrade** and **On Rename**. |
+| Seerr, Overseerr or Jellyseerr | Open **Settings → Notifications → Webhook**. Turn it on, paste the address, keep the JSON as it is and enable **Request Available**. |
+| Tautulli, for Plex | Open **Settings → Notification Agents** and add a **Webhook**. Paste the address, keep the method at **POST** and enable **Playback Start** and **Recently Added**. Paste the **Tautulli JSON data** from Factrack’s Settings under **Data** for both. |
+| Bazarr | Open **Settings → Subtitles → Custom Post-Processing**, turn it on and paste the **Bazarr command** from Factrack’s Settings. |
+
+With Plex, Jellyfin or Emby, Factrack looks at the library again after 20 seconds and a few more times over the next 15 minutes, because these apps can report a file before the media server has read it.
 
 **Check it.** Add one item, let the sender finish identifying it, then check for its event under `logs/factrack.log` in the configuration folder. Look for the title in the Library. A 403 usually means the address lost its key. Copy it again from Settings.
 
@@ -59,7 +69,7 @@ Copy the full webhook URL from **Settings → Where your media is** for your cur
 This is the other direction. Factrack tells you when facts are ready, drafts need review or a media server is unavailable.
 
 1. Open **Settings → Advanced settings → Notifications**.
-2. Enter a private Discord webhook, an ntfy topic URL or another endpoint that accepts JSON. Set **It is for** if automatic detection is unsuitable.
+2. Under **Send them to**, choose Discord, Slack, Telegram, Pushover, ntfy, Gotify, Apprise or **Another program (JSON)**. Fill in what the page asks for. The steps for each service appear below the fields. Keep addresses and tokens private.
 3. Select **Save and send a test**. Confirm delivery in the destination. Expect one summary per batch. Use **Turn off** to stop delivery.
 
 ## Dashboard counts
@@ -88,7 +98,7 @@ For [Homepage](https://gethomepage.dev), adapt this service to your `services.ya
             - { field: need_subtitles, label: Need subtitles, format: number }
 ```
 
-For [Home Assistant’s RESTful sensor](https://www.home-assistant.io/integrations/sensor.rest/), use the status URL and `value_template: "{{ value_json.with_facts }}"`. Counts do not include movie names. Keep the endpoint on your trusted network.
+For Home Assistant, the [Factrack integration](../integrations/home-assistant/README.md) adds these counts, what is playing and the fact on screen. For the counts alone, [Home Assistant’s RESTful sensor](https://www.home-assistant.io/integrations/sensor.rest/) also works. Use the status URL and `value_template: "{{ value_json.with_facts }}"`. Counts do not include movie names. Keep the endpoint on your trusted network.
 
 ## What leaves your server
 

@@ -118,3 +118,88 @@ def test_unfinished_files_are_cleared_away_but_not_one_being_written(tmp_path):
     Service(Store(root)).write_sidecar(video, track, [])
     assert not any(p.exists() for p in names)
     assert all(p.exists() for p in fresh + theirs)
+
+
+_RESTORE = """
+import os, sys, zipfile
+from dataclasses import asdict
+from pathlib import Path
+from factrack import backup
+from factrack.config import Store
+root, at = Path(sys.argv[1]), int(sys.argv[2])
+store = Store(root)
+files = backup.read((root.parent / "backup.zip").read_bytes())
+moves, replace = [0], Path.replace
+def cut(path, dest):
+    if ".restore-" in str(path):
+        moves[0] += 1
+        if moves[0] == at:
+            os._exit(9)
+    return replace(path, dest)
+Path.replace = cut
+import json
+backup.restore(store, files, backup.merged_settings(store.settings, json.loads(files["settings.json"]), True, lambda f: True))
+"""
+
+
+def _server(root, titles, words, level):
+    from factrack.config import Store
+    store = Store(root)
+    store.STATE_WRITE_S = 0
+    store.update_settings(setup_complete=True, notes_level=level)
+    for t in titles:
+        store.save_track(f"movies/tt{t}", {"title": words, "notes": []})
+        store.set_state(str(t), status="ready", message=words)
+    store.flush_state()
+    return store
+
+
+def _known(root):
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*")
+            if p.is_file() and p.name not in ("before-restore.zip",)}
+
+
+def test_the_power_goes_out_while_a_backup_is_put_back(tmp_path):
+    """At every single move: what was there is all there again, nothing of the backup is mixed in, and nothing is left."""
+    import subprocess
+    import sys
+
+    from factrack import backup
+    from factrack.config import Store
+    (tmp_path / "backup.zip").write_bytes(backup.make(_server(tmp_path / "other", (1, 2, 3), "from the backup", "light")))
+    cut = 0
+    while True:
+        root = tmp_path / f"config{cut}"
+        _server(root, (2, 3, 4), "from before", "heavy")
+        before = _known(root)
+        done = subprocess.run([sys.executable, "-c", _RESTORE, str(root), str(cut + 1)]).returncode
+        store = Store(root)
+        assert not list(root.glob(".restore-*")), cut
+        assert store.settings.setup_complete
+        if not done:
+            assert store.settings.notes_level == "light"
+            break
+        assert done == 9
+        assert _known(root) == before, cut
+        cut += 1
+    assert cut > 10
+
+
+def test_a_command_beside_the_server_leaves_a_restore_alone(tmp_path, monkeypatch):
+    """factrack doctor opens the settings folder as well: it must not undo the restore that is under way."""
+    from dataclasses import asdict
+
+    from factrack import backup
+    from factrack.config import Store
+    files = backup.read(backup.make(_server(tmp_path / "other", (1, 2), "from the backup", "light")))
+    store = _server(tmp_path / "config", (2,), "from before", "heavy")
+    load = Store._load_settings
+
+    def beside(self):
+        monkeypatch.setattr(Store, "_load_settings", load)
+        Store(self.root)
+        return load(self)
+    monkeypatch.setattr(Store, "_load_settings", beside)
+    backup.restore(store, files, asdict(store.settings))
+    assert store.load_track("movies/tt2")["title"] == store.load_track("movies/tt1")["title"] == "from the backup"
+    assert not list(store.root.glob(".restore-*"))

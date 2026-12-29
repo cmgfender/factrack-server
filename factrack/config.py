@@ -14,13 +14,18 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from .addresses import sign_in
+from .addresses import masked, sign_in
 
 TRACK_KEY = re.compile(r"(movies/(tt\d{1,12}|tmdb-\d{1,12})|tv/(tt\d{1,12}|tmdb-\d{1,12}|tvdb-\d{1,12})/s\d{2,4}e\d{2,5})")
 
 log = logging.getLogger("factrack")
 
 DEFAULT_COMMUNITY = "https://raw.githubusercontent.com/cmgfender/factrack/dist"  # built from main by CI
+
+
+def _in_address(url: str) -> list[str]:
+    """The keys a notification address holds: a bot's token, an app's token, a user key (see notify.address)."""
+    return [m for pair in re.findall(r"/bot([^/?]+)/|[?&](?:token|user)=([^&]+)", url) for m in pair if m] + sign_in(url)
 
 
 @dataclass
@@ -89,7 +94,7 @@ class Settings:
     sub_prefix: str = "ⓘ "
     # Notifications (notify.py): one address, set with its own button in Settings. It works like a password.
     notify_url: str = ""
-    notify_kind: str = ""  # discord, ntfy or json; empty: told from the address
+    notify_kind: str = ""  # one of notify.KINDS; empty: told from the address
     notify_facts: bool = True
     notify_problems: bool = True
     auto_new_media: bool = True
@@ -118,18 +123,24 @@ class Settings:
         d["ui_password_set"] = bool(d.pop("ui_password_hash"))
         d.pop("session_secret")
         d.pop("media_profiles")
+        for k in ("plex_url", "jellyfin_url", "emby_url", "ai_base_url", "community_url"):  # (each may hold a password)
+            d[k] = masked(d[k])
+        d["ai_profiles"] = {k: {**p, "base_url": masked(p.get("base_url"))} for k, p in d["ai_profiles"].items()}
+        d["community_extra"] = [{**e, "name": masked(e.get("name")), "url": masked(e.get("url"))}
+                                for e in d["community_extra"] if isinstance(e, dict)]
         d["webhook_path"] = "/api/v1/plex/webhook?key=" + d.pop("webhook_key")  # shown on the Settings page
         return d
 
     def secrets(self) -> list[str]:
         return [self.plex_token, self.ai_api_key, self.github_token, self.session_secret, self.webhook_key,
-                self.jellyfin_token, self.emby_token, self.opensubtitles_api_key, self.notify_url, *self.ai_api_keys.values(),
-                *(p for url in self._addresses() for p in sign_in(url))]
+                self.jellyfin_token, self.emby_token, self.opensubtitles_api_key, self.notify_url, *_in_address(self.notify_url), *self.ai_api_keys.values(),
+                *(p for url in self.addresses() for p in sign_in(url))]
 
-    def _addresses(self) -> list[str]:
+    def addresses(self) -> list[str]:
         """Every address that may have a user name and password in it."""
         extra = [e.get("url") for e in self.community_extra if isinstance(e, dict)]
-        return [self.plex_url, self.jellyfin_url, self.emby_url, self.ai_base_url, self.community_url, *extra]
+        return [self.plex_url, self.jellyfin_url, self.emby_url, self.ai_base_url, self.community_url, *extra,
+                *(p.get("base_url") for p in self.ai_profiles.values() if isinstance(p, dict))]
 
     @staticmethod
     def media_profile(kind: str, url: str, server_id: str = "", user: str = "", previous: dict | None = None) -> dict:
@@ -207,6 +218,11 @@ class ConfigNotWritable(OSError):
             return super().__init__(
                 f"Factrack can't start: the disk holding its settings folder {root} is full. Free some space (on "
                 "Unraid: the disk or pool holding appdata), then start the container again. Nothing was lost.")
+        if cause.errno == errno.EROFS:
+            return super().__init__(
+                f"Factrack can't write to its settings folder {root}: it is read-only here. Make the Config path "
+                "read/write (no :ro on the -v line; on Unraid, Access Mode: Read/Write in the template), then start the "
+                "container again. If it already is, the disk may have failed or been set read-only by the system.")
         super().__init__(
             f"Factrack can't write to its settings folder {root} ({cause.strerror or cause}). It runs as {who}. "
             "Check that the folder exists and that this user may write to it: on Unraid, the Config path in the "
@@ -251,8 +267,11 @@ class Store:
         self._lock = threading.RLock()
         # Bound memory even in large libraries. Only the final disk operations need these locks.
         self._track_locks = [threading.RLock() for _ in range(128)]
+        from .backup import put_back
+        put_back(self.root)
         self._clear_unfinished()
         self.settings = self._load_settings()
+        self.notify_revision = 0  # removing and then re-adding the same address starts a new queue
         self.load_state(self._read_json(self.root / "state.json", {}))
         self._state_dirty, self._state_wake, self._state_io = False, threading.Event(), threading.Lock()
         self._state_size, self._state_written = 0, 0.0  # of state.json, and when
@@ -292,7 +311,8 @@ class Store:
             if isinstance(want, bool):
                 ok = isinstance(v, bool)
             elif isinstance(want, (int, float)):
-                ok = isinstance(v, (int, float)) and not isinstance(v, bool)
+                # (JSON's 1e999 reads as infinity, which has no whole number: the server didn't start)
+                ok = isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) < 1e15
                 v = type(want)(v) if ok else v
             else:
                 ok = isinstance(v, type(want))
@@ -362,6 +382,8 @@ class Store:
                 for k, v in before.items():
                     setattr(self.settings, k, v)
                 raise
+            if any(k in before and before[k] != changes[k] for k in ("notify_url", "notify_kind")):
+                self.notify_revision += 1
             return self.settings
 
     # AI usage: one entry per title the AI wrote notes for
@@ -530,23 +552,40 @@ class Store:
     KEEP_BACKUPS = 20
 
     def backup_track(self, track_key: str) -> None:
-        p = self.track_path(track_key)
-        if p.exists():
-            import shutil
-            shutil.copy2(p, _new_backup(p))
-            for old in self.backups(track_key)[self.KEEP_BACKUPS:]:  # the newest ones are plenty; disks aren't endless
-                p.with_suffix(f".{old['id']}.bak").unlink(missing_ok=True)
+        with self.track_lock(track_key):
+            p = self.track_path(track_key)
+            if p.exists():
+                self._copy_backup(p)
+                self._trim_backups(p)
+
+    @staticmethod
+    def _copy_backup(p: Path) -> None:
+        import shutil
+        dest = _new_backup(p)
+        tmp = dest.with_name(f".{dest.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        try:
+            shutil.copy2(p, tmp)
+            tmp.replace(dest)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    def _trim_backups(self, p: Path) -> None:
+        # Prune only after a successful operation. An old copy that cannot be
+        # removed should not make a completed restore look as if it failed.
+        for _, old in sorted(_backup_files(p), reverse=True)[self.KEEP_BACKUPS:]:
+            try:
+                old.unlink(missing_ok=True)
+            except OSError as e:
+                log.warning("Couldn't remove old backup %s: %s", old, e)
 
     def backups(self, track_key: str) -> list[dict]:
         """A title's backup files (made by Regenerate, Replace and older cleanups), newest first."""
         p = self.track_path(track_key)
         out = []
-        for b in p.parent.glob(p.stem + ".*.bak"):
-            ts = b.name[len(p.stem) + 1:-len(".bak")]
-            if not ts.isdigit():
-                continue
+        for stamp, b in _backup_files(p):
             data = self._read_json(b, {})
-            out.append({"id": ts, "time": int(ts), "notes": len(data.get("notes") or []) if isinstance(data, dict) else 0})
+            notes = data.get("notes") if isinstance(data, dict) else None
+            out.append({"id": b.name[len(p.stem) + 1:-4], "time": stamp, "notes": len(notes) if isinstance(notes, list) else 0})
         return sorted(out, key=lambda x: -x["time"])
 
     def restore_backup(self, track_key: str, backup_id: str) -> None:
@@ -562,15 +601,16 @@ class Store:
             if not isinstance(data, dict):
                 raise ValueError("that backup can't be read")
             if p.exists():
-                import shutil
-                shutil.copy2(p, _new_backup(p))
+                self._copy_backup(p)
             self.save_track(track_key, data)
+            self._trim_backups(p)
 
     def delete_track(self, track_key: str) -> None:
         with self.track_lock(track_key):
             p = self.track_path(track_key)
             if p.exists():
                 p.rename(_new_backup(p))
+                self._trim_backups(p)
 
     def load_layer(self, track_key: str) -> dict:
         """What this server changed about a title's community notes: {"hidden": [note ids]}."""
@@ -678,17 +718,51 @@ class Store:
         with self._lock:
             if getattr(self, "_lookups", None) is None:
                 got = self._read_json(self.root / "lookups.json", {})
-                self._lookups = got if isinstance(got, dict) else {}
+                # One damaged row must not stop a folder scan or its retry queue.
+                self._lookups = {path: hit for path, hit in got.items()
+                                 if isinstance(hit, dict) and isinstance(hit.get("ids", {}), dict)
+                                 and type(hit.get("at", 0)) in (float, int) and 0 <= hit.get("at", 0) < 1e11
+                                 and type(hit.get("v", 0)) is int}
+                if len(self._lookups) != len(got):
+                    log.warning("Ignoring %d damaged file matches", len(got) - len(self._lookups))
             return dict(self._lookups)
 
+    def lookup(self, path: str) -> dict | None:
+        """One file's, without a copy of all of them."""
+        with self._lock:
+            if getattr(self, "_lookups", None) is None:
+                self.lookups()
+            return self._lookups.get(path)
+
     def save_lookup(self, path: str, found: dict) -> None:
-        self.save_lookups({path: found})
+        """One file's, as they come in one after another. The whole file is written each time, so when it is big not
+        for every one: 10,000 episodes without an id in their names wrote 12 GB, enough to wear out an SD card.
+        flush_lookups() writes what is left; what a power cut loses is only looked up again."""
+        with self._lock:
+            big = getattr(self, "_lookups_size", 0) / self.STATE_BYTES_S
+            if time.monotonic() - getattr(self, "_lookups_written", float("-inf")) >= min(60, big):
+                self.save_lookups({path: found})
+                return
+            self.lookup(path)  # (reads them, the first time)
+            self._lookups[path] = found
+            if not hasattr(self, "_lookups_at_exit"):
+                import atexit
+                self._lookups_at_exit = atexit.register(self.flush_lookups)
+            self._lookups_dirty = True
+
+    def flush_lookups(self) -> None:
+        with self._lock:
+            if getattr(self, "_lookups_dirty", False):
+                self.save_lookups({})
 
     def save_lookups(self, found: dict[str, dict]) -> None:
         with self._lock:
-            self.lookups()
-            self._lookups.update(found)
-            self._write_json(self.root / "lookups.json", self._lookups)
+            updated = self.lookups()
+            updated.update(found)
+            path = self.root / "lookups.json"
+            self._write_json(path, updated)
+            self._lookups, self._lookups_dirty = updated, False
+            self._lookups_size, self._lookups_written = path.stat().st_size, time.monotonic()
 
     @staticmethod
     def _read_json(path: Path, default):
@@ -746,15 +820,21 @@ class Store:
                 f.flush()
                 os.fsync(f.fileno())
             tmp.replace(path)
-        except OSError:
+        except OSError as e:
             tmp.unlink(missing_ok=True)
+            if e.errno and e.filename is None:  # a full disk (see write_replacing in track.py)
+                raise OSError(e.errno, e.strerror, str(path)) from e
             raise
 
 
+def _backup_files(p: Path):
+    for b in p.parent.glob(p.stem + ".*.bak"):
+        ts = b.name[len(p.stem) + 1:-4]
+        if ts.isdecimal():
+            yield int(ts), b
+
+
 def _new_backup(p: Path) -> Path:
-    """A backup name for a track that no other backup has (two in the same second get the next number)."""
-    import time as _t
-    stamp = int(_t.time())
-    while p.with_suffix(f".{stamp}.bak").exists():
-        stamp += 1
-    return p.with_suffix(f".{stamp}.bak")
+    """Keep undo in save order even after a clock correction or a move to another NAS."""
+    latest = max((stamp for stamp, _ in _backup_files(p)), default=0)
+    return p.with_suffix(f".{max(int(time.time()), latest + 1)}.bak")

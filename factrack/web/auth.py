@@ -5,12 +5,15 @@ from __future__ import annotations
 import hashlib
 import hmac
 import ipaddress
+import logging
 import os
 import re
 import secrets
 
 COOKIE = "factrack_session"
 ROUNDS = 200_000
+log = logging.getLogger("factrack")
+
 OPEN = ("/login", "/api/ui/login", "/static/", "/api/v1/", "/healthz", "/.well-known/", "/api/docs", "/openapi.json")
 
 
@@ -71,10 +74,32 @@ def allowed_hosts() -> set[str]:
     return {h.strip().lower() for h in os.environ.get("FACTRACK_ALLOWED_HOSTS", "").split(",") if h.strip()}
 
 
+_HOST = re.compile(r"(\[[0-9a-f:.%]+\]|[a-z0-9._-]+)(:[0-9]{1,5})?|[0-9a-f:]+")  # an address or a name, and a port
+
+
+_FRAME = re.compile(r"((?:https?://)?(?:[A-Za-z0-9*._-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?)(?:/.*)?")
+
+
+def allowed_frames() -> list[str]:
+    """Addresses listed in FACTRACK_ALLOWED_FRAMES (comma-separated, such as https://dash.example.com): a dashboard that
+    may show Factrack's pages inside its own. "*" is any. As copied from the address bar will do: a browser compares
+    only the part before the first slash."""
+    out = []
+    for listed in filter(None, (f.strip() for f in os.environ.get("FACTRACK_ALLOWED_FRAMES", "").split(","))):
+        if got := _FRAME.fullmatch(listed):
+            out.append(got[1])
+        else:
+            log.warning("FACTRACK_ALLOWED_FRAMES: %r isn't an address, so it's left out. Use one like "
+                        "http://192.168.1.9:7575, and commas between several.", listed[:200])
+    return out
+
+
 def host_is_local(host_header: str) -> bool:
     """True for an IP address, localhost, a bare machine name (tower), a home-network name (tower.local), or a name
     listed in FACTRACK_ALLOWED_HOSTS (comma-separated, for a reverse proxy's domain)."""
     host = (host_header or "").strip().lower()
+    if not _HOST.fullmatch(host) and "*" not in allowed_hosts():
+        return False  # nothing a browser would send ("[::1].evil.example", "tower/x")
     if host.startswith("["):  # [::1]:8642
         host = host[1:].split("]", 1)[0]
     elif host.count(":") == 1:

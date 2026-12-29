@@ -10,12 +10,15 @@ import shutil
 import subprocess
 import threading
 import tempfile
+from contextlib import contextmanager, suppress
 from functools import lru_cache
 from pathlib import Path
 
-from . import mkvindex
+from . import linetimes, mkvindex
 from .client import VIDEO_EXTENSIONS
-from .srt import Cue, format_time
+from .linetimes import fit_times, moved_by  # noqa: F401
+from .srt import Cue, format_time, wide_charset
+from .writing import cannot_write
 
 ENGLISH = {"en", "eng", "english"}
 TEXT_CODECS = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text"}
@@ -36,26 +39,39 @@ class UnreadSubtitles(NoSubtitles):
     or a damaged file. Worth another look later, unlike a video that has none."""
 
 
+class OtherTimes(NoSubtitles):
+    """There are subtitles, but the video's own say they are for another copy or another film."""
+
+
 def _belongs_to(video: Path):
     """Prefer the longest matching video name. Unnamed shared Subs files need a single owner."""
-    stems = None
+    videos: dict[str, list[str]] | None = None
+
+    def there(stem: str) -> bool:
+        return any((video.parent / n).is_file() for n in videos.get(stem, ()))
 
     def matches(path: Path) -> bool:
-        nonlocal stems
+        nonlocal videos
         if path.parent.parent != video.parent and path.parent != video.parent:
             return True  # Subs/<title>/...
-        if stems is None:
-            stems = {video.stem}
+        if videos is None:
+            videos = {}
+            # Only the names, and only a name that matters is asked about: with 3,000 films in one folder, asking
+            # about each of them was most of the work for every single title.
             # never a hidden file: a Mac copying to a network share or an exFAT drive leaves "._Movie.mkv" beside
             # each video, which made every title's Subs folder look shared and its subtitles nobody's
-            stems.update(p.stem for p in video.parent.iterdir()
-                         if p.suffix.lower() in VIDEO_EXTS and not p.name.startswith(".") and p.is_file())
+            for name in os.listdir(video.parent):
+                stem, ext = os.path.splitext(name)
+                if ext.lower() in VIDEO_EXTS and not name.startswith("."):
+                    videos.setdefault(stem, []).append(name)
         candidate = path.stem
         while candidate:
-            if candidate in stems:
-                return candidate == video.stem
+            if candidate == video.stem:
+                return True
+            if there(candidate):
+                return False
             candidate = candidate.rpartition(".")[0]
-        return len(stems) == 1
+        return not any(there(stem) for stem in videos if stem != video.stem)
 
     return matches
 
@@ -92,10 +108,15 @@ def _subtitle_tag(tag: str) -> bool:
     return bool(parts) and all(x in _FLAGS or x.isdigit() or _language([x]) is not None for x in parts)
 
 
-def _any_case(ext: str) -> str:
-    """A glob pattern for an extension in any letter case: Movie.en.SRT is as common as .srt on files from Windows
-    tools, and Plex, Jellyfin and Emby read it, but a glob on Linux matches case exactly."""
-    return "".join(f"[{c.lower()}{c.upper()}]" if c.isalpha() else c for c in ext)
+def _files_in(folder: Path, ext: str, start: str = "") -> list[Path]:
+    """What a folder holds with this extension, in any letter case: Movie.en.SRT is as common as .srt on files from
+    Windows tools, and Plex, Jellyfin and Emby read it. (By hand: glob builds a new pattern for every title.)"""
+    try:
+        names = os.listdir(folder)
+    except (FileNotFoundError, NotADirectoryError, PermissionError):
+        return []
+    end = f".{ext}"
+    return [folder / n for n in names if n.startswith(start) and n.lower().endswith(end)]
 
 
 def sidecar_candidates(video: Path, ext: str = "srt", skip=None) -> list[Path]:
@@ -111,8 +132,8 @@ def sidecar_candidates(video: Path, ext: str = "srt", skip=None) -> list[Path]:
             return False
         seen_files.add(key)
         return True
-    for p in video.parent.glob(f"{glob_escape(video.stem)}*.{_any_case(ext)}"):
-        if not matches(p) or p.name[len(video.stem)] != ".":  # "Aliens.en.srt" is not a subtitle for "Alien.mkv"
+    for p in _files_in(video.parent, ext, video.stem):
+        if p.name[len(video.stem):][:1] != "." or not matches(p):  # "Aliens.en.srt" is not a subtitle for "Alien.mkv"
             continue
         if not p.is_file():  # a folder, a dead link, or a pipe: reading a pipe never ends, and every title waited
             continue
@@ -131,7 +152,7 @@ def sidecar_candidates(video: Path, ext: str = "srt", skip=None) -> list[Path]:
             if not folder.is_dir() or _identity(folder) in seen:
                 continue
             seen.add(_identity(folder))
-            for p in folder.glob(f"*.{_any_case(ext)}"):
+            for p in _files_in(folder, ext):
                 if p.name.startswith(".") or not p.is_file():  # "._2_English.srt": a Mac's note, not a subtitle
                     continue
                 tags = {t.lower() for t in p.stem.split(".")}
@@ -201,7 +222,7 @@ def viewer_subtitles(video: Path) -> list[dict]:
     matches = _belongs_to(video)
     found: list[dict] = []
     for ext in VIEWER_EXTS:
-        for p in video.parent.glob(f"{glob_escape(video.stem)}*.{_any_case(ext)}"):
+        for p in _files_in(video.parent, ext, video.stem):
             if len(p.name) <= len(video.stem) or p.name[len(video.stem)] != ".":
                 continue
             tags = [t for t in p.name[len(video.stem):].split(".") if t and t.lower() != ext]
@@ -214,7 +235,7 @@ def viewer_subtitles(video: Path) -> list[dict]:
                 continue
             seen.add(_identity(folder))
             for ext in VIEWER_EXTS:
-                for p in folder.glob(f"*.{_any_case(ext)}"):
+                for p in _files_in(folder, ext):
                     if not p.name.startswith("."):
                         found.append({"path": p, "tags": [t for t in p.stem.split(".") if t]})
     out = []
@@ -243,15 +264,9 @@ def text_charset(p: Path) -> str:
     accented line of a Windows-1252 or UTF-16 file came out garbled in any player that goes by the header."""
     with p.open("rb") as f:
         raw = f.read()
-    if raw[:4] in (b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff"):
-        return "utf-32"
-    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
-        return "utf-16"
-    head = raw[:4096]
-    if len(raw) >= 4 and head.count(b"\x00") * 3 > len(head):  # UTF-16 or UTF-32 with no mark (as srt.read_srt)
-        if head.count(b"\x00\x00\x00") * 6 > len(head):
-            return "utf-32le" if raw[1:4] == b"\x00\x00\x00" else "utf-32be"
-        return "utf-16le" if raw[1:2] == b"\x00" else "utf-16be"
+    enc, mark = wide_charset(raw)
+    if enc:
+        return enc[:6] if mark else enc[:6] + enc[-2:]  # with a mark, the mark says which byte comes first
     try:
         raw.decode("utf-8")
         return "utf-8"
@@ -282,10 +297,6 @@ def _written_by_factrack(p: Path) -> bool:
             return "\u24d8".encode() in f.read(65536)
     except OSError:
         return False
-
-
-def glob_escape(s: str) -> str:
-    return re.sub(r"([\[\]*?])", r"[\1]", s)
 
 
 def dialogue_stream(disposition: dict, title: str, own: str = "") -> bool:
@@ -457,6 +468,11 @@ def known_duration_ms(video: Path) -> int | None:
 
 def clock_start_ms(video: Path) -> int:
     """Where the file's clock starts. Players count from there: a disc's .m2ts often starts minutes in."""
+    # In an MKV without sound, ffprobe may name the first subtitle's time, not the picture's.
+    streams = _probe(video).get("streams")
+    if video.suffix.lower() in (".mkv", ".mk3d") and isinstance(streams, list) and streams and not any(
+            isinstance(s, dict) and s.get("codec_type") == "audio" for s in streams):
+        return 0
     try:
         return round(float(_format(video)["start_time"]) * 1000)
     except (ValueError, KeyError, TypeError, OverflowError):
@@ -550,6 +566,24 @@ def _embedded_for_copy(video: Path, tag: str) -> tuple[tuple[int, str], ...]:
     return tuple((s["index"], (s.get("tags") or {}).get("language", "und")) for s in streams)
 
 
+@contextmanager
+def making(folder: Path):
+    """A folder to make a cache file in, and how to keep what was made. When the settings disk is full or read-only the
+    file is made in the system's temporary folder and not kept: a title was said to have no readable subtitles, and
+    after three of the daily checks it was given up for good."""
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        spare = cannot_write(folder) is not None
+    except OSError:
+        spare = True
+    with tempfile.TemporaryDirectory(prefix="factrack-", dir=None if spare else folder) as made:
+        def keep(part: Path, dest: Path) -> None:
+            if not spare:
+                with suppress(OSError):  # (made again next time)
+                    part.replace(dest)
+        yield Path(made), keep
+
+
 def find_subtitles(video: Path, workdir: Path | None = None, progress=None, skip=None) -> tuple[Path, str]:
     """Return (path to an .srt with the dialogue, description of where it came from). `progress(message)` hears
     about slow steps, such as reading a subtitle track out of a large video file."""
@@ -557,29 +591,31 @@ def find_subtitles(video: Path, workdir: Path | None = None, progress=None, skip
     return path, where
 
 
+def copy_tag(path: Path) -> str:
+    """This exact file. A replacement video may keep its old pathname and have an earlier modification time."""
+    try:
+        st = path.stat()
+        key = (str(path.absolute()), st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    except OSError:
+        key = (str(path.absolute()),)
+    return hashlib.sha256(repr(key).encode()).hexdigest()[:24]
+
+
 def find_dialogue(video: Path, workdir: Path | None = None, progress=None, skip=None) -> tuple[Path, str, list[Cue]]:
     """Return the cues we validated, without opening a cache file a second time after it could change."""
     from .srt import read_srt
     side = sidecar_candidates(video, skip=skip)
     workdir = workdir or Path(tempfile.mkdtemp(prefix="factrack-"))
-    workdir.mkdir(parents=True, exist_ok=True)
-    # A replacement video may keep its old pathname and have an earlier modification time.
-    def identity(path: Path) -> str:
-        try:
-            st = path.stat()
-            key = (str(path.absolute()), st.st_size, st.st_mtime_ns, st.st_ctime_ns)
-        except OSError:
-            key = (str(path.absolute()),)
-        return hashlib.sha256(repr(key).encode()).hexdigest()[:24]
-
-    tag, unread = identity(video), None
+    identity = copy_tag
+    tag, unread, against = identity(video), None, None
     for candidate in side:
         try:
             cues = read_srt(candidate)
             if cues:
-                path, where = match_to_video(candidate, video, workdir, tag, progress)
-                if path != candidate:
-                    cues = read_srt(path)
+                path, where, cues = match_to_video(candidate, cues, video, workdir, tag, progress)
+                if path is None:
+                    against = against or OtherTimes(where)
+                    continue
                 if cues:
                     return path, where, cues
         except OSError as e:
@@ -600,13 +636,13 @@ def find_dialogue(video: Path, workdir: Path | None = None, progress=None, skip=
         else:
             try:
                 # Concurrent title previews and publishing must never share a partial file.
-                with tempfile.TemporaryDirectory(dir=workdir) as folder:
-                    part = Path(folder) / "dialogue.srt"
+                with making(workdir) as (folder, keep):
+                    part = folder / "dialogue.srt"
                     make(part)
                     cues = read_srt(part)
                     if not cues:
                         raise NoSubtitles(f"No dialogue in {source.name}")
-                    part.replace(dest)
+                    keep(part, dest)
             except subprocess.TimeoutExpired as e:
                 raise NoSubtitles(f"Reading the subtitles inside {source.name} took over {e.timeout // 60} minutes, so "
                                   "Factrack stopped. Put an .srt next to the video, or let Plex download one.") from e
@@ -624,14 +660,19 @@ def find_dialogue(video: Path, workdir: Path | None = None, progress=None, skip=
                         lambda d, src=other: subprocess.run(
                             ["ffmpeg", "-v", "error", "-y", "-i", str(src), "-f", "srt", str(d)],
                             check=True, timeout=300))
-                    return dest, f"the subtitle file {other.name}", cues
+                    path, where, cues = match_to_video(dest, cues, video, workdir, tag, progress, f"the subtitle file {other.name}")
+                    if path is None:
+                        against = against or OtherTimes(where)
+                        continue
+                    if cues:
+                        return path, where, cues
                 except NoSubtitles:
                     continue
     try:
         streams = _embedded_for_copy(video, tag)
     except NoSubtitles:
-        if unread:
-            raise unread from None
+        if unread or against:
+            raise (unread or against) from None
         raise
     try:
         gb = video.stat().st_size / 1e9
@@ -658,13 +699,6 @@ def find_dialogue(video: Path, workdir: Path | None = None, progress=None, skip=
 # instead of the Blu-ray, say): same words, different times. Notes timed on it then land at the wrong moment while
 # Factrack says they fit. The video's own subtitles show when each line really appears, even when they are images
 # Factrack can't read, so the file's times are checked against them and moved to match.
-MATCH_WINDOW_MS = 300        # a file line and a video line this close together are the same line
-MATCH_SEARCH_MS = 5 * 60_000  # the largest difference looked for (a cold open or a recap left out)
-MATCH_MIN_SHARE = 0.15       # at least this share of the file's lines must meet a video line ...
-MATCH_OVER_CHANCE = 2.0      # ... and at least this many times as many as would by chance
-MATCH_STANDS_OUT = 8.0      # and the difference they agree on must stand this far above the others
-MATCH_SEGMENT_MS = 3 * 60_000  # the difference may change slowly: it is measured again every few minutes
-MATCH_DRIFT_MS = 4_000      # how far from the straight line it may wander
 MATCH_IGNORE_MS = 400        # closer than this everywhere: leave the file as it is
 _SOUNDS = re.compile(r"\[[^\]]*\]|\([^)]*\)|[♪#*]|^[A-Z][A-Z .'-]*:")
 
@@ -695,8 +729,9 @@ def reference_stream(video: Path) -> dict | None:
 def stream_start_times(video: Path, index: int, image: bool = True, timeout_s: int = EXTRACT_TIMEOUT_S) -> list[int]:
     """When each line of one subtitle track appears (ms). Image subtitles also have an empty "clear" packet per
     line; those are left out by size where the size is known, and the matching below tolerates the rest."""
+    zero = clock_start_ms(video)  # players count from there, and so does a subtitle file
     if (found := indexed_lines(video, index)) is not None:
-        return [line.start_ms for line in found if not image or line.size > 64]
+        return [line.start_ms - zero for line in found if not image or line.size > 64]
     out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", str(index), "-show_entries",
                           "packet=pts_time,size", "-of", "csv=p=0", str(video)],
                          capture_output=True, text=True, timeout=timeout_s, check=True)
@@ -704,7 +739,7 @@ def stream_start_times(video: Path, index: int, image: bool = True, timeout_s: i
     for line in out.stdout.splitlines():
         parts = line.strip().split(",")
         try:
-            ms = round(float(parts[0]) * 1000)
+            ms = round(float(parts[0]) * 1000) - zero
         except (ValueError, IndexError, OverflowError):
             continue
         size = int(parts[1]) if len(parts) > 1 and parts[1].strip().isdecimal() else None
@@ -713,126 +748,24 @@ def stream_start_times(video: Path, index: int, image: bool = True, timeout_s: i
     return sorted(times)
 
 
-def fit_times(file_ms: list[int], video_ms: list[int]) -> dict | None:
-    """How to move the file's times to the video's: {"points": [[t, difference], ...], "share": ...}, so that a
-    line at t belongs at t plus the difference there (straight lines between the points). None when they can't
-    be lined up. The file and the video's subtitles don't have to split lines the same way: one shared line
-    start in five is plenty to tell the true difference from chance."""
-    import bisect
-    from collections import Counter
-    from statistics import median
-    file_ms, video_ms = sorted(file_ms), sorted(video_ms)
-    if len(file_ms) < 20 or len(video_ms) < 20:
-        return None
-    bins: Counter = Counter()
-    for c in file_ms:  # every difference between a file line and a nearby video line; the true one repeats
-        lo = bisect.bisect_left(video_ms, c - MATCH_SEARCH_MS)
-        hi = bisect.bisect_right(video_ms, c + MATCH_SEARCH_MS)
-        for r in video_ms[lo:hi]:
-            bins[(r - c) // 200] += 1
-    if not bins:
-        return None
-    best = max(bins, key=lambda k: bins[k] + bins[k - 1] + bins[k + 1])
-    shift, rate = best * 200 + 100.0, 1.0
-
-    def nearest(want: float) -> int:
-        i = bisect.bisect_left(video_ms, want)
-        return min((video_ms[j] for j in (i - 1, i) if 0 <= j < len(video_ms)), key=lambda v: abs(v - want))
-
-    def pairs(at, window: int) -> list[tuple[int, int]]:
-        got = []
-        for c in file_ms:
-            r = nearest(at(c))
-            if abs(r - at(c)) <= window:
-                got.append((c, r))
-        return got
-
-    for window in (2000, 1000):  # a straight line through the matches, tighter each time
-        got = pairs(lambda c: shift + rate * c, window)
-        if len(got) < 10:
-            return None
-        n = len(got)
-        mx = sum(c for c, _ in got) / n
-        my = sum(r for _, r in got) / n
-        var = sum((c - mx) ** 2 for c, _ in got)
-        rate = sum((c - mx) * (r - my) for c, r in got) / var if var else 1.0
-        if not 0.9 < rate < 1.1:  # 25 vs 23.976 fps is 4%; anything further is not the same title
-            return None
-        shift = my - rate * mx
-    # Then the difference every few minutes, from the lines that met within a second and a half of that line, so a
-    # difference that drifts or jumps (a scene cut from one release) is followed.
-    points = []  # what's left over after the straight line, every few minutes: the most common leftover there
-    for start in range(0, int(file_ms[-1]) + 1, MATCH_SEGMENT_MS):
-        left = []
-        for c in file_ms:
-            if start <= c < start + MATCH_SEGMENT_MS:
-                want = shift + rate * c
-                lo = bisect.bisect_left(video_ms, want - MATCH_DRIFT_MS)
-                hi = bisect.bisect_right(video_ms, want + MATCH_DRIFT_MS)
-                left += [r - want for r in video_ms[lo:hi]]
-        if not left:
-            continue
-        near: Counter = Counter(int(x // 100) for x in left)
-        top = max(near, key=lambda k: sum(near[k + j] for j in range(-2, 3)))
-        close = [x for x in left if abs(x - (top * 100 + 50)) <= 300]
-        if len(close) >= 5:
-            points.append([start + MATCH_SEGMENT_MS // 2, round(median(close))])
-    fit = {"shift": round(shift, 1), "rate": rate, "points": points or [[0, 0]]}
-    matched = len(pairs(lambda c: c + moved_by(fit, c), MATCH_WINDOW_MS)) / len(file_ms)
-    span = max(1, video_ms[-1] - video_ms[0])
-    chance = min(1.0, 2 * MATCH_WINDOW_MS * len(video_ms) / span)  # share a random line would meet anyway
-    # How far the straight line's matches stand above chance, in steps of chance's usual spread: unrelated files
-    # reach about 4, a real pair far more.
-    expected = len(file_ms) * chance
-    on_line = len(pairs(lambda c: shift + rate * c, MATCH_WINDOW_MS))
-    stands_out = (on_line - expected) / max(1.0, expected * (1 - chance)) ** 0.5
-    if matched < max(MATCH_MIN_SHARE, MATCH_OVER_CHANCE * chance) or stands_out < MATCH_STANDS_OUT:
-        return None
-    fit.update(share=round(matched, 3), chance=round(chance, 3), stands_out=round(stands_out, 1))
-    return fit
-
-
-def moved_by(fit: dict, t: float) -> float:
-    """The difference to add to a file time t: the straight line, plus what's left over measured every few
-    minutes (straight lines between those points, flat past the ends)."""
-    pts = fit["points"]
-    line = fit["shift"] + (fit["rate"] - 1) * t
-    if t <= pts[0][0]:
-        return line + pts[0][1]
-    for (t0, d0), (t1, d1) in zip(pts, pts[1:]):
-        if t <= t1:
-            return line + d0 + (d1 - d0) * (t - t0) / (t1 - t0)
-    return line + pts[-1][1]
-
-
-def _valid_fit(fit) -> bool:
-    """An explicit null records a completed check with no match. A broken fit needs recalculating."""
-    if fit is None:
-        return True
-    if not isinstance(fit, dict):
-        return False
-    rate, shift, pts = fit.get("rate"), fit.get("shift"), fit.get("points")
-    if not (type(rate) in (int, float) and 0.9 < rate < 1.1 and type(shift) in (int, float)
-            and abs(shift) < 2**53 and isinstance(pts, list) and pts):
-        return False
-    last = -1
-    for point in pts:
-        if not (isinstance(point, list) and len(point) == 2 and type(point[0]) is int
-                and last < point[0] < 2**53 and type(point[1]) is int and abs(point[1]) <= MATCH_DRIFT_MS):
-            return False
-        last = point[0]
-    return True
-
-
-def match_to_video(sub: Path, video: Path, workdir: Path, tag: str, progress=None) -> tuple[Path, str]:
-    """The subtitle file next to a video, its times moved to match the video's own subtitles when they differ."""
-    from .srt import read_srt
-    plain = (sub, f"the subtitle file {sub.name}")
+def match_to_video(sub: Path, cues: list[Cue], video: Path, workdir: Path, tag: str, progress=None,
+                   called: str | None = None) -> tuple[Path | None, str, list[Cue]]:
+    """A subtitle file that isn't from inside the video, its times moved to match the video's own subtitles when they
+    differ, without the lines of scenes this copy lacks. (None, why) when the video's own subtitles say it isn't for
+    this copy. `cues`: the file's lines, also given back, moved or as they were: on a full settings disk neither the
+    file nor the moved one may be there to read. `called`: what to call the file."""
+    from .srt import parse_srt
+    called = called or f"the subtitle file {sub.name}"
+    plain = (sub, called, cues)
     try:
         mtime = int(video.stat().st_mtime)
-        stamp = f"7-{hashlib.sha1(sub.read_bytes()).hexdigest()}-{mtime}"  # 7: italics kept
     except OSError:
         return plain
+    try:
+        content = sub.read_bytes()
+    except OSError:  # a download that couldn't be kept
+        content = repr(cues).encode()
+    stamp = f"8-{hashlib.sha1(content).hexdigest()}-{mtime}"  # 8: scenes cut or added are followed
     note = workdir / f"{tag}.timing.json"
     try:
         saved = json.loads(note.read_text(encoding="utf-8"))
@@ -842,11 +775,12 @@ def match_to_video(sub: Path, video: Path, workdir: Path, tag: str, progress=Non
         saved = {}
     # The tag identifies this exact video. Reuse its cue starts even if the sidecar changed.
     # A failed probe must not silently undo a previously verified timing correction.
-    video_ms = saved.get("video_ms")
+    video_ms, fits = saved.get("video_ms"), saved.get("fits")
     usable = (saved.get("video") == mtime and isinstance(video_ms, list) and bool(video_ms)
               and all(type(t) is int and abs(t) < 2**53 for t in video_ms))
-    if not (usable and saved.get("stamp") == stamp and saved.get("checked") is True
-            and "fit" in saved and _valid_fit(saved["fit"])):
+    known = fits.get(stamp) if usable and isinstance(fits, dict) else None  # (a title can have several files)
+    if not (isinstance(known, dict) and "fit" in known and linetimes.valid(known["fit"])
+            and type(known.get("against")) is bool):
         if not usable:
             ref = reference_stream(video)
             if ref is None:
@@ -858,40 +792,48 @@ def match_to_video(sub: Path, video: Path, workdir: Path, tag: str, progress=Non
                 video_ms = stream_start_times(video, ref["index"], ref.get("codec_name") in IMAGE_CODECS)
             except (OSError, subprocess.SubprocessError):
                 return plain
-        cues = read_srt(sub)
-        fit = fit_times([c.start_ms for c in cues if spoken(c.text)], video_ms)
-        saved = {"stamp": stamp, "fit": fit, "checked": bool(video_ms), "video": mtime,
-                 "video_ms": video_ms}
+            if not video_ms:
+                return plain
+            fits = {}
+        starts = [c.start_ms for c in cues if spoken(c.text)]
+        fit = linetimes.fit_times(starts, video_ms)
+        known = {"fit": fit, "against": fit is None and linetimes.contradicts(starts, video_ms, video_duration_ms(video))}
+        kept = [(k, v) for k, v in fits.items() if k != stamp][-7:] if isinstance(fits, dict) else []
+        saved = {"video": mtime, "video_ms": video_ms, "fits": {**dict(kept), stamp: known}}
         try:
-            with tempfile.TemporaryDirectory(dir=workdir) as folder:
-                partial = Path(folder) / "timing.json"
+            with making(workdir) as (folder, keep):
+                partial = folder / "timing.json"
                 partial.write_text(json.dumps(saved), encoding="utf-8")
-                partial.replace(note)
+                keep(partial, note)
         except OSError:
             pass
-    if not saved.get("checked"):
-        return plain
-    fit = saved.get("fit")
+    fit = known["fit"]
     if not fit:
-        return sub, (f"the subtitle file {sub.name}. Its times don't match the video's own subtitles, so facts "
-                     "may come at the wrong moment. A subtitle file made for this release fixes that")
-    cues = read_srt(sub)
-    diffs = [moved_by(fit, t) for t in [0] + [t for t, _ in fit["points"]] + [cues[-1].start_ms if cues else 0]]
-    if all(abs(d) < MATCH_IGNORE_MS for d in diffs):
+        many = called.startswith("the subtitles ")
+        return (None, f"{called[0].upper()}{called[1:]} {'don' if many else 'doesn'}'t match this video: {'their' if many else 'its'} "
+                "lines come at other times than the video's own subtitles, so facts would come at the wrong moment.", []) if known["against"] else plain
+    moves = [linetimes.moved_by(fit, c.start_ms) for c in cues]
+    if all(d is not None and abs(d) < MATCH_IGNORE_MS for d in moves):
         return plain
     dest = workdir / f"{tag}.{stamp}.matched.srt"
     blocks = []
-    for c in cues:
-        d = moved_by(fit, c.start_ms)
-        if c.end_ms + d > 0:
+    for c, d in zip(cues, moves):
+        if d is not None and c.end_ms + d > 0:
             blocks.append(f"{len(blocks) + 1}\n{format_time(c.start_ms + d)} --> {format_time(c.end_ms + d)}\n"
                           + "\n".join(c.styled or c.lines or (c.text,)) + "\n")  # italics kept
-    with tempfile.TemporaryDirectory(dir=workdir) as folder:
-        part = Path(folder) / "matched.srt"
-        part.write_text("\n".join(blocks), encoding="utf-8")
-        part.replace(dest)
-    a, b = diffs[0], diffs[-1]
+    text = "\n".join(blocks)
+    try:
+        with making(workdir) as (folder, keep):
+            part = folder / "matched.srt"
+            part.write_text(text, encoding="utf-8")
+            keep(part, dest)
+    except OSError:
+        pass  # made again next time
+    a, b = fit["pieces"][0]["points"][0][1], fit["pieces"][-1]["points"][-1][1]
     lo, hi = sorted((abs(a), abs(b)))
-    later = a + b > 0
-    how = (f"{abs(a + b) / 2000:.1f} s" if hi - lo < 1000 else f"{abs(a) / 1000:.0f} to {abs(b) / 1000:.0f} s")
-    return dest, f"the subtitle file {sub.name}, moved {how} {'later' if later else 'earlier'} to match the video"
+    how = (f"{abs(a + b) / 2000:.1f} s" if hi - lo < 1000 and a * b >= 0 else f"{abs(a) / 1000:.0f} to {abs(b) / 1000:.0f} s")
+    way = ("later" if a + b > 0 else "earlier") if a * b >= 0 else "earlier or later"
+    where = f"{called}, moved {how} {way} to match the video" if hi >= MATCH_IGNORE_MS else f"{called}, moved to match the video"
+    if gone := sum(d is None for d in moves):
+        where += f", without {gone} line{'' if gone == 1 else 's'} of scenes this copy lacks"
+    return dest, where, parse_srt(text)
