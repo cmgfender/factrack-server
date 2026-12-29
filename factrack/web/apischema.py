@@ -116,7 +116,7 @@ ANSWERS = {
     "/api/v1/media/files/{item}/subtitles": _obj("", subtitles=rows(_SUB)),
     "/api/v1/match": _obj("", "file", key=text("The title's Factrack id"), title=text(), year=whole(null=True), kind=text("movie or episode"),
                           by=text("What settled it"), same_copy=yes("This server's notes were made on that exact file"), file=text()),
-    "/api/v1/media/webhook": _OK, "/api/v1/files/webhook": _OK, "/api/v1/plex/webhook": _OK, "/healthz": _OK,
+    "/api/v1/media/webhook": _OK, "/api/v1/apps/webhook": _OK, "/api/v1/plex/webhook": _OK, "/healthz": _OK,
     "/api/v1/status": _obj("Counts only, no titles", version=text(), titles=whole("In the library"), with_facts=whole("Titles showing facts"),
                            facts=whole("Facts they show"), unchecked=whole("Of those, AI-written and unchecked"), to_review=whole("Titles waiting for the owner"),
                            need_subtitles=whole(), failed=whole(), in_progress=whole(), media=_obj("", kind=text(null=True), ok=yes()),

@@ -5,6 +5,13 @@ who skipped it. Use local links so the card works on an offline server.
 """
 
 HIGHLIGHTS = (
+    ("0.8.0", (
+        ("Works with more of your apps.", "Radarr, Sonarr, Seerr, Tautulli and Bazarr share one address, with any media server.", "/settings#other-apps"),
+        ("Messages where you want them.", "Notifications also go to Telegram, Slack, Pushover, Gotify, Apprise and private ntfy topics.", "/settings#notify"),
+        ("Home Assistant and Kodi.", "See the fact on screen in Home Assistant, or in a card over the video in Kodi. Both install separately.", None),
+        ("The right cut.", "In Jellyfin and Emby, Now playing follows the version each person is watching.", "/now"),
+        ("Safer restores.", "A restore that can’t finish puts everything back as it was.", None),
+    )),
     ("0.7.0", (
         ("Turn on facts in Plex.", "A button on each title’s page turns facts on for it, or for a whole show.", "/"),
         ("More titles.", "Blu-ray and DVD rips with picture subtitles can show facts, and new titles no longer get stuck waiting.", None),
