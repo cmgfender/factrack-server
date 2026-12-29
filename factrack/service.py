@@ -388,7 +388,7 @@ class Service:
         if saved is None:
             return True
         for item_id, files in saved.items():
-            if (item := self.items.get(item_key(source, item_id))) is None:
+            if not files or (item := self.items.get(item_key(source, item_id))) is None:
                 continue
             later = {f for stack in item.extra.get("parts") or [] for f in stack[1:]}
             if set(files) != set(item.files) - later:

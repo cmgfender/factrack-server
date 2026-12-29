@@ -100,36 +100,62 @@ def item_key(kind: str, item_id: str) -> str:
 
 
 class SessionCopies:
-    """Resolve a player's MediaSourceId against the scanned library, independent of the order in a session."""
+    """What a session plays, among the scanned titles: the title, and which of its versions. Told by the player's
+    MediaSourceId, whatever the order in a session. A version (and each later part of a split film) is an item of its
+    own there, and some players name that one: Jellyfin then says "Video" for its type and nothing else about it."""
 
     def __init__(self, kind: str):
         self.kind = kind
         self._index = (None, {})
 
+    def _aliases(self, items: dict) -> dict[str, tuple[str, str, int] | None]:
+        """Other ids a title plays under: {id: (the title's id, its version's source id, where it starts in ms)}. Made
+        once per snapshot, never by looking through the library at each poll."""
+        snapshot, aliases = self._index
+        if snapshot is items:
+            return aliases
+        aliases, tracks = {}, {}
+        for item in list(items.values()):
+            ids, extra = item.extra.get("source_ids") or [], item.extra
+            parent = canonical_id(self.kind, extra.get("id"))
+            if not ids or not parent or item.rating_key != item_key(self.kind, parent):
+                continue
+            found = [(a, ids[slot], 0) for names in (ids, extra.get("source_items") or [])
+                     for slot, a in enumerate(names[:len(ids)])]
+            lengths, part_ids = extra.get("lengths") or {}, extra.get("part_ids") or {}
+            for slot, files in enumerate((extra.get("server_versions") or [])[:len(ids)]):
+                start = 0
+                for before, path in zip(files, files[1:]):
+                    if before not in lengths:
+                        break  # where this part begins isn't known: better nothing than facts at the wrong time
+                    start += lengths[before]
+                    if part_ids.get(path):
+                        found.append((canonical_id(self.kind, part_ids[path]), ids[slot], start))
+            for alias, source, start in found:
+                if not alias or alias == parent:
+                    continue
+                if alias not in aliases:
+                    aliases[alias], tracks[alias] = (parent, source, start), item.track_key
+                elif aliases[alias] and aliases[alias][0] != parent and tracks[alias] != item.track_key:
+                    aliases[alias] = None  # two different titles say it's theirs
+        self._index = (items, aliases)
+        return aliases
+
+    def alias(self, items: dict, item_id) -> tuple[str, str, int] | None:
+        """(title's id, version's source id, start in ms) for a version or later part played as an item of its own."""
+        item_id = canonical_id(self.kind, item_id)
+        if not item_id or item_key(self.kind, item_id) in items:
+            return None
+        return self._aliases(items).get(item_id)
+
     def resolve(self, items: dict, playing: dict, state: dict) -> tuple[str, int | None]:
         item_id = canonical_id(self.kind, playing.get("Id"))
         source = canonical_id(self.kind, state.get("MediaSourceId"))
         item = items.get(item_key(self.kind, item_id))
-        if item is None and item_id:
-            # An alternate cut may have its own item ID. Index just the
-            # alternate IDs once per snapshot, never scan the library per poll.
-            snapshot, aliases = self._index
-            if snapshot is not items:
-                aliases = {}
-                for candidate in items.values():
-                    ids = candidate.extra.get("source_ids") or []
-                    parent = canonical_id(self.kind, candidate.extra.get("id"))
-                    if not ids or not parent or candidate.rating_key != item_key(self.kind, parent):
-                        continue
-                    for slot, alias in [*enumerate(ids), *enumerate(candidate.extra.get("source_items") or [])]:
-                        if alias and alias != parent and slot < len(ids):
-                            aliases[alias] = (parent, ids[slot]) if alias not in aliases else None
-                self._index = (items, aliases)
-            if found := aliases.get(item_id):
-                parent, own_source = found
-                item = items.get(item_key(self.kind, parent))
-                source = source or own_source
-                item_id = parent
+        if found := self.alias(items, item_id):
+            item_id, own_source, start = found
+            item = items.get(item_key(self.kind, item_id))
+            source = own_source if start or not source else source
         ids = item.extra.get("source_ids") if item else None
         if not ids or len(ids) < 2:
             return item_id, None

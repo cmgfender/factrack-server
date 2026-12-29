@@ -3028,7 +3028,14 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                         if scan_lock.locked():
                             return None
                     items = service.items
-                    return np_mod.server_sessions(rows, server.user_id, lambda it, ps: copies.resolve(items, it, ps))
+
+                    def alias_of(playing):
+                        found = copies.alias(items, playing)
+                        title = items.get(jfmod.item_key(src, found[0])) if found else None
+                        return (title, found[2]) if title is not None else None
+
+                    return np_mod.server_sessions(rows, server.user_id, lambda it, ps: copies.resolve(items, it, ps),
+                                                  alias_of)
 
                 listen = None
 

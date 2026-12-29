@@ -69,13 +69,18 @@ def plex_sessions(mc: dict, version_for=None) -> list[dict]:
     return [s for s in out if s["id"] and s["item"]]
 
 
-def server_sessions(rows, user_id: str, copy_for=None) -> list[dict]:
+def server_sessions(rows, user_id: str, copy_for=None, alias_of=None) -> list[dict]:
     """Jellyfin's or Emby's /Sessions as sessions. Mine: signed in as the user this server reads the library as."""
     me = (user_id or "").replace("-", "").lower()
     out = []
     for r in rows if isinstance(rows, list) else []:
         it = r.get("NowPlayingItem") if isinstance(r, dict) else None
-        if not isinstance(it, dict) or it.get("Type") not in ("Movie", "Episode"):
+        if not isinstance(it, dict):
+            continue
+        # alias_of(id): (the library's title, where this file starts in it) for a version or later part of a title that
+        # plays as an item of its own. Jellyfin calls that one "Video", so it looked as if nothing was playing.
+        known, start = (alias_of(it.get("Id")) if alias_of else None) or (None, 0)
+        if it.get("Type") not in ("Movie", "Episode") and known is None:
             continue
         ps = r.get("PlayState") if isinstance(r.get("PlayState"), dict) else {}
         rate = ps.get("PlaybackRate")
@@ -87,9 +92,9 @@ def server_sessions(rows, user_id: str, copy_for=None) -> list[dict]:
                     "user": {"id": str(r.get("UserId") or "").replace("-", "").lower(), "name": text(r.get("UserName"))},
                     "player": {"id": str(r.get("DeviceId") or ""), "name": text(r.get("DeviceName")),
                                "product": text(r.get("Client"))},
-                    "item": item, "title": text(it.get("Name")), "episode": episode,
+                    "item": item, "title": text(it.get("Name")) if known is None else known.title, "episode": episode,
                     "state": "paused" if ps.get("IsPaused") else "playing",
-                    "position_ms": max(0, (_int(ps.get("PositionTicks")) or 0) // 10_000),
+                    "position_ms": start + max(0, (_int(ps.get("PositionTicks")) or 0) // 10_000),
                     "rate": float(rate) if type(rate) in (int, float) and 0 < rate <= 100 else 1.0})
         if slot is not None:
             out[-1]["media_version"] = slot
