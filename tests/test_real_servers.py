@@ -203,3 +203,45 @@ def test_a_version_or_later_part_played_as_an_item_of_its_own(tmp_path, kind, mo
     (part,) = now("m5p1")
     assert (part["item"], part["media_version"], part["position_ms"]) == ("m5", 0, 3_610_000)  # an hour, and 10 s
     assert now("trailer") == []  # a video that isn't in the library is still nobody's
+
+
+class RenamedInPlex:
+    """Plex keeps a title's key and dates when its file gets another name, and "content changed" stays as it was."""
+
+    def __init__(self):
+        self.file, self.scanned, self.listed = "/data/movies/A.mkv", 100, 0
+
+    def __call__(self, request):
+        p = request.url.path
+        if p == "/library/sections":
+            return httpx.Response(200, json={"MediaContainer": {"Directory": [
+                {"key": "1", "type": "movie", "title": "Films", "contentChangedAt": 7, "scannedAt": self.scanned}]}})
+        if p == "/library/sections/1/all":
+            self.listed += 1
+            return httpx.Response(200, json={"MediaContainer": {"Metadata": [
+                {"ratingKey": "5", "type": "movie", "title": "A", "year": 2001, "Guid": [{"id": "imdb://tt0111161"}],
+                 "Media": [{"id": 1, "Part": [{"file": self.file}]}]}]}})
+        return httpx.Response(200, json={"MediaContainer": {}})
+
+
+def test_a_file_renamed_in_plex_is_noticed(tmp_path):
+    from factrack.web.app import library_watch
+    plex = RenamedInPlex()
+    store = Store(tmp_path)
+    store.update_settings(setup_complete=True, auto_new_media=True, community_enabled=False, plex_url="http://plex:32400",
+                          plex_token="t", libraries=["1"])
+    svc = Service(store, plex_transport=httpx.MockTransport(plex))
+    svc.scan()
+    last = {}
+    for _ in range(3):
+        library_watch(store, svc, last)
+    listed = plex.listed
+    library_watch(store, svc, last)
+    assert plex.listed == listed  # Plex hasn't looked through the library: it isn't read
+    plex.scanned = 200
+    library_watch(store, svc, last)
+    library_watch(store, svc, last)
+    assert plex.listed == listed + 1  # looked, and nothing differs: compared once
+    plex.scanned, plex.file = 300, "/data/movies/B.mkv"
+    library_watch(store, svc, last)
+    assert svc.items["5"].files == ["/data/movies/B.mkv"]

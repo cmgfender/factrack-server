@@ -213,6 +213,7 @@ class Service:
         self._media_lock = threading.Lock()
         self._rendering = 0
         self.connection_revision = secrets.token_hex(12)
+        self._plex_looks: dict[tuple, object] = {}  # when Plex last looked through each library, at our last comparison
         self._sidecar_lock = threading.Lock()
         self._receipt_lock = threading.Lock()
         self._receipts_by_digest: dict[bytes, set[Path]] | None = None
@@ -378,6 +379,8 @@ class Service:
         film is no new title in Jellyfin: the counts stay as they were and only the film itself is saved again, so a
         4K copy put beside a 1080p one had no facts until the next scheduled check."""
         source = (self.store.settings.sources() or [None])[0]
+        if source == "plex":
+            return self._plex_files_changed()
         if source not in SERVER_KINDS:
             return False
         srv = self.media_server(source)
@@ -394,6 +397,30 @@ class Service:
             if set(files) != set(item.files) - later:
                 return True
         return False
+
+    def _plex_files_changed(self) -> bool:
+        """Plex says nothing about a file that got another name (its title keeps its key and its dates, and the library
+        its "content changed"): only that it looked through the library again. The files are compared after each such
+        look. Titles that differ keep the answer True until they have been read."""
+        px = self.plex()
+        try:
+            wanted = set(self.store.settings.libraries)
+            looked = {str(d.get("key")): (d.get("scannedAt"), d.get("type") == "show")
+                      for d in _rows(px._get("/library/sections"), "Directory") if str(d.get("key")) in wanted}
+            revision = self.connection_revision
+            for key, (at, show) in looked.items():
+                seen = self._plex_looks.get((revision, key))
+                if at is None or seen == at:
+                    continue
+                if seen is not None:
+                    for title, files in px.files_now(key, show).items():
+                        item = self.items.get(title)
+                        if item is not None and files and set(files) != set(item.files):
+                            return True
+                self._plex_looks[(revision, key)] = at
+            return False
+        finally:
+            px.client.close()
 
     def _scan_server(self, source: str, selected: list[str] | None = None) -> tuple[list[dict], dict[str, PlexItem]]:
         s = self.store.settings
