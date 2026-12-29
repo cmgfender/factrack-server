@@ -251,6 +251,8 @@ class Store:
         self._lock = threading.RLock()
         # Bound memory even in large libraries. Only the final disk operations need these locks.
         self._track_locks = [threading.RLock() for _ in range(128)]
+        from .backup import put_back
+        put_back(self.root)
         self._clear_unfinished()
         self.settings = self._load_settings()
         self.notify_revision = 0  # removing and then re-adding the same address starts a new queue

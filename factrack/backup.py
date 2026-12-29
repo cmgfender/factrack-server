@@ -17,12 +17,19 @@ import zipfile
 from dataclasses import asdict
 from pathlib import Path
 
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+
 from .addresses import shown
 from .config import TRACK_KEY, Settings, Store, read_json
 from .track import playable
 
 log = logging.getLogger("factrack")
 
+# In a restore's own folder: held while it runs, what it is moving, and "don't tidy this up"
+BUSY, PLAN, KEEP = "busy", "plan.json", "KEEP.json"
 FORMAT = "factrack-backup/1"
 MAX_BYTES = 200 << 20         # the file as uploaded
 MAX_OPEN_BYTES = 1 << 30      # and unpacked: a small file can unpack to fill a disk
@@ -242,8 +249,9 @@ def restore(store: Store, files: dict[str, bytes], settings: dict) -> None:
     work = Path(tempfile.mkdtemp(prefix=".restore-", dir=root))
     incoming = work / "incoming"
     kept = root / "before-restore.zip"
-    cleanup = True
+    cleanup, busy = True, None
     try:
+        busy = _hold(work / BUSY)
         incoming.mkdir()
         staged, state = _stage(incoming, store, files, settings)
         # A power interruption still has a separate recovery archive. A failed
@@ -258,10 +266,15 @@ def restore(store: Store, files: dict[str, bytes], settings: dict) -> None:
         with store._state_io, store._lock:
             obsolete = {p.relative_to(root).as_posix() for p in (root / "tracks").rglob("*")
                         if p.is_file() and _allowed(p.relative_to(root).as_posix())} - staged
+            names = [*sorted(staged | obsolete), "state.json", "settings.json"]
+            # Whole on the disk before anything moves, and with it what a start after a power cut needs (put_back).
+            store._write_json(work / PLAN, {"names": names, "new": [n for n in names if not os.path.lexists(root / n)]})
+            if hasattr(os, "sync"):
+                os.sync()
             archive.replace(kept)
             changes = []
             try:
-                for name in [*sorted(staged | obsolete), "state.json", "settings.json"]:
+                for name in names:
                     dest = root / name
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     saved = None
@@ -275,6 +288,7 @@ def restore(store: Store, files: dict[str, bytes], settings: dict) -> None:
                     if name not in obsolete:
                         (incoming / name).replace(dest)
                 loaded = store._load_settings()
+                (work / PLAN).unlink()  # from here on it is done, whatever happens to the leftovers
             except Exception:
                 for dest, saved in reversed(changes):
                     try:
@@ -286,6 +300,7 @@ def restore(store: Store, files: dict[str, bytes], settings: dict) -> None:
                         cleanup = False  # keep all remaining originals for recovery
                         log.exception("Could not undo restore of %s. Recovery files kept in %s", dest, work)
                 if not cleanup:
+                    (work / PLAN).replace(work / KEEP)  # it's for the owner to look at: no start tidies it up
                     raise IncompleteRestore("Restore stopped and some original files could not be put back. "
                                             f"Keep before-restore.zip and {work.name} in the settings folder. "
                                             "Check the server log before making further changes.")
@@ -296,13 +311,63 @@ def restore(store: Store, files: dict[str, bytes], settings: dict) -> None:
             store.load_state(state)
             store._state_dirty = False
     finally:
+        if busy is not None:
+            os.close(busy)
         if cleanup:
             try:
+                (work / PLAN).unlink(missing_ok=True)
                 shutil.rmtree(work)
             except OSError as e:
                 log.warning("Could not remove the temporary restore folder %s: %s", work, e)
     log.info("Restored a backup: %d track files, %d titles' status. What was here is kept in %s",
              sum(n.startswith("tracks/") for n in staged), len(store.state), kept)
+
+
+def _hold(lock: Path) -> int | None:
+    """A lock in a restore's folder while the restore runs: a command (factrack doctor) may open the same settings folder
+    beside the server, and must not take it for one that was cut off. None when another program has it."""
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+    if fcntl is not None:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            return None
+        except OSError:  # a drive without locks
+            pass
+    return fd
+
+
+def put_back(root: Path) -> None:
+    """At the start: a restore the power went out on, or whose container was killed, left some files from the backup,
+    some from before, and perhaps no settings at all, which looks like a server nobody has set up. Everything goes back
+    to how it was before the restore, which can then be done again."""
+    for work in root.glob(".restore-*"):
+        if not work.is_dir() or work.is_symlink() or (work / KEEP).exists():
+            continue
+        plan, busy = work / PLAN, None
+        try:
+            if (busy := _hold(work / BUSY)) is None:
+                continue
+            if plan.exists():
+                todo = json.loads(plan.read_text(encoding="utf-8"))
+                for name in reversed(todo["names"]):
+                    dest, saved = root / name, work / "previous" / name
+                    if os.path.lexists(saved):
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        saved.replace(dest)
+                    elif name in todo["new"] and not (work / "incoming" / name).exists():
+                        dest.unlink(missing_ok=True)
+                plan.unlink()
+                log.warning("Restoring a backup was cut off when Factrack stopped. Everything is as it was before: "
+                            "restore the backup again.")
+            shutil.rmtree(work)
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            log.error("Couldn't put back what a restore that was cut off left in %s: %s. What was here before is also in "
+                      "before-restore.zip.", work, e)
+        finally:
+            if busy is not None:
+                os.close(busy)
 
 
 def _says_something(receipt: Path) -> bool:
