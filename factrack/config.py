@@ -14,7 +14,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from .addresses import sign_in
+from .addresses import masked, sign_in
 
 TRACK_KEY = re.compile(r"(movies/(tt\d{1,12}|tmdb-\d{1,12})|tv/(tt\d{1,12}|tmdb-\d{1,12}|tvdb-\d{1,12})/s\d{2,4}e\d{2,5})")
 
@@ -118,18 +118,24 @@ class Settings:
         d["ui_password_set"] = bool(d.pop("ui_password_hash"))
         d.pop("session_secret")
         d.pop("media_profiles")
+        for k in ("plex_url", "jellyfin_url", "emby_url", "ai_base_url", "community_url"):  # (each may hold a password)
+            d[k] = masked(d[k])
+        d["ai_profiles"] = {k: {**p, "base_url": masked(p.get("base_url"))} for k, p in d["ai_profiles"].items()}
+        d["community_extra"] = [{**e, "name": masked(e.get("name")), "url": masked(e.get("url"))}
+                                for e in d["community_extra"] if isinstance(e, dict)]
         d["webhook_path"] = "/api/v1/plex/webhook?key=" + d.pop("webhook_key")  # shown on the Settings page
         return d
 
     def secrets(self) -> list[str]:
         return [self.plex_token, self.ai_api_key, self.github_token, self.session_secret, self.webhook_key,
                 self.jellyfin_token, self.emby_token, self.opensubtitles_api_key, self.notify_url, *self.ai_api_keys.values(),
-                *(p for url in self._addresses() for p in sign_in(url))]
+                *(p for url in self.addresses() for p in sign_in(url))]
 
-    def _addresses(self) -> list[str]:
+    def addresses(self) -> list[str]:
         """Every address that may have a user name and password in it."""
         extra = [e.get("url") for e in self.community_extra if isinstance(e, dict)]
-        return [self.plex_url, self.jellyfin_url, self.emby_url, self.ai_base_url, self.community_url, *extra]
+        return [self.plex_url, self.jellyfin_url, self.emby_url, self.ai_base_url, self.community_url, *extra,
+                *(p.get("base_url") for p in self.ai_profiles.values() if isinstance(p, dict))]
 
     @staticmethod
     def media_profile(kind: str, url: str, server_id: str = "", user: str = "", previous: dict | None = None) -> dict:

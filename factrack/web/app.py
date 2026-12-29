@@ -39,7 +39,7 @@ from .. import media as media_mod
 from ..llm import AI_DEFAULTS, ai_mismatch, explain as explain_ai_error, replacement_model
 from ..config import TRACK_KEY, Store
 from ..logs import version as _version
-from ..addresses import own_machine, pasted, shown, tidy, trouble, usable
+from ..addresses import own_machine, pasted, shown, tidy, trouble, unmasked, usable
 from ..service import (CANT_SEE, NOT_KEPT, PICTURES_INSIDE, RESUMED, LibrarySelectionError, Service, count_unchecked,
                        friendly, listed_titles, media_trouble, title_row)
 from ..writing import cannot_write, disk_trouble
@@ -579,6 +579,17 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 changes[secret] = ""  # (taken away, not left alone)
             elif secret in changes and not changes[secret]:
                 changes.pop(secret)  # blank means "keep what's saved"
+        try:  # an address the page got without its password (Settings.public) comes back with it
+            known = store.settings.addresses()
+            for k in ("ai_base_url", "community_url"):
+                if k in changes:
+                    changes[k] = unmasked(changes[k], known)
+            if isinstance(changes.get("community_extra"), list):
+                changes["community_extra"] = [
+                    {**e, "url": unmasked(e.get("url"), known), "name": shown(e["name"]) if isinstance(e.get("name"), str) else e.get("name")}
+                    if isinstance(e, dict) else e for e in changes["community_extra"]]
+        except ValueError as e:
+            raise HTTPException(400, str(e))
         pasted_key = changes.get("ai_api_key") or ""  # typed with this change, not a saved one brought back below
         if (changes.get("notes_level", LEVELS_DEFAULT) not in AMOUNTS or changes.get("notes_set", "official") not in SETS
                 or changes.get("notes_source", "both") not in SOURCES):
@@ -640,7 +651,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                     raise HTTPException(400, f"{url!r} has a typo in it")
                 if not (repo or url):
                     continue
-                extras.append({"name": (e.get("name") or repo or url).strip(), "repo": repo,
+                extras.append({"name": (e.get("name") or repo or shown(url)).strip(), "repo": repo,
                                "url": url or f"https://raw.githubusercontent.com/{repo}/dist",
                                "enabled": e.get("enabled", True) is not False})
             changes["community_extra"] = extras
