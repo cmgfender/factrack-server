@@ -251,6 +251,7 @@ class Service:
         self._cache_lock = threading.Lock()
         self._reads: dict[object, tuple[str, str | None, int]] = {}
         self._index_epoch = 0
+        self._forgotten = 0  # how often everything the community said was forgotten (see _read_whole)
         self._fits: OrderedDict[bytes, bytes] = OrderedDict()
         self._fit_lock = threading.Lock()
         self._bundles: dict[tuple, tuple] = {}  # (track key, source) -> (what it depends on, when, bundle)
@@ -2099,6 +2100,7 @@ class Service:
         """Get notes refreshes one title. Changing repositories resets every title."""
         with self._cache_lock:
             if track_key is None:
+                self._forgotten += 1
                 self._reads.clear()
                 self._community.clear()
                 self._bundles.clear()
@@ -2113,6 +2115,12 @@ class Service:
             self._repo_down_until.clear()
             for k in [k for k in list(self._odd) if track_key in (None, k[1])]:
                 self._odd.pop(k, None)
+
+    def _read_whole(self, track_key: str, since: int) -> bool:
+        """Were a title's files written from one whole answer of the community? Not when the collections were changed in
+        Settings meanwhile (`since`: _forgotten before the first read) and one didn't answer after that: a title with two
+        copies had all its facts beside one and a few beside the other, and counted as up to date, for good."""
+        return self.store.settings.notes_source == "server" or self._forgotten == since or self.community_answered(track_key)
 
     def community_answered(self, track_key: str) -> bool:
         """Did every switched-on repository answer for this title (now, or earlier while this server has been
@@ -3394,6 +3402,7 @@ class Service:
         look = self._look()
         # What the community says is noted as it was before its facts are read, like the files (_stamp_read): a
         # correction, or a title withdrawn, while the files were being written counted as shown already, for good.
+        began = self._forgotten
         print_, ids = (self.community_print(item.track_key), self.community_ids(item.track_key)) if item.track_key else ("", [])
         own = self.own_print(item.track_key)
         self._tell_same_title(item, own)
@@ -3426,6 +3435,8 @@ class Service:
         now = self.items.get(rating_key)
         if now is not None and now is not item and now.files != item.files:
             self._clear_beside_gone(rating_key, now, item.files)  # its video moved while these were being written
+        if item.track_key and not self._read_whole(item.track_key, began):
+            print_ = "?"  # (the next check writes them again)
         refreshed = self.refresh_in_app(item)
         origin = origin or self.store.get_state(rating_key).get("origin") or "saved"
         # Once every note shown is the community's own (ours gave way to their checked copies, or were removed), the
@@ -4391,6 +4402,7 @@ class Service:
                  and state.get("track_key") in (None, item.track_key))
         if not item.track_key or (state.get("status") not in ("ready", "empty") and not retry):
             return 0
+        began = self._forgotten
         try:
             videos = self.local_videos(item)
             if not videos:
@@ -4448,6 +4460,10 @@ class Service:
                 log.error("re-rendering %s failed: %s", key, traceback.format_exc())
             return 0
         s = self.store.settings
+        if not self._read_whole(item.track_key, began):
+            self.store.set_state(key, community_print="?")  # (the next check writes them again)
+            if deferred is not None:
+                deferred.add(key)
         shown, total = stats["notes"], len(bundle.get("notes", []))
         # The same status line as Send to Plex: where the notes came from and what this copy leaves out stay.
         self.store.set_state(key, status="ready" if shown else "empty", notes=shown, available=total, sync=stats,

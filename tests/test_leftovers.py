@@ -1850,3 +1850,40 @@ def test_an_edit_saved_while_its_title_leaves_the_library_is_kept_and_said(home,
     r = home.c.put(f"/api/ui/items/{key}/track?rev={detail.get('track_rev', '')}", json=detail["track"])
     assert r.status_code == 200 and "saved" in r.json()["warning"]
     assert "My own fact." in json.dumps(home.store.load_track("movies/tt0000001"))
+
+
+def test_a_copy_written_while_the_collections_changed_and_went_silent_is_written_again(home, monkeypatch):
+    """The first copy's file had every fact; the second one's was made after a change in Settings had emptied what was
+    known, with one collection out of reach. The title counted as up to date."""
+    video = home.film(1)
+    shutil.copy(video, video.with_name("Film 1 - 4K.mkv"))
+    shutil.copy(video.parent / "Film 1.en.srt", video.parent / "Film 1 - 4K.en.srt")
+    extra = Repo()
+    extra.bundles = {"movies/tt0000001": dict(extra.bundles["movies/tt0000001"], official=["b"], notes=[
+        dict(_note("b", "From the other collection."), start_ms=60_000, anchor={"text": "Goodbye."})])}
+    main = home.repo.handler
+    home.svc.http_transport = httpx.MockTransport(lambda r: extra.handler(r) if "/other/" in r.url.path else main(r))
+    home.set(notes_level="maximalist", notes_set="all", community_extra=[
+        {"name": "other", "repo": "x/other", "url": "https://raw.githubusercontent.com/x/other/dist", "enabled": True}])
+    home.day()
+    files = [video.parent / f"{stem}.zxx.srt" for stem in ("Film 1", "Film 1 - 4K")]
+    whole = [f.read_text(encoding="utf-8") for f in files]
+    assert all("other collection" in t and "about film 1" in t for t in whole)
+
+    write, wrote = home.svc.write_sidecar, []
+
+    def once(*a, **k):
+        done = write(*a, **k)
+        if not wrote:
+            home.repo.down = True
+            home.svc.forget_community(None)
+        wrote.append(a[0])
+        return done
+    monkeypatch.setattr(home.svc, "write_sidecar", once)
+    key = next(k for k, i in home.svc.items.items() if i.title.startswith("Film 1"))
+    home.svc._rerender(key, home.svc.items[key], vars(home.store.settings).copy())
+    assert len(wrote) == 2
+    home.repo.down = False
+    home.svc.forget_community(None)
+    home.day()
+    assert [f.read_text(encoding="utf-8") for f in files] == whole
