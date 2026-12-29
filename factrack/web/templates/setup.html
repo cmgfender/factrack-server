@@ -49,7 +49,7 @@
       <label class="choice"><input type="radio" name="ai" value="gemini"><div><b>Gemini (Google)</b><span>Paste a key from Google AI Studio (aistudio.google.com).</span></div></label>
       <label class="choice"><input type="radio" name="ai" value="openai"><div><b>Any OpenAI-compatible API</b><span>OpenAI, OpenRouter, LM Studio, vLLM and others.</span></div></label>
       <label class="choice"><input type="radio" name="ai" value="ollama"><div><b>Ollama on your network</b><span>Uses a model running on your network. Review the facts before sharing them.</span></div></label>
-      <div id="ai-fields" class="stack" hidden>
+      <div id="ai-fields" class="stack" data-enter="#ai-test" hidden>
         <div class="grid2">
           <div><label for="ai-model">Model</label><input type="text" id="ai-model"><div class="hint" id="ai-model-hint"></div></div>
           <div id="ai-url-wrap"><label for="ai-url">API base URL</label><input type="url" id="ai-url"></div>
@@ -114,9 +114,9 @@
       <div class="msg" id="try-msg" role="status" hidden></div>
       <div id="try-notes"></div>
       <label class="choice" id="add-all-row" hidden><input type="checkbox" id="add-all"><div><b id="add-all-title"></b><span id="add-all-help"></span></div></label>
-      <div class="stack" id="pw-box">
+      <div class="stack" id="pw-box" data-enter="#finish">
         <div><label for="pw-new">Password for these pages (recommended)</label>
-        <input type="password" id="pw-new" autocomplete="new-password" placeholder="At least 8 characters"></div>
+        <input type="password" id="pw-new" data-peek autocomplete="new-password" placeholder="At least 8 characters"></div>
         <div class="hint">Without one, anyone on your network can open these pages and change settings. Your media apps and
           player apps keep working without it. You can set or change it later in Settings.</div>
       </div>
@@ -405,13 +405,15 @@ async function loadSuggestions(again = false) {
       : looking ? `Looking up ${looking === 1 ? "1 title" : looking + " titles"} by name to find ${looking === 1 ? "its" : "their"} facts. You can wait here or finish setup: it goes on by itself.`
       : !r.sources.length ? "No communities enabled. You can still try a title."
       : r.sources.some(s => s.state !== "current") ? "The community's list can't be reached just now. Is this server on the internet?"
+      : unknown ? (S.sources[0]?.kind === "files" ? "Factrack couldn't tell which titles these are. Finish setup, then use Fix match in the Library."
+        : `${mediaName(S.sources[0]?.kind)} hasn't matched any of these titles, so Factrack can't tell what they are. In ${mediaName(S.sources[0]?.kind)}, turn on a metadata downloader for the library and refresh its metadata. Facts come by themselves after that.`)
       : "No community matches yet. You can still try a title.";
-    if (lastChoices) drawChoices();
-  } catch (e) {
     if (n && looking) hint.textContent += ` ${looking === 1 ? "1 more is" : looking + " more are"} still being looked up by name.`;
-    if (id === catalogId) hint.textContent = "Community lists unavailable. You can still search your library.";
+    if (lastChoices) drawChoices();
     // Names are looked up one by one: show each title as soon as it's known, without having to search again.
     if (looking) catalogTimer = setTimeout(() => { if (step === 4) { loadSuggestions(true); refreshChoices(); } }, 4000);
+  } catch (e) {
+    if (id === catalogId) hint.textContent = "Community lists unavailable. You can still search your library.";
   }
 }
 const checkedAt = () => { const h = S.schedule_hour ?? 3; return `${h % 12 || 12} ${h < 12 ? "AM" : "PM"}`; };
@@ -458,8 +460,6 @@ async function search() {
   lastChoices = r.items;
   drawChoices();
 }
-let visibleChoices = [];
-function drawChoices() {
 // The same search again, in place: nothing flickers, and a title being tried stays as it is.
 async function refreshChoices() {
   if (!lastChoices || requesting.size) return;
@@ -469,6 +469,8 @@ async function refreshChoices() {
     if (id === searchId) { lastChoices = r.items; drawChoices(); }
   } catch (e) {}
 }
+let visibleChoices = [];
+function drawChoices() {
   const query = $("#try-q").value.trim();
   const first = query ? [] : suggestions?.suggestions || [];
   const keys = new Set(first.map(it => it.rating_key));
