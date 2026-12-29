@@ -332,6 +332,16 @@ def check_first_day(browser, root: Path):
             wait_until(lambda: server.started, "first day fixture did not start")
             url = f"http://127.0.0.1:{sock.getsockname()[1]}"
             page.goto(url + "/")
+            other = browser.new_page()
+            other.goto(url + "/setup")
+            other.get_by_role("button", name="Change folders").or_(other.locator("input[value=jellyfin]")).first.wait_for()
+            if not other.locator("input[value=jellyfin]").is_visible():
+                other.get_by_role("button", name="Change folders").click()
+            other.locator("input[value=jellyfin]").check()
+            other.locator("[data-x=url]").fill("http://127.0.0.1:9")
+            other.locator("[data-x=url]").press("Enter")
+            expect(other.locator("[data-x=msg]")).to_be_visible()
+            other.close()
             page.locator("#next-0").click()
             expect(page.locator("#libs")).to_contain_text("1 title in")
             for n in (1, 2, 3):

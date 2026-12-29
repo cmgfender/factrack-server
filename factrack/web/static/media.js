@@ -78,7 +78,7 @@ function serverConnect(el, kind, onDone) {
   const name = mediaName(kind);
   el.innerHTML = `<div class="stack">
     <div class="msg">${esc(name)} support is experimental: it works, but it's newer and less tested than Plex.</div>
-    <div><label>${esc(name)} address</label><div class="row"><input type="url" autocapitalize="off" autocorrect="off" spellcheck="false" class="grow" data-x="url" placeholder="http://192.168.1.10:8096">
+    <div><label>${esc(name)} address</label><div class="row" data-enter="[data-x=check]"><input type="url" autocapitalize="off" autocorrect="off" spellcheck="false" class="grow" data-x="url" placeholder="http://192.168.1.10:8096">
       <button class="btn" data-x="check">Connect</button></div>
       <div class="hint">The address you open ${esc(name)} at in a browser, with its port (usually 8096).</div></div>
     <div class="msg" data-x="msg" hidden></div>
