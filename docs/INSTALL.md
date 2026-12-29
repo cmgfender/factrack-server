@@ -61,6 +61,23 @@ docker compose logs --tail 50 factrack
 
 If you prefer one command, use the [Docker example](../README.md#run-it-on-unraid-or-any-docker-host). That example uses Unraid paths and IDs. On another Linux host, change the source paths and add `-e PUID=1000 -e PGID=1000` before the image name, substituting the correct IDs. Use `docker logs --tail 50 factrack` to check startup.
 
+## Lock the container down (optional)
+
+Factrack needs no administrator rights. If your settings folder already belongs to the user you run it as, you can start it as that user, with everything else taken away. Add this to the service in `compose.yaml` and remove `PUID` and `PGID`:
+
+```yaml
+    user: "1000:1000"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+```
+
+Only `/config` and your media folders can then be written to.
+
 ## Map the same files
 
 Imagine the file on disk is `/mnt/user/media/Movies/Arrival (2016)/Arrival (2016).mkv`. Two containers can give that file different names.
@@ -97,6 +114,8 @@ A tag selects the image to pull. [Update the running container](ADMIN.md#update-
 Set a password in the wizard or **Settings → Password**. Without one, anyone who can reach the pages can change settings. The password covers the web pages. Player endpoints under `/api/v1` have their own access rules. Keep the service private. See [SECURITY.md](../SECURITY.md).
 
 - Without a password, use a LAN IP, a bare hostname such as `tower`, or a supported home-network name ending in `.local`, `.lan`, `.home.arpa` or `.ts.net`. Set a password locally before using a custom domain. `FACTRACK_ALLOWED_HOSTS` can allow a specific hostname and does not authenticate visitors.
+- With a password and your own domain, set `FACTRACK_ALLOWED_HOSTS` to that domain too. Other domains pointed at your server are then refused.
+- To show Factrack inside a dashboard such as Organizr or Homarr, set `FACTRACK_ALLOWED_FRAMES` to the dashboard's address, for example `https://dash.example.com` or `http://192.168.1.9:7575`. Separate several with commas. Other sites can't show Factrack's pages inside theirs.
 - To serve the UI under `https://media.example.com/factrack`, set `FACTRACK_BASE_PATH=/factrack`. Include that prefix in phone links and plugin addresses. The proxy can keep or strip the prefix.
 - If pages load but edits fail, preserve the original host, port and protocol at the proxy. For nginx, pass `proxy_set_header Host $http_host;` and the correct `X-Forwarded-Proto`. Check the result by saving one setting.
 - Ten failed passwords in ten minutes pause sign-in for ten minutes. If you own the server and lost access, stop the container, back up `/config/settings.json` privately, remove only the `ui_password_hash` property with a JSON editor and restart on a trusted LAN. Set a new password immediately.

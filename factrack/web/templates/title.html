@@ -111,8 +111,8 @@
 </div>
 {% endblock %}
 {% block scripts %}
-<script>
-const KEY = "{{ key }}";
+<script nonce="{{ request.state.nonce }}">
+const KEY = {{ key|tojson }};
 let D, T, SUBS = [], APP = "Plex";
 // Plain files: say which title a file is (search by name, or paste an IMDb id). Media servers fix matches themselves.
 function fixMatch() {

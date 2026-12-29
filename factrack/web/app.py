@@ -12,6 +12,7 @@ import marshal
 import os
 import random
 import re
+import secrets
 import threading
 import time
 from contextlib import contextmanager
@@ -40,7 +41,7 @@ from .. import media as media_mod
 from ..llm import AI_DEFAULTS, ai_mismatch, explain as explain_ai_error, replacement_model
 from ..config import TRACK_KEY, Store
 from ..logs import version as _version
-from ..addresses import own_machine, pasted, shown, tidy, trouble, usable
+from ..addresses import own_machine, pasted, shown, tidy, trouble, unmasked, usable
 from ..service import (CANT_SEE, NOT_KEPT, PICTURES_INSIDE, RESUMED, LibrarySelectionError, Service, count_unchecked,
                        friendly, listed_titles, media_trouble, title_row)
 from ..writing import cannot_write, disk_trouble
@@ -203,6 +204,38 @@ class _BodyLimit:
         await self.app(scope, replay, send)
 
 
+class _PageRules:
+    """What a browser may do with an answer. Pages: run only the scripts this server put there (each answer has its own
+    mark, `nonce`, on its script tags), ask only this server, and be shown inside no other site's page, where a hidden
+    frame could borrow your clicks. FACTRACK_ALLOWED_FRAMES adds a dashboard's address. Everything else is read as the
+    type it says it is."""
+
+    def __init__(self, app):
+        self.app = app
+        self.frames = " ".join(["'self'", *auth.allowed_frames()])
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        nonce = secrets.token_urlsafe(16)
+        scope.setdefault("state", {})["nonce"] = nonce
+
+        async def ruled(message):
+            if message["type"] == "http.response.start":
+                had = {k.lower(): v for k, v in message.get("headers", [])}
+                add = [(b"x-content-type-options", b"nosniff"), (b"referrer-policy", b"same-origin")]
+                if had.get(b"content-type", b"").startswith(b"text/html"):
+                    add.append((b"content-security-policy", (
+                        f"default-src 'self'; script-src 'self' 'nonce-{nonce}'; style-src 'self' 'unsafe-inline'; "
+                        "img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; "
+                        f"frame-ancestors {self.frames}").encode()))
+                    if self.frames == "'self'":
+                        add.append((b"x-frame-options", b"SAMEORIGIN"))
+                message = {**message, "headers": [*message.get("headers", []), *((k, v) for k, v in add if k not in had)]}
+            await send(message)
+        await self.app(scope, receive, ruled)
+
+
 class _Unchanged:
     """An ETag on the facts and lists apps ask for again and again, and an empty 304 when theirs is still current: a
     phone that checks a title for new facts gets a few bytes instead of the whole track."""
@@ -299,7 +332,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     async def signed_in(request: Request, call_next):
         """With a password set (Settings > Password), every page and settings call needs the sign-in cookie."""
         s = store.settings
-        if s.ui_password_hash and not auth.is_open(request.url.path):
+        if s.ui_password_hash and not auth.is_open(request.scope["path"]):
             got = request.cookies.get(auth.COOKIE, "")
             if not auth.session_ok(got, s.ui_password_hash, s.session_secret):
                 if request.method == "GET" and not request.url.path.startswith("/api/"):
@@ -424,6 +457,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     # Big lists (a Library of thousands of titles) go out compressed; a phone on Wi-Fi notices.
     app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=3)
     app.add_middleware(_BodyLimit)  # a body that's too big is refused before anything reads it
+    app.add_middleware(_PageRules)
     app.add_middleware(_HeadAsGet)
     app.add_middleware(_BasePath, base=BASE)  # outermost: takes a reverse proxy's sub-path off first
     app.mount("/static", _CachedStatic(directory=HERE / "static"), name="static")
@@ -452,18 +486,26 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         (a private address) is every visitor's address at once, so the address it reports for the visitor counts
         instead: the last one in X-Forwarded-For, the one the proxy itself added. Anything else, and anyone
         reaching the server directly, counts as the address they connect from, so the header can't be used to
-        pose as someone else."""
+        pose as someone else. An IPv6 connection has billions of addresses of its own: it counts as one visitor."""
+        def one(host: str) -> str:
+            try:
+                ip = ipaddress.ip_address(host.strip("[]"))
+            except ValueError:
+                return host
+            if ip.version == 4 or ip.ipv4_mapped or not ip.is_global:
+                return host
+            return str(ipaddress.ip_network((int(ip), 64), strict=False))
         peer = request.client.host if request.client else ""
         last = (request.headers.get("x-forwarded-for") or "").split(",")[-1].strip()
         if not last:
-            return peer
+            return one(peer)
         try:
             near = ipaddress.ip_address(peer)
             near = getattr(near, "ipv4_mapped", None) or near
             ipaddress.ip_address(last.strip("[]"))
         except ValueError:
-            return peer
-        return f"{peer} for {last}" if near.is_private or near.is_loopback or near.is_link_local else peer
+            return one(peer)
+        return f"{peer} for {one(last)}" if near.is_private or near.is_loopback or near.is_link_local else one(peer)
 
     scan_lock, last_scan_try = threading.Lock(), [float("-inf")]
 
@@ -580,6 +622,17 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 changes[secret] = ""  # (taken away, not left alone)
             elif secret in changes and not changes[secret]:
                 changes.pop(secret)  # blank means "keep what's saved"
+        try:  # an address the page got without its password (Settings.public) comes back with it
+            known = store.settings.addresses()
+            for k in ("ai_base_url", "community_url"):
+                if k in changes:
+                    changes[k] = unmasked(changes[k], known)
+            if isinstance(changes.get("community_extra"), list):
+                changes["community_extra"] = [
+                    {**e, "url": unmasked(e.get("url"), known), "name": shown(e["name"]) if isinstance(e.get("name"), str) else e.get("name")}
+                    if isinstance(e, dict) else e for e in changes["community_extra"]]
+        except ValueError as e:
+            raise HTTPException(400, str(e))
         pasted_key = changes.get("ai_api_key") or ""  # typed with this change, not a saved one brought back below
         if (changes.get("notes_level", LEVELS_DEFAULT) not in AMOUNTS or changes.get("notes_set", "official") not in SETS
                 or changes.get("notes_source", "both") not in SOURCES):
@@ -641,7 +694,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                     raise HTTPException(400, f"{url!r} has a typo in it")
                 if not (repo or url):
                     continue
-                extras.append({"name": (e.get("name") or repo or url).strip(), "repo": repo,
+                extras.append({"name": (e.get("name") or repo or shown(url)).strip(), "repo": repo,
                                "url": url or f"https://raw.githubusercontent.com/{repo}/dist",
                                "enabled": e.get("enabled", True) is not False})
             changes["community_extra"] = extras
@@ -1270,7 +1323,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     backup_lock = threading.Lock()
 
     @app.post("/api/ui/backup")
-    def download_backup(body: dict = Body(default={})):
+    def download_backup(request: Request, body: dict = Body(default={})):
         """Settings, facts and each title's status in one file. Sign-ins and keys only with the server's password: on
         a server without one, anyone on the network could take them."""
         sign_ins = body.get("sign_ins") is True
@@ -1278,7 +1331,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             if not store.settings.ui_password_hash:
                 raise HTTPException(400, "Set a password first (Settings › Password). Without one, anyone on your network "
                                     "could download your sign-ins and keys.")
-            if not auth.check_password(str(body.get("password") or ""), store.settings.ui_password_hash):
+            if not _right_password(request, body.get("password")):
                 raise HTTPException(403, "The password isn't right.")
         with backup_lock:
             data = backup_mod.make(store, with_secrets=sign_ins)
@@ -2531,6 +2584,17 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         hops += [h for h in (request.headers.get("x-real-ip") or "").split(",") if h.strip()]
         if not all(private(h) for h in hops):
             raise HTTPException(403, "Videos play only on your own network")
+        _known_address(request)
+
+    def _known_address(request: Request) -> None:
+        """What you own isn't told to a web page that pointed its own domain at this server (DNS rebinding): to a
+        browser that page is this server, and it is on your network. With a password set, your own domain can't be told
+        from a stranger's unless FACTRACK_ALLOWED_HOSTS names it."""
+        host = request.headers.get("host") or ""
+        if (not store.settings.ui_password_hash or auth.allowed_hosts()) and not auth.host_is_local(host):
+            log.warning("Refused %s at address %s", request.scope["path"], host[:200])
+            raise HTTPException(403, "Refused: use Factrack's home-network address, or add this address to "
+                                     "FACTRACK_ALLOWED_HOSTS.")
 
     def _file_version(it, version: int) -> Path:
         videos = service.local_videos(it) if it else []
@@ -2618,8 +2682,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         return hit
 
     @app.get("/api/v1/match")
-    def match(name: str = "", hash: str = "", size: int = 0):
+    def match(request: Request, name: str = "", hash: str = "", size: int = 0):
         """Which title is this file? From its path or name and/or its hash and size (SPEC 10, Appendix D)."""
+        _known_address(request)
         if not name and not hash:
             raise HTTPException(400, "Give the file's name, its hash and size, or both")
         if hash and not re.fullmatch(r"[0-9a-fA-F]{16}", hash):
@@ -2875,24 +2940,42 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     # lock the owner out from their own devices. Guessing from many addresses at once meets a higher limit for all.
     wrong_tries: dict[str, list[float]] = {}
     WRONG_EACH, WRONG_ALL, WRONG_WINDOW_S = 10, 100, 600
+    tries_lock = threading.Lock()
+
+    def _right_password(request: Request, password) -> bool:
+        """Every place that asks for the password counts here. A try counts before it is checked: a burst sent all at
+        once was checked whole, before the first of it had counted."""
+        now, addr = time.time(), _visitor(request)
+        # A device at home that connects directly meets its own limit only: guessing from outside can't lock it out.
+        # (One a proxy speaks for may be anyone.)
+        try:
+            ip = ipaddress.ip_address(addr)
+            home = ip.is_private or ip.is_loopback or ip.is_link_local
+        except ValueError:
+            home = False
+        with tries_lock:
+            for a in list(wrong_tries):
+                wrong_tries[a] = [t for t in wrong_tries[a] if 0 <= now - t < WRONG_WINDOW_S]
+                if not wrong_tries[a]:
+                    del wrong_tries[a]
+            if len(wrong_tries.get(addr, [])) >= WRONG_EACH or not home and sum(map(len, wrong_tries.values())) >= WRONG_ALL:
+                raise HTTPException(429, "Too many wrong passwords. Wait 10 minutes, then try again.")
+            wrong_tries.setdefault(addr, []).append(now)
+        if auth.check_password(str(password or ""), store.settings.ui_password_hash):
+            with tries_lock:
+                if now in wrong_tries.get(addr, []):
+                    wrong_tries[addr].remove(now)
+            return True
+        time.sleep(1)  # slows down guessing
+        log.warning("Wrong password from %s", addr or "an unknown address")
+        return False
 
     @app.post("/api/ui/login")
     def login(request: Request, body: dict = Body(...)):
         s = store.settings
         if not s.ui_password_hash:
             return {"ok": True}
-        now = time.time()
-        for a in list(wrong_tries):
-            wrong_tries[a] = [t for t in wrong_tries[a] if 0 <= now - t < WRONG_WINDOW_S]
-            if not wrong_tries[a]:
-                del wrong_tries[a]
-        addr = _visitor(request)
-        if len(wrong_tries.get(addr, [])) >= WRONG_EACH or sum(map(len, wrong_tries.values())) >= WRONG_ALL:
-            raise HTTPException(429, "Too many wrong passwords. Wait 10 minutes, then try again.")
-        if not auth.check_password(str(body.get("password") or ""), s.ui_password_hash):
-            wrong_tries.setdefault(addr, []).append(now)
-            time.sleep(1)  # slows down guessing
-            log.warning("Wrong password on the sign-in page from %s", addr or "an unknown address")
+        if not _right_password(request, body.get("password")):
             raise HTTPException(401, "That password isn't right.")
         return _signed_in(JSONResponse({"ok": True}), request)
 
@@ -2909,7 +2992,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         new = body.get("new")
         if not isinstance(new, str):
             raise HTTPException(400, "Enter a new password or choose Remove password.")
-        if s.ui_password_hash and not auth.check_password(str(body.get("current") or ""), s.ui_password_hash):
+        if s.ui_password_hash and not _right_password(request, body.get("current")):
             raise HTTPException(403, "The current password isn't right.")
         if new and len(new) < 8:
             raise HTTPException(400, "Use at least 8 characters.")
