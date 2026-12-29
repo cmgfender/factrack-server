@@ -1819,13 +1819,18 @@ def test_a_number_without_end_in_the_settings_file_doesnt_stop_the_server(tmp_pa
     assert (st.settings.max_notes, st.settings.plex_token) == (40, "keep-me")
 
 
-def test_a_moved_folder_keeps_its_files_ours_when_another_copy_takes_its_place(home):
+@pytest.mark.parametrize("same_first", [False, True])
+def test_a_moved_folder_keeps_its_files_ours_when_another_copy_takes_its_place(home, same_first):
     """The film's folder moved, and Radarr saved another copy where it was, before anyone looked."""
     old = home.film(1).parent
     moved = old.rename(old.with_name(old.name + " moved"))
     shutil.copytree(moved, old, ignore=lambda _, names: [n for n in names if ".zxx." in n or ".mis." in n])
+    if same_first:  # the copy gets the very same files, and others later, while the moved folder is still unread
+        home.svc.rerender_all()
     home.repo.bundles["movies/tt0000001"]["notes"][0]["text"] = "Corrected."
     home.svc.forget_community(None)
+    if same_first:
+        home.svc.rerender_all()
     home.day()
     assert [i["state"]["status"] for i in home.c.get("/api/ui/items").json()["items"]] == ["ready"] * len(home.svc.items)
     for folder in (old, moved):

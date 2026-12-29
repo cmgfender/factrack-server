@@ -3604,16 +3604,17 @@ class Service:
                 index.setdefault(now, set()).add(receipt)
 
     def _write_receipt(self, path: Path, text: str) -> None:
-        self._keep_moved_record(path, text)
+        self._keep_moved_record(path)
         self._change_receipt(self._receipt(path), text)
 
-    def _keep_moved_record(self, path: Path, text: str) -> None:
+    def _keep_moved_record(self, path: Path) -> None:
         """A folder moved elsewhere ("Movies" to "4K"), and another copy saved where it was: the new file's record took
         the place of the old one's, the only proof that the files in the moved folder are ours. That title showed an
-        error for good, and its facts were never brought up to date. Their record stays, under a name of its own."""
+        error for good, and its facts were never brought up to date. Their record stays, under a name of its own: also when
+        the new file is the same, since it may be written differently before anyone finds the moved one."""
         was = self._receipt(path)
         try:
-            if os.path.lexists(path) or not (digest := self._committed_digest(was)) or digest.decode() in text:
+            if os.path.lexists(path) or not (digest := self._committed_digest(was)):
                 return
             kept = was.with_name(hashlib.sha256(b"moved:" + digest).hexdigest())
             if not kept.exists():
