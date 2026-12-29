@@ -47,7 +47,7 @@
 </div>
 {% endblock %}
 {% block scripts %}
-<script>
+<script nonce="{{ request.state.nonce }}">
 const PAGE = 200;  // drawing thousands of rows at once makes the page slow; more come on request
 const OVERVIEW = [["", "All titles"], ["community", "Community matches"], ["available", "Available to add"], ["ready", "Ready to watch"]];
 const FILTERS = [...OVERVIEW, ["no-subs", "Need subtitles"], ["community-subs", "Matches needing subtitles"], ["has", "Has facts"], ["none", "No facts yet"], ["progress", "In progress"],
@@ -127,15 +127,15 @@ function noteCell(it) {
   return (n ?? "") + (u ? ` <span class="badge warn" title="Written by AI and not yet checked by a person. Open the title to check them.">${u} AI, not checked</span>` : "");
 }
 function action(it) {
-  if (!it.track_key) return `<a class="btn small ghost" href="{{ base }}/title/${it.rating_key}" title="${it.source === "files" ? "Factrack couldn't tell which title this file is" : esc(it.app) + " hasn't matched this title"}, so there are no facts to get. Open it to see how to fix that.">${it.source === "files" ? "Fix match" : "How to fix"}</a>`;
+  if (!it.track_key) return `<a class="btn small ghost" href="{{ base }}/title/${encodeURIComponent(it.rating_key)}" title="${it.source === "files" ? "Factrack couldn't tell which title this file is" : esc(it.app) + " hasn't matched this title"}, so there are no facts to get. Open it to see how to fix that.">${it.source === "files" ? "Fix match" : "How to fix"}</a>`;
   const s = status(it);
-  if (s === "no-subs") return `<a class="btn small" href="{{ base }}/title/${it.rating_key}">Subtitle help</a>`;
-  if (OWN_ONLY && s === "missing" && NO_AI) return `<a class="btn small ghost" href="{{ base }}/title/${it.rating_key}">How to add some</a>`;
+  if (s === "no-subs") return `<a class="btn small" href="{{ base }}/title/${encodeURIComponent(it.rating_key)}">Subtitle help</a>`;
+  if (OWN_ONLY && s === "missing" && NO_AI) return `<a class="btn small ghost" href="{{ base }}/title/${encodeURIComponent(it.rating_key)}">How to add some</a>`;
   if (covered(it) && !OWN_ONLY && ["new", "missing", "no-sources"].includes(s))
-    return `<button class="btn small" data-run="${it.rating_key}" data-community title="Uses facts the community already has.">Get facts <small>Free</small></button>`;
+    return `<button class="btn small" data-run="${esc(it.rating_key)}" data-community title="Uses facts the community already has.">Get facts <small>Free</small></button>`;
   if (unlisted(it) && s === "missing" && NO_AI)
-    return `<a class="btn small ghost" href="{{ base }}/title/${it.rating_key}">How to add some</a>`;
-  return `<button class="btn small" title="${s === "ready" ? "Look again for new community facts (and AI facts, if allowed)" : "Find facts for this title"}" data-run="${it.rating_key}" ${["queued", "working"].includes(s) ? "disabled" : ""}>${s === "ready" ? "Update" : "Get facts"}</button>`;
+    return `<a class="btn small ghost" href="{{ base }}/title/${encodeURIComponent(it.rating_key)}">How to add some</a>`;
+  return `<button class="btn small" title="${s === "ready" ? "Look again for new community facts (and AI facts, if allowed)" : "Find facts for this title"}" data-run="${esc(it.rating_key)}" ${["queued", "working"].includes(s) ? "disabled" : ""}>${s === "ready" ? "Update" : "Get facts"}</button>`;
 }
 // Every community answered and none has this title.
 const unlisted = it => it.track_key && !covered(it) && catalog?.sources.length && catalog.sources.every(s => s.state === "current");
@@ -154,7 +154,7 @@ function row(it, name, art = false) {
   // "No subtitles" and its Subtitle help button say it all: the file's name and the how-to are on the title's page.
   const plain = status(it) === "no-subs" && /^No English text subtitles found for /.test(it.state.message || "");
   const message = available || usual || plain ? "" : it.state.message || "";
-  return `<tr${art ? ' class="art"' : ""}><td class="t"><div class="named"><div class="grow"><a href="{{ base }}/title/${it.rating_key}">${esc(name)}</a>${unlisted(it) ? '<div class="m">No community match</div>' : communityLine(it, catalog)}${w ? `<div class="m">${esc(w)}</div>` : ""}</div>${art ? `<a class="toposter" href="{{ base }}/title/${it.rating_key}" tabindex="-1" aria-hidden="true">${poster(it)}</a>` : ""}</div></td>
+  return `<tr${art ? ' class="art"' : ""}><td class="t"><div class="named"><div class="grow"><a href="{{ base }}/title/${encodeURIComponent(it.rating_key)}">${esc(name)}</a>${unlisted(it) ? '<div class="m">No community match</div>' : communityLine(it, catalog)}${w ? `<div class="m">${esc(w)}</div>` : ""}</div>${art ? `<a class="toposter" href="{{ base }}/title/${encodeURIComponent(it.rating_key)}" tabindex="-1" aria-hidden="true">${poster(it)}</a>` : ""}</div></td>
     <td>${available ? '<span class="pill available">Available to add</span>' : pill(!it.track_key && status(it) === "new" ? "unmatched" : status(it))}${it.state.notes ? `<span class="mobile-notes"> · ${it.state.notes} shown</span>` : ""}${message ? `<div class="m clip" title="${esc(message)}">${esc(message)}</div>` : ""}</td>
     <td>${noteCell(it)}</td><td style="text-align:right">${action(it)}</td></tr>`;
 }
@@ -354,7 +354,7 @@ function bind(list) {
     b.disabled = true;
     jobMessage("");
     try {
-      const result = await api(`/api/ui/items/${b.dataset.run}/run${b.hasAttribute("data-community") ? "?community=true" : ""}`, { method: "POST" });
+      const result = await api(`/api/ui/items/${encodeURIComponent(b.dataset.run)}/run${b.hasAttribute("data-community") ? "?community=true" : ""}`, { method: "POST" });
       lastRequest = b.dataset.run;
       const item = ITEMS.find(it => it.rating_key === lastRequest);
       if (item) item.state = result;

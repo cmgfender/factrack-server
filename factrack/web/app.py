@@ -12,6 +12,7 @@ import marshal
 import os
 import random
 import re
+import secrets
 import threading
 import time
 from contextlib import contextmanager
@@ -200,6 +201,38 @@ class _BodyLimit:
             return await receive()
 
         await self.app(scope, replay, send)
+
+
+class _PageRules:
+    """What a browser may do with an answer. Pages: run only the scripts this server put there (each answer has its own
+    mark, `nonce`, on its script tags), ask only this server, and be shown inside no other site's page, where a hidden
+    frame could borrow your clicks. FACTRACK_ALLOWED_FRAMES adds a dashboard's address. Everything else is read as the
+    type it says it is."""
+
+    def __init__(self, app):
+        self.app = app
+        self.frames = " ".join(["'self'", *auth.allowed_frames()])
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        nonce = secrets.token_urlsafe(16)
+        scope.setdefault("state", {})["nonce"] = nonce
+
+        async def ruled(message):
+            if message["type"] == "http.response.start":
+                had = {k.lower(): v for k, v in message.get("headers", [])}
+                add = [(b"x-content-type-options", b"nosniff"), (b"referrer-policy", b"same-origin")]
+                if had.get(b"content-type", b"").startswith(b"text/html"):
+                    add.append((b"content-security-policy", (
+                        f"default-src 'self'; script-src 'self' 'nonce-{nonce}'; style-src 'self' 'unsafe-inline'; "
+                        "img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; "
+                        f"frame-ancestors {self.frames}").encode()))
+                    if self.frames == "'self'":
+                        add.append((b"x-frame-options", b"SAMEORIGIN"))
+                message = {**message, "headers": [*message.get("headers", []), *((k, v) for k, v in add if k not in had)]}
+            await send(message)
+        await self.app(scope, receive, ruled)
 
 
 class _Unchanged:
@@ -423,6 +456,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     # Big lists (a Library of thousands of titles) go out compressed; a phone on Wi-Fi notices.
     app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=3)
     app.add_middleware(_BodyLimit)  # a body that's too big is refused before anything reads it
+    app.add_middleware(_PageRules)
     app.add_middleware(_HeadAsGet)
     app.add_middleware(_BasePath, base=BASE)  # outermost: takes a reverse proxy's sub-path off first
     app.mount("/static", _CachedStatic(directory=HERE / "static"), name="static")

@@ -7,7 +7,7 @@
 <div id="api"><p class="empty" role="status">Loading…</p></div>
 {% endblock %}
 {% block scripts %}
-<script>
+<script nonce="{{ request.state.nonce }}">
 const GROUPS = [["Facts for a title", p => /^\/api\/v1\/(tracks|highlights|match)/.test(p)], ["Facts for a title in your library", p => /^\/api\/v1\/(plex\/\{|media)/.test(p) && !p.endsWith("/webhook")],
   ["Now playing and pairing", p => /^\/api\/v1\/(pair|now-playing)/.test(p)], ["This server", () => true]];
 // Only what apps use: the server's own pages and their private calls aren't an API.

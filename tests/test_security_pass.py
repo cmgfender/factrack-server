@@ -173,3 +173,31 @@ def test_a_domain_pointed_at_this_server_cannot_read_what_you_own(made, monkeypa
     ("evil.example", False), ("", False), ("tower:80:80", False)])
 def test_only_a_whole_home_address_is_one(host, ok):
     assert auth.host_is_local(host) is ok
+
+
+# ---- what a browser may do with a page ----
+
+def test_pages_run_only_their_own_scripts_and_cannot_be_framed(made):
+    app, _, _ = made
+    seen = set()
+    for path in ("/", "/setup", "/settings", "/now", "/watch", "/login", "/api/docs", "/title/nope", "/nope"):
+        r = client(app).get(path, headers={"accept": "text/html"})
+        policy = r.headers["content-security-policy"]
+        nonce = re.search(r"script-src 'self' 'nonce-([\w-]+)'", policy)[1]
+        assert "frame-ancestors 'self'" in policy and r.headers["x-frame-options"] == "SAMEORIGIN"
+        tags = re.findall(r"<script[^>]*>", r.text)
+        assert all(f'nonce="{nonce}"' in t for t in tags), path
+        assert not re.search(r"<[a-z][^>]*\son[a-z]+=", r.text), path
+        seen.add(nonce)
+    assert len(seen) == 9
+    api = client(app).get("/api/v1/status").headers
+    assert api["x-content-type-options"] == "nosniff" and api["referrer-policy"] == "same-origin"
+
+
+def test_a_dashboard_can_be_allowed_to_show_the_pages(tmp_path, monkeypatch):
+    monkeypatch.setenv("FACTRACK_ALLOWED_FRAMES", "https://dash.example.com/, bad; script-src *, http://192.168.1.9:7575")
+    app, _, _ = make(tmp_path, monkeypatch)
+    r = client(app).get("/setup")
+    assert r.headers["content-security-policy"].endswith(
+        "frame-ancestors 'self' https://dash.example.com http://192.168.1.9:7575")
+    assert "x-frame-options" not in r.headers
