@@ -146,3 +146,30 @@ def test_a_borrowed_browser_cannot_guess_the_password_from_settings(made):
     codes = [c.post("/api/ui/backup", json={"sign_ins": True, "password": f"no {i}"}).status_code for i in range(5)]
     codes += [c.post("/api/ui/password", json={"new": "", "current": f"no {i}"}).status_code for i in range(6)]
     assert codes == [403] * 10 + [429]
+
+
+# ---- DNS rebinding ----
+
+PRIVATE_CALLS = ["/api/v1/media/files", "/api/v1/media/files/x/stream", "/api/v1/media/files/x/subtitles",
+                 "/api/v1/match?name=Heat+(1995).mkv"]
+
+
+@pytest.mark.parametrize("path", PRIVATE_CALLS)
+def test_a_domain_pointed_at_this_server_cannot_read_what_you_own(made, monkeypatch, path):
+    app, store, _ = made
+    assert client(app, host="evil.example:8642").get(path).status_code == 403
+    assert client(app).get(path).status_code != 403
+    monkeypatch.setenv("FACTRACK_ALLOWED_HOSTS", "media.example.com")
+    assert client(app, host="media.example.com").get(path).status_code != 403
+    store.update_settings(ui_password_hash=auth.hash_password("correct horse"))
+    assert client(app, host="evil.example:8642").get(path).status_code == 403
+    monkeypatch.delenv("FACTRACK_ALLOWED_HOSTS")  # an app behind your own domain goes on working with a password set
+    assert client(app, host="media.example.com").get(path).status_code != 403
+
+
+@pytest.mark.parametrize("host, ok", [
+    ("192.168.1.5:8642", True), ("tower", True), ("Tower.local:8642", True), ("[fd00::5]:8642", True), ("fd00::5", True),
+    ("my_nas:8642", True), ("tower.", True), ("[::1].evil.example", False), ("tower/x?", False), ("a@tower", False),
+    ("evil.example", False), ("", False), ("tower:80:80", False)])
+def test_only_a_whole_home_address_is_one(host, ok):
+    assert auth.host_is_local(host) is ok

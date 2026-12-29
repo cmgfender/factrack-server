@@ -298,7 +298,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     async def signed_in(request: Request, call_next):
         """With a password set (Settings > Password), every page and settings call needs the sign-in cookie."""
         s = store.settings
-        if s.ui_password_hash and not auth.is_open(request.url.path):
+        if s.ui_password_hash and not auth.is_open(request.scope["path"]):
             got = request.cookies.get(auth.COOKIE, "")
             if not auth.session_ok(got, s.ui_password_hash, s.session_secret):
                 if request.method == "GET" and not request.url.path.startswith("/api/"):
@@ -2533,6 +2533,17 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         hops += [h for h in (request.headers.get("x-real-ip") or "").split(",") if h.strip()]
         if not all(private(h) for h in hops):
             raise HTTPException(403, "Videos play only on your own network")
+        _known_address(request)
+
+    def _known_address(request: Request) -> None:
+        """What you own isn't told to a web page that pointed its own domain at this server (DNS rebinding): to a
+        browser that page is this server, and it is on your network. With a password set, your own domain can't be told
+        from a stranger's unless FACTRACK_ALLOWED_HOSTS names it."""
+        host = request.headers.get("host") or ""
+        if (not store.settings.ui_password_hash or auth.allowed_hosts()) and not auth.host_is_local(host):
+            log.warning("Refused %s at address %s", request.scope["path"], host[:200])
+            raise HTTPException(403, "Refused: use Factrack's home-network address, or add this address to "
+                                     "FACTRACK_ALLOWED_HOSTS.")
 
     def _file_version(it, version: int) -> Path:
         videos = service.local_videos(it) if it else []
@@ -2620,8 +2631,9 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         return hit
 
     @app.get("/api/v1/match")
-    def match(name: str = "", hash: str = "", size: int = 0):
+    def match(request: Request, name: str = "", hash: str = "", size: int = 0):
         """Which title is this file? From its path or name and/or its hash and size (SPEC 10, Appendix D)."""
+        _known_address(request)
         if not name and not hash:
             raise HTTPException(400, "Give the file's name, its hash and size, or both")
         if hash and not re.fullmatch(r"[0-9a-fA-F]{16}", hash):
