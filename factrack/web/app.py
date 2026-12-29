@@ -3125,7 +3125,14 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                         if scan_lock.locked():
                             return None
                     items = service.items
-                    return np_mod.server_sessions(rows, server.user_id, lambda it, ps: copies.resolve(items, it, ps))
+
+                    def alias_of(playing):
+                        found = copies.alias(items, playing)
+                        title = items.get(jfmod.item_key(src, found[0])) if found else None
+                        return (title, found[2]) if title is not None else None
+
+                    return np_mod.server_sessions(rows, server.user_id, lambda it, ps: copies.resolve(items, it, ps),
+                                                  alias_of)
 
                 listen = None
 
@@ -3830,9 +3837,14 @@ def library_watch(store: Store, service: Service, last: dict) -> list[str]:
     if mark == before and not unmatched:
         try:
             unread = service.unread_titles(since - 120) - elsewhere
+            changed = False
+            if not unread and (service.current is not None or not service.queue.empty()):
+                last["looked"] = since  # (each title written is saved there again: compared once they're all done)
+            elif not unread:
+                changed = service.versions_changed(since - 120)
         except (httpx.HTTPError, OSError, ValueError):
-            last["looked"] = since  # look again next time
-        if not unread:
+            last["looked"], changed = since, False  # look again next time
+        if not unread and not changed:
             return arrived
     had = set(service.items)
     known = had if known is None else known

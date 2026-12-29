@@ -19,6 +19,7 @@ from .plex import MediaItem, PlexBadAnswer, _int, _rows, number, text, token as 
 KINDS = ("jellyfin", "emby")
 PAGE = 500
 VERSIONS_AT_ONCE = 100  # ids in one address
+SAVED_AT_ONCE = 100  # titles saved since the last look that are compared one by one
 MAX_EPISODES_PER_FILE = 10  # a file said to hold more is taken as its first episode alone (a numbering mistake)
 # A file named as the first of several parts (Jellyfin's and Emby's stacking names: cd1, dvd1, part1, pt1, disc1,
 # disk1, or part a): its other parts are worth asking for even when the item doesn't say how many there are.
@@ -99,35 +100,62 @@ def item_key(kind: str, item_id: str) -> str:
 
 
 class SessionCopies:
-    """Resolve a player's MediaSourceId against the scanned library, independent of the order in a session."""
+    """What a session plays, among the scanned titles: the title, and which of its versions. Told by the player's
+    MediaSourceId, whatever the order in a session. A version (and each later part of a split film) is an item of its
+    own there, and some players name that one: Jellyfin then says "Video" for its type and nothing else about it."""
 
     def __init__(self, kind: str):
         self.kind = kind
         self._index = (None, {})
 
+    def _aliases(self, items: dict) -> dict[str, tuple[str, str, int] | None]:
+        """Other ids a title plays under: {id: (the title's id, its version's source id, where it starts in ms)}. Made
+        once per snapshot, never by looking through the library at each poll."""
+        snapshot, aliases = self._index
+        if snapshot is items:
+            return aliases
+        aliases, tracks = {}, {}
+        for item in list(items.values()):
+            ids, extra = item.extra.get("source_ids") or [], item.extra
+            parent = canonical_id(self.kind, extra.get("id"))
+            if not ids or not parent or item.rating_key != item_key(self.kind, parent):
+                continue
+            found = [(a, ids[slot], 0) for names in (ids, extra.get("source_items") or [])
+                     for slot, a in enumerate(names[:len(ids)])]
+            lengths, part_ids = extra.get("lengths") or {}, extra.get("part_ids") or {}
+            for slot, files in enumerate((extra.get("server_versions") or [])[:len(ids)]):
+                start = 0
+                for before, path in zip(files, files[1:]):
+                    if before not in lengths:
+                        break  # where this part begins isn't known: better nothing than facts at the wrong time
+                    start += lengths[before]
+                    if part_ids.get(path):
+                        found.append((canonical_id(self.kind, part_ids[path]), ids[slot], start))
+            for alias, source, start in found:
+                if not alias or alias == parent:
+                    continue
+                if alias not in aliases:
+                    aliases[alias], tracks[alias] = (parent, source, start), item.track_key
+                elif aliases[alias] and aliases[alias][0] != parent and tracks[alias] != item.track_key:
+                    aliases[alias] = None  # two different titles say it's theirs
+        self._index = (items, aliases)
+        return aliases
+
+    def alias(self, items: dict, item_id) -> tuple[str, str, int] | None:
+        """(title's id, version's source id, start in ms) for a version or later part played as an item of its own."""
+        item_id = canonical_id(self.kind, item_id)
+        if not item_id or item_key(self.kind, item_id) in items:
+            return None
+        return self._aliases(items).get(item_id)
+
     def resolve(self, items: dict, playing: dict, state: dict) -> tuple[str, int | None]:
         item_id = canonical_id(self.kind, playing.get("Id"))
         source = canonical_id(self.kind, state.get("MediaSourceId"))
         item = items.get(item_key(self.kind, item_id))
-        if item is None and item_id:
-            # An alternate cut may have its own item ID. Index just the
-            # alternate IDs once per snapshot, never scan the library per poll.
-            snapshot, aliases = self._index
-            if snapshot is not items:
-                aliases = {}
-                for candidate in items.values():
-                    ids = candidate.extra.get("source_ids") or []
-                    parent = canonical_id(self.kind, candidate.extra.get("id"))
-                    if not ids or not parent or candidate.rating_key != item_key(self.kind, parent):
-                        continue
-                    for alias in ids:
-                        if alias and alias != parent:
-                            aliases[alias] = parent if alias not in aliases else None
-                self._index = (items, aliases)
-            if parent := aliases.get(item_id):
-                item = items.get(item_key(self.kind, parent))
-                source = source or item_id
-                item_id = parent
+        if found := self.alias(items, item_id):
+            item_id, own_source, start = found
+            item = items.get(item_key(self.kind, item_id))
+            source = own_source if start or not source else source
         ids = item.extra.get("source_ids") if item else None
         if not ids or len(ids) < 2:
             return item_id, None
@@ -267,6 +295,33 @@ class MediaServer:
         out = self._saved_since(when)
         return out | self._saved_since(when - self.clock_behind) if self.clock_behind > 60 else out
 
+    def _fields(self) -> str:
+        """Emby gives a title's year, its other versions and its number of parts in a list only when asked: without
+        AlternateMediaSources a film kept in 4K and 1080p looked like one file, and the other never got facts."""
+        return "ProviderIds,Path,MediaSources" + (
+            ",ProductionYear,AlternateMediaSources,PartCount" if self.kind == "emby" else "")
+
+    @staticmethod
+    def _version_files(it: dict) -> list[str]:
+        """The first file of each version of a title (the later parts of a split film aren't in a list)."""
+        files = list(dict.fromkeys(m["Path"] for m in _rows(it, "MediaSources")
+                                   if isinstance(m.get("Path"), str) and m["Path"]))
+        return files or ([it["Path"]] if isinstance(it.get("Path"), str) else [])
+
+    def saved_versions(self, when: float) -> dict[str, list[str]] | None:
+        """The titles this server has saved since then, each with the files of its versions. None when there are too
+        many to look at one by one: it has gone through a whole library (Jellyfin then saves every title again)."""
+        body = self._get("/Items", Recursive="true", IncludeItemTypes="Movie,Episode", Fields=self._fields(),
+                         StartIndex=0, Limit=SAVED_AT_ONCE, EnableTotalRecordCount="false", EnableImages="false",
+                         EnableUserData="false", **({"UserId": self.user_id} if self.user_id else {}),
+                         MinDateLastSaved=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(
+                             when - (self.clock_behind if self.clock_behind > 60 else 0))))
+        rows = [r for r in _rows(body, "Items") if r.get("Id")]
+        if len(rows) >= SAVED_AT_ONCE:
+            return None
+        self._links_kept(rows)
+        return {str(r["Id"]): self._version_files(r) for r in rows}
+
     def _saved_since(self, when: float) -> set[str]:
         body = self._get("/Items", Recursive="true", IncludeItemTypes="Movie,Episode", SortBy="DateCreated",
                          SortOrder="Descending", Limit="100", EnableTotalRecordCount="false", EnableImages="false",
@@ -285,14 +340,10 @@ class MediaServer:
         shows = {canonical_id(self.kind, s["Id"]): (text(s.get("Name")), _ids(s), _poster(s))
                  for s in self._all(ParentId=lib, IncludeItemTypes="Series", Fields="ProviderIds")}
         out = []
-        fields = "ProviderIds,Path,MediaSources" + (",ProductionYear" if self.kind == "emby" else "")  # (only when asked)
-        rows = self._all(ParentId=lib, IncludeItemTypes="Movie,Episode", Fields=fields)
+        rows = self._all(ParentId=lib, IncludeItemTypes="Movie,Episode", Fields=self._fields())
         self._links_kept(rows)
         for it in rows:
-            sources = _rows(it, "MediaSources")
-            files = list(dict.fromkeys(m["Path"] for m in sources if isinstance(m.get("Path"), str) and m["Path"]))
-            if not files and isinstance(it.get("Path"), str):
-                files = [it["Path"]]
+            sources, files = _rows(it, "MediaSources"), self._version_files(it)
             ids = _ids(it)
             extra = {"id": str(it["Id"]), **self._parts(it, files)}
             if len(sources) > 1 or extra.get("parts"):
@@ -300,6 +351,8 @@ class MediaServer:
                 # visible file. A split movie still occupies only one slot.
                 stacks = {group[0]: group for group in extra.get("parts", [])}
                 extra["source_ids"] = [canonical_id(self.kind, m.get("Id")) for m in sources]
+                if self.kind == "emby":  # (Jellyfin's version ids are its items' ids; Emby's are "mediasource_21")
+                    extra["source_items"] = [text(m.get("ItemId")) for m in sources]
                 extra["server_versions"] = [stacks.get(p, [p]) if isinstance(p, str) and p else []
                                             for p in (m.get("Path") for m in sources)]
                 if not sources and files:
@@ -376,7 +429,9 @@ class MediaServer:
             if not named and not (own and count > 1):
                 continue
             try:
-                body = self._get(f"/Videos/{it['Id'] if own else src.get('Id')}/AdditionalParts", userId=self.user_id)
+                # (Emby leaves out where each part is unless asked: a film's second file never got its facts)
+                body = self._get(f"/Videos/{it['Id'] if own else src.get('ItemId') or src.get('Id')}/AdditionalParts",
+                                 userId=self.user_id, Fields="Path,MediaSources")
             except (httpx.HTTPError, ValueError):
                 continue
             rows = body.get("Items") if isinstance(body, dict) else None
