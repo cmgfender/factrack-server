@@ -20,6 +20,7 @@
 - Notifications also go to Telegram, Slack, Pushover, Gotify, Apprise and private ntfy topics.
 - A Home Assistant integration and a Kodi add-on, both installed separately.
 - In Jellyfin and Emby, Now playing follows the version each person is watching.
+- Facts land at the right moment when a subtitle file is from another cut. Subtitle files refresh once after updating.
 - A restore that can’t finish puts everything back as it was. Notifications no longer go to an old address or name titles that recovered.
 - Security fixes. If you show Factrack inside a dashboard such as Organizr or Homarr, set Allowed dashboards to its address.
 
