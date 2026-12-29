@@ -317,6 +317,7 @@ class Service:
                                     "scheduled check, or press Get facts.")
         self._stamps: dict[str, str | None] = {}  # title being worked on -> its files when that began (_stamp_read)
         self._nothing_yet = 0  # titles this job looked at that have no facts, for one line in the log
+        self._ahead_none = 0  # for how many more titles there's nothing to read ahead
         self._ahead: dict[str, threading.Thread] = {}  # track key -> its community facts being read (_read_ahead)
         self._place = 0  # counts the titles put in the queue, to keep their order over a restart
         self._display_lock = threading.Lock()  # one whole-library rewrite for a display change at a time
@@ -4702,7 +4703,11 @@ class Service:
             del self._ahead[k]
         listed = [] if self.store.settings.notes_source == "server" else [
             (url, hit[1]) for _, url in self.community_sources() if (hit := self._index.get(url)) and hit[1]]
-        for k in self.queue.next(self.LOOK_AHEAD) if listed else ():
+        if self._ahead_none:  # nothing to read in the titles ahead, a moment ago
+            self._ahead_none -= 1
+            listed = []
+        ahead = self.queue.next(self.LOOK_AHEAD) if listed else ()
+        for k in ahead:
             if len(self._ahead) >= self.READ_AHEAD:
                 break
             item = self.items.get(k)
@@ -4712,6 +4717,9 @@ class Service:
             if any(t in paths and (url, t) not in self._community for url, paths in listed):
                 self._ahead[t] = threading.Thread(target=self._read_one_ahead, args=(t,), daemon=True, name="read-ahead")
                 self._ahead[t].start()
+        else:
+            if len(ahead) == self.LOOK_AHEAD and not self._ahead:  # (with fewer, others may still be on their way in)
+                self._ahead_none = self.LOOK_AHEAD // 2
         if mine:
             mine.join(40)  # (not asked for a second time)
 

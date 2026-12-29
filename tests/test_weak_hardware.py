@@ -243,3 +243,38 @@ def test_whose_subtitles_they_are_is_still_told_right(tmp_path):
     (lone / "Heat 2.mkv").write_bytes(b"1")
     assert names("lone/Heat.mkv") == []
     assert names("gone/Heat.mkv") == []
+
+
+def test_reading_ahead_rests_when_there_is_nothing_ahead_and_wakes_for_a_listed_title(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    store.update_settings(community_url="https://example.org/facts")
+    service = service_mod.Service(store)
+    service.items = {str(i): PlexItem(str(i), f"F{i}", 2000, "movie", [], imdb=f"tt{i:07}") for i in range(400)}
+    service._index["https://example.org/facts"] = (time.time(), frozenset({"movies/tt0000300"}))
+    read, looked = [], []
+    monkeypatch.setattr(service, "_read_one_ahead", read.append)
+    real = service.queue.next
+    monkeypatch.setattr(service.queue, "next", lambda n: (looked.append(1), real(n))[1])
+    for k in service.items:
+        service._triggers[k] = "bulk"
+        service.queue.put(k)
+    while not service.queue.empty():
+        service._read_ahead(service.queue.get())
+    assert set(read) == {"movies/tt0000300"}
+    assert len(looked) < 250  # not once for each of the 400 (the last hundred are few enough to look at)
+
+
+def test_a_job_that_starts_while_it_is_still_being_queued_reads_ahead_all_the_same(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    store.update_settings(community_url="https://example.org/facts")
+    service = service_mod.Service(store)
+    service.items = {str(i): PlexItem(str(i), f"F{i}", 2000, "movie", [], imdb=f"tt{i:07}") for i in range(4)}
+    service._index["https://example.org/facts"] = (time.time(), frozenset(i.track_key for i in service.items.values()))
+    read = []
+    monkeypatch.setattr(service, "_read_one_ahead", read.append)
+    service._triggers = dict.fromkeys(service.items, "bulk")
+    service._read_ahead("0")  # the first title, before the others are in the queue
+    for k in "123":
+        service.queue.put(k)
+    service._read_ahead(service.queue.get())
+    assert set(read) == {"movies/tt0000002", "movies/tt0000003"}
