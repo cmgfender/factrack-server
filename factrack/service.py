@@ -130,6 +130,10 @@ class _Kept:
         return _unpack(self.data)
 
 
+# What follows the video's name (see _renamed_beside)
+_RENAMED = re.compile(rf"(\.({re.escape(FACTS_NAME)}|{re.escape(BOTH_NAME)}))?(\.\d+)?\.srt")
+
+
 class _Queue(queue.Queue):
     """The work queue, plus a way to put a title at the front (someone is waiting to watch it)."""
 
@@ -4349,10 +4353,9 @@ class Service:
         """Files of Factrack's beside a video under the names Radarr and Sonarr give them when they rename it. They
         leave out a language code they don't know: Film.zxx.srt becomes Film.1.srt, Film.Factrack.zxx.srt becomes
         Film.Factrack.srt. (Any other name is one its owner chose: a copy of ours as Film.en.srt, for a player.)"""
-        named = "|".join(re.escape(n) for n in (FACTS_NAME, BOTH_NAME))
-        ours = re.compile(rf"{re.escape(video.stem)}(\.({named}))?(\.\d+)?\.srt")
         try:
-            return [p for name in os.listdir(video.parent) if ours.fullmatch(name) and self._owned(p := video.parent / name)]
+            return [p for name in os.listdir(video.parent) if name.startswith(video.stem)
+                    and _RENAMED.fullmatch(name, len(video.stem)) and self._owned(p := video.parent / name)]
         except OSError:
             return []
 

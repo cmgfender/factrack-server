@@ -209,3 +209,37 @@ def test_a_double_episode_matched_by_name_brings_its_second_episode_along(tmp_pa
     assert len(service.items) == 2 and not any(i.track_key for i in service.items.values())
     service._apply_lookup(str(video), {"ids": {"imdb": "tt1234567"}, "title": "Some Show", "by": "name", "at": 1.0}, None)
     assert sorted(i.track_key for i in service.items.values()) == ["tv/tt1234567/s01e01", "tv/tt1234567/s01e02"]
+
+
+def test_subtitles_in_a_folder_of_thousands_ask_about_few_files(tmp_path, monkeypatch):
+    for i in range(300):
+        (tmp_path / f"Film {i}.mkv").write_bytes(b"1")
+        (tmp_path / f"Film {i}.en.SRT").write_text("1\n00:00:01,000 --> 00:00:02,000\nHi\n")
+    asked = []
+    real = Path.is_file
+    monkeypatch.setattr(Path, "is_file", lambda self, **k: (asked.append(self), real(self, **k))[1])
+    assert [p.name for p in media.sidecar_candidates(tmp_path / "Film 7.mkv")] == ["Film 7.en.SRT"]
+    assert len(asked) < 5
+
+
+def test_whose_subtitles_they_are_is_still_told_right(tmp_path):
+    def names(video, ext="srt"):
+        return [p.name for p in media.sidecar_candidates(tmp_path / video, ext)]
+    for f in ("Alien.mkv", "Alien.Director.mkv", "Alien [1979].mkv"):
+        (tmp_path / f).write_bytes(b"1")
+    for f in ("Alien.en.srt", "Alien.Director.en.srt", "Alien [1979].en.srt", "Aliens.en.srt"):
+        (tmp_path / f).write_text("x")
+    assert names("Alien.mkv") == ["Alien.en.srt"]
+    assert names("Alien.Director.mkv") == ["Alien.Director.en.srt"]
+    assert names("Alien [1979].mkv") == ["Alien [1979].en.srt"]
+    # A shared Subs folder is one film's when it is alone in the folder. A folder with a video's name is no video.
+    lone = tmp_path / "lone"
+    (lone / "Subs").mkdir(parents=True)
+    (lone / "Heat.mkv").write_bytes(b"1")
+    (lone / "Extra.mkv").mkdir()
+    (lone / "._Heat 2.mkv").write_bytes(b"1")
+    (lone / "Subs" / "2_English.en.srt").write_text("x")
+    assert names("lone/Heat.mkv") == ["2_English.en.srt"]
+    (lone / "Heat 2.mkv").write_bytes(b"1")
+    assert names("lone/Heat.mkv") == []
+    assert names("gone/Heat.mkv") == []

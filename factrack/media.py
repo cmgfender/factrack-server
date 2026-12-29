@@ -43,24 +43,33 @@ class OtherTimes(NoSubtitles):
 
 def _belongs_to(video: Path):
     """Prefer the longest matching video name. Unnamed shared Subs files need a single owner."""
-    stems = None
+    videos: dict[str, list[str]] | None = None
+
+    def there(stem: str) -> bool:
+        return any((video.parent / n).is_file() for n in videos.get(stem, ()))
 
     def matches(path: Path) -> bool:
-        nonlocal stems
+        nonlocal videos
         if path.parent.parent != video.parent and path.parent != video.parent:
             return True  # Subs/<title>/...
-        if stems is None:
-            stems = {video.stem}
+        if videos is None:
+            videos = {}
+            # Only the names, and only a name that matters is asked about: with 3,000 films in one folder, asking
+            # about each of them was most of the work for every single title.
             # never a hidden file: a Mac copying to a network share or an exFAT drive leaves "._Movie.mkv" beside
             # each video, which made every title's Subs folder look shared and its subtitles nobody's
-            stems.update(p.stem for p in video.parent.iterdir()
-                         if p.suffix.lower() in VIDEO_EXTS and not p.name.startswith(".") and p.is_file())
+            for name in os.listdir(video.parent):
+                stem, ext = os.path.splitext(name)
+                if ext.lower() in VIDEO_EXTS and not name.startswith("."):
+                    videos.setdefault(stem, []).append(name)
         candidate = path.stem
         while candidate:
-            if candidate in stems:
-                return candidate == video.stem
+            if candidate == video.stem:
+                return True
+            if there(candidate):
+                return False
             candidate = candidate.rpartition(".")[0]
-        return len(stems) == 1
+        return not any(there(stem) for stem in videos if stem != video.stem)
 
     return matches
 
@@ -97,10 +106,15 @@ def _subtitle_tag(tag: str) -> bool:
     return bool(parts) and all(x in _FLAGS or x.isdigit() or _language([x]) is not None for x in parts)
 
 
-def _any_case(ext: str) -> str:
-    """A glob pattern for an extension in any letter case: Movie.en.SRT is as common as .srt on files from Windows
-    tools, and Plex, Jellyfin and Emby read it, but a glob on Linux matches case exactly."""
-    return "".join(f"[{c.lower()}{c.upper()}]" if c.isalpha() else c for c in ext)
+def _files_in(folder: Path, ext: str, start: str = "") -> list[Path]:
+    """What a folder holds with this extension, in any letter case: Movie.en.SRT is as common as .srt on files from
+    Windows tools, and Plex, Jellyfin and Emby read it. (By hand: glob builds a new pattern for every title.)"""
+    try:
+        names = os.listdir(folder)
+    except (FileNotFoundError, NotADirectoryError, PermissionError):
+        return []
+    end = f".{ext}"
+    return [folder / n for n in names if n.startswith(start) and n.lower().endswith(end)]
 
 
 def sidecar_candidates(video: Path, ext: str = "srt", skip=None) -> list[Path]:
@@ -116,8 +130,8 @@ def sidecar_candidates(video: Path, ext: str = "srt", skip=None) -> list[Path]:
             return False
         seen_files.add(key)
         return True
-    for p in video.parent.glob(f"{glob_escape(video.stem)}*.{_any_case(ext)}"):
-        if not matches(p) or p.name[len(video.stem)] != ".":  # "Aliens.en.srt" is not a subtitle for "Alien.mkv"
+    for p in _files_in(video.parent, ext, video.stem):
+        if p.name[len(video.stem):][:1] != "." or not matches(p):  # "Aliens.en.srt" is not a subtitle for "Alien.mkv"
             continue
         if not p.is_file():  # a folder, a dead link, or a pipe: reading a pipe never ends, and every title waited
             continue
@@ -136,7 +150,7 @@ def sidecar_candidates(video: Path, ext: str = "srt", skip=None) -> list[Path]:
             if not folder.is_dir() or _identity(folder) in seen:
                 continue
             seen.add(_identity(folder))
-            for p in folder.glob(f"*.{_any_case(ext)}"):
+            for p in _files_in(folder, ext):
                 if p.name.startswith(".") or not p.is_file():  # "._2_English.srt": a Mac's note, not a subtitle
                     continue
                 tags = {t.lower() for t in p.stem.split(".")}
@@ -206,7 +220,7 @@ def viewer_subtitles(video: Path) -> list[dict]:
     matches = _belongs_to(video)
     found: list[dict] = []
     for ext in VIEWER_EXTS:
-        for p in video.parent.glob(f"{glob_escape(video.stem)}*.{_any_case(ext)}"):
+        for p in _files_in(video.parent, ext, video.stem):
             if len(p.name) <= len(video.stem) or p.name[len(video.stem)] != ".":
                 continue
             tags = [t for t in p.name[len(video.stem):].split(".") if t and t.lower() != ext]
@@ -219,7 +233,7 @@ def viewer_subtitles(video: Path) -> list[dict]:
                 continue
             seen.add(_identity(folder))
             for ext in VIEWER_EXTS:
-                for p in folder.glob(f"*.{_any_case(ext)}"):
+                for p in _files_in(folder, ext):
                     if not p.name.startswith("."):
                         found.append({"path": p, "tags": [t for t in p.stem.split(".") if t]})
     out = []
@@ -281,10 +295,6 @@ def _written_by_factrack(p: Path) -> bool:
             return "\u24d8".encode() in f.read(65536)
     except OSError:
         return False
-
-
-def glob_escape(s: str) -> str:
-    return re.sub(r"([\[\]*?])", r"[\1]", s)
 
 
 def dialogue_stream(disposition: dict, title: str, own: str = "") -> bool:
