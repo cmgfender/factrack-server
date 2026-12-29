@@ -21,6 +21,7 @@
 - A Home Assistant integration and a Kodi add-on, both installed separately.
 - In Jellyfin and Emby, Now playing follows the version each person is watching.
 - A restore that can’t finish puts everything back as it was. Notifications no longer go to an old address or name titles that recovered.
+- Security fixes. If you show Factrack inside a dashboard such as Organizr or Homarr, set Allowed dashboards to its address.
 
 ### 0.7.0 (2026-12-26)
 - Turn on facts in Plex with a button on each title’s page, for one title or a whole show.
