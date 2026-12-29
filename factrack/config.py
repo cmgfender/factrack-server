@@ -212,6 +212,11 @@ class ConfigNotWritable(OSError):
             return super().__init__(
                 f"Factrack can't start: the disk holding its settings folder {root} is full. Free some space (on "
                 "Unraid: the disk or pool holding appdata), then start the container again. Nothing was lost.")
+        if cause.errno == errno.EROFS:
+            return super().__init__(
+                f"Factrack can't write to its settings folder {root}: it is read-only here. Make the Config path "
+                "read/write (no :ro on the -v line; on Unraid, Access Mode: Read/Write in the template), then start the "
+                "container again. If it already is, the disk may have failed or been set read-only by the system.")
         super().__init__(
             f"Factrack can't write to its settings folder {root} ({cause.strerror or cause}). It runs as {who}. "
             "Check that the folder exists and that this user may write to it: on Unraid, the Config path in the "
@@ -257,6 +262,8 @@ class Store:
         # Bound memory even in large libraries. Only the final disk operations need these locks.
         self._track_locks = [threading.RLock() for _ in range(128)]
         self._clear_unfinished()
+        from .backup import undo_interrupted
+        undo_interrupted(self.root)
         self.settings = self._load_settings()
         self.notify_revision = 0  # removing and then re-adding the same address starts a new queue
         self.load_state(self._read_json(self.root / "state.json", {}))

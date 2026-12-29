@@ -243,6 +243,9 @@ def restore(store: Store, files: dict[str, bytes], settings: dict) -> None:
     incoming = work / "incoming"
     kept = root / "before-restore.zip"
     cleanup = True
+    # Held open until the restore ends: that is how a command running beside the server sees that it still goes on.
+    plan = open(work / PLAN, "w", encoding="utf-8")
+    _hold(plan)
     try:
         incoming.mkdir()
         staged, state = _stage(incoming, store, files, settings)
@@ -260,8 +263,10 @@ def restore(store: Store, files: dict[str, bytes], settings: dict) -> None:
                         if p.is_file() and _allowed(p.relative_to(root).as_posix())} - staged
             archive.replace(kept)
             changes = []
+            names = [*sorted(staged | obsolete), "state.json", "settings.json"]
+            _write_plan(plan, [n for n in names if not os.path.lexists(root / n)])
             try:
-                for name in [*sorted(staged | obsolete), "state.json", "settings.json"]:
+                for name in names:
                     dest = root / name
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     saved = None
@@ -275,6 +280,7 @@ def restore(store: Store, files: dict[str, bytes], settings: dict) -> None:
                     if name not in obsolete:
                         (incoming / name).replace(dest)
                 loaded = store._load_settings()
+                (work / PLAN).unlink()  # done: a power cut from here on leaves only a folder to clear away
             except Exception:
                 for dest, saved in reversed(changes):
                     try:
@@ -296,6 +302,7 @@ def restore(store: Store, files: dict[str, bytes], settings: dict) -> None:
             store.load_state(state)
             store._state_dirty = False
     finally:
+        plan.close()
         if cleanup:
             try:
                 shutil.rmtree(work)
@@ -303,6 +310,60 @@ def restore(store: Store, files: dict[str, bytes], settings: dict) -> None:
                 log.warning("Could not remove the temporary restore folder %s: %s", work, e)
     log.info("Restored a backup: %d track files, %d titles' status. What was here is kept in %s",
              sum(n.startswith("tracks/") for n in staged), len(store.state), kept)
+
+
+PLAN = "putting-back.json"  # in the work folder while files change places: the names that weren't there before
+
+
+def _write_plan(f, new: list[str]) -> None:
+    """Say what is about to happen, so a start after a power cut can undo half of it."""
+    f.seek(0)
+    f.truncate()
+    json.dump(new, f)
+    f.flush()
+    os.fsync(f.fileno())
+
+
+def _hold(f) -> bool:
+    """False when another process holds this file. (True where files can't be held: Windows, some network shares.)"""
+    try:
+        import fcntl
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    except (ImportError, OSError):
+        pass
+    return True
+
+
+def undo_interrupted(root: Path) -> None:
+    """At the start, before anything is read: a restore the power cut off halfway left some files of the backup and
+    some from before. Go back to how it was. The person can then restore again."""
+    for work in root.glob(".restore-*"):
+        if (work / PLAN).is_file():
+            try:
+                with open(work / PLAN, encoding="utf-8") as f:
+                    if not _hold(f):
+                        continue
+                    try:
+                        new = json.load(f)
+                    except ValueError:  # cut off before that: nothing had changed places yet
+                        new = []
+                    for name in new:
+                        if not (work / "incoming" / name).exists():
+                            (root / name).unlink(missing_ok=True)
+                    for saved in [p for p in (work / "previous").rglob("*") if p.is_file()]:
+                        dest = root / saved.relative_to(work / "previous")
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        saved.replace(dest)
+                    (work / PLAN).unlink()
+                log.warning("Restoring a backup was cut off before it was done, so everything is as it was before. "
+                            "Restore it again if you still want it.")
+            except OSError as e:
+                log.error("A restore was cut off, and the files from before couldn't be put back: %s. They are in %s, "
+                          "and in before-restore.zip", e, work)
+                continue
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def _says_something(receipt: Path) -> bool:
@@ -317,4 +378,8 @@ def _says_something(receipt: Path) -> bool:
 def _write(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     # The private staging folder is discarded in full if a write fails.
-    path.write_bytes(data)
+    with open(path, "wb") as f:
+        f.write(data)
+        if path.parent.name != "sidecars":  # on the disk before it takes the old one's place: a power cut left it empty
+            f.flush()                       # (an empty record of a subtitle file is told from the file itself)
+            os.fsync(f.fileno())
