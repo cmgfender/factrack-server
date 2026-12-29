@@ -18,9 +18,11 @@ from pathlib import Path
 log = logging.getLogger("factrack")
 FORMAT = "%(asctime)s %(levelname)-7s %(name)s: %(message)s"
 # A key in an address that isn't the saved one: usually the right one with a letter missing, or the one before.
-_QUERY_KEY = re.compile(r"([?&](?:key|token|x-plex-token|api_key)=)[^&\s]+", re.I)
-# The user name and password an address can have in it: https://me:secret@notes.example.org
-_SIGN_IN = re.compile(r"(https?://)[^/\s\"'@]*:[^/\s\"'@]*@", re.I)
+_QUERY_KEY = re.compile(r"([?&](?:key|token|x-plex-token|api_key)=)[^&\s\"']+", re.I)
+# The user name and password, or the token, an address can have in it: https://me:secret@notes.example.org
+_SIGN_IN = re.compile(r"(https?://)[^/?#\s\"'@]*@", re.I)
+# What would move the cursor or color a terminal, or start a line that looks like one of ours
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]")
 
 
 class _LogFile(logging.handlers.RotatingFileHandler):
@@ -58,7 +60,7 @@ class _Redact(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         values = [s for s in self.secrets() if s and len(s) >= 6]
-        if values and isinstance(record.args, tuple) and record.name == "uvicorn.access":
+        if isinstance(record.args, tuple) and record.name == "uvicorn.access":
             # uvicorn's access lines are formatted from their args (client, method, path with query, ...): mask
             # inside them and keep their shape. The webhook address carries its key in the query.
             def clean(a):
@@ -69,16 +71,14 @@ class _Redact(logging.Filter):
                 return _QUERY_KEY.sub(r"\1[hidden]", a)
             record.args = tuple(clean(a) for a in record.args)
             return True
-        if values:
-            msg = record.getMessage()
-            for s in values:
-                msg = msg.replace(s, "[hidden]")
-            record.msg, record.args = msg, None
-            if record.exc_info and not record.exc_text:
-                record.exc_text = logging.Formatter().formatException(record.exc_info)
-            if record.exc_text:
-                for s in values:
-                    record.exc_text = record.exc_text.replace(s, "[hidden]")
+        msg = _hide(record.getMessage(), values)
+        # Titles, file names and addresses come from outside: none may write a line of its own, or work the terminal.
+        record.msg = _CONTROL.sub(lambda m: f"\\x{ord(m[0]):02x}", msg).replace("\n", "\n    ")
+        record.args = None
+        if record.exc_info and not record.exc_text:
+            record.exc_text = logging.Formatter().formatException(record.exc_info)
+        if record.exc_text:
+            record.exc_text = _hide(record.exc_text, values)
         return True
 
 
@@ -156,7 +156,7 @@ def _hide(text: str, secrets) -> str:
     for s in secrets:
         if s and len(s) >= 6:
             text = text.replace(s, "[hidden]")
-    return _SIGN_IN.sub(r"\1[hidden]@", text)
+    return _QUERY_KEY.sub(r"\1[hidden]", _SIGN_IN.sub(r"\1[hidden]@", text))
 
 
 def diagnostics(store, service, checks: list[dict] | None) -> bytes:

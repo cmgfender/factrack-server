@@ -25,7 +25,7 @@ case "$TZ" in
     echo "WARNING: TZ=$TZ isn't a time zone, so the scheduled check goes by UTC. Use a name like America/New_York." >&2 ;;
 esac
 if [ "$(id -u)" = "0" ] && [ "$PUID" != "0" ]; then
-  if ! setpriv --reuid="$PUID" --regid="$PGID" --clear-groups true 2>/dev/null; then
+  if ! setpriv --reuid="$PUID" --regid="$PGID" --clear-groups --inh-caps=-all --no-new-privs true 2>/dev/null; then
     echo "ERROR: This container isn't allowed to switch to user $PUID, group $PGID (it was started with --cap-drop or" \
       "another limit). Add --cap-add CHOWN --cap-add SETUID --cap-add SETGID, or start it with --user $PUID:$PGID and" \
       "give the settings folder to that user yourself." >&2
@@ -41,6 +41,7 @@ if [ "$(id -u)" = "0" ] && [ "$PUID" != "0" ]; then
     ! -name logs ! -name edited-files ! -name picture-times ! -name '.restore*' -prune \
     -o \( ! -uid "$PUID" -o ! -gid "$PGID" \) -exec chown -h "$PUID:$PGID" {} + 2>/dev/null || true
   export HOME="$config"
-  exec setpriv --reuid="$PUID" --regid="$PGID" --clear-groups "$@"
+  # no-new-privs: nothing it starts, ffmpeg included, can become root again through a setuid program.
+  exec setpriv --reuid="$PUID" --regid="$PGID" --clear-groups --inh-caps=-all --no-new-privs "$@"
 fi
 exec "$@"

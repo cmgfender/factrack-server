@@ -1690,7 +1690,7 @@ class Service:
             out.append((s.community_repo or "community", s.community_url))
         for extra in s.community_extra or []:
             if isinstance(extra, dict) and extra.get("enabled", True) and extra.get("url"):
-                out.append((extra.get("name") or extra.get("repo") or extra["url"], extra["url"]))
+                out.append((shown(str(extra.get("name") or extra.get("repo") or extra["url"])), extra["url"]))
         return out
 
     GITHUB_HOSTS = ("raw.githubusercontent.com", "api.github.com", "github.com")
@@ -2068,7 +2068,7 @@ class Service:
                 q = {lang: quality(bundle, lang, ratings if isinstance(ratings, dict) else None)
                      for lang in languages(bundle)}
             if q:
-                out.append({"name": name, "url": url, "quality": q})
+                out.append({"name": name, "url": shown(url), "quality": q})  # (public: without a password)
         return out
 
     COMMUNITY_CACHE_S = 600  # new facts should arrive soon; a title is fitted again only when its notes changed

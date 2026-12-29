@@ -16,7 +16,16 @@ Only the newest release gets fixes.
 - The GitHub token is sent only to GitHub hosts over HTTPS.
 - Without a password, the pages answer only at home-network addresses, so a web page can't reach them by pointing
   its own domain at your server (DNS rebinding). `FACTRACK_ALLOWED_HOSTS` adds a reverse proxy's domain.
-- Ten wrong passwords within 10 minutes pause sign-in for 10 minutes.
+  The calls that tell what you own (`/api/v1/match`, your videos and their subtitles) follow the same rule. With a
+  password set, your own domain can't be told from a stranger's for those calls unless `FACTRACK_ALLOWED_HOSTS` names
+  it, so name it if you use one.
+- Ten wrong passwords within 10 minutes pause sign-in for 10 minutes. Every place that asks for the password counts,
+  and an IPv6 connection counts as one visitor.
+- Pages run only the scripts this server put there, and no other site can show them inside its own page.
+  `FACTRACK_ALLOWED_FRAMES` names a dashboard that may.
+- A user name and password inside a saved address (`https://name:password@host`) are shown as `***`, and are left out
+  of the log and the public API.
+- In the container, the server runs as the user you chose with no administrator rights, and can't gain any later.
 - The Plex token is sent over a checked HTTPS connection when the address is a `plex.direct` one.
 - The Plex webhook address carries a secret key (shown in Settings); calls without it are refused.
 - Your saved Plex token is only sent to your own Plex: an address plex.tv lists for your servers, the address already
