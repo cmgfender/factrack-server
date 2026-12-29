@@ -9,8 +9,9 @@ you would rather have a card than a subtitle line, or when you have no server.
 
 ## Install
 
-1. Make the zip: `./build.sh` (it fetches the Factrack Python library, one file, and packs it in).
-2. In Kodi: **Settings › Add-ons › Install from zip file**, and pick `service.factrack-0.1.0.zip`. Kodi asks you to
+1. Download [service.factrack-0.1.0.zip](https://github.com/cmgfender/factrack-server/releases/download/v0.8.0/service.factrack-0.1.0.zip).
+   (To make it yourself, run `./build.sh`: it fetches the Factrack Python library, one file, and packs it in.)
+2. In Kodi: **Settings › Add-ons › Install from zip file**, and pick the zip. Kodi asks you to
    allow add-ons from unknown sources the first time.
 3. Play something. Facts appear by themselves.
 

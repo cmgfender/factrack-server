@@ -212,9 +212,8 @@ in the [community](https://charleschuckcharlie.com/factrack/community) helps too
 ## How Factrack is made (AI disclosure)
 
 Factrack is written with the help of AI coding assistants (Anthropic's Claude), directed and reviewed by its
-maintainer, who decides what ships. Commits made with an assistant say so in their `Co-Authored-By` line. Every change
-passes the test suite and an end-to-end run in a real browser before an image is published, and the code is open
-source, so all of it can be read and checked.
+maintainer, who decides what ships. Every change passes the test suite and an end-to-end run in a real browser before
+an image is published, and the code is open source, so all of it can be read and checked.
 
 ## Help and problems
 
