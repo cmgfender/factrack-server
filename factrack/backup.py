@@ -67,6 +67,7 @@ def _without_passwords(settings: dict) -> dict:
 
 def make(store: Store, with_secrets: bool = False) -> bytes:
     store.flush_state()
+    store.flush_lookups()
     buf = io.BytesIO()
     settings = asdict(store.settings)
     for k in NEVER:
@@ -307,7 +308,7 @@ def restore(store: Store, files: dict[str, bytes], settings: dict) -> None:
                 raise
             store.settings = loaded
             store.notify_revision += 1
-            store._lookups = None
+            store._lookups, store._lookups_dirty = None, False
             store.load_state(state)
             store._state_dirty = False
     finally:

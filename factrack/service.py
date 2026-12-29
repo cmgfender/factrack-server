@@ -225,6 +225,7 @@ class Service:
         self.lookup_transport: httpx.BaseTransport | None = http_transport  # Wikidata and OpenSubtitles
         self.scan_errors: dict[str, str] = {}  # source -> why its last scan failed
         self._lookup_todo: list[dict] = []
+        self._lookup_paths: tuple = ((), set())  # (see lookup_state)
         self._lookup_lock = threading.Lock()
         self._lookup_thread: threading.Thread | None = None
         self._lookup_cancel = threading.Event()
@@ -801,6 +802,18 @@ class Service:
                 self._lookup_thread.start()
 
     def _run_lookups(self, cancel: threading.Event | None = None) -> None:
+        try:
+            self._look_up_all(cancel)
+        finally:
+            self._save_matches()
+
+    def _save_matches(self) -> None:
+        try:
+            self.store.flush_lookups()
+        except OSError as e:
+            log.warning("Couldn't save which titles the files are: %s", e)
+
+    def _look_up_all(self, cancel: threading.Event | None) -> None:
         cancel = cancel or self._lookup_cancel
         searched: dict = {}  # every episode of a show has the same name to look up: once per run is enough
         failed = 0  # times in a row that nobody answered
@@ -810,7 +823,7 @@ class Service:
                     return
                 t = self._lookup_todo.pop(0)
                 wait = self._lookup_wait
-            before = self.store.lookups().get(t["path"])
+            before = self.store.lookup(t["path"])
             try:
                 found = self.look_up(t, searched)
             except Exception as e:
@@ -842,6 +855,7 @@ class Service:
                 minutes = -(-pause // 60)
                 log.info("Wikidata didn't answer (%s). %d title%s waiting to be looked up; trying again in %d minute%s",
                          code or type(e).__name__, left, "" if left == 1 else "s", minutes, "" if minutes == 1 else "s")
+                self._save_matches()
                 wait(pause)
                 continue
             failed = 0
@@ -850,7 +864,7 @@ class Service:
             with self._scan_lock:
                 if cancel.is_set():
                     return
-                if (self.store.lookups().get(t["path"]) or {}).get("by") == "arr":
+                if (self.store.lookup(t["path"]) or {}).get("by") == "arr":
                     continue  # Radarr or Sonarr said which title it is meanwhile
                 cached = found.pop("cached", False)
                 try:
@@ -866,8 +880,10 @@ class Service:
             self._refresh_file(path)
         elif lookup_mod.outdated(before):  # a title it got wrong loses that title's notes
             self._unmatched(path, before)
-        for k, it in list(self.items.items()):
-            if path in it.files and not self._known_at_last(k, it) and self.store.get_state(k).get("message") == LOOKING_UP:
+        key = folders_mod.item_key(folders_mod.file_id(path))
+        for k in (key, *self._more_episodes(key)):
+            it = self.items.get(k)
+            if it and not self._known_at_last(k, it) and self.store.get_state(k).get("message") == LOOKING_UP:
                 self.store.set_state(k, message=it.unmatched_reason())
 
     def _unmatched(self, path: str, before: dict) -> None:
@@ -910,10 +926,18 @@ class Service:
             hit = searched[sig] if cached else hit
         extra = {"cached": True} if cached else {}
         if hit:
-            log.info("Matched %s to %s (%s) by its name", t["path"], hit["title"], hit.get("year"))
+            log.log(logging.DEBUG if cached else logging.INFO,  # (a show's first episode says it for all of them)
+                    "Matched %s to %s (%s) by its name", t["path"], hit["title"], hit.get("year"))
             return {"ids": hit["ids"], "title": hit["title"], "year": hit.get("year"), "by": "name", "at": time.time(),
                     "v": lookup_mod.VERSION, **extra}
         return {"ids": {}, "at": time.time(), "v": lookup_mod.VERSION, **extra}
+
+    def _more_episodes(self, key: str) -> list[str]:
+        """The titles of the other episodes a file holds (S01E01-E02). Not found by looking through the library: one
+        pass for each of thousands of files took longer than everything else about them."""
+        first = getattr(self.items.get(key), "episode", None)
+        return [k for n in range(first + 1, first + folders_mod.MAX_EPISODES_PER_FILE + 1)
+                if (k := f"{key}-e{n}") in self.items] if isinstance(first, int) else []
 
     def _refresh_file(self, path: str) -> None:
         """A file's match changed (a lookup found it, or the owner picked): rebuild its title in place."""
@@ -921,15 +945,16 @@ class Service:
         old = self.items.get(key)
         root = old.extra.get("root", "") if old else next(
             (r for r in self.store.settings.media_folders if path.startswith(r.rstrip("/") + "/")), "")
-        found = folders_mod.identify(Path(path), root, self.store.settings.file_matches, self.store.lookups())
+        found = folders_mod.identify(Path(path), root, self.store.settings.file_matches,
+                                     {path: hit} if (hit := self.store.lookup(path)) else {})
         new = folders_mod.to_item(Path(path), found, root)
         new.extra["library"] = Path(root or "Folders").name
         if old:
             new.files = old.files
-        self.items[key] = new
         # and the other episodes a file holding several has (S01E01-E02), each a title of its own
-        for k in [k for k in list(self.items) if k.startswith(key + "-e")]:
+        for k in self._more_episodes(key):
             del self.items[k]
+        self.items[key] = new
         first = found.get("episode")
         if found.get("kind") == "episode" and isinstance(first, int):
             for n in range(first + 1, folders_mod.last_episode(Path(path).stem, first) + 1):
@@ -1293,10 +1318,13 @@ class Service:
         if item.source != "files" or item.track_key or not item.files:
             return None
         with self._lookup_lock:
-            if any(t["path"] in item.files for t in self._lookup_todo):
+            todo = self._lookup_todo
+            now = (len(todo), todo[0]["path"], todo[-1]["path"]) if todo else ()
+            if self._lookup_paths[0] != now:  # the Library asks this for every title, with thousands still to look up
+                self._lookup_paths = now, {t["path"] for t in todo}
+            if any(f in self._lookup_paths[1] for f in item.files):
                 return "searching"
-        done = self.store.lookups()
-        return "not-found" if any(f in done for f in item.files) else "searching" if (
+        return "not-found" if any(self.store.lookup(f) is not None for f in item.files) else "searching" if (
             self._lookup_thread and self._lookup_thread.is_alive()) else "not-found"
 
     def looking_up(self) -> int:

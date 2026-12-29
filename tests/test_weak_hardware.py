@@ -155,3 +155,57 @@ def test_a_plex_that_stops_halfway_or_repeats_itself_is_no_scan(rows, total):
 
 def test_a_plex_that_knows_no_pages_and_fills_one_exactly_ends():
     assert len(titles(PagedPlex(PlexServer.PAGE, pages=False))) == PlexServer.PAGE
+
+
+def test_many_name_lookups_write_the_file_a_few_times_and_lose_nothing(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    monkeypatch.setattr(store, "STATE_BYTES_S", 1)  # any file is a big one
+    written = []
+    real = store._write_json
+    monkeypatch.setattr(store, "_write_json", lambda path, data, **k: (written.append(path.name), real(path, data, **k)))
+    for i in range(50):
+        store.save_lookup(f"/m/{i}.mkv", {"ids": {"imdb": f"tt{i:07}"}})
+        assert store.lookup(f"/m/{i}.mkv") and len(store.lookups()) == i + 1  # known at once all the same
+    assert written == ["lookups.json"]
+    store.flush_lookups()
+    store.flush_lookups()  # nothing new: not written again
+    assert len(written) == 2 and len(Store(tmp_path).lookups()) == 50
+
+
+def test_a_match_that_cannot_be_saved_yet_is_kept_for_the_next_try(tmp_path, monkeypatch):
+    store = Store(tmp_path)
+    store.save_lookup("/m/a.mkv", {"ids": {}})
+    monkeypatch.setattr(store, "STATE_BYTES_S", 1)
+    store.save_lookup("/m/b.mkv", {"ids": {}})
+    real = store._write_text
+    monkeypatch.setattr(store, "_write_text", lambda *a, **k: (_ for _ in ()).throw(OSError(28, "No space left on device")))
+    service_mod.Service(store)._save_matches()  # says so, and goes on
+    monkeypatch.setattr(store, "_write_text", real)
+    store.flush_lookups()
+    assert set(Store(tmp_path).lookups()) == {"/m/a.mkv", "/m/b.mkv"}
+
+
+def test_what_the_library_says_while_names_are_looked_up(tmp_path):
+    service = service_mod.Service(Store(tmp_path))
+    items = [PlexItem(str(i), "Film", None, "movie", [f"/m/{i}.mkv"], source="files") for i in range(3)]
+    service._lookup_todo = [{"path": "/m/1.mkv"}, {"path": "/m/2.mkv"}]
+    service.store.save_lookup("/m/0.mkv", {"ids": {}})
+    assert [service.lookup_state(i) for i in items] == ["not-found", "searching", "searching"]
+    service._lookup_todo.pop(0)
+    service.store.save_lookup("/m/1.mkv", {"ids": {}})
+    assert [service.lookup_state(i) for i in items] == ["not-found", "not-found", "searching"]
+
+
+def test_a_double_episode_matched_by_name_brings_its_second_episode_along(tmp_path):
+    show = tmp_path / "media" / "Some Show" / "Season 1"
+    show.mkdir(parents=True)
+    video = show / "Some Show - S01E01-E02.mkv"
+    video.write_bytes(b"1")
+    store = Store(tmp_path / "config")
+    store.update_settings(media_folders=[str(tmp_path / "media")])
+    service = service_mod.Service(store)
+    service._queue_lookups = lambda todo: None
+    service.scan()
+    assert len(service.items) == 2 and not any(i.track_key for i in service.items.values())
+    service._apply_lookup(str(video), {"ids": {"imdb": "tt1234567"}, "title": "Some Show", "by": "name", "at": 1.0}, None)
+    assert sorted(i.track_key for i in service.items.values()) == ["tv/tt1234567/s01e01", "tv/tt1234567/s01e02"]

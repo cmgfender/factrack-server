@@ -722,15 +722,42 @@ class Store:
                     log.warning("Ignoring %d damaged file matches", len(got) - len(self._lookups))
             return dict(self._lookups)
 
+    def lookup(self, path: str) -> dict | None:
+        """One file's, without a copy of all of them."""
+        with self._lock:
+            if getattr(self, "_lookups", None) is None:
+                self.lookups()
+            return self._lookups.get(path)
+
     def save_lookup(self, path: str, found: dict) -> None:
-        self.save_lookups({path: found})
+        """One file's, as they come in one after another. The whole file is written each time, so when it is big not
+        for every one: 10,000 episodes without an id in their names wrote 12 GB, enough to wear out an SD card.
+        flush_lookups() writes what is left; what a power cut loses is only looked up again."""
+        with self._lock:
+            big = getattr(self, "_lookups_size", 0) / self.STATE_BYTES_S
+            if time.monotonic() - getattr(self, "_lookups_written", float("-inf")) >= min(60, big):
+                self.save_lookups({path: found})
+                return
+            self.lookup(path)  # (reads them, the first time)
+            self._lookups[path] = found
+            if not hasattr(self, "_lookups_at_exit"):
+                import atexit
+                self._lookups_at_exit = atexit.register(self.flush_lookups)
+            self._lookups_dirty = True
+
+    def flush_lookups(self) -> None:
+        with self._lock:
+            if getattr(self, "_lookups_dirty", False):
+                self.save_lookups({})
 
     def save_lookups(self, found: dict[str, dict]) -> None:
         with self._lock:
             updated = self.lookups()
             updated.update(found)
-            self._write_json(self.root / "lookups.json", updated)
-            self._lookups = updated
+            path = self.root / "lookups.json"
+            self._write_json(path, updated)
+            self._lookups, self._lookups_dirty = updated, False
+            self._lookups_size, self._lookups_written = path.stat().st_size, time.monotonic()
 
     @staticmethod
     def _read_json(path: Path, default):
