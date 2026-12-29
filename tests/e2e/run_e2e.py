@@ -285,6 +285,119 @@ def check_folder_restart(browser, root: Path):
             assert not thread.is_alive()
 
 
+def check_first_day(browser, root: Path):
+    """Someone's first day with plain folders: names still being looked up, a password they can read, Enter in every box."""
+    known = threading.Event()
+
+    def web(request):
+        if "wikidata" not in request.url.host:
+            return httpx.Response(404)
+        known.wait(30)
+        if request.url.params["action"] == "wbsearchentities":
+            return httpx.Response(200, json={"search": [{"id": "Q1", "label": "Skyfall"}]})
+        claim = lambda v: [{"mainsnak": {"datavalue": {"value": v}}}]  # noqa: E731
+        return httpx.Response(200, json={"entities": {"Q1": {
+            "labels": {"en": {"value": "Skyfall"}}, "descriptions": {"en": {"value": "2012 film by Sam Mendes"}},
+            "claims": {"P345": claim("tt1074638"), "P577": claim({"time": "+2012-10-23T00:00:00Z"})}}}})
+
+    with tempfile.TemporaryDirectory(dir=root) as tmp, socket.socket() as sock:
+        media = Path(tmp) / "media"
+        movie = media / "Skyfall (2012)" / "Skyfall (2012).mkv"
+        movie.parent.mkdir(parents=True)
+        movie.write_bytes(b"fixture")
+        store = Store(Path(tmp) / "config")
+        store.update_settings(media_roots=[str(media)], media_folders=[str(media)], ai_provider="none")
+        service = Service(store, http_transport=httpx.MockTransport(web))
+        service.library_communities = lambda wanted: {
+            "matches": {k: [{"source": 0, "notes": 12}] for k in wanted if k == "movies/tt1074638"},
+            "sources": [{"name": "cmgfender/factrack", "state": "current"}]}
+        app = create_app(store, service, background=False)
+        sock.bind(("127.0.0.1", 0))
+        server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+        thread.start()
+        page = browser.new_page(viewport={"width": 390, "height": 844})
+        errors, finished = [], []
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.on("request", lambda r: finished.append(r.url) if "/setup/finish" in r.url else None)
+        try:
+            wait_until(lambda: server.started, "first day fixture did not start")
+            url = f"http://127.0.0.1:{sock.getsockname()[1]}"
+            page.goto(url + "/")
+            page.locator("#next-0").click()
+            expect(page.locator("#libs")).to_contain_text("1 title in")
+            for n in (1, 2, 3):
+                page.locator(f"#next-{n}").click()
+            # While the name is looked up: say so, and still offer to add its facts.
+            expect(page.locator("#try-community")).to_contain_text("Looking up 1 title by name")
+            expect(page.locator("#try-results")).to_contain_text("Looking up this title")
+            expect(page.locator("#add-all-row")).to_contain_text("as it's found")
+            expect(page.locator("#add-all")).to_be_checked()
+            # The Library says the same, and offers no fix for what isn't broken.
+            library = browser.new_page(viewport={"width": 390, "height": 844})
+            library.goto(url + "/")
+            store.update_settings(setup_complete=True)
+            library.goto(url + "/")
+            expect(library.locator("#groups .pill")).to_have_text("Looking up")
+            expect(library.locator("#groups")).not_to_contain_text("Fix match")
+            store.update_settings(setup_complete=False)
+            known.set()
+            expect(page.locator("#try-results [data-community]")).to_be_visible(timeout=15000)  # without searching again
+            expect(page.locator("#add-all-row")).to_contain_text("Add facts to 1 matching title")
+            expect(library.locator("#groups .pill")).to_have_text("Available to add", timeout=15000)
+            library.close()
+            box = page.locator("#pw-new")
+            box.fill("example-password")
+            expect(box).to_have_attribute("type", "password")
+            page.get_by_role("button", name="Show password").click()
+            expect(box).to_have_attribute("type", "text")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+            page.get_by_role("button", name="Hide password").click()
+            expect(box).to_have_attribute("type", "password")
+            box.press("Enter")
+            page.wait_for_url(url + "/#check")
+            assert store.settings.ui_password_hash and len(finished) == 1 and finished[0].endswith("add_facts=true")
+            # Settings: Enter sets the password there too, and a short one says why not.
+            page.goto(url + "/settings")
+            expect(page.locator("#pw-save")).to_have_text("Change password")
+            page.locator("#pw-new").fill("short")
+            page.locator("#pw-new").press("Enter")
+            expect(page.locator("#pw-msg")).to_contain_text("at least 8 characters")
+            # The same file, not recognised: Enter in Fix match searches.
+            key = next(iter(service.items))
+            # The address for Radarr and the others is too long to select on a phone; Telegram has no address to ask for.
+            page.locator("#other-apps > summary").click()
+            copy = page.get_by_role("button", name="Copy Address for other apps")
+            copy.click()
+            expect(copy).to_have_text("Copied")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1")
+            page.evaluate("location.hash = 'notify'")  # opens Advanced settings, where it is
+            page.locator("#notify-kind").select_option("telegram")
+            page.locator("#notify-token").press("Enter")
+            expect(page.locator("#notify-msg")).to_contain_text("BotFather")
+            page.goto(f"{url}/title/{key}")
+            with page.expect_request("**/api/ui/lookup?*"):
+                page.locator("#fix-q").press("Enter")
+            # Nothing in the library: no count to choose. A show nobody could match has nothing to get.
+            page.route("**/api/ui/items?*", lambda r: r.fulfill(json={"items": [], "queue": 0}))
+            page.goto(url + "/")
+            expect(page.locator("#catalog-info")).to_contain_text("No titles to match yet")
+            page.unroute("**/api/ui/items?*")
+            episodes = [{"rating_key": str(n), "kind": "episode", "title": f"Part {n}", "label": f"Lost Tapes {n}", "source": "files",
+                         "show_title": "Lost Tapes", "season": 1, "episode": n, "track_key": None, "lookup": "not-found",
+                         "state": {}, "extra": {}} for n in (1, 2)]
+            page.route("**/api/ui/items?*", lambda r: r.fulfill(json={"items": episodes, "queue": 0}))
+            page.goto(url + "/")
+            expect(page.locator(".showhead")).to_contain_text("Lost Tapes")
+            expect(page.locator("[data-show-run]")).to_have_count(0)
+            assert not errors, errors
+        finally:
+            known.set()
+            page.close()
+            server.should_exit = True
+            thread.join(10)
+
+
 def check_library_filters(browser, shots):
     """First visit without any saved filters. Browsing should never run a job."""
     page = browser.new_page(viewport={"width": 1140, "height": 820}, color_scheme="dark")
@@ -1296,6 +1409,9 @@ def main(root: Path) -> None:
         check_folder_restart(browser, root)
         logs.setup(store)  # The temporary app replaced the process-wide log destination.
         ok("saved folders after a restart, password retry and independent discovery schedules")
+        check_first_day(browser, root)
+        logs.setup(store)
+        ok("a first day with plain folders: names still being looked up, a readable password, and Enter in every box")
         ctx = browser.new_context(viewport={"width": 1280, "height": 860}, device_scale_factor=2)
         ctx.route("https://app.plex.tv/**", lambda r: r.fulfill(status=200, body="<h1>Plex sign-in (simulated)</h1>",
                                                                content_type="text/html"))
@@ -1778,6 +1894,8 @@ def main(root: Path) -> None:
         if os.environ.get("CHECK_WEBKIT"):
             webkit = pw.webkit.launch()
             check_first_open(webkit, root, shots)
+            logs.setup(store)
+            check_first_day(webkit, root)
             logs.setup(store)
             check_library_filters(webkit, shots)
             check_library_jobs(webkit, shots)
