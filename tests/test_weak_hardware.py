@@ -332,3 +332,10 @@ def test_a_shrunk_poster_keeps_its_colours(tmp_path):
     raw = real(["ffmpeg", "-v", "error", "-i", "pipe:0", "-vf", "scale=1:1", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"],
                input=small, capture_output=True, check=True).stdout
     assert raw[0] > 180 and raw[1] < 60 and raw[2] < 60
+
+
+def test_a_subtitle_file_with_a_stray_time_far_off_is_no_burden():
+    """A last line at 99:59:59 would have been two thousand empty stretches."""
+    lines = [40_000 + 4_000 * i + (i * i) % 1_700 for i in range(600)]
+    fit = linetimes.fit_times([*lines, 359_999_000], [t + 5_000 for t in lines])
+    assert fit and abs(linetimes.moved_by(fit, lines[300]) - 5_000) <= 300

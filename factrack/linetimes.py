@@ -10,11 +10,11 @@ from __future__ import annotations
 
 import bisect
 import math
-from collections import Counter
 from statistics import median
 
 WINDOW_MS = 300             # a file line and a video line this close together are the same line
 SEARCH_MS = 20 * 60_000     # the largest difference looked for around each stretch of the file
+BIN_MS = 200                # differences are counted in steps this long
 STRETCH_MS = 5 * 60_000     # each stretch of the file this long names differences worth trying
 RATES = (1.0, 25025 / 24000, 24000 / 25025)  # same speed; the video is slower than the file (a PAL file); it is faster
 # Evidence is the natural log of the odds. What each change has to be worth, so chance can't pay for it:
@@ -79,20 +79,20 @@ def _follow(lines: list[int], video: list[int]) -> tuple | None:
     one of the video's, share that would by chance)."""
     n = len(lines)
     covered, end = 0, video[0] - WINDOW_MS
-    for t in video:
+    edges = []  # where the times close to one of the video's lines start and end: an odd number of these before a time
+    for t in video:  # means it is close to one
         covered += t + WINDOW_MS - max(end, t - WINDOW_MS)
+        if edges and t - WINDOW_MS <= edges[-1]:
+            edges[-1] = t + WINDOW_MS + 1
+        else:
+            edges += (t - WINDOW_MS, t + WINDOW_MS + 1)
         end = t + WINDOW_MS
     chance = min(0.9, max(0.01, covered / (video[-1] - video[0] + 2 * WINDOW_MS)))
     offsets = _differences(lines, video, chance)
     if not offsets:
         return None
-    hit = []
-    for o in offsets:
-        row = []
-        for c in lines:
-            k = bisect.bisect_left(video, c + o - WINDOW_MS)
-            row.append(k < len(video) and video[k] <= c + o + WINDOW_MS)
-        hit.append(row)
+    before = bisect.bisect_right
+    hit = [[before(edges, c + o) & 1 for c in lines] for o in offsets]
     share = max(0.4, min(0.9, chance + 0.2))
     for _ in range(2):
         kept = _worth_trying(offsets, hit, share, chance)
@@ -108,16 +108,19 @@ def _follow(lines: list[int], video: list[int]) -> tuple | None:
     return score, [None if k is None else offsets[k] for k in path], measured, chance
 
 
-def _worth_trying(offsets: list[int], hit: list[list[bool]], share: float, chance: float) -> list[int]:
+def _worth_trying(offsets: list[int], hit: list[list[int]], share: float, chance: float) -> list[int]:
     """One that no stretch of the file speaks for by more than a jump costs can't be part of the answer."""
     good, bad = math.log(share / chance), math.log((1 - share) / (1 - chance))
     gains = []
     for row in hit:
         most = run = 0.0
         for h in row:
-            run = run + good if h else max(0.0, run + bad)
-            if run > most:
-                most = run
+            if h:
+                run += good
+                if run > most:
+                    most = run
+            elif run:
+                run = run + bad if run + bad > 0.0 else 0.0
         gains.append(most)
     best = sorted((k for k, g in enumerate(gains) if g > JUMP), key=lambda k: -gains[k])[:TRIED]
     return sorted({*best, *(k for k, g in enumerate(gains) if g > DRIFT and any(
@@ -126,34 +129,49 @@ def _worth_trying(offsets: list[int], hit: list[list[bool]], share: float, chanc
 
 def _differences(lines: list[int], video: list[int], chance: float) -> list[int]:
     """The differences many lines share, over the whole file and around each stretch of it."""
-    found = set()
+    found, reach = set(), SEARCH_MS // BIN_MS
 
-    def name(some, most):
-        bins = Counter()
+    def counted(some):
+        bins = [0] * (2 * reach + 3)  # bin b is at b + reach + 1, with an empty one on either side
         for c in some:
+            back = c - (reach + 1) * BIN_MS
             for r in video[bisect.bisect_left(video, c - SEARCH_MS):bisect.bisect_right(video, c + SEARCH_MS)]:
-                bins[(r - c) // 200] += 1
-        near = {b: bins[b] + bins.get(b - 1, 0) + bins.get(b + 1, 0) for b in bins}
-        taken, usual = [], len(some) * chance
-        for b in sorted(near, key=lambda b: (-near[b], abs(b))):
-            if near[b] < usual + 3 * max(1, usual) ** 0.5:
-                break  # as often as any difference gives by chance
+                bins[(r - back) // BIN_MS] += 1
+        return bins
+
+    def name(some, bins, most):
+        usual = len(some) * chance
+        least = max(1, usual + 3 * max(1, usual) ** 0.5)  # fewer: as often as any difference gives by chance
+        near = [(-(a + b + c), abs(k), k) for k, (a, b, c) in enumerate(zip(bins, bins[1:], bins[2:]), -reach)
+                if b and a + b + c >= least]
+        taken = []
+        for _, _, b in sorted(near):
             if all(abs(b - o) > 1 for o in taken):
                 taken.append(b)
-                close = [r - c for c in some for r in video[bisect.bisect_left(video, c + (b - 1) * 200):
-                                                            bisect.bisect_left(video, c + (b + 2) * 200)]]
+                close = [r - c for c in some for r in video[bisect.bisect_left(video, c + (b - 1) * BIN_MS):
+                                                            bisect.bisect_left(video, c + (b + 2) * BIN_MS)]]
                 found.add(round(median(close) / 100) * 100)
                 if len(taken) == most:
                     break
-    name(lines, 6)
-    for start in range(lines[0], lines[-1] + 1, STRETCH_MS // 2):
-        some = lines[bisect.bisect_left(lines, start):bisect.bisect_left(lines, start + STRETCH_MS)]
-        if len(some) >= 6:
-            name(some, 4)
+
+    # Counted once for each half stretch: the stretches and the whole file are sums of those. (Counting every pair again
+    # for each took seconds a film on a fast machine.)
+    half = STRETCH_MS // 2
+    nothing = counted([])
+    whole, before, bins_before = nothing, [], nothing
+    for start in range(lines[0], lines[-1] + 1 + half, half):
+        some = lines[bisect.bisect_left(lines, start):bisect.bisect_left(lines, start + half)]
+        bins = counted(some) if some else nothing
+        if len(before) + len(some) >= 6 and start > lines[0]:
+            name(before + some, [a + b for a, b in zip(bins_before, bins)], 4)
+        if some:
+            whole = [a + b for a, b in zip(whole, bins)]
+        before, bins_before = some, bins
+    name(lines, whole, 6)
     return sorted(found)
 
 
-def _best_path(lines: list[int], offsets: list[int], hit: list[list[bool]], share: float,
+def _best_path(lines: list[int], offsets: list[int], hit: list[list[int]], share: float,
                chance: float) -> tuple[float, list]:
     """The likeliest difference for each line (Viterbi): lines that meet one of the video's speak for it, others against
     it, and the film never runs backwards. None for lines on the way from one difference to the next that fit neither."""
