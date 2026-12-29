@@ -702,7 +702,10 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         try:
             given = {k: str(body.get(k) or "").strip() for k in ("url", "token", "to")}
             new = any(k in body for k in given)
-            url = s.notify_url if not new else notify.address(kind or notify.kind_of(given["url"]), **given) if any(given.values()) else ""
+            url = s.notify_url
+            if new:  # (Telegram and Pushover have no address to ask for: address() says what is missing)
+                url = (notify.address(kind or notify.kind_of(given["url"]), **given)
+                       if any(given.values()) or kind in ("telegram", "pushover") else "")
         except ValueError as e:
             raise HTTPException(400, str(e))
         if not url:
