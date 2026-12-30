@@ -15,7 +15,7 @@ import re
 import secrets
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path, PurePosixPath
 
@@ -289,6 +289,22 @@ class _AppsOnlyCORS(CORSMiddleware):
             return await self.app(scope, receive, send)
         return await super().__call__(scope, receive, send)
 
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI):
+    try:
+        yield
+    finally:
+        # A new server can reopen the settings folder before Python exits.
+        # Save both batches on orderly shutdown, even if one disk write fails.
+        store = app.state.store
+        for name, flush in (("title status", store.flush_state), ("file matches", store.flush_lookups)):
+            try:
+                flush()
+            except OSError as exc:
+                log.error("Couldn't save %s while stopping Factrack: %s", name, exc)
+
+
 def create_app(store: Store | None = None, service: Service | None = None, background: bool = True) -> FastAPI:
     store = store or Store()
     service = service or Service(store)
@@ -301,7 +317,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
     from .. import logs
     logs.setup(store)
     BASE = base_path()
-    app = FastAPI(title="Factrack", version=_version(), docs_url=None, redoc_url=None)  # (/api/docs is a page of our own)
+    app = FastAPI(title="Factrack", version=_version(), docs_url=None, redoc_url=None, lifespan=_lifespan)
     app.state.store, app.state.service = store, service
 
     @app.exception_handler(OSError)
