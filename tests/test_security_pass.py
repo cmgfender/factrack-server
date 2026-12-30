@@ -2,6 +2,8 @@
 
 import logging
 import re
+import time
+from types import SimpleNamespace
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -16,7 +18,11 @@ from factrack.web.app import create_app
 
 
 def make(tmp_path, monkeypatch):
-    monkeypatch.setattr(webapp.time, "sleep", lambda s: None)
+    # Patching the shared time module turns every server's background waits
+    # into busy loops. Only shorten the web fixture's one-second delay.
+    clock = SimpleNamespace(time=time.time, monotonic=time.monotonic, strftime=time.strftime,
+                            sleep=lambda seconds: None if seconds == 1 else time.sleep(seconds))
+    monkeypatch.setattr(webapp, "time", clock)
     store = Store(tmp_path / "config")
     media = tmp_path / "media" / "Heat (1995) {imdb-tt0113277}"
     media.mkdir(parents=True)
