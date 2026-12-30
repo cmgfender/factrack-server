@@ -30,7 +30,9 @@ class StorageTests(LocalStore):
         with patch.object(store, "_write_json", side_effect=OSError("full")):
             with self.assertRaises(OSError):
                 store.save_lookups({"one": {"title": "Oops"}, "two": {"title": "Two"}})
+        self.assertEqual(store.lookups(), {"one": {"title": "One"}})
         store.save_lookup("three", {"title": "Three"})
+        store.flush_lookups()  # 0.8 batches rapid single saves. Reopen after the worker's flush boundary.
         self.assertEqual(Store(store.root).lookups(), {"one": {"title": "One"}, "three": {"title": "Three"}})
 
     def test_undo_survives_clock_going_back(self):

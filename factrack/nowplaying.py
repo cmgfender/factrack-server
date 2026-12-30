@@ -89,6 +89,9 @@ def server_sessions(rows, user_id: str, copy_for=None, alias_of=None) -> list[di
         item, slot = copy_for(it, ps) if copy_for else (str(it.get("Id") or ""), None)
         episode = ({"show": text(it.get("SeriesName")) or None, "season": _int(it.get("ParentIndexNumber")),
                     "number": _int(it.get("IndexNumber"))} if it.get("Type") == "Episode" else None)
+        if episode is None and known is not None and known.kind == "episode":
+            # A separate version or part may be reported as a plain Video.
+            episode = {"show": known.show_title or None, "season": known.season, "number": known.episode}
         out.append({"id": str(r.get("Id") or ""),
                     "mine": bool(me) and str(r.get("UserId") or "").replace("-", "").lower() == me,
                     "user": {"id": str(r.get("UserId") or "").replace("-", "").lower(), "name": text(r.get("UserName"))},
@@ -117,6 +120,7 @@ class Watcher:
         self.fitted_for = fitted_for or (lambda item, version=None: None)
         self._lock = threading.Lock()
         self._seen: dict[str, dict] = {}  # session id -> session with "at" (when its position last changed)
+        self._announced: dict[str, dict] = {}  # clocks at the last version change
         self.version = 0                  # goes up whenever a session starts, stops, changes state or jumps
         self.error: str | None = None
         self._demand_until = 0.0
@@ -196,8 +200,13 @@ class Watcher:
                     fresh[s["id"]] = dict(s, at=old["at"], stale=stale,
                                           waiting_for_position=old.get("waiting_for_position", False))
                     continue
-                # A report can be up to one poll old when it's read, so a seek is a bigger difference than that.
-                jumped = abs(s["position_ms"] - self._position(old, now)) > JUMP_MS + POLL_S * 1000
+                # A moving report can be one poll old. A paused or buffering
+                # clock stands still, so a short seek needs no such allowance.
+                tolerance = JUMP_MS + (POLL_S * 1000 if s["state"] == "playing" else 0)
+                # Followers still run the clock from the last announcement.
+                # Small slips can add up even if two adjacent reports agree.
+                jumped = any(abs(s["position_ms"] - self._position(base, now)) > tolerance
+                             for base in (old, self._announced[s["id"]]))
                 # A fresh reading after a frozen player must restart notifications even
                 # if the new position happens to agree with the projected clock.
                 resumed = old["state"] == "playing" and (now - old["at"]) * 1000 > STALE_MS
@@ -208,6 +217,7 @@ class Watcher:
             self._seen = fresh
             self._last_poll = now
             if changed:
+                self._announced = fresh  # snapshots are replaced, never edited
                 self.version += 1
         return changed
 
