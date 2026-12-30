@@ -8,6 +8,7 @@ What someone is watching is private: only paired devices see it, and nothing abo
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import hmac
 import json
@@ -16,11 +17,13 @@ import secrets
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
 
+from .addresses import usable
 from .plex import _int, _rows, text
 
 log = logging.getLogger("factrack.nowplaying")
@@ -35,6 +38,7 @@ PAIR_TTL_S = 300        # a pairing code lasts this long
 MAX_PENDING = 5
 MAX_PENDING_EACH = 2   # waiting requests from one address
 MAX_DEVICES = 20
+SEEN_SAVE_S = 600        # when a device was last here is written down this often; in between it is only remembered
 MAX_HOOKS = 3
 STATES = ("playing", "paused", "buffering")
 
@@ -294,6 +298,7 @@ class Devices:
         self._lock = threading.RLock()
         self.pending: dict[str, dict] = {}
         self.invites: dict[str, float] = {}  # sha256 of a QR invite -> when it runs out
+        self._seen_saved = float("-inf")
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
             listed = data.get("devices", [])
@@ -341,6 +346,21 @@ class Devices:
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps({"devices": self.devices}, indent=2), encoding="utf-8")
         tmp.replace(self.path)
+
+    @contextmanager
+    def _change(self):
+        """Changed and saved together (with the lock held): when saving fails (a full disk), nothing changed. A phone that
+        never got its token was listed as paired, and a removed one that was let in no more came back at the next start."""
+        before = [(d, copy.deepcopy(d)) for d in self.devices]
+        try:
+            yield
+            self._save()
+        except OSError:
+            for d, was in before:
+                d.clear()
+                d.update(was)
+            self.devices = [d for d, _ in before]
+            raise
 
     def _sweep(self) -> None:
         now = self.clock()
@@ -402,9 +422,9 @@ class Devices:
             if len(self.devices) >= MAX_DEVICES:
                 raise PermissionError(f"This server already has {MAX_DEVICES} paired devices. Remove one first.")
             token = secrets.token_urlsafe(32)
-            self.devices.append({"id": secrets.token_hex(6), "name": p["name"], "token_sha256": _hash(token),
-                                 "created": int(self.clock()), "last_seen": None, "hooks": []})
-            self._save()
+            with self._change():
+                self.devices.append({"id": secrets.token_hex(6), "name": p["name"], "token_sha256": _hash(token),
+                                     "created": int(self.clock()), "last_seen": None, "hooks": []})
             p["state"], p["token"] = "approved", token
             return True
 
@@ -432,15 +452,16 @@ class Devices:
             expires = next((t for k, t in invites.items() if hmac.compare_digest(k, h)), None)
             if expires is None:
                 return None
-            invites.pop(h, None)
             if expires < self.clock():
+                invites.pop(h, None)
                 return None
             if len(self.devices) >= MAX_DEVICES:
                 raise PermissionError(f"This server already has {MAX_DEVICES} paired devices. Remove one first.")
             token = secrets.token_urlsafe(32)
-            self.devices.append({"id": secrets.token_hex(6), "name": name, "token_sha256": _hash(token),
-                                 "created": int(self.clock()), "last_seen": None, "hooks": []})
-            self._save()
+            with self._change():
+                self.devices.append({"id": secrets.token_hex(6), "name": name, "token_sha256": _hash(token),
+                                     "created": int(self.clock()), "last_seen": None, "hooks": []})
+            invites.pop(h, None)  # used up only once the phone is paired
             return token
 
     def check(self, authorization: str | None) -> dict | None:
@@ -454,7 +475,12 @@ class Devices:
                     now = int(self.clock())
                     if not d.get("last_seen") or now - d["last_seen"] > 60:
                         d["last_seen"] = now
-                        self._save()
+                        if not 0 <= now - self._seen_saved < SEEN_SAVE_S:
+                            self._seen_saved = now
+                            try:
+                                self._save()
+                            except OSError as e:  # (a full disk: no reason to turn a paired phone away)
+                                log.warning("Couldn't note when %s was last here: %s", d["name"], e)
                     return d
         return None
 
@@ -472,23 +498,23 @@ class Devices:
         with self._lock:
             for d in self.devices:
                 if d["id"] == device_id:
-                    d["follow"] = follow
-                    self._save()
+                    with self._change():
+                        d["follow"] = follow
                     return True
         return False
 
     def remove(self, device_id: str) -> bool:
         with self._lock:
-            before = len(self.devices)
-            self.devices = [d for d in self.devices if d["id"] != device_id]
-            if len(self.devices) != before:
-                self._save()
-                return True
-            return False
+            keep = [d for d in self.devices if d["id"] != device_id]
+            if len(keep) == len(self.devices):
+                return False
+            with self._change():
+                self.devices = keep
+            return True
 
     def add_hook(self, device: dict, url: str) -> dict:
         parts = urlsplit(url or "")
-        if parts.scheme != "https" or not parts.hostname or parts.username or parts.password:
+        if parts.scheme != "https" or not parts.hostname or parts.username or parts.password or not usable(url):
             raise ValueError("url must be an https address")
         if _inside_address(parts.hostname):
             # A hook is for a push service on the internet (a phone's Lock Screen relay). Pointed at this server's own
@@ -497,12 +523,11 @@ class Devices:
         if self.resolves_inside(parts.hostname):
             raise ValueError("url must be an address on the internet, not on this server's own network")
         with self._lock:
-            hooks = device.setdefault("hooks", [])
-            if len(hooks) >= MAX_HOOKS:
+            if len(device.setdefault("hooks", [])) >= MAX_HOOKS:
                 raise PermissionError(f"A device may have at most {MAX_HOOKS} hooks. Delete one first.")
             hook = {"id": secrets.token_hex(6), "url": url}
-            hooks.append(hook)
-            self._save()
+            with self._change():
+                device["hooks"].append(hook)
             return {"id": hook["id"]}
 
     def resolves_inside(self, host: str) -> bool:
@@ -515,8 +540,8 @@ class Devices:
             keep = [h for h in hooks if h["id"] != hook_id]
             if len(keep) == len(hooks):
                 return False
-            device["hooks"] = keep
-            self._save()
+            with self._change():
+                device["hooks"] = keep
             return True
 
     def hooks(self) -> list[tuple[str, object]]:
@@ -699,7 +724,7 @@ class Follow:
             response = self.client.post(url, json=body)
             response.raise_for_status()
             return True, time.monotonic()
-        except httpx.HTTPError as exc:
+        except Exception as exc:  # (not only httpx.HTTPError: an unusable address raises others, and tick() would stop there)
             log.warning("Now-playing hook failed at %s (%s)", urlsplit(url).hostname, type(exc).__name__)
             return False, time.monotonic()
 

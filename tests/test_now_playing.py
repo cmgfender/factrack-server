@@ -176,7 +176,9 @@ def test_hooks_only_go_to_https(tmp_path):
     for bad in ("http://example.com/x", "ftp://example.com", "https://user:pw@example.com/", "", "https:///x",
                 # the server's own network: a router, the cloud metadata address, another box's admin page
                 "https://192.168.1.1/x", "https://localhost/x", "https://[::1]/x", "https://169.254.169.254/x",
-                "https://router/x", "https://nas.local/x", "https://10.0.0.5:8443/x"):
+                "https://router/x", "https://nas.local/x", "https://10.0.0.5:8443/x",
+                # addresses nothing can be sent to
+                "https://push.example.com:99999/x", "https://push.exa mple.com/x", "https://push.example.com/a\x00b"):
         try:
             d.add_hook(dev, bad)
             raise AssertionError(bad)
@@ -185,6 +187,51 @@ def test_hooks_only_go_to_https(tmp_path):
     h = d.add_hook(dev, "https://push.example.com/la/abc")
     assert d.hooks() == [("https://push.example.com/la/abc", "mine")]
     assert d.delete_hook(dev, h["id"]) and d.hooks() == [] and not d.delete_hook(dev, h["id"])
+
+
+def full_disk(*_):
+    raise OSError(28, "No space left on device")
+
+
+def test_a_full_settings_disk_never_turns_a_paired_phone_away(tmp_path, monkeypatch):
+    d = npm.Devices(tmp_path, clock=(clock := Clock()))
+    token = d.redeem(d.invite()["invite"], "Phone")
+    monkeypatch.setattr(d, "_save", full_disk)
+    assert d.check(f"Bearer {token}") is d.devices[0]
+    clock.t += 3600
+    assert d.check(f"Bearer {token}") is d.devices[0]
+    assert d.devices[0]["last_seen"] == int(clock.t)
+
+
+def test_a_phone_that_follows_for_an_hour_is_noted_a_few_times_not_every_minute(tmp_path, monkeypatch):
+    d = npm.Devices(tmp_path, clock=(clock := Clock()))
+    token = d.redeem(d.invite()["invite"], "Phone")
+    saves, save = [], d._save
+    monkeypatch.setattr(d, "_save", lambda: (saves.append(1), save()))
+    for _ in range(360):
+        clock.t += 10
+        assert d.check(f"Bearer {token}")
+    assert len(saves) <= 6
+    assert int(clock.t) - d.devices[0]["last_seen"] <= 60
+
+
+def test_a_change_that_cant_be_saved_did_not_happen(tmp_path, monkeypatch):
+    d = npm.Devices(tmp_path)
+    d.redeem(d.invite()["invite"], "Phone")
+    dev = d.devices[0]
+    hook = d.add_hook(dev, "https://push.example.com/a")
+    was = json.loads(json.dumps(d.devices))
+    request, invite = d.start("Second")["request"], d.invite()["invite"]
+    with monkeypatch.context() as m:
+        m.setattr(d, "_save", full_disk)
+        for change in (lambda: d.decide(request, True), lambda: d.redeem(invite, "Third"), lambda: d.remove(dev["id"]),
+                       lambda: d.set_follow(dev["id"], "everyone"), lambda: d.delete_hook(dev, hook["id"]),
+                       lambda: d.add_hook(dev, "https://push.example.com/b")):
+            with pytest.raises(OSError):
+                change()
+            assert d.devices == was and d.devices[0] is dev  # (an open event stream holds on to its device)
+    # Once there is room again, the same request and the same QR code still work.
+    assert d.decide(request, True) and d.redeem(invite, "Third") and len(d.devices) == 3
 
 
 def test_upcoming_notes_are_the_one_on_screen_and_the_next_ten_minutes():
@@ -958,3 +1005,15 @@ def test_answer_rechecks_visibility_and_edition_after_lookup(change):
         assert watcher.answer()["sessions"][0]["fitted"] is False
     else:
         assert answer == ({"sessions": [], "reading": True} if change == "reading" else {"sessions": []})
+
+
+def test_a_hook_saved_with_an_unusable_address_is_retried_later_like_any_other(monkeypatch):
+    p = HookProbe(monkeypatch)
+    try:
+        p.hooks = lambda: [("https://push.example.com/a\x00b", "mine")]  # saved by an earlier version, which let it in
+        p.tick()
+        p.tick()  # reads how the first one went
+        (_, _, again, failures), = p.follow._retry.values()
+        assert failures == 1 and again > p.clock.t - 2 and p.sent == []
+    finally:
+        p.close()

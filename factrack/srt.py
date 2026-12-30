@@ -143,6 +143,11 @@ def _lines(block: list[str]) -> tuple[tuple[str, ...], tuple[str, ...]]:
     plain, styled = [], []
     italic = False
     for ln in block:
+        if not italic and "<" not in ln and "{" not in ln:  # most lines: no tags to look for
+            if text := ln.strip():
+                plain.append(text)
+                styled.append(text)
+            continue
         text = _TAGS.sub("", ln).strip()
         if not text:
             # a line of tags only can still switch italics on or off
