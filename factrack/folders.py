@@ -86,23 +86,21 @@ def told(payload: dict) -> dict[str, dict]:
     return {tail(r["path"]): dict(hit, path=r["path"]) for r in rows}
 
 
-def _reported_videos(videos: list[Path], told: dict[str, dict]):
+def _reported_videos(videos, told: dict[str, dict]):
     """Find a unique path suffix across container roots. Index once for a whole season import."""
     wanted = {tail(name) for name in told}
-    index: dict[tuple, Path | None] = {}
+    index: dict[tuple, str | Path | None] = {}
     depth = 0
     for video in videos:
         if tail(str(video)) not in wanted:
             continue
-        parts = tuple(p.casefold() for p in video.parts)
+        parts = tuple(p.casefold() for p in re.split(r"[/\\]+", str(video)) if p)
         depth = max(depth, len(parts))
         for size in range(2, len(parts) + 1):
             suffix = parts[-size:]
             index[suffix] = video if suffix not in index else None
 
     for name, hit in told.items():
-        if not hit.get("ids"):
-            continue
         parts = tuple(p.casefold() for p in re.split(r"[/\\]+", hit.get("path") or name) if p)
         minimum = 2
         # Season 01/S01E01.mkv may be unique only because the intended show
@@ -110,12 +108,26 @@ def _reported_videos(videos: list[Path], told: dict[str, dict]):
         folder = hit.get("folder")
         if folder and folder in parts[:-1]:
             minimum = 2 + parts[-2::-1].index(folder)
+        elif len(parts) >= 3 and re.fullmatch(r"season[ ._-]*[0-9]+|specials", parts[-2]):
+            minimum = 3  # Bazarr only sends a path. Don't wake another series while this one is absent.
         for size in range(min(depth, len(parts)), minimum - 1, -1):
             suffix = parts[-size:]
             if suffix in index:
                 if index[suffix] is not None:
-                    yield index[suffix], hit
+                    yield index[suffix], name
                 break
+
+
+def reported_files(items, names: dict | set) -> dict[str, set[str]]:
+    """Map exact library paths to the webhook paths they satisfy, across container roots."""
+    told = names if isinstance(names, dict) else {name: {} for name in names}
+    if not told:
+        return {}
+    videos = dict.fromkeys(f for item in items for f in item.files)
+    matched: dict[str, set[str]] = {}
+    for video, name in _reported_videos(videos, told):
+        matched.setdefault(video, set()).add(name)
+    return matched
 
 
 def _learn(found_videos: list[Path], told: dict[str, dict], looked_up: dict, root_of: dict) -> dict[str, dict]:
@@ -129,7 +141,10 @@ def _learn(found_videos: list[Path], told: dict[str, dict], looked_up: dict, roo
     learned: dict[str, dict] = {}
     shows: dict[Path, dict] = {}
     named = set()
-    for video, hit in _reported_videos(found_videos, told):
+    for video, name in _reported_videos(found_videos, told):
+        hit = told[name]
+        if not hit.get("ids"):
+            continue
         named.add(video)
         add(video, hit, **{k: hit[k] for k in ("season", "episode") if k in hit})
         if hit["kind"] == "episode" and hit["folder"]:

@@ -2800,7 +2800,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
             _webhook_play(key)
         return {"ok": True}
 
-    folder_lock, folder_news, folder_busy = threading.Lock(), {"files": set(), "last": 0.0, "first": 0.0}, []
+    folder_lock, folder_news, folder_busy = threading.Lock(), {"files": {}, "last": 0.0, "first": 0.0}, []
 
     @app.post("/api/v1/files/webhook", include_in_schema=False)  # (its name when only Radarr and Sonarr had it)
     @app.post("/api/v1/apps/webhook")
@@ -2828,11 +2828,11 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 return {"ok": True}
             now = time.monotonic()
             if folder_news.get("revision") != revision:
-                folder_news.update(revision=revision, files=set(), first=now)
-            for name in news.files:
-                if len(folder_news["files"]) >= arrivals.MAX_NAMES:
-                    break
-                folder_news["files"].add(name)
+                folder_news.update(revision=revision, files={}, first=now)
+            for name, hit in news.files.items():
+                path = hit.get("path") or name
+                if path in folder_news["files"] or len(folder_news["files"]) < arrivals.MAX_NAMES:
+                    folder_news["files"][path] = hit
             folder_news["last"] = now
             start = not folder_busy
             if start:
@@ -2850,7 +2850,7 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 now = time.monotonic()
                 if now - folder_news["last"] < FOLDER_QUIET_S and now - folder_news["first"] < FOLDER_WAIT_S:
                     continue
-                names, folder_news["files"] = folder_news["files"], set()
+                names, folder_news["files"] = folder_news["files"], {}
                 revision = folder_news["revision"]
                 folder_busy.clear()
             break
@@ -3963,16 +3963,18 @@ def arrived_while_off(store: Store, service: Service) -> list[str]:
 FOLDER_QUIET_S, FOLDER_WAIT_S = 20, 180
 
 
-def look_in_folders(store: Store, service: Service, names: set[str]) -> list[str]:
+def look_in_folders(store: Store, service: Service, names: dict | set[str]) -> list[str]:
     """Read the media folders and queue the titles that are new, and those at `names` (folder/file) that changed."""
     revision = service.connection_revision
     known = set(service.items)
     service.scan()
     queued = []
-    for key, item in list(service.items.items()):
+    items = list(service.items.items())
+    matched = folders_mod.reported_files((item for _, item in items), names)
+    for key, item in items:
         if revision != service.connection_revision or not store.settings.auto_new_media:
             break
-        named = any(folders_mod.tail(f) in names for f in item.files)
+        named = any(f in matched for f in item.files)
         if not named and (key in known or not known):  # (nothing known yet: everything would look new)
             continue
         trigger = _file_news(store, service, key, item)
@@ -4006,8 +4008,10 @@ def look_for_named(store: Store, service: Service) -> list[str]:
     if not names or not (s.setup_complete and s.auto_new_media) or "files" in s.sources():
         return []
     queued, found = [], set()
-    for key, item in list(service.items.items()):
-        mine = {folders_mod.tail(f) for f in item.files} & names
+    items = list(service.items.items())
+    matched = folders_mod.reported_files((item for _, item in items), names)
+    for key, item in items:
+        mine = {name for f in item.files for name in matched.get(f, ())}
         if not mine or not item.track_key:
             continue
         if store.get_state(key).get("status") == "no-subs" and service.scheduled_no_subs_same(key, item):

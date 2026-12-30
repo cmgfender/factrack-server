@@ -105,6 +105,57 @@ class LibraryArrivals(unittest.TestCase):
         self.assertEqual(look_for_named(self.store, self.service), ["1"])
         self.assertEqual(self.service.arrivals.names(), {path})
 
+    def episodes(self, kind):
+        self.setup_source(kind)
+        for i, show in enumerate(("Alpha", "Beta"), 1):
+            self.remote[show] = PlexItem(show, "Pilot", 2020, "episode", [f"/tv/{show}/Season 01/S01E01.mkv"],
+                                         source=kind, show_tvdb=i, season=1, episode=1)
+        self.service.scan()
+
+    def test_bazarr_wakes_only_the_named_episode(self):
+        from factrack import arrivals
+        for kind in ("plex", "jellyfin", "emby"):
+            with self.subTest(kind=kind):
+                self.episodes(kind)
+                news = arrivals.read(rb"D:\TV\Beta\Season 01\S01E01.mkv")
+                self.service.note_arrival(self.service.connection_revision, news.files)
+                self.assertEqual(look_for_named(self.store, self.service), ["Beta"])
+                self.assertFalse(self.service.arrivals.names())
+
+    def test_sonarr_waits_for_the_right_series_then_acknowledges_it(self):
+        from factrack import folders
+        self.episodes("jellyfin")
+        beta = self.service.items.pop("Beta")
+        news = folders.told({"series": {"path": "/download/Beta", "tvdbId": 2},
+                             "episodeFile": {"path": "/download/Beta/Season 01/S01E01.mkv"}})
+        self.service.note_arrival(self.service.connection_revision, news)
+        self.assertFalse(look_for_named(self.store, self.service))
+        self.assertTrue(self.service.arrivals.names())
+        self.service.items["Beta"] = beta
+        self.assertEqual(look_for_named(self.store, self.service), ["Beta"])
+        self.assertFalse(self.service.arrivals.names())
+
+    def test_both_series_keep_separate_pending_events(self):
+        from factrack import arrivals
+        self.episodes("emby")
+        beta = self.service.items.pop("Beta")
+        for show in ("Alpha", "Beta"):
+            news = arrivals.read(f"/media/{show}/Season 01/S01E01.mkv".encode())
+            self.service.note_arrival(self.service.connection_revision, news.files)
+        self.assertEqual(look_for_named(self.store, self.service), ["Alpha"])
+        self.service.items["Beta"] = beta
+        self.assertEqual(look_for_named(self.store, self.service), ["Beta"])
+        self.assertFalse(self.service.arrivals.names())
+
+    def test_named_folder_lookup_does_not_requeue_other_series(self):
+        from factrack import arrivals
+        self.episodes("plex")
+        self.service.change_media("files", media_folders=["/tv"])
+        self.service.items = self.remote
+        self.service.scan = lambda: None
+        news = arrivals.read(b"/media/Alpha/Season 01/S01E01.mkv")
+        self.assertEqual(look_in_folders(self.store, self.service, news.files), ["Alpha"])
+
     def test_folder_event_does_not_queue_a_replacement_library(self):
         self.setup_source("plex")
         self.service.change_media("files", media_folders=["/first"])
