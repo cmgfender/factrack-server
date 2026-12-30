@@ -2458,60 +2458,59 @@ class Service:
             raise NoSubtitles("No matching video path for this edition")
         # A later part has its own item ID and downloads.
         part_id = (item.extra.get("part_ids") or {}).get(file)
-        srv, against = self.media_server(item.source), None
+        srv = self.media_server(item.source)
         try:
+            tag = copy_tag(video)
             meta = srv.item(part_id or item.extra.get("id") or item.rating_key.split("-", 1)[-1])
-            for st in srv.subtitle_streams(meta, file):
-                try:
-                    cues = self._download_dialogue(srv, item.rating_key, file, st)
-                except httpx.HTTPStatusError as exc:
-                    if exc.response.status_code not in (404, 410):
-                        raise
-                    continue  # the index still lists a subtitle that was removed
-                if cues:
-                    try:
-                        return self._on_its_clock(video, self._download_path(srv, item.rating_key, file, st), cues,
-                                                  f"the subtitles {srv.name} downloaded ({st['title'] or st['lang']})")
-                    except OtherTimes as e:
-                        against = against or e
-            raise against or NoSubtitles(f"{srv.name} has no English text subtitles for this file either")
+            return self._provider_dialogue(srv, srv.name, video, tag, item.rating_key, file,
+                                           srv.subtitle_streams(meta, file))
         finally:
             srv.client.close()
 
     def plex_dialogue(self, video: Path, rating_key: str) -> tuple[list, str]:
         px = self.plex()
-        meta = px.item(rating_key)
-        mappings = self.store.settings.path_mappings
-        plex_file = next((f for f in _files(meta) if map_path(f, mappings) == video), None)
-        if plex_file is None:
-            raise NoSubtitles("No matching Plex file for this edition")
+        try:
+            tag = copy_tag(video)
+            meta = px.item(rating_key)
+            mappings = self.store.settings.path_mappings
+            plex_file = next((f for f in _files(meta) if map_path(f, mappings) == video), None)
+            if plex_file is None:
+                raise NoSubtitles("No matching Plex file for this edition")
+            return self._provider_dialogue(px, "Plex", video, tag, rating_key, plex_file,
+                                           plex_subtitle_streams(meta, plex_file))
+        finally:
+            px.client.close()
+
+    def _provider_dialogue(self, client, name: str, video: Path, tag: str, item: str, file: str,
+                           streams: list[dict]) -> tuple[list, str]:
+        """Only try alternatives belonging to this exact file, in the provider's order."""
         against = None
-        for s in plex_subtitle_streams(meta, plex_file):
-            cues = self._download_dialogue(px, rating_key, plex_file, s)
-            if cues:
-                try:
-                    return self._on_its_clock(video, self._download_path(px, rating_key, plex_file, s), cues,
-                                              f"the subtitles Plex downloaded ({s['title'] or s['lang']})")
-                except OtherTimes as e:
-                    against = against or e
-        raise against or NoSubtitles("Plex has no English text subtitles for this file either")
+        for stream in streams:
+            # Paths and stream numbers often survive a video upgrade. A provider
+            # may also reuse an index after replacing only the subtitle.
+            key = (str(client.url), self.store.state_key(item), file, tag, stream["id"], stream["key"],
+                   stream["ext"], stream["lang"], stream.get("revision"))
+            path = self.store.root / "cache" / (hashlib.sha256(json.dumps(key).encode()).hexdigest() + ".srt")
+            try:
+                cues = self._download_dialogue(client, stream, path)
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code not in (404, 410):
+                    raise
+                continue  # the index still lists a subtitle that was removed
+            if not cues:
+                continue
+            if copy_tag(video) != tag:
+                raise NoSubtitles("The video changed while its subtitles were downloading. Try again.")
+            called = f"the subtitles {name} downloaded ({stream['title'] or stream['lang']})"
+            moved, where, cues = match_to_video(path, cues, video, path.parent, tag, called=called)
+            if moved is not None:
+                return cues, where
+            against = against or OtherTimes(where)
+        raise against or NoSubtitles(f"{name} has no English text subtitles for this file either")
 
-    def _on_its_clock(self, video: Path, path: Path, cues: list, called: str) -> tuple[list, str]:
-        """Subtitles the media app downloaded are as often from another release as a file next to the video, so the
-        video's own subtitles check and move them the same way. Raises OtherTimes when those say they aren't for it."""
-        moved, where, cues = match_to_video(path, cues, video, path.parent, copy_tag(video), called=called)
-        if moved is None:
-            raise OtherTimes(where)
-        return cues, where
-
-    def _download_path(self, client, item: str, file: str, stream: dict) -> Path:
-        key = (str(client.url), self.store.state_key(item), file, stream["id"], stream["key"], stream["ext"])
-        return self.store.root / "cache" / (hashlib.sha256(json.dumps(key).encode()).hexdigest() + ".srt")
-
-    def _download_dialogue(self, client, item: str, file: str, stream: dict) -> list:
+    def _download_dialogue(self, client, stream: dict, dest: Path) -> list:
         """Only cache a complete, readable subtitle for the exact server, copy and stream."""
-        cache = self.store.root / "cache"
-        dest = self._download_path(client, item, file, stream)
+        cache = dest.parent
         if dest.is_file():
             cues = read_srt(dest)
             if cues:
