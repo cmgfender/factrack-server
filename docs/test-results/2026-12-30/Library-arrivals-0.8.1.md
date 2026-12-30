@@ -21,6 +21,7 @@ Reproduced on `948c6e6a` (0.8.0) with disposable media folders and simulated res
 - All ten folder checks, ten new watcher checks and six existing Jellyfin and Emby watcher cases passed locally.
 - An isolated import of 5,000 differently named shows with the same episode filename kept all 5,000 TVDB assignments distinct. The check used the webhook parser, arrival queue and matching code.
 - Four additional queue checks failed with the initial matching patch and passed after carrying the path into the worker. Split 5,000 Bazarr events across two reads with half the library initially missing. Exactly 2,500 events were acknowledged each time. This tested the same filename under 5,000 different show folders.
+- The first full run of the revised scheduler timed out. The retry caught a webhook fixture that expected the worker to receive only the normalized folder and filename. It now asserts the full path and metadata as well as the normalized name. The webhook response and event-filter checks are unchanged.
 - Run `python -m pytest -q tests/test_import_identity.py tests/test_library_arrival_races.py tests/test_arrivals.py tests/test_arrivals_apps.py tests/test_folder_webhook.py tests/test_known_at_last.py tests/test_server_recovery.py` to include the HTTP routes and delayed worker.
 
 Previously saved matches are not automatically erased. Check any known wrong matches using Fix match or send a fresh corrected import event.
