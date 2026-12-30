@@ -75,4 +75,7 @@ def test_the_address_needs_its_key_and_ignores_other_events(world, monkeypatch):
         if looks:
             break
         __import__("threading").Event().wait(0.02)
-    assert looks == [{"new film (2020)/new film (2020).mkv"}]
+    # Keep the full path through the delay so identical episode names stay separate.
+    path = body["movieFile"]["path"]
+    assert looks == [{path: {"kind": "movie", "ids": {}, "year": None, "title": None, "path": path}}]
+    assert {folders.tail(p) for p in looks[0]} == {"new film (2020)/new film (2020).mkv"}

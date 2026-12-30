@@ -488,7 +488,7 @@ class MediaServer:
         return {"parts": stacks, "part_ids": ids, "lengths": lengths}
 
     def item(self, item_id: str) -> dict:
-        body = self._get(f"/Users/{self.user_id}/Items/{item_id}", Fields="MediaSources,Path,ProviderIds")
+        body = self._get(f"/Users/{self.user_id}/Items/{item_id}", Fields=self._fields())
         if not isinstance(body, dict):
             return {}
         self._links_kept([body])
@@ -520,6 +520,7 @@ class MediaServer:
                     continue
                 out.append({"id": f"{src['Id']}-{index}", "ext": "srt", "lang": lang,
                             "title": text(s.get("DisplayTitle")) or text(s.get("Title")),
+                            "revision": (text(s.get("Path")), text(src.get("ETag")), codec, labels[:2]),
                             "key": f"/Videos/{meta['Id']}/{src['Id']}/Subtitles/{index}/Stream.srt"})
         return out
 

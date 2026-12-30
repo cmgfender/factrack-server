@@ -310,22 +310,27 @@ def plex_subtitle_streams(meta: dict, plex_file: str | None = None) -> list[dict
     and sidecars it has indexed), best first. Embedded tracks have no key and are read with ffprobe instead.
     Only English-tagged ones count: Factrack's own tracks are tagged zxx/mis, and untagged ones could be anything."""
     out = []
-    for m in meta.get("Media") or []:
-        for p in m.get("Part") or []:
+    for m in _rows(meta, "Media"):
+        for p in _rows(m, "Part"):
             if plex_file and p.get("file") != plex_file:
                 continue
-            # a subtitle's title can be a release name, holding the film's or show's own name ("Signs.2002...")
-            own = " ".join(str(meta.get(k) or "") for k in ("title", "grandparentTitle")) + " " + str(p.get("file") or "")
-            for s in p.get("Stream") or []:
-                codec = str(s.get("codec") or "").lower()
-                lang = str(s.get("languageCode") or s.get("languageTag") or "").lower()
-                title = str(s.get("title") or s.get("displayTitle") or "").lower()
-                if (s.get("streamType") != 3 or not s.get("key") or codec not in PLEX_SUB_CODECS
-                        or s.get("forced") or partial_track(title, own)
-                        or lang.split("-")[0] not in ("en", "eng")):
+            # A release name may include the film's own title ("Signs.2002...").
+            own = " ".join(text(meta.get(k)) for k in ("title", "grandparentTitle")) + " " + text(p.get("file"))
+            for s in _rows(p, "Stream"):
+                key = s.get("key")
+                codec = text(s.get("codec")).lower()
+                lang = text(s.get("languageCode") or s.get("languageTag")).lower()
+                if (s.get("streamType") != 3 or not isinstance(key, str) or not key.strip()
+                        or codec not in PLEX_SUB_CODECS or s.get("forced")
+                        or re.split("[-_]", lang)[0] not in ("en", "eng")):
                     continue
-                out.append({"id": str(s.get("id") or s["key"].rsplit("/", 1)[-1]), "key": s["key"],
-                            "ext": PLEX_SUB_CODECS[codec], "lang": lang, "title": s.get("displayTitle") or ""})
+                filename = text(s.get("file")).replace("\\", "/").rsplit("/", 1)[-1]
+                labels = (text(s.get("title")), text(s.get("displayTitle")), text(s.get("extendedDisplayTitle")), filename)
+                if any(partial_track(label, own) or re.search(r"\bfactrack\b", label, re.I) for label in labels):
+                    continue
+                out.append({"id": str(s.get("id") or key.rsplit("/", 1)[-1]), "key": key,
+                            "ext": PLEX_SUB_CODECS[codec], "lang": lang, "title": labels[1] or labels[0],
+                            "revision": (text(s.get("file")), text(s.get("updatedAt")), labels[:3])})
     return out
 
 

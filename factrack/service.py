@@ -34,7 +34,7 @@ from .config import UNFINISHED, Settings, Store, read_json, remove_if_old
 from .generate import generate_notes
 from .media import (NoSubtitles, OtherTimes, UnreadSubtitles, copy_tag, edition_name, embedded_text_streams, find_dialogue, making, match_to_video, named_otherwise, sidecar_candidates, stacked, unplaced_parts, video_duration_ms, known_duration_ms,
                     VIDEO_EXTS)
-from .arrivals import Soon
+from .arrivals import MAX_NAMES, Soon
 from .notify import Notifier
 from .pictures import WHERE as PICTURES_WHERE, fit as fit_pictures, line_times, picture_streams
 from .plex import PlexItem, PlexServer, _files, _rows, map_path, media_app, optimized_copy, own_subtitle_streams, plex_subtitle_streams
@@ -455,6 +455,22 @@ class Service:
         finally:
             srv.client.close()
 
+    def note_arrival(self, revision: str, files: dict) -> bool:
+        """Record file hints for a single connection. Return whether to schedule a folder scan."""
+        with self._media_lock:
+            s = self.store.settings
+            if revision != self.connection_revision or not s.auto_new_media or not s.sources():
+                return False
+            if "files" not in s.sources():
+                self.arrivals.tell(files)
+                return False
+            for name, hit in files.items():
+                # Keep separate hints for two shows with the same season and episode filenames.
+                path = hit.get("path") or name
+                if hit["ids"] and (path in self._told or len(self._told) < MAX_NAMES):
+                    self._told[path] = hit
+            return True
+
     def change_media(self, kind: str, *, disconnect: bool = False, server_id: str = "", **updates) -> list[str]:
         """Replace a connection and its index together. Serialize with scans so an old
         response cannot refill the index after switching to another media server."""
@@ -507,6 +523,7 @@ class Service:
                 self._cancel_lookups()
                 self.notifier.reset()
                 self.arrivals.clear()
+                self._told.clear()
             return [source for source in active if source != kind] if not disconnect else []
 
     @contextmanager
@@ -524,8 +541,9 @@ class Service:
             self._title_groups = None
             self._resume.clear()
             self._resume_job.clear()
+            self._told.clear()
+            self.arrivals.clear()
         self.notifier.reset()
-        self.arrivals.clear()
         with self._receipt_lock:
             self._receipts_by_digest = None
         self.forget_community(None)
@@ -574,15 +592,20 @@ class Service:
                     moved: dict[str, str] = {}
                     strays: list[Path] = []
                     st_ = self.store.settings
-                    told, learned = dict(self._told), {}
+                    with self._media_lock:
+                        told, learned = dict(self._told), {}
                     found, todo = folders_mod.scan(st_.media_folders, st_.file_matches, self.store.lookups(), extras,
                                                    moved, strays, tuple(self._all_codes()), told, learned)
-                    for name in told:
-                        self._told.pop(name, None)
                     if learned:
                         self.store.save_lookups(learned)
                         with self._lookup_lock:
                             self._lookup_todo = [t for t in self._lookup_todo if t["path"] not in learned]
+                    # A correction might have arrived during the scan. A failed save
+                    # must also leave its hints available for the next attempt.
+                    with self._media_lock:
+                        for name, hit in told.items():
+                            if self._told.get(name) is hit:
+                                del self._told[name]
                     self._clear_extras(extras)
                     self._clear_strays(strays)
                     if moved:  # the owner's picks go with their files, so going back to a guess still works
@@ -2458,60 +2481,59 @@ class Service:
             raise NoSubtitles("No matching video path for this edition")
         # A later part has its own item ID and downloads.
         part_id = (item.extra.get("part_ids") or {}).get(file)
-        srv, against = self.media_server(item.source), None
+        srv = self.media_server(item.source)
         try:
+            tag = copy_tag(video)
             meta = srv.item(part_id or item.extra.get("id") or item.rating_key.split("-", 1)[-1])
-            for st in srv.subtitle_streams(meta, file):
-                try:
-                    cues = self._download_dialogue(srv, item.rating_key, file, st)
-                except httpx.HTTPStatusError as exc:
-                    if exc.response.status_code not in (404, 410):
-                        raise
-                    continue  # the index still lists a subtitle that was removed
-                if cues:
-                    try:
-                        return self._on_its_clock(video, self._download_path(srv, item.rating_key, file, st), cues,
-                                                  f"the subtitles {srv.name} downloaded ({st['title'] or st['lang']})")
-                    except OtherTimes as e:
-                        against = against or e
-            raise against or NoSubtitles(f"{srv.name} has no English text subtitles for this file either")
+            return self._provider_dialogue(srv, srv.name, video, tag, item.rating_key, file,
+                                           srv.subtitle_streams(meta, file))
         finally:
             srv.client.close()
 
     def plex_dialogue(self, video: Path, rating_key: str) -> tuple[list, str]:
         px = self.plex()
-        meta = px.item(rating_key)
-        mappings = self.store.settings.path_mappings
-        plex_file = next((f for f in _files(meta) if map_path(f, mappings) == video), None)
-        if plex_file is None:
-            raise NoSubtitles("No matching Plex file for this edition")
+        try:
+            tag = copy_tag(video)
+            meta = px.item(rating_key)
+            mappings = self.store.settings.path_mappings
+            plex_file = next((f for f in _files(meta) if map_path(f, mappings) == video), None)
+            if plex_file is None:
+                raise NoSubtitles("No matching Plex file for this edition")
+            return self._provider_dialogue(px, "Plex", video, tag, rating_key, plex_file,
+                                           plex_subtitle_streams(meta, plex_file))
+        finally:
+            px.client.close()
+
+    def _provider_dialogue(self, client, name: str, video: Path, tag: str, item: str, file: str,
+                           streams: list[dict]) -> tuple[list, str]:
+        """Only try alternatives belonging to this exact file, in the provider's order."""
         against = None
-        for s in plex_subtitle_streams(meta, plex_file):
-            cues = self._download_dialogue(px, rating_key, plex_file, s)
-            if cues:
-                try:
-                    return self._on_its_clock(video, self._download_path(px, rating_key, plex_file, s), cues,
-                                              f"the subtitles Plex downloaded ({s['title'] or s['lang']})")
-                except OtherTimes as e:
-                    against = against or e
-        raise against or NoSubtitles("Plex has no English text subtitles for this file either")
+        for stream in streams:
+            # Paths and stream numbers often survive a video upgrade. A provider
+            # may also reuse an index after replacing only the subtitle.
+            key = (str(client.url), self.store.state_key(item), file, tag, stream["id"], stream["key"],
+                   stream["ext"], stream["lang"], stream.get("revision"))
+            path = self.store.root / "cache" / (hashlib.sha256(json.dumps(key).encode()).hexdigest() + ".srt")
+            try:
+                cues = self._download_dialogue(client, stream, path)
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code not in (404, 410):
+                    raise
+                continue  # the index still lists a subtitle that was removed
+            if not cues:
+                continue
+            if copy_tag(video) != tag:
+                raise NoSubtitles("The video changed while its subtitles were downloading. Try again.")
+            called = f"the subtitles {name} downloaded ({stream['title'] or stream['lang']})"
+            moved, where, cues = match_to_video(path, cues, video, path.parent, tag, called=called)
+            if moved is not None:
+                return cues, where
+            against = against or OtherTimes(where)
+        raise against or NoSubtitles(f"{name} has no English text subtitles for this file either")
 
-    def _on_its_clock(self, video: Path, path: Path, cues: list, called: str) -> tuple[list, str]:
-        """Subtitles the media app downloaded are as often from another release as a file next to the video, so the
-        video's own subtitles check and move them the same way. Raises OtherTimes when those say they aren't for it."""
-        moved, where, cues = match_to_video(path, cues, video, path.parent, copy_tag(video), called=called)
-        if moved is None:
-            raise OtherTimes(where)
-        return cues, where
-
-    def _download_path(self, client, item: str, file: str, stream: dict) -> Path:
-        key = (str(client.url), self.store.state_key(item), file, stream["id"], stream["key"], stream["ext"])
-        return self.store.root / "cache" / (hashlib.sha256(json.dumps(key).encode()).hexdigest() + ".srt")
-
-    def _download_dialogue(self, client, item: str, file: str, stream: dict) -> list:
+    def _download_dialogue(self, client, stream: dict, dest: Path) -> list:
         """Only cache a complete, readable subtitle for the exact server, copy and stream."""
-        cache = self.store.root / "cache"
-        dest = self._download_path(client, item, file, stream)
+        cache = dest.parent
         if dest.is_file():
             cues = read_srt(dest)
             if cues:
