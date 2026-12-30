@@ -17,7 +17,7 @@ For one title, use **More → Backups** on its page instead of restoring a whole
 Back up first. Confirm `/config` is persistent and record the current image tag, ports, mounts and user IDs. Choose a time when nobody is watching.
 
 - **Unraid.** Under **Docker**, check for updates and update **Factrack**. Keep the existing configuration and media mounts.
-- **Docker Compose.** In the project directory, check the image tag in `compose.yaml`, then run the commands below. An exact tag such as `:0.8.0` stays at that version until you change it.
+- **Docker Compose.** In the project directory, check the image tag in `compose.yaml`, then run the commands below. An exact tag such as `:0.8.1` stays at that version until you change it.
 
 ```bash
 docker compose pull factrack

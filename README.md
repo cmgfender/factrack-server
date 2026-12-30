@@ -31,7 +31,7 @@
 
 ## Start here
 
-[See what changed in 0.8.0](https://github.com/cmgfender/factrack-server/blob/main/docs/releases/v0.8.0.md) · [Update an existing server](https://github.com/cmgfender/factrack-server/blob/main/docs/ADMIN.md#update-factrack) · [Find a missing track](https://github.com/cmgfender/factrack-server/blob/main/docs/TROUBLESHOOTING.md)
+[See what changed in 0.8.1](https://github.com/cmgfender/factrack-server/blob/main/docs/releases/v0.8.1.md) · [Update an existing server](https://github.com/cmgfender/factrack-server/blob/main/docs/ADMIN.md#update-factrack) · [Find a missing track](https://github.com/cmgfender/factrack-server/blob/main/docs/TROUBLESHOOTING.md)
 
 | What do you want to do? | Start with |
 | --- | --- |
@@ -222,7 +222,8 @@ an image is published, and the code is open source, so all of it can be read and
 - [Report a wrong community fact](https://github.com/cmgfender/factrack/issues/new?template=wrong-note.yml). Editing a fact on your own server only changes your copy.
 - **A security problem?** Please report it privately: see [SECURITY.md](https://github.com/cmgfender/factrack-server/blob/main/SECURITY.md).
 - **Anything else:** help@charleschuckcharlie.com for help, info@charleschuckcharlie.com for everything else.
-- **Unraid:** [the Community Apps listing](https://ca.unraid.net/apps/factrack-1cw3r1v1aerls7) links here; the template is [`unraid/factrack.xml`](https://github.com/cmgfender/factrack-server/blob/main/unraid/factrack.xml) and
+- [Ask for help on the Unraid forum](https://forums.unraid.net/topic/201685-support-factrack-trivia-for-the-movies-and-shows-you-already-own-in-any-player/).
+- [The Community Apps listing](https://ca.unraid.net/apps/factrack-1cw3r1v1aerls7) links here. The template is [`unraid/factrack.xml`](https://github.com/cmgfender/factrack-server/blob/main/unraid/factrack.xml) and
   the repository profile is [`ca_profile.xml`](https://github.com/cmgfender/factrack-server/blob/main/ca_profile.xml).
 
 ## License

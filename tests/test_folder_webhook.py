@@ -57,8 +57,8 @@ def test_the_address_needs_its_key_and_ignores_other_events(world, monkeypatch):
     store, service, add, queued = world
     looks = []
     monkeypatch.setattr(web_module, "look_in_folders", lambda s, v, names: looks.append(names))
-    monkeypatch.setattr(web_module.time, "sleep", lambda s: None)
-    web = TestClient(create_app(store, service))
+    # Run the real delayed worker without starting unrelated periodic watchers.
+    web = TestClient(create_app(store, service, background=False))
     body = {"eventType": "Download", "instanceName": "Radarr", "movieFile": {"path": "/movies/New Film (2020)/New Film (2020).mkv"}}
     assert web.post("/api/v1/files/webhook?key=wrong", json=body).status_code == 403
     for event in ("Test", "Grab", "Health", None, ["x"]):
@@ -75,4 +75,7 @@ def test_the_address_needs_its_key_and_ignores_other_events(world, monkeypatch):
         if looks:
             break
         __import__("threading").Event().wait(0.02)
-    assert looks == [{"new film (2020)/new film (2020).mkv"}]
+    # Keep the full path through the delay so identical episode names stay separate.
+    path = body["movieFile"]["path"]
+    assert looks == [{path: {"kind": "movie", "ids": {}, "year": None, "title": None, "path": path}}]
+    assert {folders.tail(p) for p in looks[0]} == {"new film (2020)/new film (2020).mkv"}

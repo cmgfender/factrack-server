@@ -125,3 +125,24 @@ def test_a_long_film_in_another_language_fits_quickly():
     started = time.monotonic()
     client.sync(dict(c["track"], notes=notes), cues)
     assert time.monotonic() - started < 3
+
+
+def test_searching_part_of_a_film_finds_what_searching_all_of_it_would():
+    """Only the lines near where a fact is expected are looked at, and none that could match is skipped."""
+    rng = random.Random(81)
+    words = "no you go stop never ship".split()
+    lines = sorted((rng.randrange(0, 600_000), " ".join(rng.choices(words, k=rng.randint(1, 9)))) for _ in range(400))
+    lines += [(600_000, lines[0][1])] * 3  # the same line, and several at one time
+    found = 0
+    for few in (lines, lines[:20]):
+        group = client._Lines(few)
+        for _ in range(300):
+            text = " ".join(rng.choices(words, k=rng.randint(1, 9))) if rng.random() < .5 else rng.choice(few)[1]
+            low = rng.choice(few)[0]
+            high = low + rng.choice([0, 30_000, 200_000])
+            want = sorted(x for x in few if low <= x[0] <= high and client.similar(text, x[1]))
+            assert sorted(x for x in group.candidates(text, low, high) if client.similar(text, x[1])) == want
+            assert (sorted(x for x in group.candidates(text) if client.similar(text, x[1]))
+                    == sorted(x for x in few if client.similar(text, x[1])))
+            found += len(want)
+    assert found > 300

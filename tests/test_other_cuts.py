@@ -235,7 +235,8 @@ def test_subtitles_plex_downloaded_are_checked_against_the_videos_own(video, tmp
     video = video.resolve()
     rows = [dict(title="English", lang="eng", id=str(n), key=f"/s/{n}", ext="srt") for n in (1, 2)]
     sent = {"/s/1": srt(film(9)), "/s/2": srt([t + 20_000 for t in film(1)])}
-    px = SimpleNamespace(url="http://plex", item=lambda k: {}, download=lambda k: sent[k].encode())
+    px = SimpleNamespace(url="http://plex", item=lambda k: {}, download=lambda k: sent[k].encode(),
+                         client=SimpleNamespace(close=lambda: None))
     monkeypatch.setattr(svc, "plex", lambda: px)
     monkeypatch.setattr(service_module, "_files", lambda meta: [str(video)])
     monkeypatch.setattr(service_module, "plex_subtitle_streams", lambda meta, file=None: rows)

@@ -490,41 +490,50 @@ LONG_ODDS = 20  # a clock with this many times more subtitles behind it outweigh
 class _Lines:
     """Narrow the search without changing similar(). Build the pair index only if single cues fail."""
     def __init__(self, lines):
-        self.lines = lines
+        self.lines = lines  # in order of time (see fitting_cues)
+        self.starts = [start for start, _ in lines]
         self.by_word = None
 
-    def candidates(self, text):
+    def candidates(self, text, low=None, high=None):
+        """The lines worth asking similar() about, of those that start from `low` to `high`."""
         query = _words(text)
         if not query:
             return
+        first = 0 if low is None else bisect.bisect_left(self.starts, low)
+        end = len(self.lines) if high is None else bisect.bisect_right(self.starts, high)
         if len(self.lines) < 32 or len(self.lines) > 20000:
-            yield from self.lines
+            yield from self.lines[first:end]
             return
         if self.by_word is None:
             self.by_word = {}
             self.short = {}
+            self.sizes = []
             for i, (_, line) in enumerate(self.lines):
                 words = _words(line)
+                self.sizes.append(len(words))
                 if len(words) < 3:
                     self.short.setdefault(words, []).append(i)
                 else:
                     # Keep repeated occurrences. Even "no no no" can be an exact match.
                     for word in words:
                         self.by_word.setdefault(word, []).append(i)
+
+        def within(found):
+            return found[bisect.bisect_left(found, first):bisect.bisect_left(found, end)]
+
         if len(query) < 3:
             # One or two words can match only a whole, identical normalized line.
-            for i in self.short.get(query, ()):
+            for i in within(self.short.get(query, [])):
                 yield self.lines[i]
             return
-        # For two lines of at least three words, every similarity rule requires at least
-        # three shared occurrences. This is an upper bound. similar() still decides.
-        counts = {}
+        # For two lines of at least three words, every similarity rule requires at least three shared occurrences,
+        # and as many as four fifths of the shorter line. This is an upper bound. similar() still decides.
+        counts = Counter()
         for word in set(query):
-            for i in self.by_word.get(word, ()):
-                count = counts.get(i, 0) + 1
-                counts[i] = count
-                if count == 3:
-                    yield self.lines[i]
+            counts.update(within(self.by_word.get(word, [])))
+        for i, count in counts.items():
+            if count >= 3 and 5 * count >= 4 * min(len(query), self.sizes[i]):
+                yield self.lines[i]
 
 
 def _candidates(cues: list[dict]) -> list[_Lines]:
@@ -544,9 +553,8 @@ def _match(text: str, expected: int | None, groups) -> tuple[str, int | None]:
     """
     for group in groups:
         first = last = None
-        for start, line in group.candidates(text):
-            if expected is not None and abs(start - expected) > WINDOW_MS:
-                continue
+        near = () if expected is None else (expected - WINDOW_MS, expected + WINDOW_MS)
+        for start, line in group.candidates(text, *near):
             if similar(text, line):
                 first = start if first is None else min(first, start)
                 last = start if last is None else max(last, start)
@@ -774,8 +782,8 @@ def _settled(notes, offsets, found, groups, speed) -> dict[int, int]:
             seen.add(ref)
             base = int(ref * speed)
             for group in groups:
-                hits = [start for start, line in group.candidates(text)
-                        if abs(start - base - offsets[i]) <= BESIDE_MS and similar(text, line)]
+                at = base + offsets[i]
+                hits = [start for start, line in group.candidates(text, at - BESIDE_MS, at + BESIDE_MS) if similar(text, line)]
                 if hits:
                     if max(hits) - min(hits) <= AGREE_MS:
                         at_offset.append(min(hits) - base)

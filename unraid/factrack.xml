@@ -6,7 +6,7 @@
   <Network>bridge</Network>
   <Shell>bash</Shell>
   <Privileged>false</Privileged>
-  <Support>https://github.com/cmgfender/factrack-server/issues</Support>
+  <Support>https://forums.unraid.net/topic/201685-support-factrack-trivia-for-the-movies-and-shows-you-already-own-in-any-player/</Support>
   <Project>https://charleschuckcharlie.com/factrack/server</Project>
   <ReadMe>https://github.com/cmgfender/factrack-server#readme</ReadMe>
   <TemplateURL>https://raw.githubusercontent.com/cmgfender/factrack-server/main/unraid/factrack.xml</TemplateURL>
@@ -15,7 +15,14 @@
   <Overview>Turn movie night into trivia night with facts that pop up as you watch in Plex, Jellyfin or Emby.[br][br]Catch a hidden cameo, learn how a stunt was filmed or spot a continuity mistake at the moment it happens. Keep the player you already use. Factrack adds a subtitle file beside the video and leaves the movie untouched.[br][br]Choose facts alone, dialogue and facts together, or read along on your phone while the TV stays clear. Open a fact to check its source. Hide spoilers for a first watch.[br][br]Start with one movie or add a whole show. Factrack finds community matches, times facts to your copy and watches for new titles. Community facts are free. No Plex Pass, paid key or new TV app needed. Optional generation uses your own provider and can cost money.[br][br]Connect Plex, Jellyfin, Emby or plain folders. Plex is recommended. The other sources are experimental. Jellyfin needs no plugin for automatic tracks. The separate Jellyfin 12 preview offers manual subtitle search.[br][br]To get started, set Media to the same share your player uses, with read/write access. Apply, open the WebUI and choose Community facts only. Read Me First includes tutorials for every player.[br][br]AI disclosure: Factrack is written with the help of AI coding assistants (Anthropic's Claude), directed and reviewed by its maintainer. Every change passes the test suite before an image is published, and the code is open source under the MIT license.[br][br]Not affiliated with Plex, Jellyfin, Emby or Lime Technology.</Overview>
   <Requires>The Media path must be the same share your media server uses, read/write: Factrack writes a small .srt of facts next to each video. Your media server needs to read the subtitle files beside each video.</Requires>
   <Category>MediaApp:Video Tools:Utilities</Category>
-  <Changes>### 0.8.0 (2026-12-29)
+  <Changes>### 0.8.1 (2026-12-30)
+- Faster timing for facts. Now playing corrects gradual drift and follows short seeks while paused.
+- Sonarr and Bazarr updates stay with the right series when episode filenames are identical.
+- Updated videos and subtitle tracks get fresh dialogue. Emby can find alternate cuts.
+- Paired phones keep working when the settings disk is full. Pending matches and title status save on a normal shutdown.
+- Alerts leave out resolved problems. The Support link opens the Factrack thread on the Unraid forum.
+
+### 0.8.0 (2026-12-29)
 - One address for Radarr, Sonarr, Seerr, Tautulli and Bazarr, with Plex, Jellyfin, Emby or plain folders. The old address keeps working.
 - Notifications also go to Telegram, Slack, Pushover, Gotify, Apprise and private ntfy topics.
 - A Home Assistant integration and a Kodi add-on, both installed separately.

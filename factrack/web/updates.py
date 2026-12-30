@@ -5,6 +5,13 @@ who skipped it. Use local links so the card works on an offline server.
 """
 
 HIGHLIGHTS = (
+    ("0.8.1", (
+        ("Closer to the scene.", "Facts fit faster. Now playing follows short seeks while paused and corrects gradual drift.", "/now"),
+        ("The right episode.", "Sonarr and Bazarr updates stay with the right show, even when both files are named S01E01.mkv.", "/settings#other-apps"),
+        ("Fresh dialogue.", "Replace a movie or change subtitle tracks and Factrack checks for new dialogue on the selected cut.", "/"),
+        ("Fewer stale alerts.", "When a title recovers before a notification goes out, Factrack leaves it off the list.", "/settings#notify"),
+        ("Safer restarts.", "A normal shutdown saves pending matches and title status. Paired phones can still connect when the settings disk is full.", None),
+    )),
     ("0.8.0", (
         ("Works with more of your apps.", "Radarr, Sonarr, Seerr, Tautulli and Bazarr share one address, with any media server.", "/settings#other-apps"),
         ("Messages where you want them.", "Notifications also go to Telegram, Slack, Pushover, Gotify, Apprise and private ntfy topics.", "/settings#notify"),
