@@ -70,14 +70,16 @@ class Soon:
         self.clock = clock
         self._turn = threading.Condition()
         self._due: list[float] = []
-        self._names: dict[str, float] = {}
+        self._names: dict[str, tuple[float, int]] = {}
+        self._sequence = 0
 
     def tell(self, names=()) -> None:
         with self._turn:
             now = self.clock()
+            self._sequence += 1
             for name in names:
                 if name in self._names or len(self._names) < MAX_NAMES:
-                    self._names[name] = now
+                    self._names[name] = (now, self._sequence)
             # (a season pack sends one message per episode: they must not keep putting the first look off)
             first = self._due[:1] if self._due and self._due[0] <= now + self.AFTER_S[0] else [now + self.AFTER_S[0]]
             self._due = first + [now + s for s in self.AFTER_S[1:]]
@@ -96,16 +98,21 @@ class Soon:
                     return False
                 self._turn.wait(min([until, *self._due[:1]]) - now)
 
-    def names(self) -> set[str]:
+    def snapshot(self) -> tuple[set[str], int]:
         with self._turn:
             oldest = self.clock() - NAMES_KEPT_S
-            self._names = {n: at for n, at in self._names.items() if at >= oldest}
-            return set(self._names)
+            self._names = {n: entry for n, entry in self._names.items() if entry[0] >= oldest}
+            return set(self._names), self._sequence
 
-    def found(self, names) -> None:
+    def names(self) -> set[str]:
+        return self.snapshot()[0]
+
+    def found(self, names, through: int | None = None) -> None:
+        """A second download for the same path during a scan still deserves its own look."""
         with self._turn:
             for name in names:
-                self._names.pop(name, None)
+                if name in self._names and (through is None or self._names[name][1] <= through):
+                    del self._names[name]
 
     def clear(self) -> None:
         """Another library, or a restored one: what was said about the old one's files means nothing there."""

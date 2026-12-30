@@ -2811,24 +2811,28 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
         if not auth.same(request.query_params.get("key", ""), store.settings.webhook_key):
             _wrong_webhook_key("Radarr, Sonarr, Seerr, Tautulli or Bazarr")
             raise HTTPException(403, "This webhook address needs its key. Copy it from Factrack's Settings page.")
+        revision = service.connection_revision
         news = arrivals.read(await request.body())
+        if revision != service.connection_revision:
+            return {"ok": True}
         if not news.app:
             return {"ok": False}
         log.info("%s webhook: %s", news.app, news.event or "no event")
         source = (store.settings.sources() or [""])[0]
         if news.playing and source == "plex":
             _webhook_play(news.playing)
-        if not news.look or not store.settings.auto_new_media or not source:
+        if not news.look or not service.note_arrival(revision, news.files):
             return {"ok": True}
-        names = set(news.files)
-        if source != "files":  # it may not have read the new file yet, and is the one that says what it is
-            service.arrivals.tell(names)
-            return {"ok": True}
-        if len(service._told) < 5000:
-            service._told.update({name: hit for name, hit in news.files.items() if hit["ids"]})
         with folder_lock:
+            if revision != service.connection_revision:
+                return {"ok": True}
             now = time.monotonic()
-            folder_news["files"] |= names if len(folder_news["files"]) < 5000 else set()
+            if folder_news.get("revision") != revision:
+                folder_news.update(revision=revision, files=set(), first=now)
+            for name in news.files:
+                if len(folder_news["files"]) >= arrivals.MAX_NAMES:
+                    break
+                folder_news["files"].add(name)
             folder_news["last"] = now
             start = not folder_busy
             if start:
@@ -2847,10 +2851,12 @@ def create_app(store: Store | None = None, service: Service | None = None, backg
                 if now - folder_news["last"] < FOLDER_QUIET_S and now - folder_news["first"] < FOLDER_WAIT_S:
                     continue
                 names, folder_news["files"] = folder_news["files"], set()
+                revision = folder_news["revision"]
                 folder_busy.clear()
             break
         try:
-            look_in_folders(store, service, names)
+            if revision == service.connection_revision and store.settings.auto_new_media:
+                look_in_folders(store, service, names)
         except Exception:  # noqa: BLE001 - the next scheduled check finds them
             log.exception("Webhook: couldn't look at the media folders")
 
@@ -3816,23 +3822,31 @@ def library_watch(store: Store, service: Service, last: dict) -> list[str]:
         (store.root / UNASKED).unlink(missing_ok=True)  # (what comes while this is off isn't fetched later either)
         return []
     source = (s.sources() or [None])[0]
+    chosen = (service.connection_revision, *_chosen_libraries(s))
+
+    def current():
+        settings = store.settings
+        return (settings.auto_new_media and settings.setup_complete
+                and chosen == (service.connection_revision, *_chosen_libraries(settings)))
+
     try:
         mark = service.library_print()
     except (httpx.HTTPError, OSError, ValueError) as e:  # shown on the Library until the media server answers again
-        if source:
+        if source and current():
             service.scan_errors = {**service.scan_errors, source: media_trouble(source, e)}
         raise
+    if not current():
+        return []
     if source in service.scan_errors and mark is not None:
         service.scan_errors = {k: v for k, v in service.scan_errors.items() if k != source}
     before, last["print"] = last.get("print"), mark
     # What was there at the last look, not what is known now: a new title can have been read meanwhile by someone
     # opening or refreshing the Library, and was then never taken for new. (Another choice of libraries starts over.)
-    chosen = (service.connection_revision, *_chosen_libraries(s))
     known = last.get("known") if last.get("chosen") == chosen else None
     arrived, now = [], time.time()
     # A selected library that was successfully read and has no titles
     # still needs a baseline. Otherwise its very first arrival is missed.
-    selected = {jfmod.canonical_id(source, key) for key in chosen[2:]} if source in jfmod.KINDS else set()
+    selected = {jfmod.canonical_id(source, key) for key in chosen[2:]} if source != "files" else set()
     empty_read = (bool(selected) and service.index_loaded and not service.scan_errors
                   and any(jfmod.canonical_id(source, lib.get("key")) in selected for lib in service.libraries))
     if last.get("chosen") != chosen:
@@ -3851,6 +3865,7 @@ def library_watch(store: Store, service: Service, last: dict) -> list[str]:
     # (those a read didn't bring are in a library that wasn't chosen)
     elsewhere = last.setdefault("elsewhere", set())
     unread = set()
+    rescan = True
     if mark == before and not unmatched:
         try:
             unread = service.unread_titles(since - 120) - elsewhere
@@ -3862,28 +3877,38 @@ def library_watch(store: Store, service: Service, last: dict) -> list[str]:
         except (httpx.HTTPError, OSError, ValueError):
             last["looked"], changed = since, False  # look again next time
         if not unread and not changed:
-            return arrived
+            # Opening the library can read a replacement before the poll.
+            # Equal counts and no unread IDs do not mean the keys stayed the same.
+            if known is None or service.items.keys() <= known:
+                return arrived
+            rescan = False
+    if not current():
+        return arrived
     had = set(service.items)
     known = had if known is None else known
     try:
-        service.scan()
-    except httpx.HTTPError:
+        if rescan:
+            service.scan()
+    except (httpx.HTTPError, OSError, ValueError):
         last["print"], last["known"], last["looked"] = before, known, since  # look again next time
         raise
+    if not current():
+        return arrived
     if source in service.scan_errors:
         # scan() kept a cached index. A missing page is not evidence that
         # any of the newly announced titles belong to a different library.
         last["print"], last["known"], last["looked"] = before, known, since
         return arrived
-    last["known"] = set(service.items)
+    items = service.items
+    last["known"] = set(items)
     elsewhere |= unread - last["known"]
     queued = list(arrived)
-    for key in list(service.items):
+    for key, item in list(items.items()):
         if key in had and (store.get_state(key).get("status") or "new") != "new":
             continue  # looked at already since the last look (a webhook, or you)
         if key not in known and (store.get_state(key).get("status") or "new") in ("new", "missing"):
-            service.enqueue(key, "new")
-            queued.append(key)
+            if current() and service.enqueue_if_current(item, "new"):
+                queued.append(key)
     if len(queued) > len(arrived):
         log.info("New in the library: %d title%s queued", len(queued), "" if len(queued) == 1 else "s")
     _note_unasked(store, service, last)
@@ -3940,15 +3965,18 @@ FOLDER_QUIET_S, FOLDER_WAIT_S = 20, 180
 
 def look_in_folders(store: Store, service: Service, names: set[str]) -> list[str]:
     """Read the media folders and queue the titles that are new, and those at `names` (folder/file) that changed."""
+    revision = service.connection_revision
     known = set(service.items)
     service.scan()
     queued = []
     for key, item in list(service.items.items()):
+        if revision != service.connection_revision or not store.settings.auto_new_media:
+            break
         named = any(folders_mod.tail(f) in names for f in item.files)
         if not named and (key in known or not known):  # (nothing known yet: everything would look new)
             continue
-        if trigger := _file_news(store, service, key, item):
-            service.enqueue(key, trigger)
+        trigger = _file_news(store, service, key, item)
+        if trigger and store.settings.auto_new_media and service.enqueue_if_current(item, trigger):
             queued.append(key)
     if queued:
         log.info("Radarr/Sonarr: %d title%s queued", len(queued), "" if len(queued) == 1 else "s")
@@ -3972,7 +4000,8 @@ def look_for_named(store: Store, service: Service) -> list[str]:
     """The files Radarr, Sonarr or Bazarr named, among the titles of Plex, Jellyfin or Emby: an upgraded film is fitted
     again and one that waited for subtitles gets its facts, without waiting for the nightly check. A file the media
     server hasn't read yet is looked for again next time."""
-    names = service.arrivals.names()
+    revision = service.connection_revision
+    names, sequence = service.arrivals.snapshot()
     s = store.settings
     if not names or not (s.setup_complete and s.auto_new_media) or "files" in s.sources():
         return []
@@ -3984,10 +4013,11 @@ def look_for_named(store: Store, service: Service) -> list[str]:
         if store.get_state(key).get("status") == "no-subs" and service.scheduled_no_subs_same(key, item):
             continue  # nothing has come yet
         trigger = _file_news(store, service, key, item)
-        if trigger and service.enqueue_if_current(item, trigger):
+        if (trigger and store.settings.auto_new_media and revision == service.connection_revision
+                and service.enqueue_if_current(item, trigger)):
             queued.append(key)
             found |= mine
-    service.arrivals.found(found)
+    service.arrivals.found(found, through=sequence)
     if queued:
         log.info("New files: %d title%s queued", len(queued), "" if len(queued) == 1 else "s")
     return queued

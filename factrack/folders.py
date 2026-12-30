@@ -83,7 +83,39 @@ def told(payload: dict) -> dict[str, dict]:
         if (numbers and len({tail(r["path"]) for r in rows}) == 1
                 and all(type(s) is int and s >= 0 and number(e) for s, e in numbers) and len({s for s, _ in numbers}) == 1):
             hit |= {"season": numbers[0][0], "episode": min(e for _, e in numbers)}
-    return {tail(r["path"]): hit for r in rows}
+    return {tail(r["path"]): dict(hit, path=r["path"]) for r in rows}
+
+
+def _reported_videos(videos: list[Path], told: dict[str, dict]):
+    """Find a unique path suffix across container roots. Index once for a whole season import."""
+    wanted = {tail(name) for name in told}
+    index: dict[tuple, Path | None] = {}
+    depth = 0
+    for video in videos:
+        if tail(str(video)) not in wanted:
+            continue
+        parts = tuple(p.casefold() for p in video.parts)
+        depth = max(depth, len(parts))
+        for size in range(2, len(parts) + 1):
+            suffix = parts[-size:]
+            index[suffix] = video if suffix not in index else None
+
+    for name, hit in told.items():
+        if not hit.get("ids"):
+            continue
+        parts = tuple(p.casefold() for p in re.split(r"[/\\]+", hit.get("path") or name) if p)
+        minimum = 2
+        # Season 01/S01E01.mkv may be unique only because the intended show
+        # hasn't reached the disk yet. Require the named series folder too.
+        folder = hit.get("folder")
+        if folder and folder in parts[:-1]:
+            minimum = 2 + parts[-2::-1].index(folder)
+        for size in range(min(depth, len(parts)), minimum - 1, -1):
+            suffix = parts[-size:]
+            if suffix in index:
+                if index[suffix] is not None:
+                    yield index[suffix], hit
+                break
 
 
 def _learn(found_videos: list[Path], told: dict[str, dict], looked_up: dict, root_of: dict) -> dict[str, dict]:
@@ -97,10 +129,7 @@ def _learn(found_videos: list[Path], told: dict[str, dict], looked_up: dict, roo
     learned: dict[str, dict] = {}
     shows: dict[Path, dict] = {}
     named = set()
-    for video in found_videos:
-        hit = told.get(tail(str(video)))
-        if not hit or not hit["ids"]:
-            continue
+    for video, hit in _reported_videos(found_videos, told):
         named.add(video)
         add(video, hit, **{k: hit[k] for k in ("season", "episode") if k in hit})
         if hit["kind"] == "episode" and hit["folder"]:

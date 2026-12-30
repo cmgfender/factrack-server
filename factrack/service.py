@@ -34,7 +34,7 @@ from .config import UNFINISHED, Settings, Store, read_json, remove_if_old
 from .generate import generate_notes
 from .media import (NoSubtitles, OtherTimes, UnreadSubtitles, copy_tag, edition_name, embedded_text_streams, find_dialogue, making, match_to_video, named_otherwise, sidecar_candidates, stacked, unplaced_parts, video_duration_ms, known_duration_ms,
                     VIDEO_EXTS)
-from .arrivals import Soon
+from .arrivals import MAX_NAMES, Soon
 from .notify import Notifier
 from .pictures import WHERE as PICTURES_WHERE, fit as fit_pictures, line_times, picture_streams
 from .plex import PlexItem, PlexServer, _files, _rows, map_path, media_app, optimized_copy, own_subtitle_streams, plex_subtitle_streams
@@ -455,6 +455,22 @@ class Service:
         finally:
             srv.client.close()
 
+    def note_arrival(self, revision: str, files: dict) -> bool:
+        """Record file hints for a single connection. Return whether to schedule a folder scan."""
+        with self._media_lock:
+            s = self.store.settings
+            if revision != self.connection_revision or not s.auto_new_media or not s.sources():
+                return False
+            if "files" not in s.sources():
+                self.arrivals.tell(files)
+                return False
+            for name, hit in files.items():
+                # Keep separate hints for two shows with the same season and episode filenames.
+                path = hit.get("path") or name
+                if hit["ids"] and (path in self._told or len(self._told) < MAX_NAMES):
+                    self._told[path] = hit
+            return True
+
     def change_media(self, kind: str, *, disconnect: bool = False, server_id: str = "", **updates) -> list[str]:
         """Replace a connection and its index together. Serialize with scans so an old
         response cannot refill the index after switching to another media server."""
@@ -507,6 +523,7 @@ class Service:
                 self._cancel_lookups()
                 self.notifier.reset()
                 self.arrivals.clear()
+                self._told.clear()
             return [source for source in active if source != kind] if not disconnect else []
 
     @contextmanager
@@ -524,8 +541,9 @@ class Service:
             self._title_groups = None
             self._resume.clear()
             self._resume_job.clear()
+            self._told.clear()
+            self.arrivals.clear()
         self.notifier.reset()
-        self.arrivals.clear()
         with self._receipt_lock:
             self._receipts_by_digest = None
         self.forget_community(None)
@@ -574,15 +592,20 @@ class Service:
                     moved: dict[str, str] = {}
                     strays: list[Path] = []
                     st_ = self.store.settings
-                    told, learned = dict(self._told), {}
+                    with self._media_lock:
+                        told, learned = dict(self._told), {}
                     found, todo = folders_mod.scan(st_.media_folders, st_.file_matches, self.store.lookups(), extras,
                                                    moved, strays, tuple(self._all_codes()), told, learned)
-                    for name in told:
-                        self._told.pop(name, None)
                     if learned:
                         self.store.save_lookups(learned)
                         with self._lookup_lock:
                             self._lookup_todo = [t for t in self._lookup_todo if t["path"] not in learned]
+                    # A correction might have arrived during the scan. A failed save
+                    # must also leave its hints available for the next attempt.
+                    with self._media_lock:
+                        for name, hit in told.items():
+                            if self._told.get(name) is hit:
+                                del self._told[name]
                     self._clear_extras(extras)
                     self._clear_strays(strays)
                     if moved:  # the owner's picks go with their files, so going back to a guess still works
