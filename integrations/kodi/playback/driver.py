@@ -97,7 +97,10 @@ def run():
     player.stop()
     wait_for(lambda: not player.isPlayingVideo(), "stop stream")
     monitor.waitForAbort(1)
+    addon = xbmcaddon.Addon("service.factrack")
     addon.setSetting("position", "bottom")
+    wait_for(lambda: xbmcaddon.Addon("service.factrack").getSetting("position") == "bottom",
+             "Kodi did not save the bottom position")
     monitor.waitForAbort(1)
     player.play(str(HOME / "Series [imdbid-tt0903747]/Season 01/S01E01.mkv"))
     wait_for(player.isPlayingVideo, "start episode")

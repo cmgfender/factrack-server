@@ -27,7 +27,10 @@ class Tracks(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Type", "video/x-matroska")
             self.send_header("Content-Length", str(len(self.server.video)))
             self.end_headers()
-            self.wfile.write(self.server.video)
+            try:
+                self.wfile.write(self.server.video)
+            except (ConnectionResetError, BrokenPipeError):
+                pass  # Kodi closes probe requests after inspecting the container.
             return
         if path not in ("/api/v1/tracks/movies/tt0133093", "/api/v1/tracks/movies/tt0111161",
                          "/api/v1/tracks/tv/tt0903747/s01e01"):

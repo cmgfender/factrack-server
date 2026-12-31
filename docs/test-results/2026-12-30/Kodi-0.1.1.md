@@ -19,9 +19,11 @@ The 0.1.0 ZIP from [server 0.8.0](https://github.com/cmgfender/factrack-server/r
 - The old build pulled a moving SDK from another branch. Use the same client tested by this repository, include an explicit top-level directory and exclude caches and test assets.
 - The first native playback run counted text from Kodi's new add-on prompt. The second read two rows of the seek indicator as a fact. Clear the setup prompt in the disposable profile and check words and bright pixels in the actual card region. Retain screenshots for review.
 
+- A native Kodi 20.5 run displayed the right episode and source in the wrong position after moving the cards to the bottom. Read settings through a fresh add-on handle. Check the saved value in Kodi before playing the next episode and read the episode fact from the lower part of the actual frame.
+
 ## Local results
 
-18 playback tests passed with simulated Kodi events, including a failed directory listing, the previous request finishing last, an unavailable server, movie and series tags, switching subtitle tracks and skin errors.
+19 playback tests passed with simulated Kodi events, including a failed directory listing, the previous request finishing last, an unavailable server, movie and series tags, switching subtitle tracks and skin errors.
 
 Checked the built ZIP with three snapshots of published community bundles from `cmgfender/factrack` on its `dist` branch. Used official English tracks with spoilers off and each reference runtime.
 

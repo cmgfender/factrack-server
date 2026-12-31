@@ -9,7 +9,6 @@ import xbmcvfs
 
 from resources.lib import title as title_mod
 
-ADDON = xbmcaddon.Addon()
 VIDEO_WINDOW = 12005
 BOX = xbmcvfs.translatePath("special://home/addons/service.factrack/resources/media/box.png")
 
@@ -132,13 +131,16 @@ class Card:
             return
         self.hide()
         try:
-            text = title_mod.words(note, ADDON.getLocalizedString(32020))
+            # The service can outlive the settings window. An old Addon handle
+            # can keep the previous values even after another script saves them.
+            settings = xbmcaddon.Addon()
+            text = title_mod.words(note, settings.getLocalizedString(32020))
             lines = title_mod.card_lines(text)
             if not lines:
                 return
             source = title_mod.credit(note)
             caption = "FACTRACK" + ("   ·   " + source if source else "")
-            top = ADDON.getSetting("position") != "bottom"
+            top = settings.getSetting("position") != "bottom"
             window = xbmcgui.Window(VIDEO_WINDOW)
             unit = min((window.getHeight() or 1080) / 1080., (window.getWidth() or 1920) / 1920.)
             width, height = int(980 * unit), int((86 + 43 * len(lines)) * unit)
@@ -199,18 +201,19 @@ class Player(xbmc.Player):
     def onAVStarted(self):
         session = self.reset()
         try:
-            if ADDON.getSetting("enabled") == "false" or not self.isPlayingVideo():
+            settings = xbmcaddon.Addon()
+            if settings.getSetting("enabled") == "false" or not self.isPlayingVideo():
                 return
             path = self.getPlayingFile()
             info, duration = metadata(self)
-            raw_address = ADDON.getSetting("server")
+            raw_address = settings.getSetting("server")
             try:
                 address = title_mod.server_address(raw_address)
             except ValueError:
                 log("Check the server address in Settings. Using community facts.", xbmc.LOGWARNING)
                 address = ""
-            job = (session, path, info, duration, ADDON.getSetting("level") or "medium",
-                   ADDON.getSetting("spoilers") == "true", address)
+            job = (session, path, info, duration, settings.getSetting("level") or "medium",
+                   settings.getSetting("spoilers") == "true", address)
         except RuntimeError:
             return  # Playback stopped while collecting metadata.
         with self.lock:

@@ -232,6 +232,18 @@ class Playback(unittest.TestCase):
         self.assertEqual(window.removeControls.call_count, 1)
         self.ui.ControlTextBox.return_value.setText.assert_called_with("Different movie")
 
+    def test_new_settings_handle_takes_effect_without_restarting_kodi(self):
+        window = self.ui.Window.return_value
+        window.getWidth.return_value, window.getHeight.return_value = 1920, 1080
+        card = self.s.Card()
+        card.show(1, NOTE)
+        self.assertLess(self.ui.ControlImage.call_args.args[1], 180)
+        changed = Mock()
+        changed.getSetting.return_value = "bottom"
+        self.s.xbmcaddon.Addon = lambda: changed
+        card.show(2, NOTE)
+        self.assertGreater(self.ui.ControlImage.call_args.args[1], 540)
+
     def test_broken_skin_cleans_up_controls(self):
         card = self.s.Card()
         window = self.ui.Window.return_value
