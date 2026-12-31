@@ -32,6 +32,13 @@ def install(home, package, phase):
     settings = profile / "userdata/guisettings.xml"
     if not settings.exists():
         settings.write_text('<settings version="2"><setting id="videoscreen.screenmode">WINDOW</setting></settings>')
+    if phase == "zip-picker":
+        # Only inside this new disposable profile. There are no user shares.
+        settings.write_text('<settings version="2"><setting id="videoscreen.screenmode">WINDOW</setting>'
+                            '<setting id="addons.unknownsources">true</setting></settings>')
+        (profile / "userdata/sources.xml").write_text(
+            '<sources><files><source><name>00 Factrack packages</name><path pathversion="1">'
+            + str(home / "packages") + '/</path></source></files></sources>')
     # Keep a native backtrace for exit failures in the disposable Linux profile.
     trace = RESULTS / (phase + "-exit.log")
     command = ["kodi", "--windowing=x11"]
@@ -45,7 +52,7 @@ def install(home, package, phase):
         kodi = subprocess.Popen(command, env=env, start_new_session=True, stdout=out, stderr=subprocess.STDOUT)
     code = None
     try:
-        deadline = time.monotonic() + 65
+        deadline = time.monotonic() + (110 if phase == "zip-picker" else 65)
         send = time.monotonic() + 7
         while time.monotonic() < deadline:
             time.sleep(.25)
@@ -85,7 +92,9 @@ def install(home, package, phase):
         print(phase, "exit code", code, diagnostics[:850], diagnostics[-2100:])
         print(next((s for s in log.splitlines() if "Starting Kodi" in s), "No Kodi startup record"))
         print(phase, "last events", log.splitlines()[-5:])
-    if package:
+    if phase == "zip-picker":
+        assert log.count("[Factrack] started") == 2, "Expected one startup per version"
+    elif package:
         assert log.count("[Factrack] started") == 1, "Expected exactly one service on " + phase
     else:
         assert "[Factrack]" not in log, "Control unexpectedly ran Factrack"
@@ -105,6 +114,13 @@ def verify(previous):
         before = install(home, previous, "before-upgrade")
         after = install(home, current, "after-upgrade")
     exits = {"driver-only": control, "before-upgrade": before, "after-upgrade": after}
+    with tempfile.TemporaryDirectory() as temp:
+        home = Path(temp)
+        packages = home / "packages"
+        packages.mkdir()
+        (packages / "service.factrack-0.1.1.zip").write_bytes(previous.read_bytes())
+        (packages / current.name).write_bytes(current.read_bytes())
+        exits["zip-picker"] = install(home, None, "zip-picker")
     print("Kodi clean exits", exits)
     assert all(exits.values()), exits
     print("Kodi upgrade passed with preserved settings, enabled add-on and one running service")

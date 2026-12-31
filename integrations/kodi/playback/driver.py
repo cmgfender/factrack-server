@@ -148,6 +148,38 @@ def samples(player):
     player.stop()
 
 
+def install_from_picker(version):
+    target = "service.factrack-" + version
+    xbmc.executebuiltin("InstallFromZip")
+    wait_for(lambda: xbmcgui.getCurrentWindowDialogId() not in (0, 9999), "open Kodi's ZIP browser")
+    monitor.waitForAbort(1)
+
+    def select(expected):
+        for _ in range(12):
+            labels = [xbmc.getInfoLabel(info) for info in
+                      ("Container(450).ListItem.Label", "ListItem.Label", "Control.GetLabel(450)", "System.CurrentControl")]
+            xbmc.log("Kodi test ZIP selection " + repr(labels), xbmc.LOGINFO)
+            if any(value.strip("[] ") in (expected, expected + ".zip") for value in labels):
+                press("Select")
+                return
+            press("Down")
+        raise AssertionError("Missing ZIP browser row " + expected)
+
+    select("00 Factrack packages")
+    select(target)
+
+    def installed():
+        result = json.loads(xbmc.executeJSONRPC(json.dumps({
+            "jsonrpc": "2.0", "id": 3, "method": "Addons.GetAddonDetails",
+            "params": {"addonid": "service.factrack", "properties": ["version", "enabled"]}})))
+        addon = result.get("result", {}).get("addon", {})
+        return addon.get("enabled") and addon.get("version") == version
+
+    wait_for(installed, "install " + target, 25)
+    monitor.waitForAbort(2)
+    xbmc.log("Kodi test ZIP installed " + version, xbmc.LOGINFO)
+
+
 def upgrade(phase):
     xbmc.log("Kodi test display " + xbmc.getInfoLabel("System.ScreenMode"), xbmc.LOGINFO)
     if phase == "driver-only":
@@ -157,6 +189,12 @@ def upgrade(phase):
     prefs = {"enabled": "false", "position": "bottom", "level": "heavy",
              "spoilers": "true", "server": "http://127.0.0.1:8642"}
     first = phase == "before-upgrade"
+    if phase == "zip-picker":
+        install_from_picker("0.1.1")
+        for key, value in prefs.items():
+            xbmcaddon.Addon("service.factrack").setSetting(key, value)
+        monitor.waitForAbort(1)
+        install_from_picker("0.2.0")
     if first:
         xbmc.executeJSONRPC(json.dumps({
             "jsonrpc": "2.0", "id": 1, "method": "Addons.SetAddonEnabled",

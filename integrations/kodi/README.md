@@ -78,6 +78,6 @@ Search terms and library matching stay on the Kodi device. The preview downloads
 
 From the repository root run `bash integrations/kodi/build.sh`. The ZIP uses this checkout’s Python client. You can also pass a local SDK file as the first argument. Run `python -m pytest tests/test_kodi_addon.py tests/test_kodi_playback.py tests/test_kodi_browser.py` for the automated checks. The [Kodi playback workflow](../../.github/workflows/kodi.yml) opens the packaged add-on in a disposable Kodi profile on a virtual display. It checks the text actually shown on screen during navigation and playback.
 
-The upgrade check runs the published 0.1.1 ZIP, replaces its add-on files with the new ZIP and relaunches Kodi against the same profile. It checks saved settings, startup, focus and clean shutdown on Debian 12 and 13. It does not automate the ZIP file picker.
+The upgrade check runs the published 0.1.1 ZIP, replaces its add-on files with the new ZIP and relaunches Kodi against the same profile. It checks saved settings, startup, focus and clean shutdown on Debian 12 and 13. A second profile opens Kodi’s ZIP picker for both versions in one session and checks that the browser opens with the saved settings.
 
 **Ubuntu 24.04 with Kodi 20.5** passed playback, but Kodi hung while shutting down Python even in the [control profile without Factrack](https://github.com/cmgfender/factrack-server/actions/runs/53033997721). Clean exit on that combination remains unverified. A manual workflow run includes the shutdown diagnostic.
