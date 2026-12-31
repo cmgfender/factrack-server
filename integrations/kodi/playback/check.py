@@ -18,7 +18,12 @@ RESULTS = HERE / "results"
 RESULTS.mkdir(exist_ok=True)
 REQUESTS = []
 UNREADABLE = []
-PAGES = {"search": "the courtyard", "sources": "community", "preferences": "show facts",
+SAMPLES = [("tt0078748", "Alien", 56), ("tt0090605", "Aliens", 55), ("tt2543164", "Arrival", 50),
+           ("tt0816692", "Interstellar", 43), ("tt0052077", "Plan 9 from Outer Space", 15),
+           ("tt0133093", "The Matrix", 56), ("tt0120382", "The Truman Show", 44)]
+FILM = os.environ.get("KODI_SCREEN_SAMPLES")
+PAGES = {"scroll": "festival", "restored": "festival", "code": "studio stories",
+         "search": "the courtyard", "sources": "community", "preferences": "show facts",
          "local": "city lights", "play": "play in kodi", "demo": "sample timeline",
          "home": "my kodi library", "movies": "city lights", "details": "browse timeline",
          "timeline": "single shot", "nextfact": "skyline", "shows": "studio stories",
@@ -39,11 +44,25 @@ class Tracks(http.server.BaseHTTPRequestHandler):
             except (ConnectionResetError, BrokenPipeError):
                 pass  # Kodi closes probe requests after inspecting the container.
             return
+        if self.server.showcase:
+            if path == "/api/v1/tracks":
+                return self.send_json({"tracks": [{"id": "movies/" + imdb, "title": name, "notes": notes}
+                                                   for imdb, name, notes in SAMPLES]})
+            if path == "/api/v1/tracks/movies/tt0133093":
+                return self.send_json(self.server.matrix)
+            if path == "/api/v1/tracks/movies/tt0052077":
+                return self.send_json(self.server.plan)
+            return self.send_error(404)
         if path == "/api/v1/tracks":
+            self.server.visits += 1
+            if self.server.visits == 1:
+                return self.send_error(503)
+            extra = [{"id": "movies/tt%07d" % (8500000 + i), "title": f"Festival film {i:04d}", "notes": 2}
+                     for i in range(1000)]
             return self.send_json({"tracks": [
                 {"id": "movies/tt0133093", "title": "City Lights", "notes": 2},
                 {"id": "movies/tt0111161", "title": "The Courtyard", "notes": 2},
-                {"id": "tv/tt0903747/s01e01", "title": "Studio Stories: First Day", "notes": 2}]})
+                {"id": "tv/tt0903747/s01e01", "title": "Studio Stories: First Day", "notes": 2}] + extra})
         if path not in ("/api/v1/tracks/movies/tt0133093", "/api/v1/tracks/movies/tt0111161",
                          "/api/v1/tracks/tv/tt0903747/s01e01"):
             return self.send_error(404)
@@ -76,8 +95,10 @@ def capture(stage):
     frame = ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).convert("RGB")
     frame.save(RESULTS / (stage + ".png"))
     w, h = frame.size
+    if stage in ("outage", "sample-library", "sample-card", "sample-matrix", "sample-list"):
+        return 0
     if stage in PAGES:
-        if stage in ("home", "movies", "local", "details", "play", "shows", "episodes", "search"):
+        if stage in ("home", "movies", "local", "details", "play", "shows", "episodes", "search", "code"):
             # The focused label is dark on coral. Reading the entire dark
             # window as one block drops this line. Isolate the selected text.
             selected = frame.crop((int(.063*w), int(.242*h), int(.394*w), int(.325*h))).getchannel("R")
@@ -130,7 +151,42 @@ def seed_movie(profile, home):
     db.close()
 
 
+def prepare_samples(home, server):
+    # This fixture is separate from the blue-clip playback assertions. Keep
+    # the published timing and let Kodi draw the cards over a silent still.
+    import sys
+    sys.path.insert(0, str(home / ".kodi/addons/service.factrack"))
+    from resources.lib import factrack_client as client
+
+    folder = Path(FILM)
+    matrix = json.loads((folder / "tt0133093.json").read_text())
+    plan = json.loads((folder / "tt0052077.json").read_text())
+    server.matrix = client.compile_track(matrix, level="medium", spoilers=False)
+    server.plan = {"notes": [next(n for n in plan["notes"] if n["id"] == "boom")]}
+    assert server.matrix["notes"][1]["id"] == "trinity-cast"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-loop", "1", "-framerate", "2", "-i",
+                    str(folder / "scene.png"), "-t", "306", "-an", "-vf", "scale=764:572,setsar=1",
+                    "-c:v", "mpeg4", "-g", "2", "-q:v", "2", str(home / "Plan 9 [imdbid-tt0052077].mkv")],
+                   check=True)
+    with sqlite3.connect(next((home / ".kodi/userdata/Database").glob("MyVideos*.db"))) as db:
+        path_id, = db.execute("SELECT idPath FROM path WHERE strPath=?", (str(home) + "/",)).fetchone()
+        for imdb, name, _ in SAMPLES:
+            if imdb == "tt0133093":
+                db.execute("UPDATE movie SET c00=? WHERE idMovie=1", (name,))
+                continue
+            video = home / (name + ".mkv")
+            video.write_bytes(server.video)
+            fid = db.execute("INSERT INTO files(idPath,strFilename) VALUES (?,?)", (path_id, video.name)).lastrowid
+            mid = db.execute("INSERT INTO movie(idFile,c00) VALUES (?,?)", (fid, name)).lastrowid
+            uid = db.execute("INSERT INTO uniqueid(media_id,media_type,value,type) VALUES (?, 'movie', ?, 'imdb')",
+                             (mid, imdb)).lastrowid
+            db.execute("UPDATE movie SET c09=? WHERE idMovie=?", (uid, mid))
+    db.close()
+    server.showcase = True
+
+
 def run(home, server):
+    server.visits, server.showcase = 0, False
     address = "http://127.0.0.1:" + str(server.server_port)
     profile = home / ".kodi"
     keymaps = profile / "userdata/keymaps"
@@ -157,7 +213,7 @@ def run(home, server):
     kodi = subprocess.Popen(["kodi", "--windowing=x11", "-fs"], env=env, start_new_session=True)
     counts = {}
     try:
-        deadline = time.monotonic() + 155
+        deadline = time.monotonic() + 205
         send = time.monotonic() + 7
         while time.monotonic() < deadline:
             time.sleep(.25)
@@ -172,13 +228,19 @@ def run(home, server):
             if stage == "seed" and not (home / "seen-seed").exists():
                 seed_movie(profile, home)
                 (home / "seen-seed").touch()
+            if stage == "samples" and not (home / "seen-samples").exists():
+                prepare_samples(home, server)
+                (home / "seen-samples").touch()
             if stage == "done":
                 break
-            if stage in (*PAGES, "first", "gap", "second", "paused", "resumed", "subtitles", "cards", "stream", "episode") and stage not in counts:
+            if stage in (*PAGES, "outage", "sample-library", "sample-matrix", "sample-list", "sample-card",
+                         "first", "gap", "second", "paused", "resumed", "subtitles", "cards", "stream", "episode") and stage not in counts:
                 counts[stage] = capture(stage)
                 (home / ("seen-" + stage)).touch()
         else:
             raise RuntimeError("Kodi did not finish the walkthrough")
+        assert server.visits >= 4, "Expected outage, retry, refresh and reopened library"
+        assert set(PAGES) <= set(counts), set(PAGES) - set(counts)
         assert not UNREADABLE, UNREADABLE
         tracks = [p for p in REQUESTS if p.startswith("/api/v1/tracks")]
         assert tracks and all("source=both" in p for p in tracks), REQUESTS
@@ -197,11 +259,14 @@ def run(home, server):
                 kodi.wait()
         log = contents(profile / "temp/kodi.log")
         (RESULTS / "kodi.log").write_text(log)
-        if "Control 90 in window" in log and "has been asked to focus, but it can't" in log:
-            print("Kodi reported a list focus error", flush=True)
         print("\n".join(line for line in log.splitlines() if "ActiveAE" not in line and
                         "AESink" not in line and any(key in line.lower()
                         for key in ("factrack", "python", "kodi test", "starting kodi", "driver.py", "error", "traceback", "exception", "default.py")))[-6500:])
+
+
+    assert not any("Control 90 in window" in line and "asked to focus" in line for line in log.splitlines())
+    assert "PythonToCppException" not in log
+    print("PASS outage recovery, large list, source refresh, search and focus", flush=True)
 
 
 if __name__ == "__main__":

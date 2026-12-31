@@ -1,6 +1,7 @@
 """Use the add-on's real catalog and navigation code, without installing Kodi."""
 import importlib.util
 import sys
+import threading
 import types
 import unittest
 import xml.etree.ElementTree as ET
@@ -204,3 +205,105 @@ class BrowserTests(unittest.TestCase):
             self.choose("Search")
             fetch.assert_not_called()
             self.assertEqual(len(self.window.pages), 1)
+
+    def test_search_series_plus_episode_and_short_codes_are_exact(self):
+        entries = self.c.parse({"titles": [EP, MOVIE, dict(EP, path="tv/tt0903747/s01e20"),
+                                            dict(EP, path="tv/tt0903747/s02e02")]})
+        for query in ("A Show S01E02", "a show s1e2", "A Show 1x02", "S1 E2", "tt0903747 s01e02"):
+            with self.subTest(query=query):
+                self.assertEqual(self.c.search(entries, query), [self.episode])
+        self.assertEqual(self.c.search(entries, "The Café s01e02"), [])
+        self.assertEqual(self.c.search(entries, "S01E2"), [self.episode])
+        self.assertEqual(self.c.search(entries, "second day"), [e for e in entries if e.code])
+
+    def test_search_splits_specials_from_the_first_season(self):
+        special = self.episode._replace(key="tv/tt0903747/s00e02", season=0)
+        self.assertEqual(self.c.search([special, self.episode], "A show S0E2"), [special])
+
+    def test_broken_kodi_rows_leave_the_rest_playable(self):
+        rpc = Mock(side_effect=[
+            {"movies": [None, {"uniqueid": "bad", "imdbnumber": "tt0133093", "movieid": 44}]},
+            {"tvshows": [1, {"tvshowid": 2, "uniqueid": {"imdb": "tt0903747"}}]},
+            {"episodes": [None, {"tvshowid": 2, "season": True, "episode": 2, "episodeid": 9},
+                          {"tvshowid": [], "season": 1, "episode": 2, "episodeid": 17},
+                          {"tvshowid": 2, "season": 1, "episode": 2, "episodeid": 18}]}])
+        matches = self.c.library([self.movie, self.episode], rpc)
+        self.assertEqual([item for item, _ in matches[self.movie.key]], [{"movieid": 44}])
+        self.assertEqual([item for item, _ in matches[self.episode.key]], [{"episodeid": 18}])
+
+    def test_failed_source_change_names_target_and_keeps_old_catalog(self):
+        self.preferences["server"] = "localhost:8642"
+        for was_public, target in ((False, "Community"), (True, "My server")):
+            with self.subTest(target=target):
+                self.window.home(community=was_public)
+                self.window.entries = [self.movie]
+                self.window.local = {"example": []}
+                previous = self.window.source
+                with patch.object(client, "_get_json", side_effect=OSError("private-address")):
+                    self.choose("Fact sources")
+                    self.choose(target)
+                heading, message = self.gui.Dialog().ok.call_args.args
+                self.assertIn(target, heading)
+                self.assertNotIn("private-address", heading + message)
+                self.assertEqual(self.window.source, previous)
+                self.assertEqual(self.window.entries, [self.movie])
+                self.assertEqual(self.window.local, {"example": []})
+                self.back()
+                self.choose("Movies")
+                self.assertEqual(self.window.pages[-1][2][0].data, self.movie)
+
+    def test_successful_refresh_replaces_cache_and_invalidates_matches(self):
+        self.window.entries, self.window.local = [self.movie], {"old": []}
+        self.choose("Fact sources")
+        with patch.object(client, "_get_json", return_value={"titles": [EP]}):
+            self.choose("Refresh catalog")
+        self.assertEqual(self.window.entries, [self.episode])
+        self.assertIsNone(self.window.local)
+        self.assertEqual(len(self.window.pages), 1)
+
+    def test_exit_ignores_queued_back_and_selection(self):
+        self.back()
+        self.back()
+        self.window.menu.getSelectedPosition.return_value = 0
+        self.window.onClick(90)
+        self.window.close.assert_called_once()
+        self.app.xbmc.log.assert_not_called()
+
+    def test_cancel_slow_load_then_switch_without_waiting_for_its_result(self):
+        self.preferences["server"] = "localhost:8642"
+        self.window.home()
+        self.choose("Fact sources")
+        release = threading.Event()
+        finished = threading.Event()
+
+        def load(address):
+            if address:
+                release.wait(4)
+                finished.set()
+                return [self.movie]
+            return [self.episode]
+
+        self.gui.DialogProgress().iscanceled.return_value = True
+        with patch.object(self.c, "load", side_effect=load):
+            try:
+                self.choose("My server")
+                self.gui.DialogProgress().close.assert_called_once()
+                self.assertIsNone(self.window.entries)
+                self.choose("Community")
+                self.assertEqual(self.window.source, "Community")
+                self.assertEqual(self.window.entries, [self.episode])
+            finally:
+                release.set()
+                self.assertTrue(finished.wait(2))
+        self.assertEqual(self.window.entries, [self.episode])
+
+    def test_bad_library_read_keeps_the_timeline_available(self):
+        self.app.rpc = Mock(side_effect=RuntimeError("unavailable"))
+        self.window.entries = [self.movie]
+        self.choose("My Kodi library")
+        self.assertIn("Kodi library", self.gui.Dialog().ok.call_args.args[0])
+        self.choose("Movies")
+        self.choose(self.movie.name)
+        rows = self.window.pages[-1][2]
+        self.assertEqual(rows[0].action, "timeline")
+        self.assertIn("unavailable", rows[1].name.lower())

@@ -11,7 +11,7 @@ See how a stunt was filmed or where a scene was shot while you watch. Factrack s
 1. Install the add-on ZIP using the steps below. Open **Add-ons → Video add-ons → Factrack**. You can also find it under **Program add-ons** on the default skin.
 2. Choose **Try a card** for a short offline tour. Move up and down to change cards, press **OK** to read in full and use **Back** to return to the previous selection.
 3. Open **My Kodi library** for movies and episodes that have facts in the selected catalog. Choose a title and **Play in Kodi** to start a matching copy. If you have multiple copies, choose one. Factrack asks before replacing active playback.
-4. Browse **Movies** or **TV shows → show → season → episode**. **Search** also accepts an episode code such as `S01E03` or an IMDb ID. **Browse timeline** reveals facts in scene order. Times are reference times. Automatic cards can move to match the cut you play.
+4. Browse **Movies** or **TV shows → show → season → episode**. **Search** also accepts a show name with an episode code such as `Breaking Bad S01E01`, `S1E1` or `1x01` or an IMDb ID. **Browse timeline** reveals facts in scene order. Times are reference times. Automatic cards can move to match the cut you play.
 5. Set **Fact sources** to **Community** for the public catalog or **My server** for the combined tracks available from your configured server. Select **Refresh catalog** after a library scan. Changing the browsing source does not rewrite playback settings.
 
 The catalog counts all available facts. The timeline uses the selected frequency, English track and spoiler preference. A movie can have fewer visible facts than its catalog count. Facts can describe later scenes even when marked spoilers are hidden.
@@ -52,6 +52,10 @@ With an address saved, the add-on asks your server for a combined track. If the 
 | Where on screen | Top by default. Choose Bottom if your player shows dialogue at the top. |
 
 **Already using Factrack subtitles?** When Kodi reports an active Factrack track, the add-on hides its cards to avoid doubling up. Select an ordinary dialogue track or disable subtitles to return to cards. The add-on does not write or switch subtitle files.
+
+## When a catalog is unavailable
+
+If a server request is slow, cancel it and choose **Fact sources → Community**. If the new source fails, Factrack keeps the previous catalog and tells you which one failed. Once the server is back, choose **My server** again. If Kodi cannot read its local library, you can still read a movie or episode timeline and retry the library check from the title screen.
 
 ## When a card is missing
 

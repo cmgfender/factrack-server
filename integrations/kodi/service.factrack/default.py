@@ -62,7 +62,7 @@ class Browser(xbmcgui.WindowXML):
     def onInit(self):
         if not hasattr(self, "pages"):
             self.busy = False
-            self.worker = None
+            self.workers = []
             self.home()
         else:
             self.render()
@@ -137,7 +137,7 @@ class Browser(xbmcgui.WindowXML):
         self.setFocusId(90)
 
     def onAction(self, action):
-        if action.getId() in (10, 92, 110) and not self.busy:
+        if action.getId() in (10, 92, 110) and not self.busy and self.pages:
             self.pages.pop()
             if self.pages:
                 self.render()
@@ -145,7 +145,7 @@ class Browser(xbmcgui.WindowXML):
                 self.close()
 
     def onClick(self, control_id):
-        if control_id != 90 or self.busy:
+        if control_id != 90 or self.busy or not self.pages:
             return
         index = self.menu.getSelectedPosition()
         if not 0 <= index < len(self.pages[-1][2]):
@@ -161,16 +161,22 @@ class Browser(xbmcgui.WindowXML):
             if row.action == "play":
                 xbmcgui.Dialog().ok("Could not play this copy", "Check the file in Kodi’s video library and try again.")
             else:
-                message = ("Check your server address or choose Community in Fact sources."
-                           if self.server else "Check your connection and try again.")
-                xbmcgui.Dialog().ok("Could not open this selection", message)
+                # A failed switch must name the requested source, not the one
+                # whose catalog we continue to display.
+                target = row.name if row.action in ("server", "community") else self.source
+                if target == "My server":
+                    message = "Check the server address in Settings or choose Community in Fact sources."
+                else:
+                    message = "Check your internet connection and try again."
+                xbmcgui.Dialog().ok("Could not load facts from " + target, message)
         finally:
             self.busy = False
 
     def load(self, label, fn):
-        # Cancel returns immediately. The single outstanding worker owns only
-        # its result box and cannot navigate the window when it finishes.
-        if self.worker is not None and self.worker.is_alive():
+        # Let a new request proceed while one cancelled read finishes. Each
+        # worker owns only its result box. Late replies cannot redraw the UI.
+        self.workers = [worker for worker in self.workers if worker.is_alive()]
+        if len(self.workers) >= 2:
             xbmcgui.Dialog().notification("Factrack", "Finishing the previous request. Try again shortly.")
             return None
         result = []
@@ -181,15 +187,16 @@ class Browser(xbmcgui.WindowXML):
             except Exception as exc:
                 result.append(exc)
 
-        self.worker = threading.Thread(target=run, daemon=True)
-        self.worker.start()
-        self.worker.join(.15)
-        if self.worker.is_alive():
+        worker = threading.Thread(target=run, daemon=True)
+        self.workers.append(worker)
+        worker.start()
+        worker.join(.15)
+        if worker.is_alive():
             monitor = xbmc.Monitor()
             progress = xbmcgui.DialogProgress()
             progress.create("Factrack", label)
             try:
-                while self.worker.is_alive():
+                while worker.is_alive():
                     if progress.iscanceled() or monitor.waitForAbort(.08):
                         return None
             finally:
@@ -237,6 +244,8 @@ class Browser(xbmcgui.WindowXML):
             self.push(row.name, "EPISODES", [entry_row(e) for e in data])
         elif action == "title":
             self.details(data)
+        elif action == "retry":
+            self.details(data, replace=True)
         elif action == "play":
             if launch(data):
                 self.close()
@@ -264,7 +273,12 @@ class Browser(xbmcgui.WindowXML):
             return
         if action == "library":
             if self.local is None:
-                self.local = self.load("Matching your Kodi library…", lambda: catalog.library(entries, rpc))
+                try:
+                    self.local = self.load("Matching your Kodi library…", lambda: catalog.library(entries, rpc))
+                except (ValueError, RuntimeError):
+                    xbmcgui.Dialog().ok("Kodi library unavailable",
+                                        "Try again or open Movies and TV shows to read facts without playing a video.")
+                    return
             if self.local is None:
                 return
             entries = [e for e in entries if e.key in self.local]
@@ -292,14 +306,14 @@ class Browser(xbmcgui.WindowXML):
         return Row(label, count(len(items), "episode"), label.upper(), items[0].name,
                    "Choose an episode", "season", items)
 
-    def details(self, entry):
-        def find():
-            try:
-                return catalog.library([entry], rpc)
-            except (ValueError, RuntimeError):
-                return {}
-
-        local = self.local if self.local is not None else self.load("Looking for a Kodi copy…", find)
+    def details(self, entry, replace=False):
+        unavailable = False
+        try:
+            local = self.local
+            if local is None:
+                local = self.load("Looking for a Kodi copy…", lambda: catalog.library([entry], rpc))
+        except (ValueError, RuntimeError):
+            unavailable, local = True, {}
         if local is None:
             return
         rows = []
@@ -309,12 +323,18 @@ class Browser(xbmcgui.WindowXML):
         rows.append(Row("Browse timeline", "", "SCENE BY SCENE",
                         "Read facts in playback order. The number shown depends on your frequency and spoiler settings.",
                         "Marked spoilers " + ("included" if self.spoilers else "hidden"), "timeline", entry))
-        if entry.key not in local:
+        if unavailable:
+            rows.append(Row("Kodi library unavailable", "", "PLAYBACK",
+                            "Kodi could not check your library. You can still browse the timeline.",
+                            "Select to retry", "retry", entry))
+        elif entry.key not in local:
             rows.append(Row("How to watch", "", "NO KODI MATCH",
                             "You can read this timeline without owning a copy. To play here, add the video to Kodi’s library.",
                             "Select for matching tips", "read",
                             "Scan your video into Kodi and check its IMDb ID. Episodes also need the show’s ID, season and episode. "
                             "Factrack supplies facts only. You can also play a recognized file from Kodi as usual."))
+        if replace:
+            self.pages.pop()
         self.push(entry.name, (entry.code or "MOVIE") + "    /    " + count(entry.count).upper() + " IN CATALOG", rows)
 
     def show_notes(self, heading, notes, demo=False):

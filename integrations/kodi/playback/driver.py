@@ -41,6 +41,12 @@ def browser():
     step("home")
     press("Down")
     press("Select")
+    wait_for(lambda: xbmcgui.getCurrentWindowDialogId() > 0, "server outage message")
+    step("outage")
+    press("Select")
+    wait_for(lambda: xbmcgui.getCurrentWindowDialogId() <= 0, "close server outage message")
+    press("Select")
+    wait_for(lambda: xbmc.getInfoLabel("Container(90).NumItems") == "1002", "load 1,002 movies after retry")
     step("movies")
     press("Select")
     step("details")
@@ -50,6 +56,16 @@ def browser():
     step("nextfact")
     press("Back")
     press("Back")
+    press("PageDown")
+    press("PageDown")
+    label = "Container(90).ListItem.Label"
+    selected = xbmc.getInfoLabel(label)
+    assert selected.startswith("Festival film"), selected
+    step("scroll")
+    press("Select")
+    press("Back")
+    wait_for(lambda: xbmc.getInfoLabel(label) == selected, "restore exact title after scrolling")
+    step("restored")
     press("Back")
     press("Down")
     press("Select")
@@ -70,11 +86,21 @@ def browser():
     monitor.waitForAbort(1)
     step("search")
     press("Back")
+    press("Select")
+    wait_for(lambda: xbmcgui.getCurrentWindowDialogId() > 0, "episode code keyboard")
+    xbmc.executeJSONRPC(json.dumps({"jsonrpc": "2.0", "id": 3, "method": "Input.SendText",
+                                    "params": {"text": "Studio Stories S1E1", "done": True}}))
+    monitor.waitForAbort(1)
+    step("code")
+    press("Back")
     press("Down")
     press("Select")
     step("sources")
-    press("Back")
     press("Down")
+    press("Select")
+    wait_for(lambda: xbmc.getInfoLabel("Container(90).ListItem.Label") == "Movies", "source refresh")
+    for _ in range(4):
+        press("Down")
     press("Select")
     step("demo")
     press("Back")
@@ -87,6 +113,73 @@ def browser():
     wait_for(lambda: xbmcgui.getCurrentWindowId() == origin, "return to Kodi from browser")
 
 
+def samples(player):
+    step("samples")
+    origin = xbmcgui.getCurrentWindowId()
+    xbmc.executebuiltin("RunAddon(service.factrack)")
+    wait_for(lambda: xbmcgui.getCurrentWindowId() != origin, "open sample library")
+    monitor.waitForAbort(1)
+    press("Select")
+    label = "Container(90).ListItem.Label"
+    wait_for(lambda: xbmc.getInfoLabel(label) == "Alien", "find local samples")
+    for _ in range(5):
+        press("Down")
+    assert xbmc.getInfoLabel(label) == "The Matrix", xbmc.getInfoLabel(label)
+    step("sample-library")
+    press("Select")
+    step("sample-list")
+    press("Down")
+    press("Select")
+    press("Down")
+    wait_for(lambda: xbmc.getInfoLabel(label) == "Cast and casting", "Trinity timeline entry")
+    step("sample-matrix")
+    for _ in range(4):
+        press("Back")
+    player.play(str(HOME / "Plan 9 [imdbid-tt0052077].mkv"))
+    wait_for(player.isPlayingVideo, "play silent sample")
+    xbmc.executebuiltin("ActivateWindow(fullscreenvideo)")
+    wait_for(lambda: player.getTime() > 1, "sample playback clock")
+    player.seekTime(288)
+    wait_for(lambda: player.getTime() >= 294, "boom shadow fact")
+    step("sample-card")
+    player.stop()
+
+
+def upgrade(phase):
+    prefs = {"enabled": "false", "position": "bottom", "level": "heavy",
+             "spoilers": "true", "server": "http://127.0.0.1:8642"}
+    first = phase == "before-upgrade"
+    if first:
+        xbmc.executeJSONRPC(json.dumps({
+            "jsonrpc": "2.0", "id": 1, "method": "Addons.SetAddonEnabled",
+            "params": {"addonid": "service.factrack", "enabled": True}}))
+    addon = xbmcaddon.Addon("service.factrack")
+    version = addon.getAddonInfo("version")
+    xbmc.log("Kodi test " + phase + " " + version, xbmc.LOGINFO)
+    if first:
+        assert version == "0.1.1", version
+        for key, value in prefs.items():
+            addon.setSetting(key, value)
+    else:
+        assert version != "0.1.1", version
+        details = json.loads(xbmc.executeJSONRPC(json.dumps({
+            "jsonrpc": "2.0", "id": 2, "method": "Addons.GetAddonDetails",
+            "params": {"addonid": "service.factrack", "properties": ["enabled"]}})))
+        assert details["result"]["addon"]["enabled"], "Add-on disabled on upgrade"
+    monitor.waitForAbort(2)
+    for key, value in prefs.items():
+        assert xbmcaddon.Addon("service.factrack").getSetting(key) == value, key
+    if not first:
+        origin = xbmcgui.getCurrentWindowId()
+        xbmc.executebuiltin("RunAddon(service.factrack)")
+        wait_for(lambda: xbmcgui.getCurrentWindowId() != origin, "open browser after upgrade")
+        wait_for(lambda: xbmc.getCondVisibility("Control.HasFocus(90)"), "focus after upgrade")
+        press("Back")
+        wait_for(lambda: xbmcgui.getCurrentWindowId() == origin, "exit upgraded browser")
+    (HOME / phase).touch()
+    xbmc.executebuiltin("Quit")
+
+
 def run():
     # Kodi asks about the side-loaded service on first boot. Clear that prompt
     # in this fresh test profile before enabling it through Kodi's own API.
@@ -96,6 +189,8 @@ def run():
     if dialog == 10100 or xbmc.getCondVisibility("Window.IsActive(yesnodialog)"):
         xbmc.executebuiltin("Action(Back)")
         wait_for(lambda: xbmcgui.getCurrentWindowDialogId() != 10100, "dismiss first-run prompt")
+    if (HOME / "phase").exists():
+        return upgrade((HOME / "phase").read_text())
     # Verify Kodi itself can open the ZIP as a single add-on directory.
     package, = HOME.glob("service.factrack-*.zip")
     root = "zip://" + quote(str(package), safe="") + "/"
@@ -179,6 +274,8 @@ def run():
     step("episode")
     player.stop()
     wait_for(lambda: not player.isPlayingVideo(), "stop episode")
+    if os.environ.get("KODI_SCREEN_SAMPLES"):
+        samples(player)
     (HOME / "stage").write_text("done")
 
 

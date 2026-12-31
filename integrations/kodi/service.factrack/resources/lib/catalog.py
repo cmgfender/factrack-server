@@ -56,10 +56,23 @@ def fold(text):
     return "".join(c for c in unicodedata.normalize("NFKD", text.casefold()) if c.isalnum())
 
 
+EPISODE_QUERY = re.compile(
+    r"(?<!\w)(?:s([0-9]{1,5})\s*e([0-9]{1,5})|([0-9]{1,5})x([0-9]{2,5}))\s*$", re.I)
+
+
 def search(entries, query):
+    # Match the numbers as a pair. "S1E1" must not select episode 10.
+    # The episode's own title may sit between a show name and its code.
+    match = EPISODE_QUERY.search(query)
+    if match:
+        season, episode, short_s, short_e = match.groups()
+        pair = int(season or short_s), int(episode or short_e)
+        entries = [e for e in entries if (e.season, e.episode) == pair]
+        query = query[:match.start()]
     needle = fold(query)
-    return [e for e in entries if needle and
-            (needle in fold(e.name + " " + e.code) or needle == e.provider_id)]
+    if not needle:
+        return entries if match else []
+    return [e for e in entries if needle in fold(e.name) or needle == fold(e.provider_id)]
 
 
 def shows(entries):
@@ -125,10 +138,12 @@ def library(entries, rpc):
         result = rpc("VideoLibrary.Get" + kind, properties=properties, **params)
         if not isinstance(result, dict) or not isinstance(result.get(kind.lower(), []), list):
             raise ValueError("Kodi library is unavailable")
-        return result.get(kind.lower(), [])
+        return (row for row in result.get(kind.lower(), []) if isinstance(row, dict))
 
     def imdb(row):
-        ids = row.get("uniqueid") or {}
+        ids = row.get("uniqueid")
+        if not isinstance(ids, dict):
+            ids = {}
         return title.imdb_id(ids.get("imdb")) or title.imdb_id(row.get("imdbnumber"))
 
     def add(key, row, field):
@@ -150,6 +165,8 @@ def library(entries, rpc):
             # shows into one request when filtering an entire library.
             params = {"tvshowid": next(iter(series))} if len(series) == 1 else {}
             for row in rows("Episodes", ["tvshowid", "season", "episode"], **params):
-                key = (series.get(row.get("tvshowid")), row.get("season"), row.get("episode"))
+                if not all(type(row.get(k)) is int for k in ("tvshowid", "season", "episode")):
+                    continue
+                key = (series.get(row["tvshowid"]), row["season"], row["episode"])
                 add(episodes.get(key), row, "episodeid")
     return dict(matched)
