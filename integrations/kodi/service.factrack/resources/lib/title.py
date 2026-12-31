@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from http.client import HTTPException
 from itertools import chain
 from urllib.parse import urlsplit
@@ -192,7 +192,8 @@ def server_track(server, key, level, spoilers, timeout=20):
 
 def facts(title: dict, level: str = "medium", spoilers: bool = False, server: str = "",
           subtitles: str | list[dict] | None = None, duration_ms: int | None = None,
-          alternatives: Iterable[list[dict]] = ()) -> tuple[list[dict], bool]:
+          *, alternatives: Iterable[list[dict]] = (),
+          current: Callable[[], bool] = lambda: True) -> tuple[list[dict], bool]:
     """The facts to show, and whether they are timed to this copy's own dialogue. With a server its facts are added to
     the community's; when it doesn't answer, the community's still come."""
     cues = subtitles if isinstance(subtitles, list) else dialogue_cues(subtitles)
@@ -205,13 +206,16 @@ def facts(title: dict, level: str = "medium", spoilers: bool = False, server: st
         except (OSError, ValueError, HTTPException):
             pass  # Preserve the existing community fallback for unavailable servers.
     if not isinstance(track, dict) or not isinstance(track.get("notes"), list):
-        # New server-only identifiers must not cause extra community lookups.
-        if not imdb_id(title["imdb"]):
+        # A timeout can outlive the movie. Don't start a fresh community
+        # request after playback ends or for a server-only identifier.
+        if not current() or not imdb_id(title["imdb"]):
             return [], False
         track = fk.fetch_track(title["imdb"], title["season"], title["episode"], level=level, spoilers=spoilers,
                                source="community", duration_ms=None if cues else duration_ms)
     elif duration_ms and not cues:
         track = fk.to_cut(track, None, duration_ms)[0]
+    if not current():
+        return [], False
     if cues and isinstance(track, dict) and isinstance(track.get("notes"), list):
         # Sync each candidate against the original track. A parsed subtitle can
         # be unrelated, and a runtime match alone says nothing about dialogue.

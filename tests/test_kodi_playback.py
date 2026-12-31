@@ -359,6 +359,51 @@ class Playback(unittest.TestCase):
             self.assertTrue(next(self.s.identify("/films/Film.mkv", INFO)[1]))
             self.assertEqual(read.call_count, 1)
 
+    def test_late_server_response_cannot_start_community_or_sync_after_stop(self):
+        for result in (None, {}, OSError("offline"), IncompleteRead(b"{", 8), {"notes": [NOTE]}):
+            def late(*args, **kwargs):
+                self.player.onPlayBackStopped()
+                if isinstance(result, Exception):
+                    raise result
+                return result
+
+            self.vfs.listdir.return_value = ([], ["Film.en.srt"])
+            with self.subTest(reply=type(result).__name__), patch.object(
+                    self.s, "read", return_value="1\n00:00:12,000 --> 00:00:13,000\nHello\n"), patch.object(
+                        client, "_get_json", side_effect=late) as fetch, patch.object(client, "sync") as sync:
+                self.player.load(self.player.session, "/films/Film.mkv", INFO, None, "medium", False, "http://local")
+                self.assertEqual(fetch.call_count, 1)
+                self.assertTrue(fetch.call_args.args[0].startswith("http://local/"))
+                sync.assert_not_called()
+                self.assertEqual(self.player.notes, [])
+
+    def test_no_more_share_requests_after_stop_during_metadata_read(self):
+        for count in (1, 2, 3):
+            calls = []
+
+            def delayed(path):
+                calls.append(path)
+                if len(calls) == count:
+                    self.player.onPlayBackEnded()
+
+            with self.subTest(read=count), patch.object(self.s, "read", side_effect=delayed), patch.object(
+                    self.title, "facts") as fetch:
+                self.player.load(self.player.session, "smb://host/Show/Season 1/S01E01.mkv",
+                                 ("episode", "", "", 1, 1), None, "medium", False, "")
+                self.assertEqual(len(calls), count)
+                fetch.assert_not_called()
+        self.vfs.listdir.assert_not_called()
+
+    def test_stop_during_successful_metadata_lookup_skips_directory_listing(self):
+        def delayed(path):
+            self.player.onPlayBackStopped()
+            return "<movie><uniqueid type='imdb'>tt0133093</uniqueid></movie>"
+
+        with patch.object(self.s, "read", side_effect=delayed), patch.object(self.title, "facts") as fetch:
+            self.player.load(0, "/films/Film.mkv", ("movie", "", "", -1, -1), None, "medium", False, "")
+            self.vfs.listdir.assert_not_called()
+            fetch.assert_not_called()
+
     def test_unavailable_server_falls_back_to_community(self):
         for failure in (OSError("offline"), IncompleteRead(b"{", 17)):
             with self.subTest(failure=type(failure).__name__), patch.object(
@@ -444,7 +489,7 @@ class Playback(unittest.TestCase):
 
     def test_restart_same_path_ignores_old_result(self):
         started, release, finished = threading.Event(), threading.Event(), threading.Event()
-        def query(*args):
+        def query(*args, **kwargs):
             if not started.is_set():
                 started.set()
                 release.wait(3)

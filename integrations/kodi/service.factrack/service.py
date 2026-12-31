@@ -105,17 +105,20 @@ def metadata(player):
 def dialogue_options(folder, names, current):
     """Open the next sidecar only if the previous one could not time the facts."""
     for selected in names:
-        if current is not None and not current():
+        if not current():
+            break
+        text = read(f"{folder}/{selected}")
+        if not current():
             break
         try:
-            cues = title_mod.dialogue_cues(read(f"{folder}/{selected}"))
+            cues = title_mod.dialogue_cues(text)
         except (ValueError, OverflowError):
             continue
         if cues:
             yield cues
 
 
-def identify(path, info, server=False, current=None):
+def identify(path, info, server=False, current=lambda: True):
     which = title_mod.which(path, *info)
     fallback = title_mod.server_title(info) if server and not which else None
     if not title_mod.local_file(path):
@@ -123,6 +126,10 @@ def identify(path, info, server=False, current=None):
     folder, _, name = path.replace("\\", "/").rpartition("/")
     if not name or (not folder and not path.startswith("/")):
         return which or fallback, None
+    # A share can be slow. After a stop or title change never begin the next
+    # file or directory request on behalf of the old playback.
+    if not current():
+        return None, None
     if not which:
         nfo = read(f"{folder}/{name.rsplit('.', 1)[0]}.nfo")
         which = title_mod.which(path, *info, nfo=nfo)
@@ -131,12 +138,14 @@ def identify(path, info, server=False, current=None):
             for parent in (folder, folder.rpartition("/")[0]):
                 if not parent or parent.endswith(":/") or ("://" in parent and "/" not in parent.split("://", 1)[1]):
                     break
+                if not current():
+                    return None, None
                 show = read(f"{parent}/tvshow.nfo")
                 if show:
                     which = title_mod.which(path, *info, nfo=nfo, show_nfo=show)
                     break
     which = which or fallback
-    if not which:
+    if not which or not current():
         return None, None
     try:
         _, names = xbmcvfs.listdir(folder + "/")
@@ -265,15 +274,20 @@ class Player(xbmc.Player):
                 log("Facts unavailable (" + type(exc).__name__ + ")", xbmc.LOGWARNING)
 
     def load(self, session, path, info, duration, level, spoilers, address):
-        which, options = identify(path, info, server=bool(address), current=lambda: self.snapshot()[0] == session)
+        def current():
+            return self.snapshot()[0] == session
+
+        which, options = identify(path, info, server=bool(address), current=current)
+        if not current():
+            return
         if not which:
             log("No reliable movie or series ID")
             return
         subtitles = next(options, None) if options else None
-        with self.lock:
-            if session != self.session:
-                return
-        notes, fitted = title_mod.facts(which, level, spoilers, address, subtitles, duration, options or ())
+        if not current():
+            return
+        notes, fitted = title_mod.facts(which, level, spoilers, address, subtitles, duration,
+                                       alternatives=options or (), current=current)
         with self.lock:
             if session != self.session:
                 return
