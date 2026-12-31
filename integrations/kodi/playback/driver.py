@@ -38,15 +38,16 @@ def browser():
     xbmc.executebuiltin("RunAddon(service.factrack)")
     wait_for(lambda: xbmcgui.getCurrentWindowId() != origin, "open the installed Factrack add-on")
     monitor.waitForAbort(1)
+    idle = xbmcgui.getCurrentWindowDialogId()
     step("home")
     press("Down")
     press("Select")
-    wait_for(lambda: xbmcgui.getCurrentWindowDialogId() > 0, "server outage message")
+    wait_for(lambda: xbmcgui.getCurrentWindowDialogId() not in (0, 9999, idle), "server outage message")
     step("outage")
     press("Select")
-    wait_for(lambda: xbmcgui.getCurrentWindowDialogId() <= 0, "close server outage message")
+    wait_for(lambda: xbmcgui.getCurrentWindowDialogId() in (0, 9999, idle), "close server outage message")
     press("Select")
-    wait_for(lambda: xbmc.getInfoLabel("Container(90).NumItems") == "1002", "load 1,002 movies after retry")
+    wait_for(lambda: xbmc.getInfoLabel("Container(90).NumItems").replace(",", "") == "1002", "load 1,002 movies after retry")
     step("movies")
     press("Select")
     step("details")
@@ -80,14 +81,14 @@ def browser():
         press("Back")
     press("Down")
     press("Select")
-    wait_for(lambda: xbmcgui.getCurrentWindowDialogId() > 0, "search keyboard")
+    wait_for(lambda: xbmcgui.getCurrentWindowDialogId() not in (0, 9999, idle), "search keyboard")
     xbmc.executeJSONRPC(json.dumps({"jsonrpc": "2.0", "id": 2, "method": "Input.SendText",
                                     "params": {"text": "cOuRtYaRd", "done": True}}))
     monitor.waitForAbort(1)
     step("search")
     press("Back")
     press("Select")
-    wait_for(lambda: xbmcgui.getCurrentWindowDialogId() > 0, "episode code keyboard")
+    wait_for(lambda: xbmcgui.getCurrentWindowDialogId() not in (0, 9999, idle), "episode code keyboard")
     xbmc.executeJSONRPC(json.dumps({"jsonrpc": "2.0", "id": 3, "method": "Input.SendText",
                                     "params": {"text": "Studio Stories S1E1", "done": True}}))
     monitor.waitForAbort(1)
@@ -106,7 +107,7 @@ def browser():
     press("Back")
     press("Down")
     press("Select")
-    wait_for(lambda: xbmcgui.getCurrentWindowDialogId() > 0, "settings dialog")
+    wait_for(lambda: xbmcgui.getCurrentWindowDialogId() not in (0, 9999, idle), "settings dialog")
     step("preferences")
     press("Back")
     press("Back")
@@ -161,7 +162,7 @@ def upgrade(phase):
         for key, value in prefs.items():
             addon.setSetting(key, value)
     else:
-        assert version != "0.1.1", version
+        assert version == "0.2.0", version
         details = json.loads(xbmc.executeJSONRPC(json.dumps({
             "jsonrpc": "2.0", "id": 2, "method": "Addons.GetAddonDetails",
             "params": {"addonid": "service.factrack", "properties": ["enabled"]}})))
@@ -177,7 +178,6 @@ def upgrade(phase):
         press("Back")
         wait_for(lambda: xbmcgui.getCurrentWindowId() == origin, "exit upgraded browser")
     (HOME / phase).touch()
-    xbmc.executebuiltin("Quit")
 
 
 def run():
@@ -205,6 +205,12 @@ def run():
     addon = xbmcaddon.Addon("service.factrack")
     addon.setSetting("server", (HOME / "address").read_text())
     monitor.waitForAbort(3)
+    if os.environ.get("KODI_SCREEN_SAMPLES"):
+        addon.setSetting("position", "bottom")
+        step("seed")
+        samples(xbmc.Player())
+        (HOME / "stage").write_text("done")
+        return
     browser()
     player = xbmc.Player()
     step("seed")
@@ -274,8 +280,6 @@ def run():
     step("episode")
     player.stop()
     wait_for(lambda: not player.isPlayingVideo(), "stop episode")
-    if os.environ.get("KODI_SCREEN_SAMPLES"):
-        samples(player)
     (HOME / "stage").write_text("done")
 
 

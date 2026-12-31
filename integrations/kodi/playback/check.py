@@ -209,7 +209,7 @@ def run(home, server):
     episodes.mkdir(parents=True)
     (episodes / "S01E01.mkv").write_bytes(server.video)
     (home / "Sample.Factrack.zxx.srt").write_text("1\n00:00:01,000 --> 00:01:20,000\nSubtitle fact\n")
-    env = dict(os.environ, HOME=str(home), LIBGL_ALWAYS_SOFTWARE="1", KODI_AE_SINK="NULL")
+    env = dict(os.environ, HOME=str(home), LIBGL_ALWAYS_SOFTWARE="1", KODI_AE_SINK="PULSE", LP_NUM_THREADS="2")
     kodi = subprocess.Popen(["kodi", "--windowing=x11", "-fs"], env=env, start_new_session=True)
     counts = {}
     try:
@@ -239,6 +239,10 @@ def run(home, server):
                 (home / ("seen-" + stage)).touch()
         else:
             raise RuntimeError("Kodi did not finish the walkthrough")
+        if FILM:
+            assert {"sample-card", "sample-library", "sample-list", "sample-matrix"} <= counts.keys(), counts
+            print("Captured library, title, timeline and playback in Kodi")
+            return
         assert server.visits >= 4, "Expected outage, retry, refresh and reopened library"
         assert set(PAGES) <= set(counts), set(PAGES) - set(counts)
         assert not UNREADABLE, UNREADABLE
@@ -249,7 +253,10 @@ def run(home, server):
         assert max(counts[k] for k in ["gap", "paused", "subtitles"]) < 100, counts
         print("Kodi playback passed")
     finally:
-        capture("last")
+        if FILM:
+            ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).save(RESULTS / "sample-last.png")
+        else:
+            capture("last")
         if kodi.poll() is None:
             os.killpg(kodi.pid, signal.SIGTERM)
             try:
@@ -258,7 +265,7 @@ def run(home, server):
                 os.killpg(kodi.pid, signal.SIGKILL)
                 kodi.wait()
         log = contents(profile / "temp/kodi.log")
-        (RESULTS / "kodi.log").write_text(log)
+        (RESULTS / ("sample-kodi.log" if FILM else "kodi.log")).write_text(log)
         print("\n".join(line for line in log.splitlines() if "ActiveAE" not in line and
                         "AESink" not in line and any(key in line.lower()
                         for key in ("factrack", "python", "kodi test", "starting kodi", "driver.py", "error", "traceback", "exception", "default.py")))[-6500:])

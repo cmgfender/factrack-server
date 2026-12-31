@@ -102,9 +102,7 @@ def timeline(entry, server, level, spoilers):
     if level not in ("light", "medium", "heavy"):
         level = "medium"
     if server:
-        url = (server + "/api/v1/tracks/" + entry.key +
-               "?source=both&set=official&lang=en&level=" + level + "&spoilers=" + str(spoilers).lower())
-        track = client._get_json(url, timeout=8)
+        track = title.server_track(server, entry.key, level, spoilers, timeout=8)
     else:
         bundle = client._get_json(client.DIST + "/" + entry.key + "/bundle.json", timeout=8)
         track = client.compile_track(bundle, level=level, spoilers=spoilers) if bundle else None

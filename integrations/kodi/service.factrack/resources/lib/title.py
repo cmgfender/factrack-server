@@ -78,16 +78,38 @@ def dialogue_file(video_name: str, names: list[str]) -> str | None:
     return min(mine, key=lambda n: (not ENGLISH.search(n[len(stem):]), len(n), n))
 
 
+def server_track(server, key, level, spoilers, timeout=20):
+    # An omitted flag inherits the server's setting. Kodi has its own switch,
+    # so send the explicit choice for both the timeline and playback.
+    if level not in ("light", "medium", "heavy"):
+        level = "medium"
+    url = (server + "/api/v1/tracks/" + key +
+           "?source=both&set=official&lang=en&level=" + level + "&spoilers=" + str(spoilers).lower())
+    return fk._get_json(url, timeout=timeout)
+
+
 def facts(title: dict, level: str = "medium", spoilers: bool = False, server: str = "", subtitles: str | None = None,
           duration_ms: int | None = None) -> tuple[list[dict], bool]:
     """The facts to show, and whether they are timed to this copy's own dialogue. With a server its facts are added to
     the community's; when it doesn't answer, the community's still come."""
     cues = fk.fitting_cues(fk.parse_srt(subtitles)) if subtitles else []
-    track = fk.fetch_track(title["imdb"], title["season"], title["episode"], level=level, spoilers=spoilers,
-                           source="both" if server else "community", server=server or None,
-                           cues=cues or None, duration_ms=None if cues else duration_ms)
+    track = None
+    if server:
+        key = fk.title_path(title["imdb"], title["season"], title["episode"])
+        try:
+            track = server_track(server, key, level, spoilers)
+        except (OSError, ValueError):
+            pass  # Preserve the existing community fallback for unavailable servers.
+    if not isinstance(track, dict) or not isinstance(track.get("notes"), list):
+        track = fk.fetch_track(title["imdb"], title["season"], title["episode"], level=level, spoilers=spoilers,
+                               source="community", cues=cues or None, duration_ms=None if cues else duration_ms)
+    elif cues:
+        track = fk.sync(track, cues)[0]
+    elif duration_ms:
+        track = fk.to_cut(track, None, duration_ms)[0]
     raw = track.get("notes") if isinstance(track, dict) else None
-    notes = [n for n in raw or [] if fk.usable(n) and n["text"].strip()]
+    notes = [n for n in raw or [] if fk.usable(n) and n["text"].strip()
+             and (spoilers or n.get("spoiler") is not True)]
     return sorted(notes, key=lambda n: n["start_ms"]), bool(cues)
 
 

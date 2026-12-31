@@ -117,6 +117,30 @@ class Playback(unittest.TestCase):
         self.assertIn("source=both", get.call_args_list[0].args[0])
         self.assertTrue(get.call_args_list[1].args[0].startswith(client.DIST))
 
+    def test_playback_filters_server_spoilers_and_sends_the_actual_switch(self):
+        safe = dict(NOTE, id="safe")
+        spoiler = dict(NOTE, id="spoiler", spoiler=True)
+        for allowed in (False, True):
+            with self.subTest(allowed=allowed), patch.object(
+                    client, "_get_json", return_value={"notes": [spoiler, safe]}) as get:
+                notes, _ = self.title.facts(MOVIE, server="http://localhost:8642", spoilers=allowed)
+                self.assertEqual(notes, [spoiler, safe] if allowed else [safe])
+                self.assertIn("spoilers=" + str(allowed).lower(), get.call_args.args[0])
+                self.assertEqual(get.call_count, 1)
+
+    def test_server_timing_prefers_dialogue_then_falls_back_to_runtime(self):
+        track = {"notes": [NOTE]}
+        with patch.object(client, "_get_json", return_value=track), \
+                patch.object(client, "sync", return_value=(track, {})) as align, \
+                patch.object(client, "to_cut", return_value=(track, {})) as cut:
+            self.title.facts(MOVIE, server="http://localhost:8642", duration_ms=60000)
+            cut.assert_called_once_with(track, None, 60000)
+            align.assert_not_called()
+            self.title.facts(MOVIE, server="http://localhost:8642", duration_ms=60000,
+                             subtitles="1\n00:00:01,000 --> 00:00:02,000\nOne line\n")
+            self.assertEqual(align.call_count, 1)
+            self.assertEqual(cut.call_count, 1)
+
     def test_bare_host_and_port_and_invalid_settings(self):
         self.assertEqual(self.title.server_address(" localhost:8642/ "), "http://localhost:8642")
         self.assertEqual(self.title.server_address("https://host.test/facts/"), "https://host.test/facts")
