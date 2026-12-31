@@ -86,7 +86,7 @@ def shows(entries):
         # Dist titles are generally "Show: Episode". Keep colons in the show
         # name if they are shared by every episode.
         name = items[0].name.rsplit(": ", 1)[0]
-        while ": " in name and not all(i.name.startswith(name) for i in items):
+        while ": " in name and not all(i.name.startswith(name + ": ") for i in items):
             name = name.rsplit(": ", 1)[0]
         result.append((name, items))
     return sorted(result, key=lambda pair: fold(pair[0]))

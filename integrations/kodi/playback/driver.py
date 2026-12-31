@@ -77,6 +77,10 @@ def browser():
     press("Select")
     press("Select")
     step("tvfacts")
+    press("Select")
+    step("credits")
+    press("Back")
+    wait_for(lambda: xbmc.getInfoLabel(label) == "Behind the scenes", "return from full note")
     for _ in range(5):
         press("Back")
     press("Down")

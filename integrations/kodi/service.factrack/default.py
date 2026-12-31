@@ -374,7 +374,7 @@ class Browser(xbmcgui.WindowXML):
             foot = ("Source   /   " + credit) if credit else ("Sample only" if demo else self.source)
             preview = " ".join(title.card_lines(text, width=32, limit=5))
             rows.append(Row(name, stamp, ("PREVIEW" if demo else "FACT " + str(i)) + "    /    " + stamp,
-                            preview, foot, "read", text + ("\n\n" + credit if credit else "")))
+                            preview, foot, "read", title.full_note(note, text)))
         self.push(heading, "SAMPLE TIMELINE" if demo else "TIMELINE    /    SELECT TO READ IN FULL", rows)
 
 

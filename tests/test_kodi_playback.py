@@ -89,6 +89,37 @@ class Playback(unittest.TestCase):
         self.assertEqual(self.title.which("plugin://show/intro", "episode", "tt9999999", "tt0903747", 1, 0),
                          {"imdb": "tt0903747", "season": 1, "episode": 0})
 
+    def test_trailer_or_extra_does_not_inherit_the_feature_id(self):
+        folder = "/Movies/The Matrix (1999) [imdbid-tt0133093]/"
+        for filename in ("trailer.mkv", "The Matrix (1999)-trailer2.mp4", "Film-featurette.mkv",
+                         "Film-deleted2.mkv", "Film-interview.mkv", "Film.sample.avi", "Film-trailer.MOV"):
+            with self.subTest(filename=filename):
+                self.assertIsNone(self.title.which(folder + filename))
+        self.assertEqual(self.title.which(folder + "The Matrix (1999).mkv"), MOVIE)
+        self.assertEqual(self.title.which(folder + "Trailer Park.mkv"), MOVIE)
+        self.assertEqual(self.title.which("plugin://video/trailer.mkv", *INFO), MOVIE)
+        self.assertEqual(self.title.which(folder + "Sample.mkv", *INFO), MOVIE)
+
+    def test_read_dialogue_subtitle_encodings_and_line_endings(self):
+        line = "We’re meeting in the café."
+        for encoding in ("utf-8", "utf-8-sig", "utf-16", "utf-16-be", "utf-16-le",
+                         "utf-32", "utf-32-be", "utf-32-le", "cp1252"):
+            for end in ("\n", "\r", "\r\n"):
+                with self.subTest(encoding=encoding, end=end):
+                    text = end.join(("1", "00:00:01,000 --> 00:00:02,000", line, ""))
+                    self.vfs.File.return_value.readBytes.return_value = bytearray(text.encode(encoding))
+                    cues = client.parse_srt(self.s.read("Film.en.srt"))
+                    self.assertEqual([(c["start_ms"], c["text"]) for c in cues], [(1000, line)])
+
+    def test_utf16_show_metadata_preserves_series_id_and_closes_file(self):
+        data = "<tvshow><uniqueid type='imdb'>tt0903747</uniqueid></tvshow>"
+        handle = self.vfs.File.return_value
+        handle.readBytes.return_value = data.encode("utf-16")
+        nfo = self.s.read("tvshow.nfo")
+        handle.close.assert_called_once()
+        self.assertEqual(self.title.which("/Series/S01E02.mkv", show_nfo=nfo),
+                         {"imdb": "tt0903747", "season": 1, "episode": 2})
+
     def test_inaccessible_share_uses_runtime(self):
         self.vfs.listdir.side_effect = OSError()
         for path in ("smb://host/path/title.mkv", "nfs://host/path/title.mkv", r"D:\movies\movie.mkv"):
@@ -132,6 +163,25 @@ class Playback(unittest.TestCase):
                  "Film.en.signs.srt", "Film 2.eng.srt"]
         self.assertIsNone(self.title.dialogue_file("Film.mkv", files))
         self.assertEqual(self.title.dialogue_file("Film.mkv", files + ["Film.fr.vtt"]), "Film.fr.vtt")
+
+    def test_dotted_sequel_or_other_cut_keeps_its_own_dialogue(self):
+        for video, other, sidecar in (
+                ("Alien.mkv", "Alien.3.mkv", "Alien.3.en.srt"),
+                ("It.mkv", "It.Chapter.Two.mkv", "It.Chapter.Two.en.srt"),
+                ("Film.mkv", "Film.Extended.MP4", "FILM.extended.eng.sdh.vtt")):
+            with self.subTest(video=video):
+                folder = [video, other, sidecar]
+                self.assertIsNone(self.title.dialogue_file(video, folder))
+                self.assertEqual(self.title.dialogue_file(other, folder), sidecar)
+                own = video.rsplit(".", 1)[0] + ".fr.srt"
+                self.assertEqual(self.title.dialogue_file(video, folder + [own]), own)
+
+    def test_dialogue_matching_keeps_original_unicode_name_and_language_suffix(self):
+        subs = "Le\u0301on.en.srt"
+        self.assertEqual(self.title.dialogue_file("Léon.mkv", ["Léon.fr.srt", subs]), subs)
+        self.assertEqual(self.title.dialogue_file("Straße.mkv", ["Straße.en.srt", "Straße.fr.srt"]),
+                         "Straße.en.srt")
+        self.assertIsNone(self.title.dialogue_file("Movie.mkv", ["Movie.Factrack_en.srt", "Movie.zxx_forced.srt"]))
 
     def test_unavailable_server_falls_back_to_community(self):
         for failure in (OSError("offline"), IncompleteRead(b"{", 17)):

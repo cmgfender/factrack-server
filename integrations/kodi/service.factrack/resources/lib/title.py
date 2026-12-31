@@ -2,14 +2,17 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from http.client import HTTPException
 from urllib.parse import urlsplit
 
 from . import factrack_client as fk
 
-SUBTITLE_NAMES = re.compile(r"\.(srt|vtt)$", re.I)
 OURS = re.compile(r"\.(zxx|mis)(\.|$)|\bfactrack\b", re.I)  # a Factrack server's own tracks: facts, not dialogue
 ENGLISH = re.compile(r"(^|[._ -])(en|eng|english)([._ -]|$)", re.I)
+# Match the server's bonus-file conventions when guessing from local filenames.
+EXTRA = re.compile(r"(?:-(?:behindthescenes|deleted|deletedscene|featurette|interview|scene|short|other|clip|extra)"
+                   r"|(?:^|[ ._-])(?:trailer|sample))[0-9]*$", re.I)
 MAX_SUBTITLES = 5_000_000
 
 
@@ -31,6 +34,10 @@ def which(path: str, kind: str = "", imdb: str = "", show_imdb: str = "", season
         # episode's own ID as a film. Some providers only supply the movie ID.
         if not kind and imdb_id(imdb) and (episode is None or episode < 0):
             return {"imdb": imdb, "season": None, "episode": None}
+        return None
+    # A trailer beside the main feature can inherit the same folder ID.
+    filename = path.replace("\\", "/").rsplit("/", 1)[-1]
+    if EXTRA.search(filename.rsplit(".", 1)[0]):
         return None
     found = fk.identify(path, nfo, show_nfo)
     if kind == "movie" and found.get("kind") != "movie":
@@ -82,15 +89,54 @@ def server_address(value):
     raise ValueError("Check the Factrack server address")
 
 
+def decode_sidecar(raw: bytes) -> str:
+    """Read local NFO and dialogue files without assuming all editors write UTF-8."""
+    if raw.startswith((b"\xff\xfe\0\0", b"\0\0\xfe\xff")):
+        return raw.decode("utf-32", "replace")
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16", "replace")
+    sample = raw[:4096]
+    if b"\0" in sample:
+        # Even translated SRT and VTT files have an ASCII time separator.
+        for enc, width in (("utf-32-le", 4), ("utf-32-be", 4), ("utf-16-le", 2), ("utf-16-be", 2)):
+            offset = sample.find("-->".encode(enc))
+            if (offset >= 0 and offset % width == 0) or sample.startswith("<".encode(enc)):
+                return raw.decode(enc, "replace")
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return raw.decode("cp1252", "replace")
+
+
 def dialogue_file(video_name: str, names: list[str]) -> str | None:
     """The subtitle file beside the video to time the facts by: English before any other, never one of Factrack's."""
-    stem = re.sub(r"\.[^.]+$", "", video_name).casefold()
-    # (the dot matters: "Alien 3.en.srt" in the same folder is another film's, and timed Alien's facts to it)
-    mine = [n for n in names if SUBTITLE_NAMES.search(n) and n.casefold().startswith(stem + ".") and not OURS.search(n[len(stem):])
-            and not re.search(r"\b(?:forced|commentary|signs?)\b", n[len(stem):].replace("_", "."), re.I)]
-    if not mine:
-        return None
-    return min(mine, key=lambda n: (not ENGLISH.search(n[len(stem):]), len(n), n))
+    def normalized(name):
+        return unicodedata.normalize("NFC", name).casefold()
+
+    stem = normalized(re.sub(r"\.[^.]+$", "", video_name))
+    videos, subtitles = set(), []
+    for name in names:
+        filename = normalized(name)
+        if not filename.startswith(stem + "."):
+            continue
+        base, _, extension = filename.rpartition(".")
+        if extension in fk.VIDEO_EXTENSIONS:
+            videos.add(base)
+        elif extension in ("srt", "vtt"):
+            subtitles.append((base, filename, name))
+
+    candidates = []
+    for base, filename, original in subtitles:
+        # Alien.3.en.srt belongs to Alien.3.mkv when both videos share a folder.
+        while len(base) > len(stem) and base not in videos:
+            base = base.rpartition(".")[0]
+        if base != stem:
+            continue
+        suffix = filename[len(stem):].replace("_", ".")
+        if OURS.search(suffix) or re.search(r"\b(?:forced|commentary|signs?)\b", suffix):
+            continue
+        candidates.append((not ENGLISH.search(suffix), len(original), original))
+    return min(candidates)[2] if candidates else None
 
 
 def server_track(server, key, level, spoilers, timeout=20):
@@ -153,6 +199,34 @@ def credit(note):
             if name:
                 return name if len(name) <= 38 else name[:37].rstrip() + "…"
     return ""
+
+
+def full_note(note, text):
+    """Keep credits compact on the video, but show all supplied sources in the reader."""
+    parts = [text]
+    if fk.unchecked(note):
+        parts.append(fk.UNCHECKED_WARNING)
+    sources = note.get("sources")
+    references = []
+    for source in sources if isinstance(sources, list) else ():
+        if not isinstance(source, dict):
+            continue
+        name = safe_text(source.get("name"))
+        url = source.get("url")
+        lines = [name] if name else []
+        # The Kodi text viewer displays the reference as text. Never open it.
+        if isinstance(url, str) and not any(ch.isspace() for ch in url):
+            try:
+                parsed = urlsplit(url)
+                if parsed.scheme in ("http", "https") and parsed.hostname and parsed.username is None:
+                    lines.append(safe_text(url))
+            except ValueError:
+                pass
+        if lines:
+            references.append("\n".join(lines))
+    if references:
+        parts.append(("Source" if len(references) == 1 else "Sources") + "\n" + "\n\n".join(references))
+    return "\n\n".join(parts)
 
 
 def card_lines(text, width=51, limit=7):

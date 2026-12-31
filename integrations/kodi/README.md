@@ -11,7 +11,7 @@ See how a stunt was filmed or where a scene was shot while you watch. Factrack s
 1. Install the add-on ZIP using the steps below. Open **Add-ons → Video add-ons → Factrack**. You can also find it under **Program add-ons** on the default skin.
 2. Choose **Try a card** for a short offline tour. Move up and down to change cards, press **OK** to read in full and use **Back** to return to the previous selection.
 3. Open **My Kodi library** for movies and episodes that have facts in the selected catalog. Choose a title and **Play in Kodi** to start a matching copy. If you have multiple copies, choose one. Factrack asks before replacing active playback.
-4. Browse **Movies** or **TV shows → show → season → episode**. **Search** also accepts a show name with an episode code such as `Breaking Bad S01E01`, `S1E1` or `1x01` or an IMDb ID. **Browse timeline** reveals facts in scene order. Times are reference times. Automatic cards can move to match the cut you play.
+4. Browse **Movies** or **TV shows → show → season → episode**. **Search** also accepts a show name with an episode code such as `Breaking Bad S01E01`, `S1E1` or `1x01` or an IMDb ID. **Browse timeline** reveals facts in scene order. Select a fact to read its full text, source names and available web addresses. Times are reference times. Automatic cards can move to match the cut you play.
 5. Set **Fact sources** to **Community** for the public catalog or **My server** for the combined tracks available from your configured server. Select **Refresh catalog** after a library scan. Changing the browsing source does not rewrite playback settings.
 
 The catalog counts all available facts. The timeline uses the selected frequency, English track and spoiler preference. A movie can have fewer visible facts than its catalog count. Facts can describe later scenes even when marked spoilers are hidden.
@@ -67,7 +67,7 @@ If a server request is slow, cancel it and choose **Fact sources → Community**
 | One movie works and another does not | Check Kodi’s movie match and IMDb ID. A title name alone is too ambiguous. For local files, a tag such as `Film (1999) {imdb-tt0133093}.mkv` or an IMDb ID in the movie’s own `.nfo` can supply the match. |
 | Episodes do not match | Check the show’s IMDb ID and the season and episode numbers. For files outside the library, try `Show {imdb-tt0903747}/Season 01/S01E01.mkv`, or a `tvshow.nfo` in the show folder. |
 | A stream has no facts | The playback provider must give Kodi usable IDs. For an episode, the series ID and episode numbers are needed. A stream address alone is insufficient. |
-| Facts arrive early or late | For local, SMB or NFS files, place a matching dialogue file beside the video. For `Film.mkv`, use `Film.en.srt` or `Film.en.vtt`. Embedded subtitles are not used for timing. Without dialogue, the add-on uses the available runtime and reference timing. |
+| Facts arrive early or late | For local, SMB or NFS files, place a matching dialogue file beside the video. For `Film.mkv`, use `Film.en.srt` or `Film.en.vtt`. For a second cut like `Film.Extended.mkv`, name its subtitles `Film.Extended.en.srt`. Factrack reads UTF-8, UTF-16, UTF-32 and Windows-1252. It skips forced, commentary and Factrack tracks. Embedded subtitles are not used for timing. Without dialogue, the add-on uses the available runtime and reference timing. |
 | Text looks different on another skin | The default Estuary skin is the reference layout. Try it to rule out font or positioning differences. |
 
 ## Privacy

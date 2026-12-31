@@ -24,7 +24,10 @@ def read(path):
             data = f.readBytes(title_mod.MAX_SUBTITLES)
         finally:
             f.close()
-        return bytes(data).decode("utf-8-sig", "replace") if data else None
+        if not data:
+            return None
+        text = title_mod.decode_sidecar(bytes(data))
+        return text.replace("\r\n", "\n").replace("\r", "\n")
     except Exception:  # A share may disappear during playback.
         return None
 

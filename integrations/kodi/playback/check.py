@@ -27,7 +27,7 @@ PAGES = {"scroll": "festival", "restored": "festival", "code": "studio stories",
          "local": "city lights", "play": "play in kodi", "demo": "sample timeline",
          "home": "my kodi library", "movies": "city lights", "details": "browse timeline",
          "timeline": "single shot", "nextfact": "skyline", "shows": "studio stories",
-         "episodes": "first day", "tvfacts": "soundstage"}
+         "episodes": "first day", "tvfacts": "soundstage", "credits": "camera crew"}
 
 
 class Tracks(http.server.BaseHTTPRequestHandler):
@@ -66,7 +66,8 @@ class Tracks(http.server.BaseHTTPRequestHandler):
             notes[0]["text"] = "Stream fact. A rain machine filled the courtyard."
         if path.endswith("s01e01"):
             notes[0]["text"] = "Episode fact. The cafe was built on a soundstage."
-            notes[0]["sources"] = [{"name": "Production diary"}]
+            notes[0]["sources"] = [{"name": "Production diary", "url": "https://example.org/diary"},
+                                   {"name": "Camera crew interviews", "url": "https://example.org/crew"}]
         self.send_json({"notes": notes})
 
     def send_json(self, data):
@@ -216,6 +217,12 @@ def run(home, server):
     episodes = home / "Series [imdbid-tt0903747]/Season 01"
     episodes.mkdir(parents=True)
     (episodes / "S01E01.mkv").write_bytes(server.video)
+    # The English file belongs to a different cut. Only this episode's
+    # UTF-16 dialogue (with legacy CR endings) supplies a valid timing cue.
+    (episodes / "S01E01.Extended.mkv").write_bytes(server.video)
+    (episodes / "S01E01.Extended.en.srt").write_text("No timing cues\n")
+    (episodes / "S01E01.fr.srt").write_bytes(
+        "1\r00:00:01,000 --> 00:00:03,000\rLe studio ouvre ses portes.\r".encode("utf-16"))
     (home / "Sample.Factrack.zxx.srt").write_text("1\n00:00:01,000 --> 00:01:20,000\nSubtitle fact\n")
     (home / "Dialogue.en.srt").write_text("1\n00:00:01,000 --> 00:01:20,000\nNormal dialogue\n")
     env = dict(os.environ, HOME=str(home), LIBGL_ALWAYS_SOFTWARE="1", KODI_AE_SINK="PULSE", LP_NUM_THREADS="2")
@@ -286,6 +293,7 @@ def run(home, server):
 
     assert not any("Control 90 in window" in line and "asked to focus" in line for line in log.splitlines())
     assert "PythonToCppException" not in log
+    assert "[Factrack] Loaded 2 facts with subtitle timing" in log, "Missing UTF-16 dialogue cues"
     print("PASS outage recovery, large list, source refresh, search and focus", flush=True)
 
 

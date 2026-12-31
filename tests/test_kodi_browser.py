@@ -90,6 +90,14 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(len(shows), 2)
         self.assertEqual([x.code for x in shows[0][1]], ["S00E01", "S01E02", "S01E100"])
 
+    def test_episode_text_is_not_part_of_show_name_when_chapter_numbers_share_prefix(self):
+        entries = self.c.parse({"titles": [
+            dict(EP, path="tv/tt8111088/s01e01", title="The Mandalorian: Chapter 1: The Mandalorian"),
+            dict(EP, path="tv/tt8111088/s02e04", title="The Mandalorian: Chapter 12 – The Siege")]})
+        for prefix in ("", "Series: "):
+            items = [e._replace(name=prefix + e.name) for e in entries]
+            self.assertEqual(self.c.shows(items)[0][0], prefix + "The Mandalorian")
+
     def test_local_movie_and_episode_must_match_actual_kodi_rows(self):
         rpc = Mock(side_effect=[
             {"movies": [{"movieid": 7, "label": "Wrong copy", "imdbnumber": "tt0000001"},
@@ -178,6 +186,21 @@ class BrowserTests(unittest.TestCase):
         self.window.show_notes("One", [dict(NOTE, sources=[{"name": "[B]Studio"}])])
         self.assertNotIn("[", self.window.pages[-1][2][0].foot)
         self.assertEqual(self.c.clock(3723000), "1:02:03")
+
+    def test_read_in_full_keeps_all_sources_but_the_card_stays_short(self):
+        long_name = "Studio archive and oral history of the original production"
+        link = "https://example.org/archive?story=2&volume=1"
+        sources = [None, {"name": long_name, "url": link}, {"name": "[B]Interview[/B]"},
+                   {"url": "https://example.org/other"}, {"name": 42}, {"url": "file:///path"}]
+        self.window.show_notes("One", [dict(NOTE, sources=sources, origin="ai")])
+        row = self.window.pages[-1][2][0]
+        self.assertTrue(row.foot.endswith("…"))
+        self.choose(row.name)
+        full = self.gui.Dialog().textviewer.call_args.args[1]
+        for part in (NOTE["text"], long_name, link, "Interview", "https://example.org/other", client.UNCHECKED_WARNING):
+            self.assertIn(part, full)
+        self.assertNotIn("[B]", full)
+        self.assertNotIn("file:", full)
 
     def test_focus_returns_after_rows_bind_even_if_old_view_had_focus(self):
         self.kodi.getCondVisibility.return_value = True
