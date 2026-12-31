@@ -18,7 +18,8 @@ RESULTS = HERE / "results"
 RESULTS.mkdir(exist_ok=True)
 REQUESTS = []
 UNREADABLE = []
-PAGES = {"local": "city lights", "play": "play in kodi", "demo": "sample timeline",
+PAGES = {"search": "the courtyard", "sources": "community", "preferences": "show facts",
+         "local": "city lights", "play": "play in kodi", "demo": "sample timeline",
          "home": "my kodi library", "movies": "city lights", "details": "browse timeline",
          "timeline": "single shot", "nextfact": "skyline", "shows": "studio stories",
          "episodes": "first day", "tvfacts": "soundstage"}
@@ -76,7 +77,7 @@ def capture(stage):
     frame.save(RESULTS / (stage + ".png"))
     w, h = frame.size
     if stage in PAGES:
-        if stage in ("home", "movies", "local", "details", "play", "shows", "episodes"):
+        if stage in ("home", "movies", "local", "details", "play", "shows", "episodes", "search"):
             # The focused label is dark on coral. Reading the entire dark
             # window as one block drops this line. Isolate the selected text.
             selected = frame.crop((int(.063*w), int(.242*h), int(.394*w), int(.325*h))).getchannel("R")
@@ -196,6 +197,8 @@ def run(home, server):
                 kodi.wait()
         log = contents(profile / "temp/kodi.log")
         (RESULTS / "kodi.log").write_text(log)
+        if "Control 90 in window" in log and "has been asked to focus, but it can't" in log:
+            print("Kodi reported a list focus error", flush=True)
         print("\n".join(line for line in log.splitlines() if "ActiveAE" not in line and
                         "AESink" not in line and any(key in line.lower()
                         for key in ("factrack", "python", "kodi test", "starting kodi", "driver.py", "error", "traceback", "exception", "default.py")))[-6500:])

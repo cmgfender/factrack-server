@@ -59,7 +59,7 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(manifest.find("extension[@point='xbmc.service']").get("library"), "service.py")
         skin = ROOT / "resources/skins/Default"
         controls = ET.parse(skin / "1080i/Factrack.xml")
-        self.assertEqual(controls.findtext("defaultcontrol"), "90")
+        self.assertEqual(controls.findtext("defaultcontrol"), "0")
         self.assertTrue({"90", "101", "102", "103", "104"} <= {c.get("id") for c in controls.iter("control")})
         for texture in controls.iter("texture"):
             self.assertTrue((skin / "media" / texture.text).exists() or texture.text.startswith("special://"))

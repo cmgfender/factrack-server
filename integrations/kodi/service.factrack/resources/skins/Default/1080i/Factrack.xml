@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <window>
-  <defaultcontrol always="true">90</defaultcontrol>
+  <!-- The list starts empty. Python restores focus after binding its rows. -->
+  <defaultcontrol always="true">0</defaultcontrol>
   <coordinates><system>1</system></coordinates>
   <controls>
     <control type="image">

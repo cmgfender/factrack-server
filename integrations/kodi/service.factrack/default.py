@@ -122,9 +122,11 @@ class Browser(xbmcgui.WindowXML):
         self.getControl(104).setLabel("OK   " + confirm + "          Back   " + back)
         # Bind the skin's actual list. A script window need not have an
         # active media view for WindowXML.addItems to target.
+        # Keep the previous list visible while preparing a large catalog.
+        items = [row.item() for row in rows]
         self.menu = self.getControl(90)
         self.menu.reset()
-        self.menu.addItems([row.item() for row in rows])
+        self.menu.addItems(items)
         self.menu.selectItem(position)
         # reset() and addItems() post separate messages to the GUI. Focus
         # unconditionally after binding, even when the old page reports focus.
