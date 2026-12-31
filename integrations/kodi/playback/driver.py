@@ -60,8 +60,14 @@ def browser():
     press("Select")
     press("Select")
     step("tvfacts")
-    for _ in range(6):
+    for _ in range(5):
         press("Back")
+    for _ in range(3):
+        press("Down")
+    press("Select")
+    step("demo")
+    press("Back")
+    press("Back")
     wait_for(lambda: xbmcgui.getCurrentWindowId() == origin, "return to Kodi from browser")
 
 
@@ -90,8 +96,19 @@ def run():
     monitor.waitForAbort(3)
     browser()
     player = xbmc.Player()
-    player.play(str(HOME / "Sample [imdbid-tt0133093].mkv"))
-    wait_for(player.isPlayingVideo, "start playback")
+    step("seed")
+    origin = xbmcgui.getCurrentWindowId()
+    xbmc.executebuiltin("RunAddon(service.factrack)")
+    wait_for(lambda: xbmcgui.getCurrentWindowId() != origin, "reopen the installed add-on")
+    monitor.waitForAbort(1)
+    press("Select")
+    step("local")
+    press("Select")
+    step("play")
+    press("Select")
+    wait_for(player.isPlayingVideo, "start Kodi library playback")
+    if not player.getPlayingFile().endswith("Sample [imdbid-tt0133093].mkv"):
+        raise AssertionError("Wrong library item")
     xbmc.executebuiltin("ActivateWindow(fullscreenvideo)")
     wait_for(lambda: xbmcgui.getCurrentWindowId() == 12005 and player.getTime() > 6, "full screen")
     step("first")

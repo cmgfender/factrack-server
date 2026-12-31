@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <window>
-  <defaultcontrol always="true">50</defaultcontrol>
-  <views>50</views>
+  <defaultcontrol always="true">90</defaultcontrol>
   <coordinates><system>1</system></coordinates>
   <controls>
     <control type="image">
@@ -28,11 +27,11 @@
       <left>102</left><top>183</top><width>935</width><height>67</height>
       <font>font12</font><textcolor>FFFFAA85</textcolor>
     </control>
-    <control type="list" id="50">
+    <control type="list" id="90">
       <left>96</left><top>261</top><width>923</width><height>686</height>
       <viewtype label="535">list</viewtype>
       <orientation>vertical</orientation><scrolltime>140</scrolltime>
-      <onup>50</onup><ondown>50</ondown>
+      <onup>90</onup><ondown>90</ondown>
       <itemlayout width="923" height="98">
         <control type="label">
           <left>32</left><top>0</top><width>640</width><height>90</height>
@@ -68,11 +67,11 @@
     </control>
     <control type="label">
       <left>1126</left><top>454</top><width>650</width><height>66</height>
-      <font>font12</font><textcolor>FFFFAC88</textcolor><label>$INFO[Container(50).ListItem.Property(eyebrow)]</label>
+      <font>font12</font><textcolor>FFFFAC88</textcolor><label>$INFO[Container(90).ListItem.Property(eyebrow)]</label>
     </control>
     <control type="textbox">
       <left>1126</left><top>527</top><width>650</width><height>293</height>
-      <font>font16</font><textcolor>FFF9F7F6</textcolor><label>$INFO[Container(50).ListItem.Property(detail)]</label>
+      <font>font16</font><textcolor>FFF9F7F6</textcolor><label>$INFO[Container(90).ListItem.Property(detail)]</label>
     </control>
     <control type="image">
       <left>1126</left><top>837</top><width>650</width><height>2</height>
@@ -80,7 +79,7 @@
     </control>
     <control type="label">
       <left>1126</left><top>848</top><width>650</width><height>75</height>
-      <font>font12</font><textcolor>FFD5D6DD</textcolor><scroll>true</scroll><label>$INFO[Container(50).ListItem.Property(foot)]</label>
+      <font>font12</font><textcolor>FFD5D6DD</textcolor><scroll>true</scroll><label>$INFO[Container(90).ListItem.Property(foot)]</label>
     </control>
     <control type="label" id="104">
       <left>102</left><top>956</top><width>1290</width><height>68</height>
@@ -89,7 +88,7 @@
     <control type="label">
       <left>1450</left><top>956</top><width>372</width><height>68</height>
       <font>font12</font><align>right</align><textcolor>FFADB2BE</textcolor>
-      <label>$INFO[Container(50).CurrentItem]   /   $INFO[Container(50).NumItems]</label>
+      <label>$INFO[Container(90).CurrentItem]   /   $INFO[Container(90).NumItems]</label>
     </control>
   </controls>
 </window>

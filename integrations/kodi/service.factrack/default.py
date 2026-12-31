@@ -118,10 +118,13 @@ class Browser(xbmcgui.WindowXML):
         self.getControl(102).setLabel(self.source + "    /    " + status)
         self.getControl(103).setLabel(section)
         self.getControl(104).setLabel("OK   Select          Back   " + ("Exit" if len(self.pages) == 1 else "Return"))
-        self.clearList()
-        self.addItems([row.item() for row in rows])
-        self.setCurrentListPosition(position)
-        self.setFocusId(50)
+        # Bind the skin's actual list. A script window need not have an
+        # active media view for WindowXML.addItems to target.
+        self.menu = self.getControl(90)
+        self.menu.reset()
+        self.menu.addItems([row.item() for row in rows])
+        self.menu.selectItem(position)
+        self.setFocusId(90)
 
     def onAction(self, action):
         if action.getId() in (10, 92, 110) and not self.busy:
@@ -132,9 +135,9 @@ class Browser(xbmcgui.WindowXML):
                 self.close()
 
     def onClick(self, control_id):
-        if control_id != 50 or self.busy:
+        if control_id != 90 or self.busy:
             return
-        index = self.getCurrentListPosition()
+        index = self.menu.getSelectedPosition()
         if not 0 <= index < len(self.pages[-1][2]):
             return
         self.pages[-1][3] = index

@@ -106,6 +106,8 @@ These are the server’s default labels. The combined track needs English text s
 
 ## Kodi
 
+**Find something to watch with facts.** The 0.2.0 preview adds a browser inside Kodi. Search movies and episodes, see which titles match your library, read a scene timeline or play your own copy. [Open the preview guide](integrations/kodi/README.md#open-factrack-in-kodi). The published 0.1.1 ZIP provides automatic cards.
+
 **Get trivia cards over the video while keeping dialogue subtitles.** Install [Factrack for Kodi](https://github.com/cmgfender/factrack-server/blob/main/integrations/kodi/README.md) on the device you watch on. Play a movie or episode Kodi recognizes. Cards appear at the relevant scene and follow you when you skip ahead. Choose how often you see them and whether they go at the top or bottom.
 
 Community facts work on their own. Enter your Factrack Server address in the add-on to include your own library’s facts. If you already use Factrack subtitles, switch to a dialogue track to see the cards. [Try your first movie](https://github.com/cmgfender/factrack-server/blob/main/integrations/kodi/README.md#try-a-movie)
@@ -131,7 +133,7 @@ Everything here is optional. **Settings** gives each address to copy and the ste
 | [Seerr, Overseerr and Jellyseerr](https://github.com/cmgfender/factrack-server/blob/main/docs/ADMIN.md#connect-a-sender) | A request gets its facts soon after it becomes available. |
 | [Bazarr](https://github.com/cmgfender/factrack-server/blob/main/docs/ADMIN.md#connect-a-sender) | A title that waited for subtitles gets its facts once Bazarr saves them. |
 | [Tautulli](https://github.com/cmgfender/factrack-server/blob/main/docs/ADMIN.md#connect-a-sender) | Tells Factrack about new and playing titles in Plex, without Plex Pass. |
-| [Kodi](https://github.com/cmgfender/factrack-server/blob/main/integrations/kodi/README.md) | An add-on that shows facts in a card over the video, with or without this server. |
+| [Kodi](https://github.com/cmgfender/factrack-server/blob/main/integrations/kodi/README.md) | Timed cards over your own video. The 0.2.0 preview adds a searchable catalog and matches from your Kodi library. |
 | [Home Assistant](https://github.com/cmgfender/factrack-server/blob/main/integrations/home-assistant/README.md) | Your library in numbers, what is playing and the fact on screen, for dashboards and automations. |
 | [Homepage](https://github.com/cmgfender/factrack-server/blob/main/docs/ADMIN.md#dashboard-counts) | Library counts on your dashboard. |
 | [Discord, Slack, Telegram, Pushover, ntfy, Gotify and Apprise](https://github.com/cmgfender/factrack-server/blob/main/docs/ADMIN.md#send-notifications) | One message when facts are ready or something needs you. |

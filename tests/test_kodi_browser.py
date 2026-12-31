@@ -37,8 +37,7 @@ class BrowserTests(unittest.TestCase):
             lib.catalog = self.c = module("resources.lib.catalog", "resources/lib/catalog.py")
             self.app = module("kodi_default", "default.py")
         self.window = self.app.Browser()
-        for name in ("getControl", "clearList", "getCurrentListPosition", "setCurrentListPosition",
-                     "addItems", "setFocusId", "close"):
+        for name in ("getControl", "setFocusId", "close"):
             setattr(self.window, name, Mock())
         self.window.onInit()
         self.episode, self.movie = self.c.parse({"titles": [MOVIE, EP]})
@@ -46,8 +45,8 @@ class BrowserTests(unittest.TestCase):
     def choose(self, label):
         names = [row.name for row in self.window.pages[-1][2]]
         self.assertIn(label, names)
-        self.window.getCurrentListPosition.return_value = names.index(label)
-        self.window.onClick(50)
+        self.window.menu.getSelectedPosition.return_value = names.index(label)
+        self.window.onClick(90)
 
     def back(self):
         self.window.onAction(types.SimpleNamespace(getId=lambda: 92))
@@ -60,8 +59,8 @@ class BrowserTests(unittest.TestCase):
         self.assertEqual(manifest.find("extension[@point='xbmc.service']").get("library"), "service.py")
         skin = ROOT / "resources/skins/Default"
         controls = ET.parse(skin / "1080i/Factrack.xml")
-        self.assertEqual(controls.findtext("views"), "50")
-        self.assertTrue({"50", "101", "102", "103", "104"} <= {c.get("id") for c in controls.iter("control")})
+        self.assertEqual(controls.findtext("defaultcontrol"), "90")
+        self.assertTrue({"90", "101", "102", "103", "104"} <= {c.get("id") for c in controls.iter("control")})
         for texture in controls.iter("texture"):
             self.assertTrue((skin / "media" / texture.text).exists() or texture.text.startswith("special://"))
 
@@ -147,7 +146,7 @@ class BrowserTests(unittest.TestCase):
             self.choose("Card 2")
             self.gui.Dialog().textviewer.assert_called_once()
             self.back()
-            self.window.setCurrentListPosition.assert_called_with(5)
+            self.window.menu.selectItem.assert_called_with(5)
             self.back()
             self.window.close.assert_called_once()
             fetch.assert_not_called()

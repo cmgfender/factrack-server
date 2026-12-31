@@ -3,6 +3,7 @@ import http.server
 import json
 import os
 import signal
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -16,7 +17,9 @@ HERE = Path(__file__).resolve().parent
 RESULTS = HERE / "results"
 RESULTS.mkdir(exist_ok=True)
 REQUESTS = []
-PAGES = {"home": "my kodi library", "movies": "city lights", "details": "browse timeline",
+UNREADABLE = []
+PAGES = {"local": "city lights", "play": "play in kodi", "demo": "sample timeline",
+         "home": "my kodi library", "movies": "city lights", "details": "browse timeline",
          "timeline": "single shot", "nextfact": "skyline", "shows": "studio stories",
          "episodes": "first day", "tvfacts": "soundstage"}
 
@@ -75,7 +78,8 @@ def capture(stage):
         result = subprocess.check_output(["tesseract", str(RESULTS / (stage + ".png")), "stdout",
                                           "--psm", "11"], text=True).lower()
         print(stage, "visible words", " ".join(result.split()), flush=True)
-        assert PAGES[stage] in " ".join(result.split()), result
+        if PAGES[stage] not in " ".join(result.split()):
+            UNREADABLE.append((stage, PAGES[stage]))
         return 0
     # Skip Kodi's seek bar. The top card starts 85 units down a 1080-unit grid.
     crop = frame.crop((int(.04 * w), int(85 * h / 1080), int(.60 * w), int(.43 * h)))
@@ -97,6 +101,23 @@ def capture(stage):
             assert not any(key in result for key in ("skyline", "single shot", "factrack")), result
     print(stage, "bright pixels", count, flush=True)
     return count
+
+
+def seed_movie(profile, home):
+    # This is only called in run()'s newly created, disposable Kodi 20 profile.
+    # Kodi has no AddMovie RPC. Seed the test fixture after it creates the DB.
+    database, = (profile / "userdata/Database").glob("MyVideos*.db")
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT COUNT(*) FROM movie").fetchone()[0] == 0
+        path_id = db.execute("INSERT INTO path(strPath) VALUES (?)", (str(home) + "/",)).lastrowid
+        file_id = db.execute("INSERT INTO files(idPath,strFilename) VALUES (?,?)",
+                             (path_id, "Sample [imdbid-tt0133093].mkv")).lastrowid
+        movie_id = db.execute("INSERT INTO movie(idFile,c00,c11) VALUES (?, 'City Lights', '90')",
+                              (file_id,)).lastrowid
+        uid = db.execute("INSERT INTO uniqueid(media_id,media_type,value,type) VALUES (?, 'movie', 'tt0133093', 'imdb')",
+                         (movie_id,)).lastrowid
+        db.execute("UPDATE movie SET c09=? WHERE idMovie=?", (uid, movie_id))
+    db.close()
 
 
 def run(home, server):
@@ -138,6 +159,9 @@ def run(home, server):
             if (home / "problem").exists():
                 raise RuntimeError(contents(home / "problem"))
             stage = contents(home / "stage")
+            if stage == "seed" and not (home / "seen-seed").exists():
+                seed_movie(profile, home)
+                (home / "seen-seed").touch()
             if stage == "done":
                 break
             if stage in (*PAGES, "first", "gap", "second", "paused", "resumed", "subtitles", "cards", "stream", "episode") and stage not in counts:
@@ -145,6 +169,7 @@ def run(home, server):
                 (home / ("seen-" + stage)).touch()
         else:
             raise RuntimeError("Kodi did not finish the walkthrough")
+        assert not UNREADABLE, UNREADABLE
         tracks = [p for p in REQUESTS if p.startswith("/api/v1/tracks")]
         assert tracks and all("source=both" in p for p in tracks), REQUESTS
         assert tracks[0] == "/api/v1/tracks?source=both", REQUESTS

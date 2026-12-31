@@ -4,14 +4,28 @@ See how a stunt was filmed or where a scene was shot while you watch. Factrack s
 
 **You can start with just Kodi.** Community facts are free. A Factrack Server is optional.
 
+## Open Factrack in Kodi
+
+**The browser is in the 0.2.0 preview.** The published 0.1.1 ZIP shows cards automatically. It has no home screen. For the preview, use `service.factrack-0.2.0.zip` built from this branch or download the **kodi-installer** artifact from its successful [Kodi playback run](https://github.com/cmgfender/factrack-server/pull/161/checks). Unzip the GitHub artifact once. Keep the inner add-on ZIP intact.
+
+1. Install the add-on ZIP using the steps below. Open **Add-ons → Video add-ons → Factrack**. You can also find it under **Program add-ons** on the default skin.
+2. Choose **Try a card** for a short offline tour. Move up and down to change cards, press **OK** to read in full and use **Back** to return to the previous selection.
+3. Open **My Kodi library** for movies and episodes that have facts in the selected catalog. Choose a title and **Play in Kodi** to start a matching copy. If you have multiple copies, choose one. Factrack asks before replacing active playback.
+4. Browse **Movies** or **TV shows → show → season → episode**. **Search** also accepts an episode code such as `S01E03` or an IMDb ID. **Browse timeline** reveals facts in scene order. Times are reference times. Automatic cards can move to match the cut you play.
+5. Set **Fact sources** to **Community** for the public catalog or **My server** for the combined tracks available from your configured server. Select **Refresh catalog** after a library scan. Changing the browsing source does not rewrite playback settings.
+
+The catalog counts all available facts. The timeline uses the selected frequency, English track and spoiler preference. A movie can have fewer visible facts than its catalog count. Facts can describe later scenes even when marked spoilers are hidden.
+
+**No Play button?** Factrack supplies the facts. Video comes from Kodi. Play appears for a matching IMDb ID in the Kodi video library. Episodes also need a matching parent show, season and episode. A show alone does not make all its episodes playable. A file outside your library can still show cards when opened normally.
+
 ## Install or update
 
-1. Download [the Kodi add-on ZIP](https://github.com/cmgfender/factrack-server/releases/download/kodi-v0.1.1/service.factrack-0.1.1.zip) on the device running Kodi, or copy it to a location Kodi can browse. Keep it zipped. Use the file named `service.factrack-0.1.1.zip` under **Assets**.
+1. For the published version, download [the Kodi add-on ZIP](https://github.com/cmgfender/factrack-server/releases/download/kodi-v0.1.1/service.factrack-0.1.1.zip) on the device running Kodi, or copy it to a location Kodi can browse. Keep it zipped. Use the file named `service.factrack-0.1.1.zip` under **Assets**.
 2. In Kodi, open **Settings → Add-ons → Install from zip file**. If Kodi prompts for **Unknown sources**, allow it only for a ZIP you trust and return to the installer.
 3. Select the ZIP. Wait for Kodi’s installation confirmation. You can turn **Unknown sources** back off.
-4. Open **My add-ons → Services → Factrack**. Check that it’s enabled. Choose **Configure** to change how it works.
+4. For 0.1.1, open **My add-ons → Services → Factrack** and choose **Configure**. In the 0.2.0 preview, open **Factrack → Settings**. Automatic cards work even if you never open the browser.
 
-To update from 0.1.0, select the new ZIP the same way. Both versions use `service.factrack`. Updating the server container alone does not update the Kodi add-on.
+To update an earlier installation, select the new ZIP the same way. All versions use `service.factrack`. Updating the server container alone does not update the Kodi add-on.
 
 ## Try a movie
 
@@ -24,7 +38,7 @@ A quiet opening is normal. Coverage varies and some titles have no facts yet.
 
 ## Connect your own server
 
-Open **My add-ons → Services → Factrack → Configure → Your Factrack server**. Enter the address you use to open Factrack from another device on the same network, for example `http://192.168.1.20:8642`. Save with **OK**. A host and port also work. Use the address of the machine running Factrack. On a separate TV, `localhost` refers to the TV.
+Open **Factrack → Settings → Your Factrack server** in the preview or **My add-ons → Services → Factrack → Configure → Your Factrack server** on 0.1.1. Enter the address you use to open Factrack from another device on the same network, for example `http://192.168.1.20:8642`. Save with **OK**. A host and port also work. Use the address of the machine running Factrack. On a separate TV, `localhost` refers to the TV.
 
 With an address saved, the add-on asks your server for a combined track. If the server is unreachable or has no track, it can fall back to the community. Clear the field to use only the community.
 
@@ -52,8 +66,8 @@ With an address saved, the add-on asks your server for a combined track. If the 
 
 ## Privacy
 
-The add-on sends title identifiers, season and episode when applicable, and track preferences to the source it queries. Community lookups go to GitHub. With a server configured, community fallback can still contact GitHub. The video, local paths and subtitle contents stay on your device. Kodi stores your settings, including your server address. Keep passwords and tokens out of that field.
+Search terms and library matching stay on the Kodi device. The preview downloads the selected catalog when you browse it. Opening a timeline or playing a title sends title identifiers, season and episode when applicable, and track preferences to the source it queries. Community lookups go to GitHub. With a server configured, community fallback can still contact GitHub. The video, local paths and subtitle contents stay on your device. Kodi stores your settings, including your server address. Keep passwords and tokens out of that field.
 
 ## Build and verify
 
-From the repository root run `bash integrations/kodi/build.sh`. The ZIP uses this checkout’s Python client. You can also pass a local SDK file as the first argument. Run `python -m pytest tests/test_kodi_addon.py tests/test_kodi_playback.py` for the automated checks. The [Kodi playback workflow](../../.github/workflows/kodi.yml) runs the packaged service in a disposable Kodi profile on a virtual display.
+From the repository root run `bash integrations/kodi/build.sh`. The ZIP uses this checkout’s Python client. You can also pass a local SDK file as the first argument. Run `python -m pytest tests/test_kodi_addon.py tests/test_kodi_playback.py tests/test_kodi_browser.py` for the automated checks. The [Kodi playback workflow](../../.github/workflows/kodi.yml) opens the packaged add-on in a disposable Kodi profile on a virtual display. It checks the text actually shown on screen during navigation and playback.
