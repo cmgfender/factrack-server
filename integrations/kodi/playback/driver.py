@@ -27,6 +27,14 @@ def step(name):
 
 
 def run():
+    # Kodi asks about the side-loaded service on first boot. Clear that prompt
+    # in this fresh test profile before enabling it through Kodi's own API.
+    monitor.waitForAbort(2)
+    dialog = xbmcgui.getCurrentWindowDialogId()
+    xbmc.log("Kodi test startup dialog " + str(dialog), xbmc.LOGINFO)
+    if dialog == 10100 or xbmc.getCondVisibility("Window.IsActive(yesnodialog)"):
+        xbmc.executebuiltin("Action(Back)")
+        wait_for(lambda: xbmcgui.getCurrentWindowDialogId() != 10100, "dismiss first-run prompt")
     enabled = json.loads(xbmc.executeJSONRPC(json.dumps({
         "jsonrpc": "2.0", "id": 1, "method": "Addons.SetAddonEnabled",
         "params": {"addonid": "service.factrack", "enabled": True}})))

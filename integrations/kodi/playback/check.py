@@ -46,6 +46,17 @@ def capture(stage):
     crop = frame.crop((w // 20, h // 16, int(.60 * w), int(.38 * h)))
     # No texture or white pixels in the source movie. Look for the overlay lettering.
     count = sum(min(rgb) > 180 for rgb in crop.getdata())
+    if stage in ("first", "second", "resumed", "gap", "paused"):
+        expect = {"first": "single shot", "second": "skyline", "resumed": "skyline"}.get(stage)
+        card = crop.convert("L").point(lambda x: 255 if x < 135 else 0)
+        card.resize((card.width * 2, card.height * 2)).save(RESULTS / "card.png")
+        result = subprocess.check_output(["tesseract", str(RESULTS / "card.png"), "stdout",
+                                          "--psm", "6"], text=True).lower()
+        print(stage, "visible words", result.strip(), flush=True)
+        if expect:
+            assert expect in " ".join(result.split()), result
+        else:
+            assert not any(key in result for key in ("skyline", "single shot", "factrack")), result
     print(stage, "bright pixels", count, flush=True)
     return count
 
@@ -105,7 +116,7 @@ def run(home, address):
         log = contents(profile / "temp/kodi.log")
         (RESULTS / "kodi.log").write_text(log)
         print("\n".join(line for line in log.splitlines() if any(key in line.lower()
-                        for key in ("factrack", "error", "kodi test", "starting kodi", "driver.py")))[-4000:])
+                        for key in ("factrack", "python", "kodi test", "starting kodi", "driver.py")))[-4000:])
 
 
 if __name__ == "__main__":
