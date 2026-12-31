@@ -44,6 +44,8 @@ Open **Factrack → Settings → Your Factrack server** in the preview or **My a
 
 With an address saved, the add-on asks your server for a combined track. If the server is unreachable or has no track, it can fall back to the community. Clear the field to use only the community.
 
+**Server tracks without an IMDb ID** can also match an explicit TMDB movie or series ID, or a TVDB series ID, supplied by Kodi. The server must use that same identifier for the track. For an episode, the ID must belong to the parent show. Factrack tries the existing IMDb match first, ignores numbers without a provider, and keeps these additional lookups on the configured server.
+
 ## Choose how facts appear
 
 | Setting | What it does |

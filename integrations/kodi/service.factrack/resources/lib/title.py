@@ -20,6 +20,30 @@ def imdb_id(value) -> str | None:
     return value if isinstance(value, str) and re.fullmatch(r"tt\d{7,9}", value) else None
 
 
+def provider_id(ids, default="", series=False):
+    """Use an explicit Kodi namespace. A bare numeric default can belong to any scraper."""
+    ids = ids if isinstance(ids, dict) else {}
+    imdb = imdb_id(ids.get("imdb")) or imdb_id(default)
+    if imdb:
+        return imdb
+    for kind in (("tmdb", "tvdb") if series else ("tmdb",)):
+        value = ids.get(kind)
+        if type(value) in (str, int) and re.fullmatch("[1-9][0-9]{0,11}", str(value)):
+            return f"{kind}-{value}"
+    return ""
+
+
+def server_title(info):
+    """Fallback for a configured server after all ordinary IMDb matches have failed."""
+    kind, movie, show, season, episode = info
+    if kind == "movie" and isinstance(movie, str) and re.fullmatch(r"tmdb-[1-9][0-9]{0,11}", movie):
+        return {"imdb": movie, "season": None, "episode": None}
+    if (kind == "episode" and isinstance(show, str) and re.fullmatch(r"(?:tmdb|tvdb)-[1-9][0-9]{0,11}", show)
+            and all(type(x) is int and x >= 0 for x in (season, episode))):
+        return {"imdb": show, "season": season, "episode": episode}
+    return None
+
+
 def which(path: str, kind: str = "", imdb: str = "", show_imdb: str = "", season: int = -1, episode: int = -1,
           nfo: str | None = None, show_nfo: str | None = None) -> dict | None:
     """{"imdb", "season", "episode"} for what Kodi says is playing. Kodi's library knows best; a file that isn't in
@@ -162,6 +186,9 @@ def facts(title: dict, level: str = "medium", spoilers: bool = False, server: st
         except (OSError, ValueError, HTTPException):
             pass  # Preserve the existing community fallback for unavailable servers.
     if not isinstance(track, dict) or not isinstance(track.get("notes"), list):
+        # New server-only identifiers must not cause extra community lookups.
+        if not imdb_id(title["imdb"]):
+            return [], False
         track = fk.fetch_track(title["imdb"], title["season"], title["episode"], level=level, spoilers=spoilers,
                                source="community", cues=cues or None, duration_ms=duration_ms)
     elif cues:

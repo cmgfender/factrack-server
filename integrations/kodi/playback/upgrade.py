@@ -1,16 +1,35 @@
 """Exercise a real 0.1.1 profile before and after replacing only the add-on files."""
 import hashlib
+import http.server
 import os
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 import zipfile
 from pathlib import Path
 
+from PIL import ImageGrab
+
+from check import REQUESTS, Tracks
+
 HERE = Path(__file__).resolve().parent
 RESULTS = HERE / "results"
 PUBLISHED = "334c6b17881edaf0e86080b57261eb3077ffb29b172a40a4569dfe908fe529a0"
+
+
+def check_picture():
+    # This profile runs windowed. Read the whole virtual display so placement
+    # and the initial Kodi window size can vary between Debian versions.
+    frame = ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).convert("L")
+    frame.save(RESULTS / "upgraded-card.png")
+    image = RESULTS / "upgraded-letters.png"
+    frame.point(lambda x: 255 if x < 145 else 0).resize((frame.width * 2, frame.height * 2)).save(image)
+    raw = subprocess.check_output(["tesseract", str(image), "stdout", "--psm", "11"], text=True)
+    words = " ".join(raw.lower().split())
+    print("Post-upgrade playback", words, flush=True)
+    assert "single shot" in words, words
 
 
 def install(home, package, phase):
@@ -58,6 +77,9 @@ def install(home, package, phase):
             time.sleep(.25)
             if (home / "problem").exists():
                 raise RuntimeError((home / "problem").read_text())
+            if (home / "stage").exists() and not (home / "seen-upgrade-card").exists():
+                check_picture()
+                (home / "seen-upgrade-card").touch()
             if (home / phase).exists():
                 # Return from the Python driver before asking Kodi to quit.
                 time.sleep(2)
@@ -94,6 +116,9 @@ def install(home, package, phase):
         print(phase, "last events", log.splitlines()[-5:])
     if phase == "zip-picker":
         assert log.count("[Factrack] started") == 2, "Expected one startup per version"
+        assert "[Factrack] Loaded 2 facts" in log and (home / "seen-upgrade-card").exists()
+        assert any(path.startswith("/api/v1/tracks/movies/tt0133093?") and "level=heavy" in path
+                   and "spoilers=true" in path for path in REQUESTS), REQUESTS
     elif package:
         assert log.count("[Factrack] started") == 1, "Expected exactly one service on " + phase
     else:
@@ -120,7 +145,16 @@ def verify(previous):
         packages.mkdir()
         (packages / "service.factrack-0.1.1.zip").write_bytes(previous.read_bytes())
         (packages / current.name).write_bytes(current.read_bytes())
-        exits["zip-picker"] = install(home, None, "zip-picker")
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
+                        "color=c=0x244060:s=640x360:d=30:r=24", "-c:v", "mpeg4",
+                        str(home / "Sample [imdbid-tt0133093].mkv")], check=True)
+        with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Tracks) as server:
+            (home / "address").write_text("http://127.0.0.1:" + str(server.server_port))
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                exits["zip-picker"] = install(home, None, "zip-picker")
+            finally:
+                server.shutdown()
     print("Kodi clean exits", exits)
     assert all(exits.values()), exits
     print("Kodi upgrade passed with preserved settings, enabled add-on and one running service")

@@ -154,6 +154,48 @@ class Playback(unittest.TestCase):
         self.assertEqual(self.title.which("plugin://episode/42", *info),
                          {"imdb": "tt0903747", "season": 4, "episode": 2})
 
+    def test_server_only_movie_uses_explicit_tmdb_and_does_not_query_community(self):
+        self.tag.getIMDBNumber = lambda: "4242"
+        self.tag.getUniqueID = lambda name: "4242" if name == "tmdb" else ""
+        info, _ = self.s.metadata(self.player)
+        with patch.object(client, "_get_json", side_effect=[{"notes": [NOTE]}, None]) as fetch:
+            for server, expected_calls, notes in (("", 0, []), ("http://local", 1, [NOTE]), ("http://local", 2, [])):
+                self.player.load(0, "plugin://example", info, 90000, "medium", False, server)
+                self.assertEqual(fetch.call_count, expected_calls)
+                self.assertEqual(self.player.notes, notes)
+        self.assertEqual(fetch.call_count, 2)
+        for request in fetch.call_args_list:
+            self.assertTrue(request.args[0].startswith("http://local/api/v1/tracks/movies/tmdb-4242?"))
+
+    def test_server_episode_requires_parent_provider_and_episode_numbers(self):
+        self.tag.getMediaType = lambda: "episode"
+        self.tag.getSeason, self.tag.getEpisode = lambda: 1, lambda: 4
+        self.tag.getUniqueID = lambda key: "9981" if key in ("tmdb", "tvdb") else ""
+        self.tag.getDbId = lambda: 6
+        self.kodi.getInfoLabel.return_value = ""
+        for namespace in ("tmdb", "tvdb"):
+            self.kodi.executeJSONRPC.side_effect = [
+                json.dumps({"result": {"episodedetails": {"tvshowid": 1}}}),
+                json.dumps({"result": {"tvshowdetails": {"uniqueid": {namespace: "4242"}}}})]
+            info, _ = self.s.metadata(self.player)
+            with patch.object(client, "_get_json", return_value={"notes": [NOTE]}) as fetch:
+                self.player.load(0, "plugin://show", info, 90000, "medium", False, "http://local")
+                self.assertEqual(fetch.call_count, 1)
+                self.assertIn("/tracks/tv/" + namespace + "-4242/s01e04?", fetch.call_args.args[0])
+                self.player.load(0, "plugin://show", (*info[:4], -1), 90000, "medium", False, "http://local")
+                self.assertEqual(fetch.call_count, 1)
+
+    def test_alternate_provider_stays_secondary_to_the_existing_imdb_match(self):
+        info = ("movie", "tmdb-4242", "", -1, -1)
+        path = "/library/Film [imdbid-tt0133093].mkv"
+        self.assertEqual(self.s.identify(path, info, server=True), (MOVIE, None))
+        with patch.object(self.s, "read", return_value="<movie><imdbid>tt0133093</imdbid></movie>"):
+            self.assertEqual(self.s.identify("/library/Film.mkv", info, server=True), (MOVIE, None))
+        for value in (0, False, -4, 0.2, "4242?x", "4242/5", " 42", "tt0133093", "1234567890123"):
+            self.assertFalse(self.title.provider_id({"tmdb": value}))
+        self.assertFalse(self.title.provider_id({"tvdb": 42}))
+        self.assertFalse(self.title.provider_id({}, "42", series=True))
+
     def test_old_video_tag_api_does_not_abort_loading(self):
         info, duration = self.s.metadata(self.player)
         self.assertEqual((info, duration), (INFO, 120000))

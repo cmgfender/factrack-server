@@ -111,6 +111,37 @@ class BrowserTests(unittest.TestCase):
                                   EP["path"]: [({"episodeid": 22}, "Day")]})
         self.assertEqual(rpc.call_args.kwargs["tvshowid"], 8)
 
+    def test_server_provider_ids_do_not_cross_match_or_override_imdb(self):
+        ids = ["movies/tmdb-4242", "tv/tmdb-4242/s01e04", "tv/tvdb-4242/s01e04", "movies/tt0133093"]
+        entries = self.c.parse({"tracks": [dict(MOVIE, id=k) for k in ids]}, True)
+        library = {
+            "movies": [{"movieid": 4, "uniqueid": {"tmdb": "4242"}},
+                       {"movieid": 5, "uniqueid": {"tmdb": "4242"}, "imdbnumber": "tt0133093"},
+                       {"movieid": 6, "uniqueid": {"tvdb": "4242"}}, {"movieid": 7, "imdbnumber": "4242"}],
+            "tvshows": [{"tvshowid": 1, "uniqueid": {"tmdb": 4242}}, {"tvshowid": 2, "uniqueid": {"tvdb": "4242"}}],
+            "episodes": [{"episodeid": 100 + n, "tvshowid": n, "season": 1, "episode": 4} for n in (1, 2, 3)]}
+
+        def rpc(name, **params):
+            key = name.split(".Get")[1].lower()
+            return {key: library[key]}
+
+        matched = self.c.library(entries, rpc)
+        self.assertEqual({k: [item for item, _ in rows] for k, rows in matched.items()}, {
+            ids[0]: [{"movieid": 4}], ids[1]: [{"episodeid": 101}], ids[2]: [{"episodeid": 102}],
+            ids[3]: [{"movieid": 5}]})
+
+    def test_matching_tips_give_the_catalog_id_and_exact_episode(self):
+        self.window.local = {}
+        for entry in (self.movie, self.episode, self.episode._replace(provider_id="tvdb-12345")):
+            with self.subTest(key=entry.provider_id):
+                self.window.details(entry)
+                self.choose("How to watch")
+                text = self.gui.Dialog().textviewer.call_args.args[1]
+                self.assertIn(entry.provider_id, text)
+                if entry.code:
+                    self.assertIn(entry.code, text)
+                self.back()
+
     def test_show_without_this_episode_is_not_playable(self):
         rpc = Mock(side_effect=[{"tvshows": [{"tvshowid": 12, "imdbnumber": "tt0903747"}]}, {}])
         self.assertEqual(self.c.library([self.episode], rpc), {})

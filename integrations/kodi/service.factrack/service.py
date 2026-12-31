@@ -62,19 +62,22 @@ def field(tag, method, default="", *args):
 
 def series_id(tag):
     # A Kodi episode has its own IMDb ID. The community uses the parent show's ID.
+    details = {}
     dbid = field(tag, "getDbId", -1)
     if dbid > 0:
         item = rpc("VideoLibrary.GetEpisodeDetails", episodeid=dbid,
                    properties=["tvshowid"]).get("episodedetails") or {}
-        show = item.get("tvshowid")
-        if isinstance(show, int) and show > 0:
+        show = item.get("tvshowid") if isinstance(item, dict) else None
+        if type(show) is int and show > 0:
             details = rpc("VideoLibrary.GetTVShowDetails", tvshowid=show,
                           properties=["uniqueid", "imdbnumber"]).get("tvshowdetails") or {}
-            for value in ((details.get("uniqueid") or {}).get("imdb"), details.get("imdbnumber")):
-                if title_mod.imdb_id(value):
-                    return value
-    return (title_mod.imdb_id(field(tag, "getUniqueID", "", "tvshow.imdb"))
-            or xbmc.getInfoLabel("VideoPlayer.UniqueID(tvshow.imdb)") or "")
+    if not isinstance(details, dict):
+        details = {}
+    provider = title_mod.provider_id(details.get("uniqueid"), details.get("imdbnumber"), series=True)
+    return (title_mod.imdb_id(provider)
+            or title_mod.imdb_id(field(tag, "getUniqueID", "", "tvshow.imdb"))
+            or title_mod.imdb_id(xbmc.getInfoLabel("VideoPlayer.UniqueID(tvshow.imdb)"))
+            or provider)
 
 
 def metadata(player):
@@ -87,6 +90,8 @@ def metadata(player):
     if not kind and episode > 0 and season >= 0:
         kind = "episode"
     imdb = title_mod.imdb_id(field(tag, "getUniqueID", "", "imdb")) or field(tag, "getIMDBNumber")
+    if kind == "movie" and not title_mod.imdb_id(imdb):
+        imdb = title_mod.provider_id({"tmdb": field(tag, "getUniqueID", "", "tmdb")})
     try:
         duration = int(player.getTotalTime() * 1000) or None
     except (RuntimeError, TypeError, ValueError, OverflowError):
@@ -94,13 +99,14 @@ def metadata(player):
     return (kind, imdb, series_id(tag) if kind == "episode" else "", season, episode), duration
 
 
-def identify(path, info):
+def identify(path, info, server=False):
     which = title_mod.which(path, *info)
+    fallback = title_mod.server_title(info) if server and not which else None
     if not title_mod.local_file(path):
-        return which, None
+        return which or fallback, None
     folder, _, name = path.replace("\\", "/").rpartition("/")
     if not name or (not folder and not path.startswith("/")):
-        return which, None
+        return which or fallback, None
     if not which:
         nfo = read(f"{folder}/{name.rsplit('.', 1)[0]}.nfo")
         which = title_mod.which(path, *info, nfo=nfo)
@@ -113,6 +119,7 @@ def identify(path, info):
                 if show:
                     which = title_mod.which(path, *info, nfo=nfo, show_nfo=show)
                     break
+    which = which or fallback
     if not which:
         return None, None
     try:
@@ -242,7 +249,7 @@ class Player(xbmc.Player):
                 log("Facts unavailable (" + type(exc).__name__ + ")", xbmc.LOGWARNING)
 
     def load(self, session, path, info, duration, level, spoilers, address):
-        which, subtitles = identify(path, info)
+        which, subtitles = identify(path, info, server=bool(address))
         if not which:
             log("No reliable movie or series ID")
             return

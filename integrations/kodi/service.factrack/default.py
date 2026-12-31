@@ -319,8 +319,8 @@ class Browser(xbmcgui.WindowXML):
         if rows:
             self.push(heading, count(len(rows), "show" if action == "shows" else "title").upper(), rows)
         elif action == "library":
-            xbmcgui.Dialog().ok("No library matches", "Scan your videos into Kodi and check their IMDb IDs. "
-                               "For TV, check the show ID and episode numbers. You can still browse Movies and TV shows.")
+            xbmcgui.Dialog().ok("No library matches", "Scan your videos into Kodi. Open a title in Movies or TV shows "
+                               "and choose How to watch to check the exact ID Kodi needs.")
         else:
             xbmcgui.Dialog().ok("No matching titles", "Try a shorter search or choose another catalog in Fact sources.")
 
@@ -352,10 +352,12 @@ class Browser(xbmcgui.WindowXML):
                             "Kodi could not check your library. You can still browse the timeline.",
                             "Select to retry", "retry", entry))
         elif entry.key not in local:
+            target = (f"show ID {entry.provider_id} and episode {entry.code}" if entry.code
+                      else f"movie ID {entry.provider_id}")
             rows.append(Row("How to watch", "", "NO KODI MATCH",
                             "You can read this timeline without owning a copy. To play here, add the video to Kodi’s library.",
                             "Select for matching tips", "read",
-                            "Scan your video into Kodi and check its IMDb ID. Episodes also need the show’s ID, season and episode. "
+                            f"Scan the video into Kodi and check for {target}. "
                             "Factrack supplies facts only. You can also play a recognized file from Kodi as usual."))
         if replace:
             self.pages.pop()

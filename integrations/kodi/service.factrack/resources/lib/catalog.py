@@ -138,12 +138,6 @@ def library(entries, rpc):
             raise ValueError("Kodi library is unavailable")
         return (row for row in result.get(kind.lower(), []) if isinstance(row, dict))
 
-    def imdb(row):
-        ids = row.get("uniqueid")
-        if not isinstance(ids, dict):
-            ids = {}
-        return title.imdb_id(ids.get("imdb")) or title.imdb_id(row.get("imdbnumber"))
-
     def add(key, row, field):
         dbid = row.get(field)
         if key and type(dbid) is int and dbid > 0:
@@ -156,13 +150,14 @@ def library(entries, rpc):
 
     if movies:
         for row in rows("Movies", ["uniqueid", "imdbnumber", "year"]):
-            add(movies.get(imdb(row)), row, "movieid")
+            add(movies.get(title.provider_id(row.get("uniqueid"), row.get("imdbnumber"))), row, "movieid")
     if episodes:
         wanted = {key[0] for key in episodes}
         for row in rows("TVShows", ["uniqueid", "imdbnumber"]):
             show = row.get("tvshowid")
-            if type(show) is int and show > 0 and imdb(row) in wanted:
-                series[show] = imdb(row)
+            provider = title.provider_id(row.get("uniqueid"), row.get("imdbnumber"), series=True)
+            if type(show) is int and show > 0 and provider in wanted:
+                series[show] = provider
         if series:
             # Fetch only the matching show for a detail page. Batch multiple
             # shows into one request when filtering an entire library.

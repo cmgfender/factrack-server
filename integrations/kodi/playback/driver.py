@@ -47,7 +47,7 @@ def browser():
     press("Select")
     wait_for(lambda: xbmcgui.getCurrentWindowDialogId() in (0, 9999, idle), "close server outage message")
     press("Select")
-    wait_for(lambda: xbmc.getInfoLabel("Container(90).NumItems").replace(",", "") == "1002", "load 1,002 movies after retry")
+    wait_for(lambda: xbmc.getInfoLabel("Container(90).NumItems").replace(",", "") == "1003", "load 1,003 movies after retry")
     step("movies")
     press("Select")
     step("details")
@@ -226,6 +226,21 @@ def upgrade(phase):
         wait_for(lambda: xbmc.getCondVisibility("Control.HasFocus(90)"), "focus after upgrade")
         press("Back")
         wait_for(lambda: xbmcgui.getCurrentWindowId() == origin, "exit upgraded browser")
+    if phase == "zip-picker":
+        # Preferences have been checked. Re-enable cards in the upgraded
+        # service and point it at the temporary server without restarting Kodi.
+        addon = xbmcaddon.Addon("service.factrack")
+        addon.setSetting("server", (HOME / "address").read_text())
+        addon.setSetting("enabled", "true")
+        monitor.waitForAbort(2)
+        player = xbmc.Player()
+        player.play(str(HOME / "Sample [imdbid-tt0133093].mkv"))
+        wait_for(player.isPlayingVideo, "play a movie after ZIP update")
+        xbmc.executebuiltin("ActivateWindow(fullscreenvideo)")
+        wait_for(lambda: xbmcgui.getCurrentWindowId() == 12005 and player.getTime() > 6, "upgraded playback")
+        step("upgrade-card")
+        player.stop()
+        wait_for(lambda: not player.isPlayingVideo(), "stop upgraded playback")
     (HOME / phase).touch()
 
 
@@ -346,26 +361,31 @@ def run():
     step("episode")
     player.stop()
     wait_for(lambda: not player.isPlayingVideo(), "stop episode")
-    monitor.waitForAbort(1)
-    xbmc.executebuiltin("ActivateWindow(home)")
-    wait_for(lambda: xbmcgui.getCurrentWindowId() == 10000, "return home after playback")
-    xbmc.executebuiltin("RunAddon(service.factrack)")
-    label = "Container(90).ListItem.Label"
-    wait_for(lambda: xbmc.getInfoLabel(label) == "My Kodi library", "reopen library")
-    press("Select")
-    wait_for(lambda: xbmc.getInfoLabel(label) == "City Lights", "first movie")
-    press("Down")
-    wait_for(lambda: xbmc.getInfoLabel(label) == "Studio Stories: First Day", "matched episode")
-    press("Select")
-    wait_for(lambda: xbmc.getInfoLabel(label) == "Play in Kodi", "episode play action")
-    press("Select")
-    wait_for(player.isPlayingVideo, "start episode by library ID")
-    assert player.getPlayingFile().endswith("First Day.mkv"), "Wrong episode"
-    xbmc.executebuiltin("ActivateWindow(fullscreenvideo)")
-    wait_for(lambda: player.getTime() > 5, "library episode clock")
-    step("library-episode")
-    player.stop()
-    wait_for(lambda: not player.isPlayingVideo(), "stop library episode")
+    # Match both an IMDb series and a movie with only an explicit TMDB ID.
+    for moves, name, filename, stage in (
+            (1, "Studio Stories: First Day", "First Day.mkv", "library-episode"),
+            (2, "Winter Workshop", "Workshop.mkv", "provider-movie")):
+        monitor.waitForAbort(1)
+        xbmc.executebuiltin("ActivateWindow(home)")
+        wait_for(lambda: xbmcgui.getCurrentWindowId() == 10000, "return home after playback")
+        xbmc.executebuiltin("RunAddon(service.factrack)")
+        label = "Container(90).ListItem.Label"
+        wait_for(lambda: xbmc.getInfoLabel(label) == "My Kodi library", "reopen library")
+        press("Select")
+        wait_for(lambda: xbmc.getInfoLabel(label) == "City Lights", "first movie")
+        for _ in range(moves):
+            press("Down")
+        wait_for(lambda: xbmc.getInfoLabel(label) == name, "matched " + name)
+        press("Select")
+        wait_for(lambda: xbmc.getInfoLabel(label) == "Play in Kodi", "play action for " + name)
+        press("Select")
+        wait_for(player.isPlayingVideo, "start " + name)
+        assert player.getPlayingFile().endswith(filename), "Wrong library item"
+        xbmc.executebuiltin("ActivateWindow(fullscreenvideo)")
+        wait_for(lambda: player.getTime() > 5, "playback clock for " + name)
+        step(stage)
+        player.stop()
+        wait_for(lambda: not player.isPlayingVideo(), "stop " + name)
     (HOME / "stage").write_text("done")
 
 

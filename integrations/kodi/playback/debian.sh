@@ -14,12 +14,12 @@ docker run --rm -v "$PWD/integrations/kodi:/input:ro" \
     export DEBIAN_FRONTEND=noninteractive
     apt-get -o Acquire::Retries=2 update -qq
     apt-get -o Acquire::Retries=2 install -y --no-install-recommends \
-      kodi libgl1-mesa-dri xvfb xauth xdotool pulseaudio pulseaudio-utils python3 >/dev/null
+      kodi libgl1-mesa-dri xvfb xauth xdotool pulseaudio pulseaudio-utils python3 python3-pil ffmpeg tesseract-ocr tesseract-ocr-eng >/dev/null
     useradd --create-home kodi-test
     cd /home/kodi-test
     mkdir playback
     cp /input/service.factrack-*.zip .
-    cp /input/playback/{driver,upgrade}.py playback/
+    cp /input/playback/{check,driver,upgrade}.py playback/
     chown kodi-test playback
     trap "cp -R playback/results/. /output/" EXIT
     runuser -u kodi-test -- bash -eu -c "

@@ -52,9 +52,10 @@ class Tracks(http.server.BaseHTTPRequestHandler):
                      for i in range(1000)]
             return self.send_json({"tracks": [
                 {"id": "movies/tt0133093", "title": "City Lights", "notes": 2},
+                {"id": "movies/tmdb-4242", "title": "Winter Workshop", "notes": 2},
                 {"id": "movies/tt0111161", "title": "The Courtyard", "notes": 2},
                 {"id": "tv/tt0903747/s01e01", "title": "Studio Stories: First Day", "notes": 2}] + extra})
-        if path not in ("/api/v1/tracks/movies/tt0133093", "/api/v1/tracks/movies/tt0111161",
+        if path not in ("/api/v1/tracks/movies/tmdb-4242", "/api/v1/tracks/movies/tt0133093", "/api/v1/tracks/movies/tt0111161",
                          "/api/v1/tracks/tv/tt0903747/s01e01"):
             return self.send_error(404)
         notes = [{"id": str(start), "text": text, "start_ms": start * 1000, "duration_ms": 26000,
@@ -64,6 +65,8 @@ class Tracks(http.server.BaseHTTPRequestHandler):
                       (47, "Second fact. The skyline is a miniature built by hand.")]]
         if path.endswith("tt0111161"):
             notes[0]["text"] = "Stream fact. A rain machine filled the courtyard."
+        if path.endswith("tmdb-4242"):
+            notes[0]["text"] = "Workshop fact. The cabin was made from painted cardboard."
         if path.endswith("s01e01"):
             notes[0]["text"] = "Episode fact. The cafe was built on a soundstage."
             notes[0]["sources"] = [{"name": "Production diary", "url": "https://example.org/diary"},
@@ -115,7 +118,7 @@ def capture(stage):
         return 0
     # Skip Kodi's seek bar. The top card starts 85 units down a 1080-unit grid.
     crop = frame.crop((int(.04 * w), int(85 * h / 1080), int(.60 * w), int(.43 * h)))
-    if stage in ("episode", "library-episode"):
+    if stage in ("episode", "library-episode", "provider-movie"):
         crop = frame.crop((int(.04 * w), int(.50 * h), int(.60 * w), int(.86 * h)))
     # No texture or white pixels in the source movie. Look for the overlay lettering.
     count = sum(min(rgb) > 180 for rgb in crop.getdata())
@@ -123,7 +126,7 @@ def capture(stage):
         expect = {"dialogue": "skyline", "rewound": "single shot", "enabled": "single shot",
                   "first": "single shot", "second": "skyline", "resumed": "skyline",
                   "cards": "skyline", "stream": "rain machine", "episode": "soundstage",
-                  "library-episode": "soundstage"}.get(stage)
+                  "provider-movie": "cardboard", "library-episode": "soundstage"}.get(stage)
         card = crop.convert("L").point(lambda x: 255 if x < 135 else 0)
         card.resize((card.width * 2, card.height * 2)).save(RESULTS / "card.png")
         result = subprocess.check_output(["tesseract", str(RESULTS / "card.png"), "stdout",
@@ -152,6 +155,12 @@ def seed_movie(profile, home):
                          (movie_id,)).lastrowid
         db.execute("UPDATE movie SET c09=? WHERE idMovie=?", (uid, movie_id))
         if not FILM:
+            # No IMDb ID, filename tag or NFO. The only match is Kodi's typed TMDB ID.
+            video = db.execute("INSERT INTO files(idPath,strFilename) VALUES (?, 'Workshop.mkv')", (path_id,)).lastrowid
+            movie = db.execute("INSERT INTO movie(idFile,c00,c11) VALUES (?, 'Winter Workshop', '90')", (video,)).lastrowid
+            uid = db.execute("INSERT INTO uniqueid(media_id,media_type,value,type) VALUES (?, 'movie', '4242', 'tmdb')",
+                             (movie,)).lastrowid
+            db.execute("UPDATE movie SET c09=? WHERE idMovie=?", (uid, movie))
             # Test the parent-show lookup independently of any file or folder IDs.
             show = db.execute("INSERT INTO tvshow(c00) VALUES ('Studio Stories')").lastrowid
             link = db.execute("INSERT INTO uniqueid(media_id,media_type,value,type) "
@@ -214,6 +223,7 @@ def run(home, server):
                     str(home / "Sample [imdbid-tt0133093].mkv")], check=True)
     server.video = (home / "Sample [imdbid-tt0133093].mkv").read_bytes()
     (home / "First Day.mkv").write_bytes(server.video)
+    (home / "Workshop.mkv").write_bytes(server.video)
     episodes = home / "Series [imdbid-tt0903747]/Season 01"
     episodes.mkdir(parents=True)
     (episodes / "S01E01.mkv").write_bytes(server.video)
@@ -252,7 +262,7 @@ def run(home, server):
             if stage in (*PAGES, "outage", "sample-library", "sample-matrix", "sample-list", "sample-card",
                          "dialogue", "rewound", "enabled", "disabled",
                          "first", "gap", "second", "paused", "resumed", "subtitles", "cards", "stream", "episode",
-                         "library-episode") and stage not in counts:
+                         "library-episode", "provider-movie") and stage not in counts:
                 counts[stage] = capture(stage)
                 (home / ("seen-" + stage)).touch()
         else:
@@ -266,10 +276,11 @@ def run(home, server):
         assert set(PAGES) <= set(counts), set(PAGES) - set(counts)
         assert not UNREADABLE, UNREADABLE
         tracks = [p for p in REQUESTS if p.startswith("/api/v1/tracks")]
+        assert any(p.startswith("/api/v1/tracks/movies/tmdb-4242?") for p in tracks), "Missing TMDB playback lookup"
         assert tracks and all("source=both" in p for p in tracks), REQUESTS
         assert tracks[0] == "/api/v1/tracks?source=both", REQUESTS
         assert min(counts[k] for k in ["first", "second", "resumed", "cards", "dialogue",
-                                              "rewound", "enabled", "stream", "episode", "library-episode"]) > 150, counts
+                                              "rewound", "enabled", "stream", "episode", "library-episode", "provider-movie"]) > 150, counts
         assert max(counts[k] for k in ["gap", "paused", "subtitles", "disabled"]) < 100, counts
         print("Kodi playback passed")
     finally:
