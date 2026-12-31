@@ -233,10 +233,12 @@ def run(home, server):
     episodes = home / "Series [imdbid-tt0903747]/Season 01"
     episodes.mkdir(parents=True)
     (episodes / "S01E01.mkv").write_bytes(server.video)
-    # The English file belongs to a different cut. Only this episode's
+    # Skip a broken English download, a lyrics track and a different cut. Only this episode's
     # UTF-16 dialogue (with legacy CR endings) supplies a valid timing cue.
     (episodes / "S01E01.Extended.mkv").write_bytes(server.video)
     (episodes / "S01E01.Extended.en.srt").write_text("No timing cues\n")
+    (episodes / "S01E01.en.srt").write_text("Incomplete download\n")
+    (episodes / "S01E01.en.lyrics.srt").write_text("No dialogue\n")
     (episodes / "S01E01.fr.srt").write_bytes(
         "1\r00:00:01,000 --> 00:00:03,000\rLe studio ouvre ses portes.\r".encode("utf-16"))
     (home / "Sample.Factrack.zxx.srt").write_text("1\n00:00:01,000 --> 00:01:20,000\nSubtitle fact\n")

@@ -102,7 +102,7 @@ def metadata(player):
     return (kind, imdb, series_id(tag) if kind == "episode" else "", season, episode), duration
 
 
-def identify(path, info, server=False):
+def identify(path, info, server=False, current=None):
     which = title_mod.which(path, *info)
     fallback = title_mod.server_title(info) if server and not which else None
     if not title_mod.local_file(path):
@@ -127,8 +127,15 @@ def identify(path, info, server=False):
         return None, None
     try:
         _, names = xbmcvfs.listdir(folder + "/")
-        selected = title_mod.dialogue_file(name, names)
-        return which, read(f"{folder}/{selected}") if selected else None
+        # A partial download or a stale share entry must not mask a working
+        # subtitle. Limit reads on remote shares and parse each file only once.
+        for selected in title_mod.dialogue_files(name, names)[:3]:
+            if current is not None and not current():
+                break
+            cues = title_mod.dialogue_cues(read(f"{folder}/{selected}"))
+            if cues:
+                return which, cues
+        return which, None
     except Exception:
         # Timing by runtime is still possible if a share denies directory listings.
         return which, None
@@ -252,7 +259,7 @@ class Player(xbmc.Player):
                 log("Facts unavailable (" + type(exc).__name__ + ")", xbmc.LOGWARNING)
 
     def load(self, session, path, info, duration, level, spoilers, address):
-        which, subtitles = identify(path, info, server=bool(address))
+        which, subtitles = identify(path, info, server=bool(address), current=lambda: self.snapshot()[0] == session)
         if not which:
             log("No reliable movie or series ID")
             return

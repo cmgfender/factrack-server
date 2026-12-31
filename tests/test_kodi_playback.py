@@ -225,6 +225,56 @@ class Playback(unittest.TestCase):
                          "Straße.en.srt")
         self.assertIsNone(self.title.dialogue_file("Movie.mkv", ["Movie.Factrack_en.srt", "Movie.zxx_forced.srt"]))
 
+    def test_only_full_dialogue_can_time_the_card(self):
+        for suffix in ("en.songs", "lyrics", "en_karaoke", "trivia", "en-foreign", "English (Commentaries)",
+                       "zxx-EN", "mis (English)", "en.Signs & Songs", "en (forced)"):
+            with self.subTest(suffix=suffix):
+                self.assertIsNone(self.title.dialogue_file("Film.mkv", ["Film." + suffix + ".srt"]))
+        for name in ("Signs.en.srt", "Songs.en.vtt", "Film.en.Full (with Signs & Songs).srt"):
+            self.assertEqual(self.title.dialogue_file(name.split(".")[0] + ".mkv", [name]), name)
+
+    def test_broken_or_renamed_fact_track_does_not_mask_good_dialogue(self):
+        line = "Someone took the last train home."
+        track = {"notes": [dict(NOTE, start_ms=11000, anchor={"text": line, "cue_start_ms": 10000})]}
+        good = "WEBVTT\n\n00:22.000 --> 00:24.000\n" + line + "\n"
+        other = "1\n00:00:02,000 --> 00:00:03,000\n" + line + "\n"
+        own = client.to_srt(track, position_top=True)
+        combined = client.to_combined_srt(track, client.parse_srt(other))
+        for bad in (None, "", "unfinished", "1\n00:00:05,000 --> 00:00:05,000\nText\n", own, combined):
+            files = {"Film.en.srt": bad, "Film.en.full.sdh.vtt": good,
+                     "Film.en.lyrics.srt": other, "Film.fr.srt": other}
+            self.vfs.listdir.return_value = ([], list(files))
+            with self.subTest(prefix=str(bad)[:25]), patch.object(
+                    self.s, "read", side_effect=lambda path: files[Path(path).name]) as read, patch.object(
+                        client, "_get_json", return_value=track) as request:
+                self.player.load(0, "smb://share/Film.mkv", INFO, None, "medium", False, "http://local")
+                self.assertEqual([n["start_ms"] for n in self.player.notes], [23000])
+                self.assertEqual([c.args[0] for c in read.call_args_list],
+                                 ["smb://share/Film.en.srt", "smb://share/Film.en.full.sdh.vtt"])
+                self.assertEqual(request.call_count, 1)
+
+    def test_stop_during_a_failed_subtitle_read_cancels_further_attempts(self):
+        self.vfs.listdir.return_value = ([], ["Film.en.srt", "Film.en.sdh.srt", "Film.fr.srt"])
+
+        def stop(path):
+            self.player.onPlayBackStopped()
+            return None
+
+        with patch.object(self.s, "read", side_effect=stop) as read, patch.object(self.title, "facts") as fetch:
+            self.player.load(0, "smb://share/Film.mkv", INFO, None, "medium", False, "http://local")
+            read.assert_called_once_with("smb://share/Film.en.srt")
+            fetch.assert_not_called()
+            self.assertEqual(self.player.notes, [])
+
+    def test_subtitle_retries_are_bounded_and_stop_at_first_dialogue(self):
+        self.vfs.listdir.return_value = ([], [f"Film.en.{i}.srt" for i in range(50)])
+        with patch.object(self.s, "read", return_value=None) as read:
+            self.assertEqual(self.s.identify("/films/Film.mkv", INFO), (MOVIE, None))
+            self.assertEqual(read.call_count, 3)
+        with patch.object(self.s, "read", return_value="1\n00:00:01,000 --> 00:00:02,000\nHello\n") as read:
+            self.assertTrue(self.s.identify("/films/Film.mkv", INFO)[1])
+            self.assertEqual(read.call_count, 1)
+
     def test_unavailable_server_falls_back_to_community(self):
         for failure in (OSError("offline"), IncompleteRead(b"{", 17)):
             with self.subTest(failure=type(failure).__name__), patch.object(

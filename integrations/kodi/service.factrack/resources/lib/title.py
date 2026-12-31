@@ -8,7 +8,9 @@ from urllib.parse import urlsplit
 
 from . import factrack_client as fk
 
-OURS = re.compile(r"\.(zxx|mis)(\.|$)|\bfactrack\b", re.I)  # a Factrack server's own tracks: facts, not dialogue
+# Only inspect tags after the video's own name (e.g. Signs.en.srt).
+NON_DIALOGUE = {"zxx", "mis", "factrack", "forced", "foreign", "commentary", "commentaries", "trivia"}
+PARTIAL = {"signs", "sign", "songs", "song", "lyrics", "karaoke"}
 ENGLISH = re.compile(r"(^|[._ -])(en|eng|english)([._ -]|$)", re.I)
 # Match the server's bonus-file conventions when guessing from local filenames.
 EXTRA = re.compile(r"(?:-(?:behindthescenes|deleted|deletedscene|featurette|interview|scene|short|other|clip|extra)"
@@ -132,8 +134,8 @@ def decode_sidecar(raw: bytes) -> str:
         return raw.decode("cp1252", "replace")
 
 
-def dialogue_file(video_name: str, names: list[str]) -> str | None:
-    """The subtitle file beside the video to time the facts by: English before any other, never one of Factrack's."""
+def dialogue_files(video_name: str, names: list[str]) -> list[str]:
+    """Rank eligible dialogue files for this copy. Prefer English and retain the exact on-disk spelling."""
     def normalized(name):
         return unicodedata.normalize("NFC", name).casefold()
 
@@ -157,10 +159,23 @@ def dialogue_file(video_name: str, names: list[str]) -> str | None:
         if base != stem:
             continue
         suffix = filename[len(stem):].replace("_", ".")
-        if OURS.search(suffix) or re.search(r"\b(?:forced|commentary|signs?)\b", suffix):
+        tags = set(re.split("[^a-z]+", suffix))
+        if tags & NON_DIALOGUE or (tags & PARTIAL and not tags & {"full", "dialogue", "dialog"}):
             continue
         candidates.append((not ENGLISH.search(suffix), len(original), original))
-    return min(candidates)[2] if candidates else None
+    return [name for _, _, name in sorted(candidates)]
+
+
+def dialogue_file(video_name: str, names: list[str]) -> str | None:
+    return next(iter(dialogue_files(video_name, names)), None)
+
+
+def dialogue_cues(text):
+    cues = fk.fitting_cues(fk.parse_srt(text)) if text else []
+    # A renamed Factrack or combined track can look like an ordinary English file.
+    if any(line.startswith("ⓘ") for cue in cues for line in cue["lines"]):
+        return []
+    return cues
 
 
 def server_track(server, key, level, spoilers, timeout=20):
@@ -173,11 +188,11 @@ def server_track(server, key, level, spoilers, timeout=20):
     return fk._get_json(url, timeout=timeout)
 
 
-def facts(title: dict, level: str = "medium", spoilers: bool = False, server: str = "", subtitles: str | None = None,
-          duration_ms: int | None = None) -> tuple[list[dict], bool]:
+def facts(title: dict, level: str = "medium", spoilers: bool = False, server: str = "",
+          subtitles: str | list[dict] | None = None, duration_ms: int | None = None) -> tuple[list[dict], bool]:
     """The facts to show, and whether they are timed to this copy's own dialogue. With a server its facts are added to
     the community's; when it doesn't answer, the community's still come."""
-    cues = fk.fitting_cues(fk.parse_srt(subtitles)) if subtitles else []
+    cues = subtitles if isinstance(subtitles, list) else dialogue_cues(subtitles)
     track = None
     if server:
         key = fk.title_path(title["imdb"], title["season"], title["episode"])
