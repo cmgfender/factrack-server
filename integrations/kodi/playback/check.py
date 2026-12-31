@@ -11,7 +11,7 @@ import time
 import zipfile
 from pathlib import Path
 
-from PIL import ImageGrab
+from PIL import Image, ImageGrab
 
 HERE = Path(__file__).resolve().parent
 RESULTS = HERE / "results"
@@ -89,9 +89,19 @@ def contents(path):
     return path.read_text(errors="replace") if path.exists() else ""
 
 
+def snapshot(stage):
+    path = RESULTS / (stage + ".png")
+    ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).convert("RGB").save(path)
+    return path
+
+
 def capture(stage):
-    frame = ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).convert("RGB")
-    frame.save(RESULTS / (stage + ".png"))
+    return inspect_frame(stage, snapshot(stage))
+
+
+def inspect_frame(stage, path):
+    with Image.open(path) as saved:
+        frame = saved.convert("RGB")
     w, h = frame.size
     if stage == "sample-card":
         # The bottom card leaves the shadow visible near the top of the frame.
@@ -245,7 +255,7 @@ def run(home, server):
     (home / "Dialogue.en.srt").write_text("1\n00:00:01,000 --> 00:01:20,000\nNormal dialogue\n")
     env = dict(os.environ, HOME=str(home), LIBGL_ALWAYS_SOFTWARE="1", KODI_AE_SINK="PULSE", LP_NUM_THREADS="2")
     kodi = subprocess.Popen(["kodi", "--windowing=x11", "-fs"], env=env, start_new_session=True)
-    counts = {}
+    frames = {}
     try:
         deadline = time.monotonic() + 240
         send = time.monotonic() + 7
@@ -271,11 +281,16 @@ def run(home, server):
                          "controls", "controls-closed", "fast-forward", "normal-speed",
                          "dialogue", "rewound", "enabled", "disabled",
                          "first", "gap", "second", "paused", "resumed", "subtitles", "cards", "stream", "episode",
-                         "library-episode", "provider-movie") and stage not in counts:
-                counts[stage] = capture(stage)
+                         "library-episode", "provider-movie") and stage not in frames:
+                # Acknowledge the saved frame immediately. Running OCR here
+                # consumes the driver's capture deadline while the film plays.
+                started = time.monotonic()
+                frames[stage] = snapshot(stage)
                 (home / ("seen-" + stage)).touch()
+                print("Captured", stage, "in", round(time.monotonic() - started, 3), "seconds", flush=True)
         else:
             raise RuntimeError("Kodi did not finish the walkthrough")
+        counts = {stage: inspect_frame(stage, path) for stage, path in frames.items()}
         if FILM:
             assert {"sample-card", "sample-library", "sample-list", "sample-matrix"} <= counts.keys(), counts
             assert not REQUESTS, "The Community profile must not use the test server"
