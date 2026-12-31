@@ -270,7 +270,7 @@ class Browser(xbmcgui.WindowXML):
             elif notes is not None:
                 xbmcgui.Dialog().ok("No facts with these settings", "Try another title or change the fact frequency in Settings.")
         elif action == "read":
-            xbmcgui.Dialog().textviewer(row.name, data)
+            xbmcgui.Dialog().textviewer(row.name, title.reader_text(data))
 
     def browse(self, action, heading):
         if action == "search":

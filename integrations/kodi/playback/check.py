@@ -69,8 +69,11 @@ class Tracks(http.server.BaseHTTPRequestHandler):
             notes[0]["text"] = "Workshop fact. The cabin was made from painted cardboard."
         if path.endswith("s01e01"):
             notes[0]["text"] = "Episode fact. The cafe was built on a soundstage."
-            notes[0]["sources"] = [{"name": "Production diary", "url": "https://example.org/diary"},
-                                   {"name": "Camera crew interviews", "url": "https://example.org/crew"}]
+            diary = {"name": "Production diary", "url": "https://example.org/diary"}
+            address = "https://example.org/" + "archive/" * 11 + "storyboard"
+            notes[0]["sources"] = [dict(diary, quote="The construction started in May."),
+                                   dict(diary, quote="The cafe was built on a soundstage."),
+                                   {"name": "Camera crew interviews", "url": address}]
         self.send_json({"notes": notes})
 
     def send_json(self, data):
@@ -113,6 +116,8 @@ def capture(stage):
             path, mode = RESULTS / (stage + ".png"), "11"
         result = subprocess.check_output(["tesseract", str(path), "stdout", "--psm", mode], text=True).lower()
         print(stage, "visible words", " ".join(result.split()), flush=True)
+        if stage == "credits" and "storyboard" not in result:
+            UNREADABLE.append((stage, "end of long web address"))
         if PAGES[stage] not in " ".join(result.split()):
             UNREADABLE.append((stage, PAGES[stage]))
         return 0

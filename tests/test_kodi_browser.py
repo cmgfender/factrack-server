@@ -233,6 +233,30 @@ class BrowserTests(unittest.TestCase):
         self.assertNotIn("[B]", full)
         self.assertNotIn("file:", full)
 
+    def test_reader_does_not_repeat_one_reference_for_multiple_quotes(self):
+        ref = {"name": "Film archive", "url": "https://example.org/one"}
+        other = dict(ref, url="https://example.org/two")
+        self.window.show_notes("One", [dict(NOTE, sources=[dict(ref, quote="A"), other, dict(ref, quote="B")])])
+        row = self.window.pages[-1][2][0]
+        self.assertEqual(row.data.count("Film archive"), 2)
+        self.assertEqual(row.data.count(ref["url"]), 1)
+        self.assertLess(row.data.index(ref["url"]), row.data.index(other["url"]))
+
+    def test_kodi_reader_wraps_long_addresses_without_losing_characters(self):
+        first = "https://example.org/articles/" + "filming-" * 9 + "on-set?time=12&edition=1"
+        second = "https://example.org/" + "a" * 35 + "%20" + "b" * 120
+        for url in (first, second):
+            with self.subTest(url=url):
+                self.window.show_notes("One", [dict(NOTE, sources=[{"name": "Archive", "url": url}])])
+                self.choose("Fact 1")
+                text = self.gui.Dialog().textviewer.call_args.args[1]
+                lines = text.split("Archive\n", 1)[1].splitlines()
+                self.assertEqual("".join(lines), url)
+                self.assertLessEqual(max(map(len, lines)), 56)
+                if "%20" in url:
+                    self.assertIn("%20", text)
+                self.back()
+
     def test_focus_returns_after_rows_bind_even_if_old_view_had_focus(self):
         self.kodi.getCondVisibility.return_value = True
         self.kodi.getInfoLabel.side_effect = ["0", "3", "0", "7"]

@@ -234,7 +234,9 @@ def full_note(note, text):
     if fk.unchecked(note):
         parts.append(fk.UNCHECKED_WARNING)
     sources = note.get("sources")
-    references = []
+    # Different supporting quotes may point to the very same publication.
+    # The reader lists references in first-cited order, once per name and URL.
+    references = {}
     for source in sources if isinstance(sources, list) else ():
         if not isinstance(source, dict):
             continue
@@ -250,10 +252,34 @@ def full_note(note, text):
             except ValueError:
                 pass
         if lines:
-            references.append("\n".join(lines))
+            references["\n".join(lines)] = None
     if references:
         parts.append(("Source" if len(references) == 1 else "Sources") + "\n" + "\n\n".join(references))
     return "\n\n".join(parts)
+
+
+def reader_text(text):
+    """Kodi's text viewer clips long addresses instead of wrapping at URL punctuation."""
+    def wrap_address(match):
+        url = match.group()
+        lines = []
+        start = 0
+        while len(url) - start > 56:
+            end = start + 56
+            boundary = max(url.rfind(mark, start + 34, end) for mark in "/?&=#-_")
+            if boundary >= 0:
+                end = boundary + 1
+            else:
+                # Keep a percent-encoded byte together even in a long ID.
+                escape = url.find("%", end - 2, end)
+                if escape >= 0:
+                    end = escape
+            lines.append(url[start:end])
+            start = end
+        lines.append(url[start:])
+        return "\n".join(lines)
+
+    return re.sub(r"^https?://\S+$", wrap_address, text, flags=re.I | re.M)
 
 
 def card_lines(text, width=51, limit=7):
