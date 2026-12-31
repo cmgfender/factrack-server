@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <window>
   <defaultcontrol always="true">50</defaultcontrol>
+  <views>50</views>
   <coordinates><system>1</system></coordinates>
   <controls>
     <control type="image">
@@ -29,6 +30,7 @@
     </control>
     <control type="list" id="50">
       <left>96</left><top>261</top><width>923</width><height>686</height>
+      <viewtype label="535">list</viewtype>
       <orientation>vertical</orientation><scrolltime>140</scrolltime>
       <onup>50</onup><ondown>50</ondown>
       <itemlayout width="923" height="98">

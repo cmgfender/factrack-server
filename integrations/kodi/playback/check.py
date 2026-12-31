@@ -162,7 +162,8 @@ def run(home, server):
                 kodi.wait()
         log = contents(profile / "temp/kodi.log")
         (RESULTS / "kodi.log").write_text(log)
-        print("\n".join(line for line in log.splitlines() if any(key in line.lower()
+        print("\n".join(line for line in log.splitlines() if "ActiveAE" not in line and
+                        "AESink" not in line and any(key in line.lower()
                         for key in ("factrack", "python", "kodi test", "starting kodi", "driver.py", "error", "traceback", "exception", "default.py")))[-6500:])
 
 
