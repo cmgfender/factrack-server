@@ -16,6 +16,8 @@ See how a stunt was filmed or where a scene was shot while you watch. Factrack s
 
 The catalog counts all available facts. The timeline uses the selected frequency, English track and spoiler preference. A movie can have fewer visible facts than its catalog count. Facts can describe later scenes even when marked spoilers are hidden.
 
+**Two films with the same name?** In My Kodi library, Factrack shows the year when Kodi supplies one. If the year is missing or identical, use the ID next to the title. Search also accepts the IMDb ID.
+
 **No Play button?** Factrack supplies the facts. Video comes from Kodi. Play appears for a matching IMDb ID in the Kodi video library. Episodes also need a matching parent show, season and episode. A show alone does not make all its episodes playable. A file outside your library can still show cards when opened normally.
 
 ## Install or update
@@ -75,3 +77,7 @@ Search terms and library matching stay on the Kodi device. The preview downloads
 ## Build and verify
 
 From the repository root run `bash integrations/kodi/build.sh`. The ZIP uses this checkout’s Python client. You can also pass a local SDK file as the first argument. Run `python -m pytest tests/test_kodi_addon.py tests/test_kodi_playback.py tests/test_kodi_browser.py` for the automated checks. The [Kodi playback workflow](../../.github/workflows/kodi.yml) opens the packaged add-on in a disposable Kodi profile on a virtual display. It checks the text actually shown on screen during navigation and playback.
+
+The upgrade check runs the published 0.1.1 ZIP, replaces its add-on files with the new ZIP and relaunches Kodi against the same profile. It checks saved settings, startup, focus and clean shutdown on Debian 12 and 13. It does not automate the ZIP file picker.
+
+**Ubuntu 24.04 with Kodi 20.5** passed playback, but Kodi hung while shutting down Python even in the [control profile without Factrack](https://github.com/cmgfender/factrack-server/actions/runs/53033997721). Clean exit on that combination remains unverified. A manual workflow run includes the shutdown diagnostic.

@@ -147,10 +147,15 @@ def library(entries, rpc):
     def add(key, row, field):
         dbid = row.get(field)
         if key and type(dbid) is int and dbid > 0:
-            matched[key].append(({field: dbid}, title.safe_text(row.get("label")) or key))
+            label = title.safe_text(row.get("label")) or key
+            year = row.get("year")
+            if field == "movieid" and type(year) is int and 1800 <= year <= 2199:
+                if not label.endswith(f"({year})"):
+                    label += f" ({year})"
+            matched[key].append(({field: dbid}, label))
 
     if movies:
-        for row in rows("Movies", ["uniqueid", "imdbnumber"]):
+        for row in rows("Movies", ["uniqueid", "imdbnumber", "year"]):
             add(movies.get(imdb(row)), row, "movieid")
     if episodes:
         wanted = {key[0] for key in episodes}

@@ -107,6 +107,35 @@ class BrowserTests(unittest.TestCase):
         rpc = Mock(side_effect=[{"tvshows": [{"tvshowid": 12, "imdbnumber": "tt0903747"}]}, {}])
         self.assertEqual(self.c.library([self.episode], rpc), {})
 
+    def test_same_named_movies_open_the_correct_year_without_catalog_guessing(self):
+        movies = [dict(MOVIE, path="movies/" + imdb, title="Scrooge", notes=1)
+                  for imdb in ("tt0044008", "tt0066344")]
+        self.window.entries = self.c.parse({"titles": movies})
+        self.choose("Movies")
+        rows = self.window.pages[-1][2]
+        self.assertEqual([row.name for row in rows], ["Scrooge · tt0044008", "Scrooge · tt0066344"])
+        self.back()
+        self.kodi.Player().isPlaying.return_value = False
+        self.app.rpc = Mock(side_effect=[{"movies": [
+            {"movieid": 5, "imdbnumber": "tt0066344", "label": "Scrooge", "year": 1970},
+            {"movieid": 9, "imdbnumber": "tt0044008", "label": "Scrooge", "year": 1951}]}, "OK"])
+        self.choose("My Kodi library")
+        self.assertEqual([row.name for row in self.window.pages[-1][2]], ["Scrooge (1951)", "Scrooge (1970)"])
+        self.choose("Scrooge (1951)")
+        self.choose("Play in Kodi")
+        self.app.rpc.assert_called_with("Player.Open", item={"movieid": 9})
+
+    def test_duplicate_years_still_show_distinct_movie_ids(self):
+        rows = [dict(MOVIE, path="movies/" + imdb, title="Scrooge", notes=1)
+                for imdb in ("tt0044008", "tt0066344")]
+        self.window.entries = self.c.parse({"titles": rows})
+        self.window.local = {entry.key: [({"movieid": i}, "Scrooge (1951)")]
+                             for i, entry in enumerate(self.window.entries, start=1)}
+        self.choose("My Kodi library")
+        names = [row.name for row in self.window.pages[-1][2]]
+        self.assertEqual(len(set(names)), 2)
+        self.assertTrue(all("tt" in name for name in names))
+
     def test_only_open_selected_copy_and_protect_active_video(self):
         self.app.rpc = Mock(return_value="OK")
         copies = [({"movieid": 71}, "Copy A"), ({"movieid": 72}, "Copy B")]

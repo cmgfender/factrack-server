@@ -136,6 +136,8 @@ def samples(player):
     step("sample-matrix")
     for _ in range(4):
         press("Back")
+    xbmcaddon.Addon("service.factrack").setSetting("level", "heavy")
+    monitor.waitForAbort(2)
     player.play(str(HOME / "Plan 9 [imdbid-tt0052077].mkv"))
     wait_for(player.isPlayingVideo, "play silent sample")
     xbmc.executebuiltin("ActivateWindow(fullscreenvideo)")
@@ -208,14 +210,16 @@ def run():
         "params": {"addonid": "service.factrack", "enabled": True}})))
     xbmc.log("Kodi test enable " + str(enabled), xbmc.LOGINFO)
     addon = xbmcaddon.Addon("service.factrack")
-    addon.setSetting("server", (HOME / "address").read_text())
-    monitor.waitForAbort(3)
     if os.environ.get("KODI_SCREEN_SAMPLES"):
+        assert not addon.getSetting("server"), "Expected default community settings"
+        monitor.waitForAbort(3)
         addon.setSetting("position", "bottom")
         step("seed")
         samples(xbmc.Player())
         (HOME / "stage").write_text("done")
         return
+    addon.setSetting("server", (HOME / "address").read_text())
+    monitor.waitForAbort(3)
     browser()
     player = xbmc.Player()
     step("seed")

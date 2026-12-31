@@ -18,9 +18,9 @@ RESULTS = HERE / "results"
 RESULTS.mkdir(exist_ok=True)
 REQUESTS = []
 UNREADABLE = []
-SAMPLES = [("tt0078748", "Alien", 56), ("tt0090605", "Aliens", 55), ("tt2543164", "Arrival", 50),
-           ("tt0816692", "Interstellar", 43), ("tt0052077", "Plan 9 from Outer Space", 15),
-           ("tt0133093", "The Matrix", 56), ("tt0120382", "The Truman Show", 44)]
+SAMPLES = [("tt0078748", "Alien"), ("tt0090605", "Aliens"), ("tt2543164", "Arrival"),
+           ("tt0816692", "Interstellar"), ("tt0052077", "Plan 9 from Outer Space"),
+           ("tt0133093", "The Matrix"), ("tt0120382", "The Truman Show")]
 FILM = os.environ.get("KODI_SCREEN_SAMPLES")
 PAGES = {"scroll": "festival", "restored": "festival", "code": "studio stories",
          "search": "the courtyard", "sources": "community", "preferences": "show facts",
@@ -44,15 +44,6 @@ class Tracks(http.server.BaseHTTPRequestHandler):
             except (ConnectionResetError, BrokenPipeError):
                 pass  # Kodi closes probe requests after inspecting the container.
             return
-        if self.server.showcase:
-            if path == "/api/v1/tracks":
-                return self.send_json({"tracks": [{"id": "movies/" + imdb, "title": name, "notes": notes}
-                                                   for imdb, name, notes in SAMPLES]})
-            if path == "/api/v1/tracks/movies/tt0133093":
-                return self.send_json(self.server.matrix)
-            if path == "/api/v1/tracks/movies/tt0052077":
-                return self.send_json(self.server.plan)
-            return self.send_error(404)
         if path == "/api/v1/tracks":
             self.server.visits += 1
             if self.server.visits == 1:
@@ -95,7 +86,16 @@ def capture(stage):
     frame = ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).convert("RGB")
     frame.save(RESULTS / (stage + ".png"))
     w, h = frame.size
-    if stage in ("outage", "sample-library", "sample-card", "sample-matrix", "sample-list"):
+    if stage == "sample-card":
+        # The bottom card leaves the shadow visible near the top of the frame.
+        area = frame.crop((int(.055*w), int(.65*h), int(.55*w), int(.833*h)))
+        area.convert("L").point(lambda x: 255 if x < 145 else 0).save(RESULTS / "sample-words.png")
+        result = subprocess.check_output(["tesseract", str(RESULTS / "sample-words.png"),
+                                          "stdout", "--psm", "6"], text=True).lower()
+        print("Community fact", " ".join(result.split()))
+        assert "boom" in result and "cockpit" in result, result
+        return 0
+    if stage in ("outage", "sample-library", "sample-matrix", "sample-list"):
         return 0
     if stage in PAGES:
         if stage in ("home", "movies", "local", "details", "play", "shows", "episodes", "search", "code"):
@@ -169,25 +169,16 @@ def seed_movie(profile, home):
 
 
 def prepare_samples(home, server):
-    # This fixture is separate from the blue-clip playback assertions. Keep
-    # the published timing and let Kodi draw the cards over a silent still.
-    import sys
-    sys.path.insert(0, str(home / ".kodi/addons/service.factrack"))
-    from resources.lib import factrack_client as client
-
+    # Only the seven local movie entries and silent video are fixtures.
+    # Kodi retrieves the unmodified catalog and both tracks on its own.
     folder = Path(FILM)
-    matrix = json.loads((folder / "tt0133093.json").read_text())
-    plan = json.loads((folder / "tt0052077.json").read_text())
-    server.matrix = client.compile_track(matrix, level="medium", spoilers=False)
-    server.plan = {"notes": [next(n for n in plan["notes"] if n["id"] == "boom")]}
-    assert server.matrix["notes"][1]["id"] == "trinity-cast"
     subprocess.run(["ffmpeg", "-loglevel", "error", "-loop", "1", "-framerate", "2", "-i",
                     str(folder / "scene.png"), "-t", "306", "-an", "-vf", "scale=764:572,setsar=1",
                     "-c:v", "mpeg4", "-g", "2", "-q:v", "2", str(home / "Plan 9 [imdbid-tt0052077].mkv")],
                    check=True)
     with sqlite3.connect(next((home / ".kodi/userdata/Database").glob("MyVideos*.db"))) as db:
         path_id, = db.execute("SELECT idPath FROM path WHERE strPath=?", (str(home) + "/",)).fetchone()
-        for imdb, name, _ in SAMPLES:
+        for imdb, name in SAMPLES:
             if imdb == "tt0133093":
                 db.execute("UPDATE movie SET c00=? WHERE idMovie=1", (name,))
                 continue
@@ -199,11 +190,10 @@ def prepare_samples(home, server):
                              (mid, imdb)).lastrowid
             db.execute("UPDATE movie SET c09=? WHERE idMovie=?", (uid, mid))
     db.close()
-    server.showcase = True
 
 
 def run(home, server):
-    server.visits, server.showcase = 0, False
+    server.visits = 0
     address = "http://127.0.0.1:" + str(server.server_port)
     profile = home / ".kodi"
     keymaps = profile / "userdata/keymaps"
@@ -262,7 +252,8 @@ def run(home, server):
             raise RuntimeError("Kodi did not finish the walkthrough")
         if FILM:
             assert {"sample-card", "sample-library", "sample-list", "sample-matrix"} <= counts.keys(), counts
-            print("Captured library, title, timeline and playback in Kodi")
+            assert not REQUESTS, "The Community profile must not use the test server"
+            print("Captured live Community library, title, timeline and playback without a server")
             return
         assert server.visits >= 4, "Expected outage, retry, refresh and reopened library"
         assert set(PAGES) <= set(counts), set(PAGES) - set(counts)

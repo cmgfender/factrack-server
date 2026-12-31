@@ -1,6 +1,8 @@
 """The remote-friendly Factrack browser. Opening it never starts a second player service."""
 import json
+import re
 import threading
+from collections import Counter
 from typing import NamedTuple
 
 import xbmc
@@ -36,6 +38,15 @@ def rpc(method, **params):
 
 def count(n, noun="fact"):
     return str(n) + " " + noun + ("" if n == 1 else "s")
+
+
+def movie_label(entry, local):
+    # Community indexes may have no year. Only use a year from the viewer's
+    # exact database match, and keep distinct IDs when dates are unavailable.
+    dates = {m[0] for _, label in (local or {}).get(entry.key, [])
+             if (m := re.search(r"\((?:18|19|20|21)[0-9]{2}\)$", label))}
+    suffix = next(iter(dates)) if len(dates) == 1 else "· " + entry.provider_id
+    return entry.name + " " + suffix
 
 
 def entry_row(entry):
@@ -293,7 +304,18 @@ class Browser(xbmcgui.WindowXML):
                         count(len({i.season for i in items}), "season"), "show", items)
                     for name, items in catalog.shows(entries)]
         else:
-            rows = [entry_row(e) for e in entries]
+            names = Counter(e.name.casefold() for e in self.entries if not e.code)
+            labels = {e.key: movie_label(e, self.local) for e in self.entries
+                      if not e.code and names[e.name.casefold()] > 1}
+            used = Counter(name.casefold() for name in labels.values())
+            rows = []
+            for entry in entries:
+                name = labels.get(entry.key)
+                if name:
+                    if used[name.casefold()] > 1:
+                        name += " · " + entry.provider_id
+                    entry = entry._replace(name=name)
+                rows.append(entry_row(entry))
         if rows:
             self.push(heading, count(len(rows), "show" if action == "shows" else "title").upper(), rows)
         elif action == "library":
