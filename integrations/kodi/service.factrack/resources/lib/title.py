@@ -102,9 +102,10 @@ def facts(title: dict, level: str = "medium", spoilers: bool = False, server: st
             pass  # Preserve the existing community fallback for unavailable servers.
     if not isinstance(track, dict) or not isinstance(track.get("notes"), list):
         track = fk.fetch_track(title["imdb"], title["season"], title["episode"], level=level, spoilers=spoilers,
-                               source="community", cues=cues or None, duration_ms=None if cues else duration_ms)
+                               source="community", cues=cues or None, duration_ms=duration_ms)
     elif cues:
-        track = fk.sync(track, cues)[0]
+        # If the dialogue does not match, sync can still identify a known cut.
+        track = fk.sync(track, cues, duration_ms=duration_ms)[0]
     elif duration_ms:
         track = fk.to_cut(track, None, duration_ms)[0]
     raw = track.get("notes") if isinstance(track, dict) else None

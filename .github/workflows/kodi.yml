@@ -20,7 +20,7 @@ jobs:
       - name: Install Kodi and a virtual screen
         run: |
           apt=(sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20)
-          packages=(kodi pulseaudio pulseaudio-utils ffmpeg xvfb xauth xdotool python3-pil tesseract-ocr fonts-noto-core)
+          packages=(kodi gdb pulseaudio pulseaudio-utils ffmpeg xvfb xauth xdotool python3-pil tesseract-ocr fonts-noto-core)
           for attempt in 1 2 3; do
             if timeout 90 "${apt[@]}" update &&
               timeout 150 "${apt[@]}" install --download-only -y --no-install-recommends "${packages[@]}"; then
@@ -57,7 +57,7 @@ jobs:
               export KODI_SCREEN_SAMPLES
             fi
           fi
-          if [ -f "$KODI_SCREEN_SAMPLES/tt0133093.json" ] && [ -n "$(printenv KODI_SCREEN_SAMPLES)" ]; then
+          if printenv KODI_SCREEN_SAMPLES >/dev/null; then
             xvfb-run -a -s "-screen 0 1280x720x24" /usr/bin/python3 integrations/kodi/playback/check.py
           else
             echo "::warning::Community examples unavailable"

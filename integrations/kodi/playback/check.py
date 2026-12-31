@@ -119,7 +119,8 @@ def capture(stage):
     # No texture or white pixels in the source movie. Look for the overlay lettering.
     count = sum(min(rgb) > 180 for rgb in crop.getdata())
     if stage != "last":
-        expect = {"first": "single shot", "second": "skyline", "resumed": "skyline",
+        expect = {"dialogue": "skyline", "rewound": "single shot", "enabled": "single shot",
+                  "first": "single shot", "second": "skyline", "resumed": "skyline",
                   "cards": "skyline", "stream": "rain machine", "episode": "soundstage"}.get(stage)
         card = crop.convert("L").point(lambda x: 255 if x < 135 else 0)
         card.resize((card.width * 2, card.height * 2)).save(RESULTS / "card.png")
@@ -209,6 +210,7 @@ def run(home, server):
     episodes.mkdir(parents=True)
     (episodes / "S01E01.mkv").write_bytes(server.video)
     (home / "Sample.Factrack.zxx.srt").write_text("1\n00:00:01,000 --> 00:01:20,000\nSubtitle fact\n")
+    (home / "Dialogue.en.srt").write_text("1\n00:00:01,000 --> 00:01:20,000\nNormal dialogue\n")
     env = dict(os.environ, HOME=str(home), LIBGL_ALWAYS_SOFTWARE="1", KODI_AE_SINK="PULSE", LP_NUM_THREADS="2")
     kodi = subprocess.Popen(["kodi", "--windowing=x11", "-fs"], env=env, start_new_session=True)
     counts = {}
@@ -234,6 +236,7 @@ def run(home, server):
             if stage == "done":
                 break
             if stage in (*PAGES, "outage", "sample-library", "sample-matrix", "sample-list", "sample-card",
+                         "dialogue", "rewound", "enabled", "disabled",
                          "first", "gap", "second", "paused", "resumed", "subtitles", "cards", "stream", "episode") and stage not in counts:
                 counts[stage] = capture(stage)
                 (home / ("seen-" + stage)).touch()
@@ -249,8 +252,9 @@ def run(home, server):
         tracks = [p for p in REQUESTS if p.startswith("/api/v1/tracks")]
         assert tracks and all("source=both" in p for p in tracks), REQUESTS
         assert tracks[0] == "/api/v1/tracks?source=both", REQUESTS
-        assert min(counts[k] for k in ["first", "second", "resumed", "cards", "stream", "episode"]) > 150, counts
-        assert max(counts[k] for k in ["gap", "paused", "subtitles"]) < 100, counts
+        assert min(counts[k] for k in ["first", "second", "resumed", "cards", "dialogue",
+                                              "rewound", "enabled", "stream", "episode"]) > 150, counts
+        assert max(counts[k] for k in ["gap", "paused", "subtitles", "disabled"]) < 100, counts
         print("Kodi playback passed")
     finally:
         if FILM:

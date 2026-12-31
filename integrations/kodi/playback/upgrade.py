@@ -15,9 +15,10 @@ PUBLISHED = "334c6b17881edaf0e86080b57261eb3077ffb29b172a40a4569dfe908fe529a0"
 
 def install(home, package, phase):
     profile = home / ".kodi"
-    with zipfile.ZipFile(package) as archive:
-        assert archive.testzip() is None
-        archive.extractall(profile / "addons")
+    if package:
+        with zipfile.ZipFile(package) as archive:
+            assert archive.testzip() is None
+            archive.extractall(profile / "addons")
     (home / "phase").write_text(phase)
     (home / "driver.py").write_bytes((HERE / "driver.py").read_bytes())
     maps = profile / "userdata/keymaps"
@@ -26,7 +27,15 @@ def install(home, package, phase):
         "<keymap><global><keyboard><f7>RunScript(" + str(home / "driver.py") +
         ")</f7><f8>Quit</f8></keyboard></global></keymap>")
     env = dict(os.environ, HOME=str(home), LIBGL_ALWAYS_SOFTWARE="1", KODI_AE_SINK="PULSE", LP_NUM_THREADS="2")
-    kodi = subprocess.Popen(["kodi", "--windowing=x11", "-fs"], env=env, start_new_session=True)
+    # Keep a native backtrace for exit failures in the disposable Linux profile.
+    binary, = Path("/usr/lib").glob("*/kodi/kodi.bin")
+    trace = RESULTS / (phase + "-exit.log")
+    command = ["gdb", "--batch", "--quiet", "--return-child-result",
+               "-ex", "set print thread-events off", "-ex", "handle SIGPIPE nostop noprint pass",
+               "-ex", "run", "-ex", "bt 32", "--args", str(binary), "--windowing=x11", "-fs"]
+    with trace.open("wb") as out:
+        kodi = subprocess.Popen(command, env=env, start_new_session=True, stdout=out, stderr=subprocess.STDOUT)
+    code = None
     try:
         deadline = time.monotonic() + 65
         send = time.monotonic() + 7
@@ -38,8 +47,10 @@ def install(home, package, phase):
                 # Return from the Python driver before asking Kodi to quit.
                 time.sleep(2)
                 subprocess.run(["xdotool", "key", "F8"], check=True)
-                code = kodi.wait(timeout=30)
-                assert code == 0, (phase, code)
+                try:
+                    code = kodi.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    print(phase, "exit timed out")
                 break
             if kodi.poll() is not None:
                 raise RuntimeError("Kodi exited before saving " + phase)
@@ -56,24 +67,30 @@ def install(home, package, phase):
         log = logfile.read_text(errors="replace") if logfile.exists() else ""
         (RESULTS / (phase + ".log")).write_text(log)
         print("\n".join(s for s in log.splitlines() if "Factrack" in s or "Kodi test" in s)[-1500:])
-        reports = list(home.glob("kodi_crashlog-*.log"))
-        for report in reports:
-            (RESULTS / (phase + "-crash.log")).write_bytes(report.read_bytes())
+        print(phase, "exit code", code, trace.read_text(errors="replace")[-3500:])
         print(phase, "last events", log.splitlines()[-5:])
-    assert not reports and "Application stopped" in log, "Unclean exit on " + phase
-    assert log.count("[Factrack] started") == 1, "Expected exactly one service on " + phase
+    if package:
+        assert log.count("[Factrack] started") == 1, "Expected exactly one service on " + phase
+    else:
+        assert "[Factrack]" not in log, "Control unexpectedly ran Factrack"
     assert "has been asked to focus, but it can't" not in log, "Unexpected focus failure"
     (home / "started").unlink()
+    return code == 0 and "Application stopped" in log
 
 
 def verify(previous):
     assert hashlib.sha256(previous.read_bytes()).hexdigest() == PUBLISHED, "Unexpected 0.1.1 installer"
     current, = HERE.parent.glob("service.factrack-*.zip")
     RESULTS.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory() as clean:
+        control = install(Path(clean), None, "driver-only")
     with tempfile.TemporaryDirectory() as temp:
         home = Path(temp)
-        install(home, previous, "before-upgrade")
-        install(home, current, "after-upgrade")
+        before = install(home, previous, "before-upgrade")
+        after = install(home, current, "after-upgrade")
+    exits = {"driver-only": control, "before-upgrade": before, "after-upgrade": after}
+    print("Kodi clean exits", exits)
+    assert all(exits.values()), exits
     print("Kodi upgrade passed with preserved settings, enabled add-on and one running service")
 
 

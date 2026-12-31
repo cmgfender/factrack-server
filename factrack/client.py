@@ -579,7 +579,7 @@ def _one_split_line(text: str, cues: list[dict], singles: _Lines) -> int | None:
     if not hits or len(set(hits)) != len(hits):
         return None
     hits.sort()
-    i = bisect.bisect_left(cues, hits[0], key=lambda c: c["start_ms"])
+    i = bisect.bisect_left(singles.starts, hits[0])
     if len(hits) == 1:
         # A one- or two-word fragment does not count as a match by itself.
         runs = [cues[max(0, i - 1):i + 1], cues[i:i + 2]]
@@ -915,7 +915,7 @@ def sync(track: dict, cues: list[dict], edition: str | None = None,
                 # With just one fact, a small fragment of a nearby sentence has no
                 # independent evidence. Require most of that line or an exact split.
                 if kind == "one" and len(notes) == 1 and (j > 0 or not has_anchor) and len(_words(text)) >= 6:
-                    pos = bisect.bisect_left(cues, at, key=lambda c: c["start_ms"])
+                    pos = bisect.bisect_left(groups[0].starts, at)
                     line = cues[pos]["text"]
                     if similar(text, line) and 3 * len(_words(line)) <= 2 * len(_words(text)):
                         kind, at = "many", None

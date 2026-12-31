@@ -141,6 +141,39 @@ class Playback(unittest.TestCase):
             self.assertEqual(align.call_count, 1)
             self.assertEqual(cut.call_count, 1)
 
+    def test_unmatched_subtitles_keep_the_runtime_cut_for_each_source(self):
+        track = {"notes": [dict(NOTE, id="removed", start_ms=60000),
+                           dict(NOTE, id="kept", start_ms=431000)],
+                 "reference": {"edition": "Extended", "runtime_ms": 1500000},
+                 "editions": [{"edition": "Short", "runtime_ms": 1200000,
+                               "map": [[300000, 1500000, -300000]]}]}
+        for server in ("", "http://localhost:8642"):
+            for subs in (None, "1\n00:00:01,000 --> 00:00:02,000\nUnrelated dialogue here.\n"):
+                with self.subTest(server=server, subtitles=bool(subs)), patch.object(
+                        client, "_get_json", return_value=track):
+                    notes, _ = self.title.facts(MOVIE, server=server, duration_ms=1200000, subtitles=subs)
+                    self.assertEqual([(n["id"], n["start_ms"]) for n in notes], [("kept", 131000)])
+
+    def test_matched_dialogue_wins_over_runtime_cut(self):
+        line = "Someone took the last train home."
+        note = dict(NOTE, start_ms=431000, anchor={"text": line, "cue_start_ms": 430000})
+        track = {"notes": [note], "reference": {"edition": "Extended", "runtime_ms": 1500000},
+                 "editions": [{"edition": "Short", "runtime_ms": 1200000,
+                               "map": [[300000, 1500000, -300000]]}]}
+        subtitles = "1\n00:07:15,000 --> 00:07:17,000\n" + line + "\n"
+        for server in ("", "http://localhost:8642"):
+            with self.subTest(server=server), patch.object(client, "_get_json", return_value=track):
+                notes, _ = self.title.facts(MOVIE, server=server, duration_ms=1200000, subtitles=subtitles)
+                self.assertEqual([n["start_ms"] for n in notes], [436000])
+
+    def test_one_note_nearby_line_works_without_a_primary_anchor(self):
+        line = "Someone took the last train home."
+        note = dict(NOTE, start_ms=11000, anchor={"text": "", "near": [
+            {"text": line, "cue_start_ms": 10000}]})
+        with patch.object(client, "_get_json", return_value={"notes": [note]}):
+            notes, _ = self.title.facts(MOVIE, subtitles="1\n00:00:12,000 --> 00:00:13,000\n" + line + "\n")
+        self.assertEqual([n["start_ms"] for n in notes], [13000])
+
     def test_bare_host_and_port_and_invalid_settings(self):
         self.assertEqual(self.title.server_address(" localhost:8642/ "), "http://localhost:8642")
         self.assertEqual(self.title.server_address("https://host.test/facts/"), "https://host.test/facts")

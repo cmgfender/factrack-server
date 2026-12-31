@@ -147,6 +147,10 @@ def samples(player):
 
 
 def upgrade(phase):
+    if phase == "driver-only":
+        xbmc.log("Kodi test driver without Factrack", xbmc.LOGINFO)
+        (HOME / phase).touch()
+        return
     prefs = {"enabled": "false", "position": "bottom", "level": "heavy",
              "spoilers": "true", "server": "http://127.0.0.1:8642"}
     first = phase == "before-upgrade"
@@ -253,6 +257,21 @@ def run():
     player.showSubtitles(False)
     monitor.waitForAbort(1)
     step("cards")
+    # A normal dialogue subtitle should leave the card on screen.
+    player.setSubtitles(str(HOME / "Dialogue.en.srt"))
+    player.showSubtitles(True)
+    monitor.waitForAbort(2)
+    step("dialogue")
+    player.seekTime(8)
+    wait_for(lambda: 6 <= player.getTime() < 20, "rewind into first card")
+    monitor.waitForAbort(1)
+    step("rewound")
+    xbmcaddon.Addon("service.factrack").setSetting("enabled", "false")
+    monitor.waitForAbort(2)
+    step("disabled")
+    xbmcaddon.Addon("service.factrack").setSetting("enabled", "true")
+    monitor.waitForAbort(2)
+    step("enabled")
     player.stop()
     wait_for(lambda: not player.isPlayingVideo(), "stop")
     monitor.waitForAbort(1)
