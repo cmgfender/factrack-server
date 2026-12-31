@@ -64,8 +64,29 @@ def run():
     wait_for(lambda: not xbmc.getCondVisibility("Player.Paused"), "resume")
     monitor.waitForAbort(1)
     step("resumed")
+    # A real Factrack subtitle must take over from the overlay and give it back.
+    player.setSubtitles(str(HOME / "Sample.Factrack.zxx.srt"))
+    player.showSubtitles(True)
+    monitor.waitForAbort(2)
+    step("subtitles")
+    player.showSubtitles(False)
+    monitor.waitForAbort(1)
+    step("cards")
     player.stop()
     wait_for(lambda: not player.isPlayingVideo(), "stop")
+    monitor.waitForAbort(1)
+
+    # Exercise a URL with a real Kodi movie tag and no accessible media folder.
+    url = (HOME / "address").read_text() + "/stream.mkv"
+    item = xbmcgui.ListItem(label="Stream", path=url)
+    item.getVideoInfoTag().setMediaType("movie")
+    item.setUniqueIDs({"imdb": "tt0111161"}, "imdb")
+    player.play(url, item)
+    wait_for(player.isPlayingVideo, "start HTTP playback")
+    wait_for(lambda: player.getTime() > 5, "HTTP playback clock")
+    step("stream")
+    player.stop()
+    wait_for(lambda: not player.isPlayingVideo(), "stop stream")
     (HOME / "stage").write_text("done")
 
 

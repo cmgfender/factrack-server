@@ -96,7 +96,7 @@ def identify(path, info):
     if not title_mod.local_file(path):
         return which, None
     folder, _, name = path.replace("\\", "/").rpartition("/")
-    if not name or not folder:
+    if not name or (not folder and not path.startswith("/")):
         return which, None
     if not which:
         nfo = read(f"{folder}/{name.rsplit('.', 1)[0]}.nfo")
@@ -104,7 +104,7 @@ def identify(path, info):
         if not which:
             # Shows can use one folder, or a separate folder for each season.
             for parent in (folder, folder.rpartition("/")[0]):
-                if not parent or parent.endswith(":/"):
+                if not parent or parent.endswith(":/") or ("://" in parent and "/" not in parent.split("://", 1)[1]):
                     break
                 show = read(f"{parent}/tvshow.nfo")
                 if show:

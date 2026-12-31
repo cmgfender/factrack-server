@@ -51,17 +51,17 @@ def local_file(path):
 
 
 def server_address(value):
-    address = (value or "").strip().rstrip("/")
+    address = (value or "").strip()
     if not address:
         return ""
     if "://" not in address:
         address = "http://" + address
     try:
         parts = urlsplit(address)
-        if (parts.scheme in ("http", "https") and parts.hostname and parts.username is None
+        if (parts.scheme in ("http", "https") and parts.hostname and parts.username is None and not parts.netloc.endswith(":")
                 and not parts.query and not parts.fragment and parts.port != 0
                 and not any(ch.isspace() for ch in address)):
-            return address
+            return address.rstrip("/")
     except ValueError:
         pass
     raise ValueError("Check the Factrack server address")
@@ -99,7 +99,7 @@ def showing(notes: list[dict], at_ms: int) -> dict | None:
 def words(note: dict, unchecked_label: str) -> str:
     # Kodi interprets bracketed formatting tags in labels. Show the note literally.
     text = safe_text(note.get("text"))
-    return f"{text}  ({unchecked_label})" if fk.unchecked(note) else text
+    return f"({unchecked_label})  {text}" if fk.unchecked(note) else text
 
 
 def safe_text(text):
@@ -108,7 +108,8 @@ def safe_text(text):
 
 
 def credit(note):
-    for source in note.get("sources") or ():
+    sources = note.get("sources")
+    for source in sources if isinstance(sources, list) else ():
         if isinstance(source, dict):
             name = safe_text(source.get("name"))
             if name:
@@ -116,7 +117,7 @@ def credit(note):
     return ""
 
 
-def card_lines(text, width=48, limit=7):
+def card_lines(text, width=51, limit=7):
     # Measure wide characters too. Keep very long unbroken tokens inside the card.
     lines = []
     for line in fk.wrap(text, width):
