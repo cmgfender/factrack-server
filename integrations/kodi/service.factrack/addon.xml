@@ -7,6 +7,7 @@
   <extension point="xbmc.addon.metadata">
     <summary lang="en_GB">Facts about the film, on screen while you watch</summary>
     <description lang="en_GB">Shows timed facts about the film or episode you are watching: how a shot was made, who nearly got the part, what went wrong on the day. Cards include a source when available. Facts come from the open Factrack community, or from your own Factrack server if you have one. Lookups send the title ID, episode numbers when applicable, and track preferences. Dialogue timing stays on your device.</description>
+    <news lang="en_GB">Improved movie and episode matching, stream playback, subtitle handoff and card layout. Restarting a video discards earlier requests.</news>
     <platform>all</platform>
     <license>MIT</license>
     <website>https://github.com/cmgfender/factrack</website>

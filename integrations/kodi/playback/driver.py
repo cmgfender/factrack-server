@@ -3,10 +3,12 @@ import json
 import os
 import traceback
 from pathlib import Path
+from urllib.parse import quote
 
 import xbmc
 import xbmcaddon
 import xbmcgui
+import xbmcvfs
 
 HOME = Path(os.environ["HOME"])
 monitor = xbmc.Monitor()
@@ -35,6 +37,13 @@ def run():
     if dialog == 10100 or xbmc.getCondVisibility("Window.IsActive(yesnodialog)"):
         xbmc.executebuiltin("Action(Back)")
         wait_for(lambda: xbmcgui.getCurrentWindowDialogId() != 10100, "dismiss first-run prompt")
+    # Verify Kodi itself can open the ZIP as a single add-on directory.
+    package, = HOME.glob("service.factrack-*.zip")
+    root = "zip://" + quote(str(package), safe="") + "/"
+    directories, files = xbmcvfs.listdir(root)
+    if directories != ["service.factrack"] or files or not xbmcvfs.exists(root + "service.factrack/addon.xml"):
+        raise AssertionError("Kodi cannot read the installer " + str((directories, files)))
+    xbmc.log("Kodi test installer structure passed", xbmc.LOGINFO)
     enabled = json.loads(xbmc.executeJSONRPC(json.dumps({
         "jsonrpc": "2.0", "id": 1, "method": "Addons.SetAddonEnabled",
         "params": {"addonid": "service.factrack", "enabled": True}})))
@@ -87,6 +96,15 @@ def run():
     step("stream")
     player.stop()
     wait_for(lambda: not player.isPlayingVideo(), "stop stream")
+    monitor.waitForAbort(1)
+    addon.setSetting("position", "bottom")
+    monitor.waitForAbort(1)
+    player.play(str(HOME / "Series [imdbid-tt0903747]/Season 01/S01E01.mkv"))
+    wait_for(player.isPlayingVideo, "start episode")
+    wait_for(lambda: player.getTime() > 5, "episode playback clock")
+    step("episode")
+    player.stop()
+    wait_for(lambda: not player.isPlayingVideo(), "stop episode")
     (HOME / "stage").write_text("done")
 
 

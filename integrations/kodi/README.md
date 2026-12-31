@@ -1,51 +1,59 @@
 # Factrack for Kodi
 
-Shows facts about the film or episode you are watching in a card over the video, at the moment each one belongs to.
-It needs no server: facts come from the open Factrack community. If you run a Factrack server, type its address in the
-add-on's settings and you get that server's facts too.
+See how a stunt was filmed or where a scene was shot while you watch. Factrack shows a short card over the video. You can keep your usual dialogue subtitles on. It follows Kodi’s clock, so cards hide on pause and follow you when you rewind or skip ahead.
 
-Kodi also shows the subtitle files a Factrack server writes beside your videos, like any player. Use the add-on when
-you would rather have a card than a subtitle line, or when you have no server.
+**You can start with just Kodi.** Community facts are free. A Factrack Server is optional.
 
-## Install
+## Install or update
 
-1. Download [service.factrack-0.1.0.zip](https://github.com/cmgfender/factrack-server/releases/download/v0.8.0/service.factrack-0.1.0.zip).
-   (To make it yourself, run `./build.sh`: it fetches the Factrack Python library, one file, and packs it in.)
-2. In Kodi: **Settings › Add-ons › Install from zip file**, and pick the zip. Kodi asks you to
-   allow add-ons from unknown sources the first time.
-3. Play something. Facts appear by themselves.
+1. Download [the Kodi add-on ZIP](https://github.com/cmgfender/factrack-server/releases/download/kodi-v0.1.1/service.factrack-0.1.1.zip) on the device running Kodi, or copy it to a location Kodi can browse. Keep it zipped. Use the file named `service.factrack-0.1.1.zip` under **Assets**.
+2. In Kodi, open **Settings → Add-ons → Install from zip file**. If Kodi prompts for **Unknown sources**, allow it only for a ZIP you trust and return to the installer.
+3. Select the ZIP. Wait for Kodi’s installation confirmation. You can turn **Unknown sources** back off.
+4. Open **My add-ons → Services → Factrack**. Check that it’s enabled. Choose **Configure** to change how it works.
 
-If a Factrack server has written its subtitle files beside a video, Kodi turns the **Factrack** subtitle track on by
-itself and the facts show as subtitles. The add-on then stays quiet, so you never see a fact twice. Pick another
-subtitle track, or turn subtitles off, to get the card.
+To update from 0.1.0, select the new ZIP the same way. Both versions use `service.factrack`. Updating the server container alone does not update the Kodi add-on.
 
-## Which title is playing
+## Try a movie
 
-Kodi's own library says which film or episode it is. For a file that isn't in the library, the add-on reads the
-IMDb ID from the file or folder name (`{imdb-tt0133093}` or `[imdbid-tt0133093]`) or from the `.nfo` beside it.
-Without an ID it shows nothing: a name alone could be the wrong film.
+1. Pick a movie with community facts that Kodi has matched in your library. For example, if you own *The Matrix* (1999), try that title.
+2. Play full screen with your normal dialogue subtitles or with subtitles off. Leave the add-on set to **Medium** for this example.
+3. Try the scene around **3 minutes 30 seconds** in *The Matrix*. The exact time depends on the cut, subtitles and current community track. You can also choose **Heavy** to see more facts.
+4. Pause while a card is visible. Resume to see it again, then skip ahead. Only a fact scheduled for the current scene should appear.
 
-## Timing
+A quiet opening is normal. Coverage varies and some titles have no facts yet.
 
-With a subtitle file beside the video (`Film.en.srt`), each fact is timed to that copy's own dialogue, as a Factrack
-server does it. Without one, facts keep the times of the copy they were written on, moved to your copy's cut where
-its running time says which cut it is. On a copy that differs a lot they can be a few seconds off, so put subtitles
-beside the video when you can.
+## Connect your own server
 
-## Settings
+Open **My add-ons → Services → Factrack → Configure → Your Factrack server**. Enter the address you use to open Factrack from another device on the same network, for example `http://192.168.1.20:8642`. Save with **OK**. A host and port also work. Use the address of the machine running Factrack. On a separate TV, `localhost` refers to the TV.
 
-- **How many facts**: Light, Medium or Heavy.
-- **Show facts that give away what happens later**: off unless you turn it on.
-- **Where on screen**: top or bottom.
-- **Server address**: optional, for your own Factrack server.
+With an address saved, the add-on asks your server for a combined track. If the server is unreachable or has no track, it can fall back to the community. Clear the field to use only the community.
+
+## Choose how facts appear
+
+| Setting | What it does |
+| --- | --- |
+| Show facts while watching | Turn cards on or off. |
+| How many facts | Light leaves long gaps. Medium is the default. Heavy shows more of the available facts. |
+| Show facts that give away what happens later | Off by default. Turn it on to include notes marked as spoilers. |
+| Where on screen | Top by default. Choose Bottom if your player shows dialogue at the top. |
+
+**Already using Factrack subtitles?** When Kodi reports an active Factrack track, the add-on hides its cards to avoid doubling up. Select an ordinary dialogue track or disable subtitles to return to cards. The add-on does not write or switch subtitle files.
+
+## When a card is missing
+
+| Symptom | What to check |
+| --- | --- |
+| No cards on any movie | Verify the service is enabled and **Show facts while watching** is on. Exit menus, resume playback and check the selected subtitle track. |
+| One movie works and another does not | Check Kodi’s movie match and IMDb ID. A title name alone is too ambiguous. For local files, a tag such as `Film (1999) {imdb-tt0133093}.mkv` or an IMDb ID in the movie’s own `.nfo` can supply the match. |
+| Episodes do not match | Check the show’s IMDb ID and the season and episode numbers. For files outside the library, try `Show {imdb-tt0903747}/Season 01/S01E01.mkv`, or a `tvshow.nfo` in the show folder. |
+| A stream has no facts | The playback provider must give Kodi usable IDs. For an episode, the series ID and episode numbers are needed. A stream address alone is insufficient. |
+| Facts arrive early or late | For local, SMB or NFS files, place a matching dialogue file beside the video. For `Film.mkv`, use `Film.en.srt` or `Film.en.vtt`. Embedded subtitles are not used for timing. Without dialogue, the add-on uses the available runtime and reference timing. |
+| Text looks different on another skin | The default Estuary skin is the reference layout. Try it to rule out font or positioning differences. |
 
 ## Privacy
 
-To fetch a title's facts the add-on asks GitHub (or your server) for that title's file by its IMDb ID. Nothing else
-leaves Kodi, and nothing is stored.
+The add-on sends title identifiers, season and episode when applicable, and track preferences to the source it queries. Community lookups go to GitHub. With a server configured, community fallback can still contact GitHub. The video, local paths and subtitle contents stay on your device. Kodi stores your settings, including your server address. Keep passwords and tokens out of that field.
 
-## Known limits
+## Build and verify
 
-- The card is laid out for Kodi's default skin (Estuary). On other skins the text may sit differently.
-- Streams from add-ons (`plugin://`) show facts only when the add-on tells Kodi the title's IMDb ID.
-- Subtitles inside the video file aren't read for timing, only files beside it.
+From the repository root run `bash integrations/kodi/build.sh`. The ZIP uses this checkout’s Python client. You can also pass a local SDK file as the first argument. Run `python -m pytest tests/test_kodi_addon.py tests/test_kodi_playback.py` for the automated checks. The [Kodi playback workflow](../../.github/workflows/kodi.yml) runs the packaged service in a disposable Kodi profile on a virtual display.

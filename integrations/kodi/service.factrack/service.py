@@ -71,7 +71,8 @@ def series_id(tag):
             for value in ((details.get("uniqueid") or {}).get("imdb"), details.get("imdbnumber")):
                 if title_mod.imdb_id(value):
                     return value
-    return xbmc.getInfoLabel("VideoPlayer.UniqueID(tvshow.imdb)") or ""
+    return (title_mod.imdb_id(field(tag, "getUniqueID", "", "tvshow.imdb"))
+            or xbmc.getInfoLabel("VideoPlayer.UniqueID(tvshow.imdb)") or "")
 
 
 def metadata(player):

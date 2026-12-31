@@ -40,6 +40,9 @@ class Playback(unittest.TestCase):
                                      "resources": types.ModuleType("resources"), "resources.lib": lib}):
             lib.title = self.title = module("resources.lib.title", "resources/lib/title.py")
             self.s = module("kodi_service", "service.py")
+        # Keep thread substitutions local to this player. Other server tests can
+        # still have real workers running while these tests run.
+        self.s.threading = types.SimpleNamespace(Thread=threading.Thread, Lock=threading.Lock)
         self.player = self.s.Player()
         self.player.isPlayingVideo = lambda: True
         self.player.getPlayingFile = lambda: "plugin://sample/play/123"
@@ -88,6 +91,14 @@ class Playback(unittest.TestCase):
         self.assertEqual(self.title.which("plugin://episode/7", *info),
                          {"imdb": "tt0903747", "season": 0, "episode": 5})
         self.assertEqual(json.loads(self.kodi.executeJSONRPC.call_args.args[0])["params"]["tvshowid"], 12)
+
+    def test_streamed_episode_can_supply_series_id_separately(self):
+        self.tag.getMediaType = lambda: "episode"
+        self.tag.getSeason, self.tag.getEpisode = lambda: 4, lambda: 2
+        self.tag.getUniqueID = lambda key: {"imdb": "tt0133093", "tvshow.imdb": "tt0903747"}[key]
+        info, _ = self.s.metadata(self.player)
+        self.assertEqual(self.title.which("plugin://episode/42", *info),
+                         {"imdb": "tt0903747", "season": 4, "episode": 2})
 
     def test_old_video_tag_api_does_not_abort_loading(self):
         info, duration = self.s.metadata(self.player)
@@ -234,6 +245,9 @@ class Playback(unittest.TestCase):
         note = dict(NOTE, text="Hello [B]there[/B]\nworld", sources=[{"name": "The Credits"}])
         self.assertNotIn("[B]", self.title.words(note, "Unchecked"))
         self.assertEqual(self.title.credit(note), "The Credits")
+        self.assertEqual(self.title.credit({"sources": 3}), "")
+        raw = {"text": "Test " * 200, "reviewed": False, "origin": "unknown"}
+        self.assertIn("Unchecked", self.title.card_lines(self.title.words(raw, "Unchecked"))[0])
         for text in ("word " * 250, "大" * 400, "a" * 1024):
             lines = self.title.card_lines(text)
             self.assertLessEqual(len(lines), 7)

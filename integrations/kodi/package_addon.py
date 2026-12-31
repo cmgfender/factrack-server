@@ -28,6 +28,12 @@ def build(client):
     with tempfile.TemporaryDirectory(dir=HERE) as tmp:
         out = Path(tmp) / target.name
         with zipfile.ZipFile(out, "w") as archive:
+            directories = {parent for f in files for parent in (Path(name) / f).parents if parent != Path(".")}
+            for directory in sorted(directories):
+                entry = zipfile.ZipInfo(directory.as_posix() + "/")
+                entry.create_system = 3
+                entry.external_attr = (0o40755 << 16) | 0x10
+                archive.writestr(entry, b"")
             for member, path in sorted(files.items()):
                 data = path.read_bytes()
                 if member.endswith(".py"):
