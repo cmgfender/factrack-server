@@ -40,6 +40,7 @@
 | Get facts automatically in Jellyfin | [Connect Jellyfin to Factrack Server](https://github.com/cmgfender/factrack-server/blob/main/docs/JELLYFIN.md#connect-jellyfin-to-factrack-server). No plugin required. |
 | Use Jellyfin without running Factrack Server | [Install the Jellyfin 12 preview](https://github.com/cmgfender/factrack-server/blob/main/integrations/jellyfin/README.md). Search for a trivia track by hand. |
 | Watch in Emby | [Connect Emby](https://github.com/cmgfender/factrack-server/blob/main/docs/EMBY.md) or [tell two SRT tracks apart](https://github.com/cmgfender/factrack-server/blob/main/docs/EMBY.md#choose-a-track-in-emby). |
+| Show timed fact cards in Kodi | [Install the Kodi add-on](https://github.com/cmgfender/factrack-server/blob/main/integrations/kodi/README.md). Keep your dialogue subtitles on. Community facts work without a server. |
 | Open a local video in VLC, Kodi or Infuse | [Use a folder and an external subtitle file](https://github.com/cmgfender/factrack-server/blob/main/docs/WATCHING.md#media-folders). |
 | Keep dialogue on the TV and facts on a phone | [Follow playback in the phone browser](https://github.com/cmgfender/factrack-server/blob/main/docs/WATCHING.md#follow-playback-on-a-phone). |
 | Add a show, change the frequency or hide spoilers | [Manage your library](https://github.com/cmgfender/factrack-server/blob/main/docs/LIBRARY.md). |
@@ -102,6 +103,12 @@ These are the server’s default labels. The combined track needs English text s
 ## Emby
 
 **Keep your dialogue subtitles and add trivia.** In Emby, open **Subtitles** and look for **Subtitles+Factrack.mis** under **(SRT)**. Choose **Factrack.zxx** for trivia alone. If both entries look alike, use the first fact time on the title’s page to check which is which. [Connect Emby, check the files and try both tracks](https://github.com/cmgfender/factrack-server/blob/main/docs/EMBY.md)
+
+## Kodi
+
+**Get trivia cards over the video while keeping dialogue subtitles.** Install [Factrack for Kodi](https://github.com/cmgfender/factrack-server/blob/main/integrations/kodi/README.md) on the device you watch on. Play a movie or episode Kodi recognizes. Cards appear at the relevant scene and follow you when you skip ahead. Choose how often you see them and whether they go at the top or bottom.
+
+Community facts work on their own. Enter your Factrack Server address in the add-on to include your own library’s facts. If you already use Factrack subtitles, switch to a dialogue track to see the cards. [Try your first movie](https://github.com/cmgfender/factrack-server/blob/main/integrations/kodi/README.md#try-a-movie)
 
 ## Where your media is
 

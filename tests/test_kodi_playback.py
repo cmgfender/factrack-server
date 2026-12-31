@@ -1,0 +1,271 @@
+"""Drive the real Kodi service with deterministic player, share and HTTP events."""
+import importlib.util
+import json
+import sys
+import threading
+import types
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from factrack import client
+
+ROOT = Path(__file__).resolve().parents[1] / "integrations/kodi/service.factrack"
+MOVIE = {"imdb": "tt0133093", "season": None, "episode": None}
+NOTE = {"id": "a", "text": "First fact", "origin": "human", "start_ms": 1000, "duration_ms": 3000}
+INFO = ("movie", MOVIE["imdb"], "", -1, -1)
+
+
+def module(name, path):
+    spec = importlib.util.spec_from_file_location(name, ROOT / path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class Playback(unittest.TestCase):
+    def setUp(self):
+        self.kodi, self.ui, self.vfs, self.settings = Mock(), Mock(), Mock(), Mock()
+        self.kodi.Player = self.kodi.Monitor = object
+        self.ui.getCurrentWindowId.return_value = 12005
+        self.kodi.getCondVisibility.return_value = False
+        self.kodi.executeJSONRPC.return_value = "{}"
+        self.vfs.listdir.return_value = ([], [])
+        self.settings.getSetting.side_effect = lambda k: {"level": "medium", "position": "top"}.get(k, "")
+        self.settings.getLocalizedString.return_value = "Unchecked"
+        lib = types.ModuleType("resources.lib")
+        lib.factrack_client = client
+        with patch.dict(sys.modules, {"xbmc": self.kodi, "xbmcgui": self.ui, "xbmcvfs": self.vfs,
+                                     "xbmcaddon": types.SimpleNamespace(Addon=lambda: self.settings),
+                                     "resources": types.ModuleType("resources"), "resources.lib": lib}):
+            lib.title = self.title = module("resources.lib.title", "resources/lib/title.py")
+            self.s = module("kodi_service", "service.py")
+        # Keep thread substitutions local to this player. Other server tests can
+        # still have real workers running while these tests run.
+        self.s.threading = types.SimpleNamespace(Thread=threading.Thread, Lock=threading.Lock)
+        self.player = self.s.Player()
+        self.player.isPlayingVideo = lambda: True
+        self.player.getPlayingFile = lambda: "plugin://sample/play/123"
+        self.player.getTotalTime = lambda: 120
+        self.player.getTime = lambda: 1.5
+        self.tag = types.SimpleNamespace(getMediaType=lambda: "movie", getIMDBNumber=lambda: MOVIE["imdb"])
+        self.player.getVideoInfoTag = lambda: self.tag
+
+    def test_streams_never_browse_directories(self):
+        self.vfs.listdir.side_effect = OSError("unavailable")
+        for url in ("plugin://sample/play/item", "https://movies.invalid/a/movie.mp4", "rtsp://host/video",
+                    "stack://a , b", "HTTP://example.invalid/a"):
+            with self.subTest(url=url):
+                self.assertEqual(self.s.identify(url, INFO), (MOVIE, None))
+                self.assertEqual(self.s.identify(url, ("", MOVIE["imdb"], "", -1, -1)), (MOVIE, None))
+        self.vfs.File.assert_not_called()
+        self.vfs.listdir.assert_not_called()
+
+    def test_no_inferred_movie_from_stream_query_or_episode_id(self):
+        self.assertIsNone(self.title.which("https://site.invalid/foo.mkv?title=[imdbid-tt0133093]"))
+        self.assertIsNone(self.title.which("plugin://player/view", "episode", "tt0133093", "", 1, 1))
+        self.assertIsNone(self.title.which("/library/[imdbid-tt0133093]/title.mkv", "episode", "tt0133093"))
+
+    def test_inaccessible_share_uses_runtime(self):
+        self.vfs.listdir.side_effect = OSError()
+        for path in ("smb://host/path/title.mkv", "nfs://host/path/title.mkv", r"D:\movies\movie.mkv"):
+            self.assertEqual(self.s.identify(path, INFO), (MOVIE, None))
+        self.assertEqual(self.vfs.listdir.call_count, 3)
+
+    def test_same_folder_show_nfo(self):
+        def read(path):
+            if path == "/shows/X/tvshow.nfo":
+                return "<tvshow><uniqueid type='imdb'>tt0903747</uniqueid></tvshow>"
+        with patch.object(self.s, "read", side_effect=read):
+            which, _ = self.s.identify("/shows/X/S02E04.mkv", ("episode", "", "", 2, 4))
+            self.assertEqual(which, {"imdb": "tt0903747", "season": 2, "episode": 4})
+
+    def test_episode_resolves_series_library_id_on_kodi(self):
+        self.tag.getMediaType = lambda: "episode"
+        self.tag.getSeason, self.tag.getEpisode = lambda: 0, lambda: 5
+        self.tag.getDbId = lambda: 7
+        self.kodi.executeJSONRPC.side_effect = [
+            json.dumps({"result": {"episodedetails": {"tvshowid": 12}}}),
+            json.dumps({"result": {"tvshowdetails": {"uniqueid": {"imdb": "tt0903747"}}}})]
+        info, _ = self.s.metadata(self.player)
+        self.assertEqual(self.title.which("plugin://episode/7", *info),
+                         {"imdb": "tt0903747", "season": 0, "episode": 5})
+        self.assertEqual(json.loads(self.kodi.executeJSONRPC.call_args.args[0])["params"]["tvshowid"], 12)
+
+    def test_streamed_episode_can_supply_series_id_separately(self):
+        self.tag.getMediaType = lambda: "episode"
+        self.tag.getSeason, self.tag.getEpisode = lambda: 4, lambda: 2
+        self.tag.getUniqueID = lambda key: {"imdb": "tt0133093", "tvshow.imdb": "tt0903747"}[key]
+        info, _ = self.s.metadata(self.player)
+        self.assertEqual(self.title.which("plugin://episode/42", *info),
+                         {"imdb": "tt0903747", "season": 4, "episode": 2})
+
+    def test_old_video_tag_api_does_not_abort_loading(self):
+        info, duration = self.s.metadata(self.player)
+        self.assertEqual((info, duration), (INFO, 120000))
+
+    def test_filter_out_special_tracks_and_other_copies(self):
+        files = ["Film.en.forced.srt", "Film.en.commentary.srt", "Film.mis.vtt", "Film.Factrack.en.srt",
+                 "Film.en.signs.srt", "Film 2.eng.srt"]
+        self.assertIsNone(self.title.dialogue_file("Film.mkv", files))
+        self.assertEqual(self.title.dialogue_file("Film.mkv", files + ["Film.fr.vtt"]), "Film.fr.vtt")
+
+    def test_unavailable_server_falls_back_to_community(self):
+        with patch.object(client, "_get_json", side_effect=[OSError("offline"), {"notes": [NOTE]}]) as get:
+            notes, _ = self.title.facts(MOVIE, spoilers=True, server="http://localhost:8642")
+        self.assertEqual(notes, [NOTE])
+        self.assertIn("source=both", get.call_args_list[0].args[0])
+        self.assertTrue(get.call_args_list[1].args[0].startswith(client.DIST))
+
+    def test_bare_host_and_port_and_invalid_settings(self):
+        self.assertEqual(self.title.server_address(" localhost:8642/ "), "http://localhost:8642")
+        self.assertEqual(self.title.server_address("https://host.test/facts/"), "https://host.test/facts")
+        for value in ("http://host:bad", "http://", "http://user:pass@host", "server with spaces", "ftp://x"):
+            with self.assertRaises(ValueError):
+                self.title.server_address(value)
+
+    def test_sort_filter_and_time_by_external_vtt(self):
+        raw = [dict(NOTE, id="b", start_ms=2100), {}, None, NOTE, dict(NOTE, text=" ")]
+        with patch.object(client, "fetch_track", return_value={"notes": raw}) as fetch:
+            notes, fitted = self.title.facts(MOVIE, subtitles="WEBVTT\n\n00:01.000 --> 00:03.000\nHello\n")
+        self.assertEqual([n["id"] for n in notes], ["a", "b"])
+        self.assertTrue(fitted)
+        self.assertFalse(fetch.call_args.kwargs["spoilers"])
+        self.assertIsNone(fetch.call_args.kwargs["duration_ms"])
+        self.assertEqual(fetch.call_args.kwargs["source"], "community")
+
+    def test_restart_same_path_ignores_old_result(self):
+        started, release, finished = threading.Event(), threading.Event(), threading.Event()
+        def query(*args):
+            if not started.is_set():
+                started.set()
+                release.wait(3)
+                return [NOTE], False
+            return [dict(NOTE, id="new")], False
+        p = self.player
+        original = p.load
+        def load(*args):
+            original(*args)
+            if args[0] == 2:
+                finished.set()
+        p.load = load
+        with patch.object(self.title, "facts", side_effect=query):
+            threads = []
+            factory = threading.Thread
+            def launch(**kw):
+                threads.append(factory(**kw))
+                return threads[-1]
+            with patch.object(self.s.threading, "Thread", side_effect=launch):
+                try:
+                    p.onAVStarted()
+                    self.assertTrue(started.wait(2))
+                    p.onAVStarted()
+                    self.assertTrue(finished.wait(2))
+                finally:
+                    release.set()
+                    for thread in threads:
+                        thread.join(3)
+        self.assertEqual([n["id"] for n in p.notes], ["new"])
+        self.assertEqual(p.workers, 0)
+
+    def test_rapid_changes_only_load_newest_waiting_session(self):
+        p = self.player
+        with patch.object(self.s.threading, "Thread") as worker, patch.object(
+                self.title, "facts", return_value=([NOTE], False)) as fetch:
+            for i in range(50):
+                p.onAVStarted()
+            self.assertEqual(worker.call_count, 2)
+            self.assertEqual(p.pending[0], 50)
+            p.work()
+            p.work()
+            fetch.assert_called_once()
+        self.assertEqual(p.notes, [NOTE])
+
+    def test_end_error_or_disable_discards_pending_io(self):
+        p = self.player
+        for stop in (p.onPlayBackEnded, p.onPlayBackStopped, p.onPlayBackError):
+            p.notes = [NOTE]
+            with patch.object(self.s.threading, "Thread"):
+                p.onAVStarted()
+                stop()
+                self.assertIsNone(p.pending)
+                self.assertFalse(p.notes)
+                p.work()
+        self.settings.getSetting.side_effect = lambda k: "false" if k == "enabled" else ""
+        p.notes = [NOTE]
+        p.onAVStarted()
+        self.assertFalse(p.notes)
+        self.assertEqual(p.workers, 0)
+
+    def test_pause_seek_menu_resume_and_duplicate_subtitles(self):
+        p, card = self.player, Mock()
+        p.notes = [NOTE]
+        self.s.update(p, card)
+        card.show.assert_called_once_with(0, NOTE)
+        self.kodi.getCondVisibility.return_value = True
+        self.s.update(p, card)
+        self.kodi.getCondVisibility.return_value = False
+        for track in ({"language": "zxx"}, {"name": "Factrack · English"}):
+            self.kodi.executeJSONRPC.return_value = json.dumps(
+                {"result": {"subtitleenabled": True, "currentsubtitle": track}})
+            self.s.update(p, card)
+        self.kodi.executeJSONRPC.return_value = '{"result":{"subtitleenabled":false}}'
+        self.ui.getCurrentWindowId.return_value = 10000
+        self.s.update(p, card)
+        self.ui.getCurrentWindowId.return_value = 12005
+        p.getTime = lambda: 4.
+        self.s.update(p, card)
+        self.assertEqual(card.hide.call_count, 5)
+        self.assertEqual(card.show.call_count, 1)
+        p.getTime = lambda: 2.
+        self.s.update(p, card)
+        self.assertEqual(card.show.call_count, 2)
+
+    def test_two_titles_can_share_a_note_id(self):
+        card = self.s.Card()
+        window = self.ui.Window.return_value
+        window.getWidth.return_value, window.getHeight.return_value = 1280, 720
+        card.show(1, NOTE)
+        card.show(1, NOTE)
+        card.show(2, dict(NOTE, text="Different movie"))
+        self.assertEqual(window.addControls.call_count, 2)
+        self.assertEqual(window.removeControls.call_count, 1)
+        self.ui.ControlTextBox.return_value.setText.assert_called_with("Different movie")
+
+    def test_new_settings_handle_takes_effect_without_restarting_kodi(self):
+        window = self.ui.Window.return_value
+        window.getWidth.return_value, window.getHeight.return_value = 1920, 1080
+        card = self.s.Card()
+        card.show(1, NOTE)
+        self.assertLess(self.ui.ControlImage.call_args.args[1], 180)
+        changed = Mock()
+        changed.getSetting.return_value = "bottom"
+        self.s.xbmcaddon.Addon = lambda: changed
+        card.show(2, NOTE)
+        self.assertGreater(self.ui.ControlImage.call_args.args[1], 540)
+
+    def test_broken_skin_cleans_up_controls(self):
+        card = self.s.Card()
+        window = self.ui.Window.return_value
+        window.getWidth.return_value, window.getHeight.return_value = 1920, 1080
+        self.ui.ControlTextBox.return_value.setText.side_effect = RuntimeError()
+        card.show(1, NOTE)
+        window.removeControls.assert_called_once()
+        self.assertFalse(card.controls)
+
+    def test_plain_wording_and_wrapping(self):
+        note = dict(NOTE, text="Hello [B]there[/B]\nworld", sources=[{"name": "The Credits"}])
+        self.assertNotIn("[B]", self.title.words(note, "Unchecked"))
+        self.assertEqual(self.title.credit(note), "The Credits")
+        self.assertEqual(self.title.credit({"sources": 3}), "")
+        raw = {"text": "Test " * 200, "reviewed": False, "origin": "unknown"}
+        self.assertIn("Unchecked", self.title.card_lines(self.title.words(raw, "Unchecked"))[0])
+        for text in ("word " * 250, "大" * 400, "a" * 1024):
+            lines = self.title.card_lines(text)
+            self.assertLessEqual(len(lines), 7)
+            self.assertTrue(lines[-1].endswith("…"))
+            self.assertTrue(all(client.columns(line) <= 51 for line in lines))
+
+
+if __name__ == "__main__":
+    unittest.main()

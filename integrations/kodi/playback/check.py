@@ -1,0 +1,156 @@
+"""Play a generated video in a fresh Linux Kodi profile on an isolated X display."""
+import http.server
+import json
+import os
+import signal
+import subprocess
+import tempfile
+import threading
+import time
+import zipfile
+from pathlib import Path
+
+from PIL import ImageGrab
+
+HERE = Path(__file__).resolve().parent
+RESULTS = HERE / "results"
+RESULTS.mkdir(exist_ok=True)
+REQUESTS = []
+
+
+class Tracks(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        REQUESTS.append(self.path)
+        path = self.path.split("?")[0]
+        if path == "/stream.mkv":
+            self.send_response(200)
+            self.send_header("Content-Type", "video/x-matroska")
+            self.send_header("Content-Length", str(len(self.server.video)))
+            self.end_headers()
+            try:
+                self.wfile.write(self.server.video)
+            except (ConnectionResetError, BrokenPipeError):
+                pass  # Kodi closes probe requests after inspecting the container.
+            return
+        if path not in ("/api/v1/tracks/movies/tt0133093", "/api/v1/tracks/movies/tt0111161",
+                         "/api/v1/tracks/tv/tt0903747/s01e01"):
+            return self.send_error(404)
+        notes = [{"id": str(start), "text": text, "start_ms": start * 1000, "duration_ms": 26000,
+                  "origin": "human", "reviewed": True} for start, text in [
+                      (1, "First fact. A single shot took the crew three days to film."),
+                      (47, "Second fact. The skyline is a miniature built by hand.")]]
+        if path.endswith("tt0111161"):
+            notes[0]["text"] = "Stream fact. A rain machine filled the courtyard."
+        if path.endswith("s01e01"):
+            notes[0]["text"] = "Episode fact. The cafe was built on a soundstage."
+            notes[0]["sources"] = [{"name": "Production diary"}]
+        body = json.dumps({"notes": notes}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def contents(path):
+    return path.read_text(errors="replace") if path.exists() else ""
+
+
+def capture(stage):
+    frame = ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).convert("RGB")
+    frame.save(RESULTS / (stage + ".png"))
+    w, h = frame.size
+    # Skip Kodi's seek bar. The top card starts 85 units down a 1080-unit grid.
+    crop = frame.crop((int(.04 * w), int(85 * h / 1080), int(.60 * w), int(.43 * h)))
+    if stage == "episode":
+        crop = frame.crop((int(.04 * w), int(.50 * h), int(.60 * w), int(.86 * h)))
+    # No texture or white pixels in the source movie. Look for the overlay lettering.
+    count = sum(min(rgb) > 180 for rgb in crop.getdata())
+    if stage != "last":
+        expect = {"first": "single shot", "second": "skyline", "resumed": "skyline",
+                  "cards": "skyline", "stream": "rain machine", "episode": "soundstage"}.get(stage)
+        card = crop.convert("L").point(lambda x: 255 if x < 135 else 0)
+        card.resize((card.width * 2, card.height * 2)).save(RESULTS / "card.png")
+        result = subprocess.check_output(["tesseract", str(RESULTS / "card.png"), "stdout",
+                                          "--psm", "6"], text=True).lower()
+        print(stage, "visible words", result.strip(), flush=True)
+        if expect:
+            assert expect in " ".join(result.split()), result
+        else:
+            assert not any(key in result for key in ("skyline", "single shot", "factrack")), result
+    print(stage, "bright pixels", count, flush=True)
+    return count
+
+
+def run(home, server):
+    address = "http://127.0.0.1:" + str(server.server_port)
+    profile = home / ".kodi"
+    keymaps = profile / "userdata/keymaps"
+    keymaps.mkdir(parents=True)
+    (keymaps / "test.xml").write_text(
+        "<keymap><global><keyboard><f7>RunScript(" + str(home / "driver.py") +
+        ")</f7></keyboard></global></keymap>")
+    (home / "driver.py").write_bytes((HERE / "driver.py").read_bytes())
+    (home / "address").write_text(address)
+    package, = HERE.parent.glob("service.factrack-*.zip")
+    (home / package.name).write_bytes(package.read_bytes())
+    with zipfile.ZipFile(package) as archive:
+        assert archive.testzip() is None
+        archive.extractall(profile / "addons")
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
+                    "color=c=0x244060:s=640x360:d=90:r=24", "-c:v", "mpeg4", "-g", "12",
+                    str(home / "Sample [imdbid-tt0133093].mkv")], check=True)
+    server.video = (home / "Sample [imdbid-tt0133093].mkv").read_bytes()
+    episodes = home / "Series [imdbid-tt0903747]/Season 01"
+    episodes.mkdir(parents=True)
+    (episodes / "S01E01.mkv").write_bytes(server.video)
+    (home / "Sample.Factrack.zxx.srt").write_text("1\n00:00:01,000 --> 00:01:20,000\nSubtitle fact\n")
+    env = dict(os.environ, HOME=str(home), LIBGL_ALWAYS_SOFTWARE="1", KODI_AE_SINK="NULL")
+    kodi = subprocess.Popen(["kodi", "--windowing=x11", "-fs"], env=env, start_new_session=True)
+    counts = {}
+    try:
+        deadline = time.monotonic() + 100
+        send = time.monotonic() + 7
+        while time.monotonic() < deadline:
+            time.sleep(.25)
+            if kodi.poll() is not None:
+                raise RuntimeError("Kodi exited with " + str(kodi.returncode))
+            if time.monotonic() >= send and not (home / "started").exists():
+                subprocess.run(["xdotool", "key", "F7"], check=True)
+                send = time.monotonic() + 4
+            if (home / "problem").exists():
+                raise RuntimeError(contents(home / "problem"))
+            stage = contents(home / "stage")
+            if stage == "done":
+                break
+            if stage in ("first", "gap", "second", "paused", "resumed", "subtitles", "cards", "stream", "episode") and stage not in counts:
+                counts[stage] = capture(stage)
+                (home / ("seen-" + stage)).touch()
+        else:
+            raise RuntimeError("Kodi did not finish the walkthrough")
+        assert REQUESTS and "source=both" in REQUESTS[0], REQUESTS
+        assert min(counts[k] for k in ["first", "second", "resumed", "cards", "stream", "episode"]) > 150, counts
+        assert max(counts[k] for k in ["gap", "paused", "subtitles"]) < 100, counts
+        print("Kodi playback passed")
+    finally:
+        capture("last")
+        if kodi.poll() is None:
+            os.killpg(kodi.pid, signal.SIGTERM)
+            try:
+                kodi.wait(timeout=6)
+            except subprocess.TimeoutExpired:
+                os.killpg(kodi.pid, signal.SIGKILL)
+                kodi.wait()
+        log = contents(profile / "temp/kodi.log")
+        (RESULTS / "kodi.log").write_text(log)
+        print("\n".join(line for line in log.splitlines() if any(key in line.lower()
+                        for key in ("factrack", "python", "kodi test", "starting kodi", "driver.py")))[-4000:])
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as temp, http.server.ThreadingHTTPServer(("127.0.0.1", 0), Tracks) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            run(Path(temp), server)
+        finally:
+            server.shutdown()
