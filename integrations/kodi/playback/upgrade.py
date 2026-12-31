@@ -27,12 +27,20 @@ def install(home, package, phase):
         "<keymap><global><keyboard><f7>RunScript(" + str(home / "driver.py") +
         ")</f7><f8>Quit</f8></keyboard></global></keymap>")
     env = dict(os.environ, HOME=str(home), LIBGL_ALWAYS_SOFTWARE="1", KODI_AE_SINK="PULSE", LP_NUM_THREADS="2")
+    # The virtual X display cannot switch physical display modes. Use a
+    # window for the profile test. The playback walkthrough runs fullscreen.
+    settings = profile / "userdata/guisettings.xml"
+    if not settings.exists():
+        settings.write_text('<settings version="2"><setting id="videoscreen.screenmode">WINDOW</setting></settings>')
     # Keep a native backtrace for exit failures in the disposable Linux profile.
-    binary, = Path("/usr/lib").glob("*/kodi/kodi.bin")
     trace = RESULTS / (phase + "-exit.log")
-    command = ["gdb", "--batch", "--quiet", "--return-child-result",
-               "-ex", "set print thread-events off", "-ex", "handle SIGPIPE nostop noprint pass",
-               "-ex", "run", "-ex", "bt 32", "--args", str(binary), "--windowing=x11", "-fs"]
+    command = ["kodi", "--windowing=x11"]
+    traced = os.environ.get("KODI_TRACE") == "1"
+    if traced:
+        binary, = Path("/usr/lib").glob("*/kodi/kodi.bin")
+        command = ["gdb", "--batch", "--quiet", "--return-child-result",
+                   "-ex", "set print thread-events off", "-ex", "handle SIGPIPE nostop noprint pass",
+                   "-ex", "run", "-ex", "thread apply all bt 18", "--args", str(binary), "--windowing=x11"]
     with trace.open("wb") as out:
         kodi = subprocess.Popen(command, env=env, start_new_session=True, stdout=out, stderr=subprocess.STDOUT)
     code = None
@@ -51,6 +59,12 @@ def install(home, package, phase):
                     code = kodi.wait(timeout=30)
                 except subprocess.TimeoutExpired:
                     print(phase, "exit timed out")
+                    if traced:
+                        os.killpg(kodi.pid, signal.SIGINT)
+                        try:
+                            kodi.wait(timeout=8)
+                        except subprocess.TimeoutExpired:
+                            pass
                 break
             if kodi.poll() is not None:
                 raise RuntimeError("Kodi exited before saving " + phase)
@@ -67,7 +81,9 @@ def install(home, package, phase):
         log = logfile.read_text(errors="replace") if logfile.exists() else ""
         (RESULTS / (phase + ".log")).write_text(log)
         print("\n".join(s for s in log.splitlines() if "Factrack" in s or "Kodi test" in s)[-1500:])
-        print(phase, "exit code", code, trace.read_text(errors="replace")[-3500:])
+        diagnostics = trace.read_text(errors="replace")
+        print(phase, "exit code", code, diagnostics[:850], diagnostics[-2100:])
+        print(next((s for s in log.splitlines() if "Starting Kodi" in s), "No Kodi startup record"))
         print(phase, "last events", log.splitlines()[-5:])
     if package:
         assert log.count("[Factrack] started") == 1, "Expected exactly one service on " + phase
@@ -75,7 +91,7 @@ def install(home, package, phase):
         assert "[Factrack]" not in log, "Control unexpectedly ran Factrack"
     assert "has been asked to focus, but it can't" not in log, "Unexpected focus failure"
     (home / "started").unlink()
-    return code == 0 and "Application stopped" in log
+    return code == 0 and "Application stopped" in log and not list(home.glob("kodi_crashlog-*.log"))
 
 
 def verify(previous):

@@ -5,6 +5,7 @@ import sys
 import threading
 import types
 import unittest
+from http.client import IncompleteRead
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -66,6 +67,28 @@ class Playback(unittest.TestCase):
         self.assertIsNone(self.title.which("plugin://player/view", "episode", "tt0133093", "", 1, 1))
         self.assertIsNone(self.title.which("/library/[imdbid-tt0133093]/title.mkv", "episode", "tt0133093"))
 
+    def test_episode_numbers_from_kodi_win_over_a_stale_filename(self):
+        path = "/Shows/Series [imdbid-tt0903747]/Season 01/S01E03.mkv"
+        self.assertEqual(self.title.which(path, "episode", "tt9999999", "", 2, 5),
+                         {"imdb": "tt0903747", "season": 2, "episode": 5})
+        self.assertIsNone(self.title.which(path, "movie"))
+        self.assertEqual(self.title.which(path, "episode", "tt9999999", "tt1234567"),
+                         {"imdb": "tt1234567", "season": 1, "episode": 3})
+
+    def test_episode_tag_and_show_nfo_complement_each_other(self):
+        path = "/Shows/Series/Named episode [imdbid-tt9999999].mkv"
+        episode = "<episodedetails><uniqueid type='imdb'>tt9999999</uniqueid></episodedetails>"
+        show = "<tvshow><uniqueid type='imdb'>tt0903747</uniqueid></tvshow>"
+        for nfo in (None, episode):
+            with self.subTest(nfo=nfo):
+                self.assertIsNone(self.title.which(path, "episode", "tt9999999", "", 0, 4, nfo))
+                self.assertEqual(self.title.which(path, "episode", "tt9999999", "", 0, 4, nfo, show),
+                                 {"imdb": "tt0903747", "season": 0, "episode": 4})
+
+    def test_episode_zero_is_a_valid_explicit_kodi_library_item(self):
+        self.assertEqual(self.title.which("plugin://show/intro", "episode", "tt9999999", "tt0903747", 1, 0),
+                         {"imdb": "tt0903747", "season": 1, "episode": 0})
+
     def test_inaccessible_share_uses_runtime(self):
         self.vfs.listdir.side_effect = OSError()
         for path in ("smb://host/path/title.mkv", "nfs://host/path/title.mkv", r"D:\movies\movie.mkv"):
@@ -111,11 +134,13 @@ class Playback(unittest.TestCase):
         self.assertEqual(self.title.dialogue_file("Film.mkv", files + ["Film.fr.vtt"]), "Film.fr.vtt")
 
     def test_unavailable_server_falls_back_to_community(self):
-        with patch.object(client, "_get_json", side_effect=[OSError("offline"), {"notes": [NOTE]}]) as get:
-            notes, _ = self.title.facts(MOVIE, spoilers=True, server="http://localhost:8642")
-        self.assertEqual(notes, [NOTE])
-        self.assertIn("source=both", get.call_args_list[0].args[0])
-        self.assertTrue(get.call_args_list[1].args[0].startswith(client.DIST))
+        for failure in (OSError("offline"), IncompleteRead(b"{", 17)):
+            with self.subTest(failure=type(failure).__name__), patch.object(
+                    client, "_get_json", side_effect=[failure, {"notes": [NOTE]}]) as get:
+                notes, _ = self.title.facts(MOVIE, spoilers=True, server="http://localhost:8642")
+                self.assertEqual(notes, [NOTE])
+                self.assertIn("source=both", get.call_args_list[0].args[0])
+                self.assertTrue(get.call_args_list[1].args[0].startswith(client.DIST))
 
     def test_playback_filters_server_spoilers_and_sends_the_actual_switch(self):
         safe = dict(NOTE, id="safe")

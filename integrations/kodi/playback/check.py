@@ -114,14 +114,15 @@ def capture(stage):
         return 0
     # Skip Kodi's seek bar. The top card starts 85 units down a 1080-unit grid.
     crop = frame.crop((int(.04 * w), int(85 * h / 1080), int(.60 * w), int(.43 * h)))
-    if stage == "episode":
+    if stage in ("episode", "library-episode"):
         crop = frame.crop((int(.04 * w), int(.50 * h), int(.60 * w), int(.86 * h)))
     # No texture or white pixels in the source movie. Look for the overlay lettering.
     count = sum(min(rgb) > 180 for rgb in crop.getdata())
     if stage != "last":
         expect = {"dialogue": "skyline", "rewound": "single shot", "enabled": "single shot",
                   "first": "single shot", "second": "skyline", "resumed": "skyline",
-                  "cards": "skyline", "stream": "rain machine", "episode": "soundstage"}.get(stage)
+                  "cards": "skyline", "stream": "rain machine", "episode": "soundstage",
+                  "library-episode": "soundstage"}.get(stage)
         card = crop.convert("L").point(lambda x: 255 if x < 135 else 0)
         card.resize((card.width * 2, card.height * 2)).save(RESULTS / "card.png")
         result = subprocess.check_output(["tesseract", str(RESULTS / "card.png"), "stdout",
@@ -149,6 +150,21 @@ def seed_movie(profile, home):
         uid = db.execute("INSERT INTO uniqueid(media_id,media_type,value,type) VALUES (?, 'movie', 'tt0133093', 'imdb')",
                          (movie_id,)).lastrowid
         db.execute("UPDATE movie SET c09=? WHERE idMovie=?", (uid, movie_id))
+        if not FILM:
+            # Test the parent-show lookup independently of any file or folder IDs.
+            show = db.execute("INSERT INTO tvshow(c00) VALUES ('Studio Stories')").lastrowid
+            link = db.execute("INSERT INTO uniqueid(media_id,media_type,value,type) "
+                              "VALUES (?, 'tvshow', 'tt0903747', 'imdb')", (show,)).lastrowid
+            db.execute("UPDATE tvshow SET c12=? WHERE idShow=?", (link, show))
+            db.execute("INSERT INTO tvshowlinkpath(idShow,idPath) VALUES (?,?)", (show, path_id))
+            season = db.execute("INSERT INTO seasons(idShow,season) VALUES (?,1)", (show,)).lastrowid
+            video = db.execute("INSERT INTO files(idPath,strFilename) VALUES (?, 'First Day.mkv')",
+                               (path_id,)).lastrowid
+            episode = db.execute("INSERT INTO episode(idFile,idShow,idSeason,c00,c09,c12,c13) "
+                                 "VALUES (?,?,?, 'First Day', '90',1,1)", (video, show, season)).lastrowid
+            unique = db.execute("INSERT INTO uniqueid(media_id,media_type,value,type) "
+                                "VALUES (?, 'episode', 'tt9999999', 'imdb')", (episode,)).lastrowid
+            db.execute("UPDATE episode SET c20=? WHERE idEpisode=?", (unique, episode))
     db.close()
 
 
@@ -206,6 +222,7 @@ def run(home, server):
                     "color=c=0x244060:s=640x360:d=90:r=24", "-c:v", "mpeg4", "-g", "12",
                     str(home / "Sample [imdbid-tt0133093].mkv")], check=True)
     server.video = (home / "Sample [imdbid-tt0133093].mkv").read_bytes()
+    (home / "First Day.mkv").write_bytes(server.video)
     episodes = home / "Series [imdbid-tt0903747]/Season 01"
     episodes.mkdir(parents=True)
     (episodes / "S01E01.mkv").write_bytes(server.video)
@@ -215,7 +232,7 @@ def run(home, server):
     kodi = subprocess.Popen(["kodi", "--windowing=x11", "-fs"], env=env, start_new_session=True)
     counts = {}
     try:
-        deadline = time.monotonic() + 205
+        deadline = time.monotonic() + 240
         send = time.monotonic() + 7
         while time.monotonic() < deadline:
             time.sleep(.25)
@@ -237,7 +254,8 @@ def run(home, server):
                 break
             if stage in (*PAGES, "outage", "sample-library", "sample-matrix", "sample-list", "sample-card",
                          "dialogue", "rewound", "enabled", "disabled",
-                         "first", "gap", "second", "paused", "resumed", "subtitles", "cards", "stream", "episode") and stage not in counts:
+                         "first", "gap", "second", "paused", "resumed", "subtitles", "cards", "stream", "episode",
+                         "library-episode") and stage not in counts:
                 counts[stage] = capture(stage)
                 (home / ("seen-" + stage)).touch()
         else:
@@ -253,7 +271,7 @@ def run(home, server):
         assert tracks and all("source=both" in p for p in tracks), REQUESTS
         assert tracks[0] == "/api/v1/tracks?source=both", REQUESTS
         assert min(counts[k] for k in ["first", "second", "resumed", "cards", "dialogue",
-                                              "rewound", "enabled", "stream", "episode"]) > 150, counts
+                                              "rewound", "enabled", "stream", "episode", "library-episode"]) > 150, counts
         assert max(counts[k] for k in ["gap", "paused", "subtitles", "disabled"]) < 100, counts
         print("Kodi playback passed")
     finally:

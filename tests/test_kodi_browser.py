@@ -269,6 +269,17 @@ class BrowserTests(unittest.TestCase):
         self.window.close.assert_called_once()
         self.app.xbmc.log.assert_not_called()
 
+    def test_queued_select_does_not_launch_a_copy_twice(self):
+        self.window.local = {self.movie.key: [({"movieid": 4}, "Only copy")]}
+        self.window.details(self.movie)
+        self.app.rpc = Mock(return_value="OK")
+        self.kodi.Player().isPlaying.return_value = False
+        self.choose("Play in Kodi")
+        self.window.onClick(90)
+        self.back()
+        self.app.rpc.assert_called_once_with("Player.Open", item={"movieid": 4})
+        self.window.close.assert_called_once()
+
     def test_cancel_slow_load_then_switch_without_waiting_for_its_result(self):
         self.preferences["server"] = "localhost:8642"
         self.window.home()

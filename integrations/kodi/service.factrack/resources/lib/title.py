@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from http.client import HTTPException
 from urllib.parse import urlsplit
 
 from . import factrack_client as fk
@@ -20,7 +21,8 @@ def which(path: str, kind: str = "", imdb: str = "", show_imdb: str = "", season
           nfo: str | None = None, show_nfo: str | None = None) -> dict | None:
     """{"imdb", "season", "episode"} for what Kodi says is playing. Kodi's library knows best; a file that isn't in
     the library is told by its name and .nfo (SPEC Appendix D), as a Factrack server does it."""
-    if kind == "episode" and imdb_id(show_imdb) and season >= 0 and episode > 0:
+    tagged_episode = kind == "episode" and all(type(x) is int and x >= 0 for x in (season, episode))
+    if tagged_episode and imdb_id(show_imdb):
         return {"imdb": show_imdb, "season": season, "episode": episode}
     if kind == "movie" and imdb_id(imdb):
         return {"imdb": imdb, "season": None, "episode": None}
@@ -31,7 +33,20 @@ def which(path: str, kind: str = "", imdb: str = "", show_imdb: str = "", season
             return {"imdb": imdb, "season": None, "episode": None}
         return None
     found = fk.identify(path, nfo, show_nfo)
-    if kind == "episode" and found.get("kind") != "episode":
+    if kind == "movie" and found.get("kind") != "movie":
+        return None
+    if kind == "episode":
+        # A named file can lack SxxExx entirely. In that case consult only
+        # the show folder and tvshow.nfo for IDs, never the episode's own ID.
+        if found["kind"] != "episode":
+            if not tagged_episode:
+                return None
+            found = fk.identify(path, "<episodedetails/>", show_nfo)
+        series = imdb_id(show_imdb) or imdb_id(found["ids"].get("imdb"))
+        if not tagged_episode:
+            season, episode = found["season"], found["episode"]
+        if series and season is not None and episode is not None:
+            return {"imdb": series, "season": season, "episode": episode}
         return None
     if not kind and imdb_id(imdb) and found.get("kind") == "movie" and (episode is None or episode < 0):
         return {"imdb": imdb, "season": None, "episode": None}
@@ -98,7 +113,7 @@ def facts(title: dict, level: str = "medium", spoilers: bool = False, server: st
         key = fk.title_path(title["imdb"], title["season"], title["episode"])
         try:
             track = server_track(server, key, level, spoilers)
-        except (OSError, ValueError):
+        except (OSError, ValueError, HTTPException):
             pass  # Preserve the existing community fallback for unavailable servers.
     if not isinstance(track, dict) or not isinstance(track.get("notes"), list):
         track = fk.fetch_track(title["imdb"], title["season"], title["episode"], level=level, spoilers=spoilers,

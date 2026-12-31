@@ -64,7 +64,7 @@ class Browser(xbmcgui.WindowXML):
             self.busy = False
             self.workers = []
             self.home()
-        else:
+        elif self.pages:
             self.render()
 
     def home(self, position=0, community=False):
@@ -248,6 +248,8 @@ class Browser(xbmcgui.WindowXML):
             self.details(data, replace=True)
         elif action == "play":
             if launch(data):
+                # A held OK can queue another click before the window closes.
+                self.pages.clear()
                 self.close()
         elif action == "timeline":
             server, level, spoilers = self.server, self.level, self.spoilers

@@ -147,6 +147,7 @@ def samples(player):
 
 
 def upgrade(phase):
+    xbmc.log("Kodi test display " + xbmc.getInfoLabel("System.ScreenMode"), xbmc.LOGINFO)
     if phase == "driver-only":
         xbmc.log("Kodi test driver without Factrack", xbmc.LOGINFO)
         (HOME / phase).touch()
@@ -299,6 +300,26 @@ def run():
     step("episode")
     player.stop()
     wait_for(lambda: not player.isPlayingVideo(), "stop episode")
+    monitor.waitForAbort(1)
+    xbmc.executebuiltin("ActivateWindow(home)")
+    wait_for(lambda: xbmcgui.getCurrentWindowId() == 10000, "return home after playback")
+    xbmc.executebuiltin("RunAddon(service.factrack)")
+    label = "Container(90).ListItem.Label"
+    wait_for(lambda: xbmc.getInfoLabel(label) == "My Kodi library", "reopen library")
+    press("Select")
+    wait_for(lambda: xbmc.getInfoLabel(label) == "City Lights", "first movie")
+    press("Down")
+    wait_for(lambda: xbmc.getInfoLabel(label) == "Studio Stories: First Day", "matched episode")
+    press("Select")
+    wait_for(lambda: xbmc.getInfoLabel(label) == "Play in Kodi", "episode play action")
+    press("Select")
+    wait_for(player.isPlayingVideo, "start episode by library ID")
+    assert player.getPlayingFile().endswith("First Day.mkv"), "Wrong episode"
+    xbmc.executebuiltin("ActivateWindow(fullscreenvideo)")
+    wait_for(lambda: player.getTime() > 5, "library episode clock")
+    step("library-episode")
+    player.stop()
+    wait_for(lambda: not player.isPlayingVideo(), "stop library episode")
     (HOME / "stage").write_text("done")
 
 

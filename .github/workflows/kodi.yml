@@ -12,7 +12,7 @@ permissions:
 jobs:
   playback:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 16
     steps:
       - uses: actions/checkout@v5
         with:
@@ -67,7 +67,33 @@ jobs:
         run: |
           curl -fsSL --retry 3 --max-time 35 -o "$RUNNER_TEMP/previous.zip" \
             https://github.com/cmgfender/factrack-server/releases/download/kodi-v0.1.1/service.factrack-0.1.1.zip
-          xvfb-run -a -s "-screen 0 1280x720x24" /usr/bin/python3 integrations/kodi/playback/upgrade.py "$RUNNER_TEMP/previous.zip"
+          KODI_TRACE=1 xvfb-run -a -s "-screen 0 1280x720x24" /usr/bin/python3 integrations/kodi/playback/upgrade.py "$RUNNER_TEMP/previous.zip"
+      - name: Check the same installer and upgrade on Debian 13
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p integrations/kodi/playback/results/debian
+          docker run --rm -v "$PWD/integrations/kodi:/input:ro" \
+            -v "$RUNNER_TEMP/previous.zip:/previous.zip:ro" \
+            -v "$PWD/integrations/kodi/playback/results/debian:/output" \
+            debian:trixie-slim bash -eu -c '
+              export DEBIAN_FRONTEND=noninteractive
+              apt-get -o Acquire::Retries=2 update -qq
+              apt-get -o Acquire::Retries=2 install -y --no-install-recommends \
+                kodi libgl1-mesa-dri xvfb xauth xdotool pulseaudio pulseaudio-utils python3 >/dev/null
+              useradd --create-home kodi-test
+              cd /home/kodi-test
+              mkdir playback
+              cp /input/service.factrack-*.zip .
+              cp /input/playback/{driver,upgrade}.py playback/
+              chown kodi-test playback
+              trap "cp -R playback/results/. /output/" EXIT
+              runuser -u kodi-test -- bash -eu -c "
+                pulseaudio --start --exit-idle-time=-1
+                export PULSE_SERVER=\$(pactl info | sed -n \"s/^Server String: //p\")
+                export PULSE_COOKIE=\$HOME/.config/pulse/cookie
+                xvfb-run -a -s \"-screen 0 1280x720x24\" python3 playback/upgrade.py /previous.zip
+              "
+            '
       - uses: actions/upload-artifact@v6
         if: always()
         with:
