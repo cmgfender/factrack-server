@@ -376,6 +376,11 @@ def run():
     player.play(str(HOME / "Series [imdbid-tt0903747]/Season 01/S01E01.mkv"))
     wait_for(player.isPlayingVideo, "start episode")
     wait_for(lambda: player.getTime() > 5, "episode playback clock")
+    # The actual matching dialogue starts twelve seconds later on this copy.
+    # At five seconds only a reader using the wrong clock would show the card.
+    step("episode-early")
+    assert player.getTime() < 13, "Missed the interval before the shifted card"
+    wait_for(lambda: player.getTime() > 15.5, "shifted episode playback clock", seconds=16)
     step("episode")
     player.stop()
     wait_for(lambda: not player.isPlayingVideo(), "stop episode")

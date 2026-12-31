@@ -253,6 +253,88 @@ class Playback(unittest.TestCase):
                                  ["smb://share/Film.en.srt", "smb://share/Film.en.full.sdh.vtt"])
                 self.assertEqual(request.call_count, 1)
 
+    def test_unrelated_subtitle_does_not_hide_a_verified_match(self):
+        line = "Someone took the last train home."
+        track = {"notes": [dict(NOTE, start_ms=11000, anchor={"text": line, "cue_start_ms": 10000})]}
+        other = "1\n00:00:01,000 --> 00:00:05,000\nPresents a feature film.\n"
+        good = "WEBVTT\n\n00:22.000 --> 00:24.000\n" + line + "\n"
+        files = ["Film.en.srt", "Film.en.sdh.vtt", "Film.fr.srt"]
+        self.vfs.listdir.return_value = ([], files)
+        for server in ("", "http://local"):
+            for skip in range(3):
+                with self.subTest(server=server, skip=skip), patch.object(
+                        self.s, "read", side_effect=[other] * skip + [good]) as read, patch.object(
+                            client, "_get_json", return_value=track) as request:
+                    self.player.load(0, "/films/Film.mkv", INFO, None, "medium", True, server)
+                    self.assertEqual([n["start_ms"] for n in self.player.notes], [23000])
+                    self.assertEqual([Path(c.args[0]).name for c in read.call_args_list], files[:skip + 1])
+                    self.assertEqual(request.call_count, 1)
+                    self.assertIn("with subtitle timing", self.kodi.log.call_args.args[0])
+
+    def test_unrelated_subtitles_keep_runtime_and_stop_after_three_files(self):
+        track = {"notes": [dict(NOTE, start_ms=431000, anchor={"text": "Someone took the last train home."})],
+                 "reference": {"edition": "Extended", "runtime_ms": 1500000},
+                 "editions": [{"edition": "Short", "runtime_ms": 1200000,
+                               "map": [[300000, 1500000, -300000]]}]}
+        self.vfs.listdir.return_value = ([], [f"Film.en.{i}.srt" for i in range(5)])
+        other = "1\n00:00:12,000 --> 00:00:13,000\nUnrelated dialogue here.\n"
+        with patch.object(self.s, "read", return_value=other) as read, patch.object(
+                client, "_get_json", return_value=track) as request:
+            self.player.load(0, "/films/Film.mkv", INFO, 1200000, "medium", True, "")
+            self.assertEqual([n["start_ms"] for n in self.player.notes], [131000])
+            self.assertEqual(read.call_count, 3)
+            self.assertEqual(request.call_count, 1)
+            self.assertNotIn("subtitle timing", self.kodi.log.call_args.args[0])
+
+    def test_stop_while_waiting_for_track_prevents_further_sidecar_reads(self):
+        self.vfs.listdir.return_value = ([], ["Film.en.srt", "Film.en.sdh.srt"])
+        other = "1\n00:00:12,000 --> 00:00:13,000\nUnrelated dialogue here.\n"
+
+        def reply(*args, **kwargs):
+            self.player.onPlayBackStopped()
+            return {"notes": [dict(NOTE, anchor={"text": "Someone took the last train home."})]}
+
+        with patch.object(self.s, "read", return_value=other) as read, patch.object(
+                client, "_get_json", side_effect=reply):
+            self.player.load(0, "/films/Film.mkv", INFO, None, "medium", False, "http://local")
+            read.assert_called_once_with("/films/Film.en.srt")
+            self.assertEqual(self.player.notes, [])
+
+    def test_corroborated_subtitle_timing_needs_no_more_reads(self):
+        # Regular one-minute intervals also fit the next minute's dialogue.
+        # Unevenly spaced cues give a single unambiguous shift.
+        starts = [i * 60000 + i * i * 1000 for i in range(1, 13)]
+        track = {"notes": [dict(NOTE, id=str(ms), start_ms=ms + 1000,
+                                anchor={"text": "A line of dialogue.", "cue_start_ms": ms})
+                           for ms in starts]}
+        translated = "\n".join(f"{i}\n{client.fmt(ms + 4000)} --> {client.fmt(ms + 6000)}\nUn texte différent.\n"
+                               for i, ms in enumerate(starts, 1))
+        self.vfs.listdir.return_value = ([], ["Film.en.srt", "Film.fr.srt"])
+        with patch.object(self.s, "read", return_value=translated) as read, patch.object(
+                client, "_get_json", return_value=track):
+            self.player.load(0, "/films/Film.mkv", INFO, None, "medium", True, "http://local")
+            self.assertEqual([n["start_ms"] for n in self.player.notes], [ms + 5000 for ms in starts])
+            read.assert_called_once_with("/films/Film.en.srt")
+            self.assertIn("with subtitle timing", self.kodi.log.call_args.args[0])
+
+    def test_ambiguous_subtitle_clock_yields_to_verifiable_dialogue(self):
+        # Repeated one-minute gaps could be a shift of +4 or -56 seconds.
+        minutes = range(1, 13)
+        track = {"notes": [dict(NOTE, id=str(i), start_ms=i * 60000 + 1000,
+                                anchor={"text": f"Train number {i} arrives.", "cue_start_ms": i * 60000})
+                           for i in minutes]}
+        unrelated = "\n".join(f"{i}\n00:{i:02}:04,000 --> 00:{i:02}:06,000\nUn texte différent.\n"
+                              for i in minutes)
+        good = "\n".join(f"{i}\n00:{i:02}:12,000 --> 00:{i:02}:14,000\nTrain number {i} arrives.\n"
+                         for i in minutes)
+        self.vfs.listdir.return_value = ([], ["Film.en.srt", "Film.en.sdh.srt"])
+        with patch.object(self.s, "read", side_effect=[unrelated, good]) as read, patch.object(
+                client, "_get_json", return_value=track) as request:
+            self.player.load(0, "/films/Film.mkv", INFO, None, "medium", True, "http://local")
+            self.assertEqual([n["start_ms"] for n in self.player.notes], [i * 60000 + 13000 for i in minutes])
+            self.assertEqual(read.call_count, 2)
+            self.assertEqual(request.call_count, 1)
+
     def test_stop_during_a_failed_subtitle_read_cancels_further_attempts(self):
         self.vfs.listdir.return_value = ([], ["Film.en.srt", "Film.en.sdh.srt", "Film.fr.srt"])
 
@@ -269,10 +351,12 @@ class Playback(unittest.TestCase):
     def test_subtitle_retries_are_bounded_and_stop_at_first_dialogue(self):
         self.vfs.listdir.return_value = ([], [f"Film.en.{i}.srt" for i in range(50)])
         with patch.object(self.s, "read", return_value=None) as read:
-            self.assertEqual(self.s.identify("/films/Film.mkv", INFO), (MOVIE, None))
+            which, options = self.s.identify("/films/Film.mkv", INFO)
+            self.assertEqual(which, MOVIE)
+            self.assertIsNone(next(options, None))
             self.assertEqual(read.call_count, 3)
         with patch.object(self.s, "read", return_value="1\n00:00:01,000 --> 00:00:02,000\nHello\n") as read:
-            self.assertTrue(self.s.identify("/films/Film.mkv", INFO)[1])
+            self.assertTrue(next(self.s.identify("/films/Film.mkv", INFO)[1]))
             self.assertEqual(read.call_count, 1)
 
     def test_unavailable_server_falls_back_to_community(self):
@@ -353,7 +437,7 @@ class Playback(unittest.TestCase):
         with patch.object(client, "fetch_track", return_value={"notes": raw}) as fetch:
             notes, fitted = self.title.facts(MOVIE, subtitles="WEBVTT\n\n00:01.000 --> 00:03.000\nHello\n")
         self.assertEqual([n["id"] for n in notes], ["a", "b"])
-        self.assertTrue(fitted)
+        self.assertFalse(fitted)  # Parsed text alone is not evidence of a timing match.
         self.assertFalse(fetch.call_args.kwargs["spoilers"])
         self.assertIsNone(fetch.call_args.kwargs["duration_ms"])
         self.assertEqual(fetch.call_args.kwargs["source"], "community")

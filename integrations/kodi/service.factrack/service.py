@@ -102,6 +102,19 @@ def metadata(player):
     return (kind, imdb, series_id(tag) if kind == "episode" else "", season, episode), duration
 
 
+def dialogue_options(folder, names, current):
+    """Open the next sidecar only if the previous one could not time the facts."""
+    for selected in names:
+        if current is not None and not current():
+            break
+        try:
+            cues = title_mod.dialogue_cues(read(f"{folder}/{selected}"))
+        except (ValueError, OverflowError):
+            continue
+        if cues:
+            yield cues
+
+
 def identify(path, info, server=False, current=None):
     which = title_mod.which(path, *info)
     fallback = title_mod.server_title(info) if server and not which else None
@@ -127,15 +140,8 @@ def identify(path, info, server=False, current=None):
         return None, None
     try:
         _, names = xbmcvfs.listdir(folder + "/")
-        # A partial download or a stale share entry must not mask a working
-        # subtitle. Limit reads on remote shares and parse each file only once.
-        for selected in title_mod.dialogue_files(name, names)[:3]:
-            if current is not None and not current():
-                break
-            cues = title_mod.dialogue_cues(read(f"{folder}/{selected}"))
-            if cues:
-                return which, cues
-        return which, None
+        selected = title_mod.dialogue_files(name, names)[:3]
+        return which, dialogue_options(folder, selected, current) if selected else None
     except Exception:
         # Timing by runtime is still possible if a share denies directory listings.
         return which, None
@@ -259,14 +265,15 @@ class Player(xbmc.Player):
                 log("Facts unavailable (" + type(exc).__name__ + ")", xbmc.LOGWARNING)
 
     def load(self, session, path, info, duration, level, spoilers, address):
-        which, subtitles = identify(path, info, server=bool(address), current=lambda: self.snapshot()[0] == session)
+        which, options = identify(path, info, server=bool(address), current=lambda: self.snapshot()[0] == session)
         if not which:
             log("No reliable movie or series ID")
             return
+        subtitles = next(options, None) if options else None
         with self.lock:
             if session != self.session:
                 return
-        notes, fitted = title_mod.facts(which, level, spoilers, address, subtitles, duration)
+        notes, fitted = title_mod.facts(which, level, spoilers, address, subtitles, duration, options or ())
         with self.lock:
             if session != self.session:
                 return

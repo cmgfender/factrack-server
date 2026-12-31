@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Iterable
 from http.client import HTTPException
+from itertools import chain
 from urllib.parse import urlsplit
 
 from . import factrack_client as fk
@@ -189,10 +191,12 @@ def server_track(server, key, level, spoilers, timeout=20):
 
 
 def facts(title: dict, level: str = "medium", spoilers: bool = False, server: str = "",
-          subtitles: str | list[dict] | None = None, duration_ms: int | None = None) -> tuple[list[dict], bool]:
+          subtitles: str | list[dict] | None = None, duration_ms: int | None = None,
+          alternatives: Iterable[list[dict]] = ()) -> tuple[list[dict], bool]:
     """The facts to show, and whether they are timed to this copy's own dialogue. With a server its facts are added to
     the community's; when it doesn't answer, the community's still come."""
     cues = subtitles if isinstance(subtitles, list) else dialogue_cues(subtitles)
+    fitted = False
     track = None
     if server:
         key = fk.title_path(title["imdb"], title["season"], title["episode"])
@@ -205,16 +209,24 @@ def facts(title: dict, level: str = "medium", spoilers: bool = False, server: st
         if not imdb_id(title["imdb"]):
             return [], False
         track = fk.fetch_track(title["imdb"], title["season"], title["episode"], level=level, spoilers=spoilers,
-                               source="community", cues=cues or None, duration_ms=duration_ms)
-    elif cues:
-        # If the dialogue does not match, sync can still identify a known cut.
-        track = fk.sync(track, cues, duration_ms=duration_ms)[0]
-    elif duration_ms:
+                               source="community", duration_ms=None if cues else duration_ms)
+    elif duration_ms and not cues:
         track = fk.to_cut(track, None, duration_ms)[0]
+    if cues and isinstance(track, dict) and isinstance(track.get("notes"), list):
+        # Sync each candidate against the original track. A parsed subtitle can
+        # be unrelated, and a runtime match alone says nothing about dialogue.
+        original = track
+        for candidate in chain((cues,), alternatives):
+            track, report = fk.sync(original, candidate, duration_ms=duration_ms)
+            if report.get("anchored") or report.get("timing_matches"):
+                fitted = True
+                break
+            if not any(fk.usable(n) and n.get("anchor") for n in original["notes"]):
+                break
     raw = track.get("notes") if isinstance(track, dict) else None
     notes = [n for n in raw or [] if fk.usable(n) and n["text"].strip()
              and (spoilers or n.get("spoiler") is not True)]
-    return sorted(notes, key=lambda n: n["start_ms"]), bool(cues)
+    return sorted(notes, key=lambda n: n["start_ms"]), fitted
 
 
 def showing(notes: list[dict], at_ms: int) -> dict | None:

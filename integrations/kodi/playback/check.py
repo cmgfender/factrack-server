@@ -70,6 +70,7 @@ class Tracks(http.server.BaseHTTPRequestHandler):
             notes[0]["text"] = "Workshop fact. The cabin was made from painted cardboard."
         if path.endswith("s01e01"):
             notes[0]["text"] = "Episode fact. The cafe was built on a soundstage."
+            notes[0]["anchor"] = {"text": "Le studio ouvre ses portes.", "cue_start_ms": 1000}
             diary = {"name": "Production diary", "url": "https://example.org/diary"}
             address = "https://example.org/" + "archive/" * 11 + "storyboard"
             notes[0]["sources"] = [dict(diary, quote="The construction started in May."),
@@ -141,7 +142,7 @@ def inspect_frame(stage, path):
         return 0
     # Skip Kodi's seek bar. The top card starts 85 units down a 1080-unit grid.
     crop = frame.crop((int(.04 * w), int(85 * h / 1080), int(.60 * w), int(.43 * h)))
-    if stage in ("episode", "library-episode", "provider-movie", "upgrade-card"):
+    if stage in ("episode-early", "episode", "library-episode", "provider-movie", "upgrade-card"):
         crop = frame.crop((int(.04 * w), int(.50 * h), int(.60 * w), int(.86 * h)))
     # No texture or white pixels in the source movie. Look for the overlay lettering.
     count = sum(min(rgb) > 180 for rgb in crop.getdata())
@@ -159,7 +160,7 @@ def inspect_frame(stage, path):
         if expect:
             assert expect in " ".join(result.split()), result
         else:
-            assert not any(key in result for key in ("skyline", "single shot", "factrack")), result
+            assert not any(key in result for key in ("skyline", "single shot", "soundstage", "factrack")), result
     print(stage, "bright pixels", count, flush=True)
     return count
 
@@ -251,14 +252,15 @@ def run(home, server):
     episodes = home / "Series [imdbid-tt0903747]/Season 01"
     episodes.mkdir(parents=True)
     (episodes / "S01E01.mkv").write_bytes(server.video)
-    # Skip a broken English download, a lyrics track and a different cut. Only this episode's
-    # UTF-16 dialogue (with legacy CR endings) supplies a valid timing cue.
+    # The first parseable subtitle has no matching dialogue. Only this episode's
+    # UTF-16 file (with legacy CR endings) can confirm the clock.
     (episodes / "S01E01.Extended.mkv").write_bytes(server.video)
     (episodes / "S01E01.Extended.en.srt").write_text("No timing cues\n")
     (episodes / "S01E01.en.srt").write_text("Incomplete download\n")
+    (episodes / "S01E01.en.sdh.srt").write_text("1\n00:00:01,000 --> 00:00:02,000\nThe movie begins.\n")
     (episodes / "S01E01.en.lyrics.srt").write_text("No dialogue\n")
     (episodes / "S01E01.fr.srt").write_bytes(
-        "1\r00:00:01,000 --> 00:00:03,000\rLe studio ouvre ses portes.\r".encode("utf-16"))
+        "1\r00:00:13,000 --> 00:00:15,000\rLe studio ouvre ses portes.\r".encode("utf-16"))
     (home / "Sample.Factrack.zxx.srt").write_text("1\n00:00:01,000 --> 00:01:20,000\nSubtitle fact\n")
     (home / "Dialogue.en.srt").write_text("1\n00:00:01,000 --> 00:01:20,000\nNormal dialogue\n")
     env = dict(os.environ, HOME=str(home), LIBGL_ALWAYS_SOFTWARE="1", KODI_AE_SINK="PULSE", LP_NUM_THREADS="2")
@@ -288,8 +290,8 @@ def run(home, server):
             if stage in (*PAGES, "outage", "sample-library", "sample-matrix", "sample-list", "sample-card",
                          "controls", "controls-closed", "fast-forward", "normal-speed",
                          "dialogue", "rewound", "enabled", "disabled",
-                         "first", "gap", "second", "paused", "resumed", "subtitles", "cards", "stream", "episode",
-                         "library-episode", "provider-movie") and stage not in frames:
+                         "first", "gap", "second", "paused", "resumed", "subtitles", "cards", "stream",
+                         "episode-early", "episode", "library-episode", "provider-movie") and stage not in frames:
                 # Acknowledge the saved frame immediately. Running OCR here
                 # consumes the driver's capture deadline while the film plays.
                 started = time.monotonic()
@@ -317,7 +319,7 @@ def run(home, server):
         # The OSD has its own white labels. Check the missing card words in
         # capture(), and test brightness only in frames without Kodi controls.
         assert {"controls", "fast-forward"} <= counts.keys()
-        assert max(counts[k] for k in ["gap", "paused", "subtitles", "disabled"]) < 100, counts
+        assert max(counts[k] for k in ["gap", "paused", "subtitles", "disabled", "episode-early"]) < 100, counts
         print("Kodi playback passed")
     finally:
         if FILM:
