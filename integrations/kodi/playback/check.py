@@ -24,6 +24,7 @@ SAMPLES = [("tt0078748", "Alien"), ("tt0090605", "Aliens"), ("tt2543164", "Arriv
 FILM = os.environ.get("KODI_SCREEN_SAMPLES")
 PAGES = {"scroll": "festival", "restored": "festival", "code": "studio stories",
          "search": "the courtyard", "sources": "community", "preferences": "show facts",
+         "refreshed": "1004 titles",
          "local": "city lights", "play": "play in kodi", "demo": "sample timeline",
          "home": "my kodi library", "movies": "city lights", "details": "browse timeline",
          "timeline": "single shot", "nextfact": "skyline", "shows": "studio stories",
@@ -115,7 +116,12 @@ def inspect_frame(stage, path):
     if stage in ("outage", "sample-library", "sample-matrix", "sample-list"):
         return 0
     if stage in PAGES:
-        if stage in ("home", "movies", "local", "details", "play", "shows", "episodes", "search", "code"):
+        if stage == "refreshed":
+            # Check the count inside the section heading, away from Kodi's toast area.
+            header = frame.crop((int(.05*w), int(.17*h), int(.54*w), int(.23*h))).convert("L")
+            path, mode = RESULTS / "heading.png", "7"
+            header.point(lambda pixel: 255 if pixel < 115 else 0).save(path)
+        elif stage in ("home", "movies", "local", "details", "play", "shows", "episodes", "search", "code"):
             # The focused label is dark on coral. Reading the entire dark
             # window as one block drops this line. Isolate the selected text.
             selected = frame.crop((int(.063*w), int(.242*h), int(.394*w), int(.325*h))).getchannel("R")
@@ -123,9 +129,11 @@ def inspect_frame(stage, path):
             selected.resize((selected.width * 2, selected.height * 2)).save(RESULTS / "selection.png")
             path, mode = RESULTS / "selection.png", "7"
         else:
-            path, mode = RESULTS / (stage + ".png"), "11"
+            mode = "11"
         result = subprocess.check_output(["tesseract", str(path), "stdout", "--psm", mode], text=True).lower()
         print(stage, "visible words", " ".join(result.split()), flush=True)
+        if stage in ("demo", "preferences") and "1004 titles" in " ".join(result.split()):
+            UNREADABLE.append((stage, "catalog notification covered another screen"))
         if stage == "credits" and "storyboard" not in result:
             UNREADABLE.append((stage, "end of long web address"))
         if PAGES[stage] not in " ".join(result.split()):

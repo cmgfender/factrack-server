@@ -78,7 +78,7 @@ class Browser(xbmcgui.WindowXML):
         elif self.pages:
             self.render()
 
-    def home(self, position=0, community=False):
+    def home(self, position=0, community=False, entries=None):
         settings = xbmcaddon.Addon()
         self.enabled = settings.getSetting("enabled") != "false"
         self.level = settings.getSetting("level") or "medium"
@@ -92,7 +92,7 @@ class Browser(xbmcgui.WindowXML):
             xbmcgui.Dialog().ok("Check the server address", "Open Settings to fix the address. Using Community for now.")
         self.server = "" if community else self.address
         self.source = "My server" if self.server else "Community"
-        self.entries = self.local = None
+        self.entries, self.local = entries, None
         self.pages = []
         self.push("Factrack", "DISCOVER", [
             Row("My Kodi library", "", "WATCH WITH FACTS",
@@ -127,6 +127,9 @@ class Browser(xbmcgui.WindowXML):
         status = self.level.capitalize() + " cards" if self.enabled else "Cards off"
         self.getControl(101).setLabel(heading)
         self.getControl(102).setLabel(self.source + "    /    " + status)
+        # A Kodi notification outlives this screen and can obscure Settings.
+        if len(self.pages) == 1 and self.entries is not None:
+            section = count(len(self.entries), "title").upper() + " IN CATALOG"
         self.getControl(103).setLabel(section)
         confirm = "Read in full" if rows[0].action == "read" else "Select"
         back = "Exit" if len(self.pages) == 1 else "Return"
@@ -237,9 +240,7 @@ class Browser(xbmcgui.WindowXML):
             address = self.server if action == "refresh" else (self.address if action == "server" else "")
             entries = self.load("Checking the catalog…", lambda: catalog.load(address))
             if entries is not None:
-                self.home(1, community=not address)
-                self.entries = entries
-                xbmcgui.Dialog().notification(self.source, count(len(entries), "title"))
+                self.home(1, community=not address, entries=entries)
         elif action == "demo":
             self.show_notes("Try a card", [
                 {"text": text, "start_ms": start * 1000, "origin": "human"} for start, text in [

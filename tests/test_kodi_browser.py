@@ -359,6 +359,29 @@ class BrowserTests(unittest.TestCase):
                 self.choose("Movies")
                 self.assertEqual(self.window.pages[-1][2][0].data, self.movie)
 
+    def test_catalog_total_stays_on_home_and_never_covers_settings(self):
+        heading = Mock()
+        menu = self.window.menu
+        other = Mock()
+        self.window.getControl.side_effect = lambda n: {103: heading, 90: menu}.get(n, other)
+        self.preferences["server"] = "localhost:8642"
+        self.window.home()
+        heading.setLabel.assert_called_with("DISCOVER")
+        for choice, entries, expected in (("Community", [self.movie], "1 TITLE IN CATALOG"),
+                                          ("My server", [self.movie, self.episode], "2 TITLES IN CATALOG"),
+                                          ("Refresh catalog", [], "0 TITLES IN CATALOG")):
+            self.choose("Fact sources")
+            with patch.object(self.c, "load", return_value=entries):
+                self.choose(choice)
+            heading.setLabel.assert_called_with(expected)
+            self.choose("Try a card")
+            heading.setLabel.assert_called_with("SAMPLE TIMELINE")
+            self.back()
+            heading.setLabel.assert_called_with(expected)
+        self.choose("Settings")
+        heading.setLabel.assert_called_with("DISCOVER")
+        self.gui.Dialog().notification.assert_not_called()
+
     def test_successful_refresh_replaces_cache_and_invalidates_matches(self):
         self.window.entries, self.window.local = [self.movie], {"old": []}
         self.choose("Fact sources")

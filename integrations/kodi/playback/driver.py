@@ -104,6 +104,7 @@ def browser():
     press("Down")
     press("Select")
     wait_for(lambda: xbmc.getInfoLabel("Container(90).ListItem.Label") == "Movies", "source refresh")
+    step("refreshed")
     for _ in range(4):
         press("Down")
     press("Select")
