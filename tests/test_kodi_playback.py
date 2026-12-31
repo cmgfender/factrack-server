@@ -253,6 +253,52 @@ class Playback(unittest.TestCase):
                                  ["smb://share/Film.en.srt", "smb://share/Film.en.full.sdh.vtt"])
                 self.assertEqual(request.call_count, 1)
 
+    @staticmethod
+    def shared_dialogue():
+        lines = ["The last train leaves at midnight.", "The garden gate is painted blue.",
+                 "Sam keeps two cats on the boat.", "Bring me the new telephone directory."]
+        track = {"notes": [dict(NOTE, id=str(i), start_ms=i * 60000 + 1000,
+                                anchor={"text": line, "cue_start_ms": i * 60000, "near": [
+                                    {"text": "Another line in the same scene.", "cue_start_ms": i * 60000 + 3000}]})
+                           for i, line in enumerate(lines, 1)]}
+
+        def subtitles(count, delta):
+            return "\n".join(f"{i}\n00:{i:02}:{delta:02},000 --> 00:{i:02}:{delta + 2:02},000\n{line}\n"
+                             for i, line in enumerate(lines[:count], 1))
+        return track, subtitles
+
+    def test_shared_line_does_not_block_stronger_dialogue(self):
+        track, subtitles = self.shared_dialogue()
+        self.vfs.listdir.return_value = ([], ["Film.en.srt", "Film.en.sdh.srt", "Film.fr.srt"])
+        for source in ("", "http://local"):
+            for count in (1, 2):
+                with self.subTest(source=source, count=count), patch.object(
+                        self.s, "read", side_effect=[subtitles(count, 2), subtitles(4, 12)]) as read, patch.object(
+                        client, "_get_json", return_value=track) as request:
+                    self.player.load(0, "/films/Film.mkv", INFO, None, "medium", True, source)
+                    self.assertEqual([n["start_ms"] for n in self.player.notes], [73000, 133000, 193000, 253000])
+                    self.assertEqual(read.call_count, 2)
+                    self.assertEqual(request.call_count, 1)
+
+    def test_possible_shorter_cut_keeps_its_matches_unless_corroborated(self):
+        track, subtitles = self.shared_dialogue()
+        self.vfs.listdir.return_value = ([], ["Film.en.srt", "Film.en.sdh.srt", "Film.fr.srt"])
+        with patch.object(self.s, "read", side_effect=[subtitles(2, 2), subtitles(1, 12),
+                          "1\n00:00:02,000 --> 00:00:04,000\nSomething else.\n"]) as read, patch.object(
+                client, "_get_json", return_value=track):
+            self.player.load(0, "/films/Film.mkv", INFO, None, "medium", True, "")
+            self.assertEqual([n["start_ms"] for n in self.player.notes], [63000, 123000])
+            self.assertEqual(read.call_count, 3)
+
+    def test_strong_first_match_keeps_cut_and_skips_other_files(self):
+        track, subtitles = self.shared_dialogue()
+        self.vfs.listdir.return_value = ([], ["Film.en.srt", "Film.en.sdh.srt"])
+        with patch.object(self.s, "read", return_value=subtitles(3, 2)) as read, patch.object(
+                client, "_get_json", return_value=track):
+            self.player.load(0, "/films/Film.mkv", INFO, None, "medium", True, "")
+            self.assertEqual([n["start_ms"] for n in self.player.notes], [63000, 123000, 183000])
+            self.assertEqual(read.call_count, 1)
+
     def test_unrelated_subtitle_does_not_hide_a_verified_match(self):
         line = "Someone took the last train home."
         track = {"notes": [dict(NOTE, start_ms=11000, anchor={"text": line, "cue_start_ms": 10000})]}

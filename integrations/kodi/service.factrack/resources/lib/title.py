@@ -220,13 +220,27 @@ def facts(title: dict, level: str = "medium", spoilers: bool = False, server: st
         # Sync each candidate against the original track. A parsed subtitle can
         # be unrelated, and a runtime match alone says nothing about dialogue.
         original = track
+        partial = None
         for candidate in chain((cues,), alternatives):
             track, report = fk.sync(original, candidate, duration_ms=duration_ms)
-            if report.get("anchored") or report.get("timing_matches"):
+            if report.get("timing_matches") and partial is None:
                 fitted = True
                 break
+            if report.get("anchored"):
+                # Two films can share dialogue, especially remakes. If a match
+                # hides at least half the cards, keep it as a possible shorter
+                # cut, but let a clear majority of matching lines beat it.
+                kept = len(track["notes"])
+                hidden = len(report["hidden"])
+                if kept > hidden and (partial is None or 2 * report["anchored"] > kept + hidden):
+                    fitted = True
+                    break
+                if partial is None:
+                    partial = track
             if not any(fk.usable(n) and n.get("anchor") for n in original["notes"]):
                 break
+        if not fitted and partial is not None:
+            track, fitted = partial, True
     raw = track.get("notes") if isinstance(track, dict) else None
     notes = [n for n in raw or [] if fk.usable(n) and n["text"].strip()
              and (spoilers or n.get("spoiler") is not True)]
