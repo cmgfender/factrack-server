@@ -1,0 +1,117 @@
+"""Play a generated video in a fresh Linux Kodi profile on an isolated X display."""
+import http.server
+import json
+import os
+import signal
+import subprocess
+import tempfile
+import threading
+import time
+import zipfile
+from pathlib import Path
+
+from PIL import ImageGrab
+
+HERE = Path(__file__).resolve().parent
+RESULTS = HERE / "results"
+RESULTS.mkdir(exist_ok=True)
+REQUESTS = []
+
+
+class Tracks(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        REQUESTS.append(self.path)
+        if self.path.split("?")[0] != "/api/v1/tracks/movies/tt0133093":
+            return self.send_error(404)
+        notes = [{"id": str(start), "text": text, "start_ms": start * 1000, "duration_ms": 26000,
+                  "origin": "human", "reviewed": True} for start, text in [
+                      (1, "First fact. A single shot took the crew three days to film."),
+                      (47, "Second fact. The skyline is a miniature built by hand.")]]
+        body = json.dumps({"notes": notes}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def contents(path):
+    return path.read_text(errors="replace") if path.exists() else ""
+
+
+def capture(stage):
+    frame = ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).convert("RGB")
+    frame.save(RESULTS / (stage + ".png"))
+    w, h = frame.size
+    crop = frame.crop((w // 20, h // 16, int(.60 * w), int(.38 * h)))
+    # No texture or white pixels in the source movie. Look for the overlay lettering.
+    count = sum(min(rgb) > 180 for rgb in crop.getdata())
+    print(stage, "bright pixels", count, flush=True)
+    return count
+
+
+def run(home, address):
+    profile = home / ".kodi"
+    keymaps = profile / "userdata/keymaps"
+    keymaps.mkdir(parents=True)
+    (keymaps / "test.xml").write_text(
+        "<keymap><global><keyboard><f7>RunScript(" + str(home / "driver.py") +
+        ")</f7></keyboard></global></keymap>")
+    (home / "driver.py").write_bytes((HERE / "driver.py").read_bytes())
+    (home / "address").write_text(address)
+    package, = HERE.parent.glob("service.factrack-*.zip")
+    with zipfile.ZipFile(package) as archive:
+        assert archive.testzip() is None
+        archive.extractall(profile / "addons")
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
+                    "color=c=0x244060:s=640x360:d=90:r=24", "-c:v", "mpeg4", "-g", "12",
+                    str(home / "Sample [imdbid-tt0133093].mkv")], check=True)
+    env = dict(os.environ, HOME=str(home), LIBGL_ALWAYS_SOFTWARE="1", KODI_AE_SINK="NULL")
+    kodi = subprocess.Popen(["kodi", "--windowing=x11", "-fs"], env=env, start_new_session=True)
+    counts = {}
+    try:
+        deadline = time.monotonic() + 100
+        send = time.monotonic() + 7
+        while time.monotonic() < deadline:
+            time.sleep(.25)
+            if kodi.poll() is not None:
+                raise RuntimeError("Kodi exited with " + str(kodi.returncode))
+            if time.monotonic() >= send and not (home / "started").exists():
+                subprocess.run(["xdotool", "key", "F7"], check=True)
+                send = time.monotonic() + 4
+            if (home / "problem").exists():
+                raise RuntimeError(contents(home / "problem"))
+            stage = contents(home / "stage")
+            if stage == "done":
+                break
+            if stage in ("first", "gap", "second", "paused", "resumed") and stage not in counts:
+                counts[stage] = capture(stage)
+                (home / ("seen-" + stage)).touch()
+        else:
+            raise RuntimeError("Kodi did not finish the walkthrough")
+        assert REQUESTS and "source=both" in REQUESTS[0], REQUESTS
+        assert min(counts[k] for k in ["first", "second", "resumed"]) > 150, counts
+        assert max(counts[k] for k in ["gap", "paused"]) < 100, counts
+        print("Kodi playback passed")
+    finally:
+        capture("last")
+        if kodi.poll() is None:
+            os.killpg(kodi.pid, signal.SIGTERM)
+            try:
+                kodi.wait(timeout=6)
+            except subprocess.TimeoutExpired:
+                os.killpg(kodi.pid, signal.SIGKILL)
+                kodi.wait()
+        log = contents(profile / "temp/kodi.log")
+        (RESULTS / "kodi.log").write_text(log)
+        print("\n".join(line for line in log.splitlines() if any(key in line.lower()
+                        for key in ("factrack", "error", "kodi test", "starting kodi", "driver.py")))[-4000:])
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as temp, http.server.HTTPServer(("127.0.0.1", 0), Tracks) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            run(Path(temp), "http://127.0.0.1:" + str(server.server_port))
+        finally:
+            server.shutdown()
