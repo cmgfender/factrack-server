@@ -101,6 +101,13 @@ def timeline(entry, server, level, spoilers):
                    and (spoilers or n.get("spoiler") is not True)), key=lambda note: note["start_ms"])
 
 
+def category(note):
+    key = note.get("category")
+    if isinstance(key, str) and key != "other":
+        return client.CATEGORIES.get(key)
+    return None
+
+
 def clock(ms):
     minutes, seconds = divmod(ms // 1000, 60)
     hours, minutes = divmod(minutes, 60)

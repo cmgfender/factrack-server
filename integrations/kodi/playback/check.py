@@ -47,7 +47,8 @@ class Tracks(http.server.BaseHTTPRequestHandler):
                          "/api/v1/tracks/tv/tt0903747/s01e01"):
             return self.send_error(404)
         notes = [{"id": str(start), "text": text, "start_ms": start * 1000, "duration_ms": 26000,
-                  "origin": "human", "reviewed": True} for start, text in [
+                  "origin": "human", "reviewed": True,
+                  "category": "production" if start == 1 else "location"} for start, text in [
                       (1, "First fact. A single shot took the crew three days to film."),
                       (47, "Second fact. The skyline is a miniature built by hand.")]]
         if path.endswith("tt0111161"):
@@ -75,8 +76,16 @@ def capture(stage):
     frame.save(RESULTS / (stage + ".png"))
     w, h = frame.size
     if stage in PAGES:
-        result = subprocess.check_output(["tesseract", str(RESULTS / (stage + ".png")), "stdout",
-                                          "--psm", "11"], text=True).lower()
+        if stage in ("home", "movies", "local", "details", "play", "shows", "episodes"):
+            # The focused label is dark on coral. Reading the entire dark
+            # window as one block drops this line. Isolate the selected text.
+            selected = frame.crop((int(.063*w), int(.242*h), int(.394*w), int(.325*h))).getchannel("R")
+            selected = selected.point(lambda pixel: 255 if pixel >= 115 else 0)
+            selected.resize((selected.width * 2, selected.height * 2)).save(RESULTS / "selection.png")
+            path, mode = RESULTS / "selection.png", "7"
+        else:
+            path, mode = RESULTS / (stage + ".png"), "11"
+        result = subprocess.check_output(["tesseract", str(path), "stdout", "--psm", mode], text=True).lower()
         print(stage, "visible words", " ".join(result.split()), flush=True)
         if PAGES[stage] not in " ".join(result.split()):
             UNREADABLE.append((stage, PAGES[stage]))

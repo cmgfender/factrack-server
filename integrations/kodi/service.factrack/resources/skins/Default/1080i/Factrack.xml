@@ -11,11 +11,11 @@
       <left>96</left><top>60</top><width>66</width><height>66</height>
       <texture>special://home/addons/service.factrack/resources/icon.png</texture>
     </control>
-    <control type="label" id="101">
+    <control type="label" id="101"><aligny>center</aligny>
       <left>184</left><top>48</top><width>1050</width><height>90</height>
-      <font>font30</font><textcolor>FFF9F6F3</textcolor><scroll>true</scroll>
+      <font>font45_title</font><textcolor>FFF9F6F3</textcolor><scroll>true</scroll>
     </control>
-    <control type="label" id="102">
+    <control type="label" id="102"><aligny>center</aligny>
       <left>1250</left><top>55</top><width>574</width><height>77</height>
       <font>font13</font><align>right</align><textcolor>FFE3E2DE</textcolor>
     </control>
@@ -23,9 +23,9 @@
       <left>96</left><top>165</top><width>1728</width><height>2</height>
       <texture colordiffuse="FF34363C">ft-solid.png</texture>
     </control>
-    <control type="label" id="103">
+    <control type="label" id="103"><aligny>center</aligny>
       <left>102</left><top>183</top><width>935</width><height>67</height>
-      <font>font12</font><textcolor>FFFFAA85</textcolor>
+      <font>font25_title</font><textcolor>FFFFAA85</textcolor>
     </control>
     <control type="list" id="90">
       <left>96</left><top>261</top><width>923</width><height>686</height>
@@ -33,11 +33,11 @@
       <orientation>vertical</orientation><scrolltime>140</scrolltime>
       <onup>90</onup><ondown>90</ondown>
       <itemlayout width="923" height="98">
-        <control type="label">
+        <control type="label"><aligny>center</aligny>
           <left>32</left><top>0</top><width>640</width><height>90</height>
-          <font>font16</font><textcolor>FFF1EFED</textcolor><label>$INFO[ListItem.Label]</label>
+          <font>font14</font><textcolor>FFF1EFED</textcolor><label>$INFO[ListItem.Label]</label>
         </control>
-        <control type="label">
+        <control type="label"><aligny>center</aligny>
           <left>682</left><top>0</top><width>207</width><height>90</height>
           <font>font12</font><align>right</align><textcolor>FFB1B4BD</textcolor><label>$INFO[ListItem.Label2]</label>
         </control>
@@ -47,13 +47,13 @@
           <left>0</left><top>0</top><width>923</width><height>90</height>
           <texture border="22" colordiffuse="FFFF835D">ft-round.png</texture>
         </control>
-        <control type="label">
+        <control type="label"><aligny>center</aligny>
           <left>32</left><top>0</top><width>640</width><height>90</height>
-          <font>font16</font><textcolor>FF191419</textcolor><label>$INFO[ListItem.Label]</label><scroll>true</scroll>
+          <font>font32_title</font><textcolor>FF191419</textcolor><label>$INFO[ListItem.Label]</label><scroll>true</scroll>
         </control>
-        <control type="label">
+        <control type="label"><aligny>center</aligny>
           <left>682</left><top>0</top><width>207</width><height>90</height>
-          <font>font12</font><align>right</align><textcolor>FF321B14</textcolor><label>$INFO[ListItem.Label2]</label>
+          <font>font25_title</font><align>right</align><textcolor>FF321B14</textcolor><label>$INFO[ListItem.Label2]</label>
         </control>
       </focusedlayout>
     </control>
@@ -65,27 +65,27 @@
       <left>1080</left><top>206</top><width>744</width><height>236</height>
       <texture>ft-cinema.png</texture>
     </control>
-    <control type="label">
+    <control type="label"><aligny>center</aligny>
       <left>1126</left><top>454</top><width>650</width><height>66</height>
-      <font>font12</font><textcolor>FFFFAC88</textcolor><label>$INFO[Container(90).ListItem.Property(eyebrow)]</label>
+      <font>font25_title</font><textcolor>FFFFAC88</textcolor><label>$INFO[Container(90).ListItem.Property(eyebrow)]</label>
     </control>
     <control type="textbox">
       <left>1126</left><top>527</top><width>650</width><height>293</height>
-      <font>font16</font><textcolor>FFF9F7F6</textcolor><label>$INFO[Container(90).ListItem.Property(detail)]</label>
+      <font>font14</font><textcolor>FFF9F7F6</textcolor><label>$INFO[Container(90).ListItem.Property(detail)]</label>
     </control>
     <control type="image">
       <left>1126</left><top>837</top><width>650</width><height>2</height>
       <texture colordiffuse="FF404349">ft-solid.png</texture>
     </control>
-    <control type="label">
+    <control type="label"><aligny>center</aligny>
       <left>1126</left><top>848</top><width>650</width><height>75</height>
       <font>font12</font><textcolor>FFD5D6DD</textcolor><scroll>true</scroll><label>$INFO[Container(90).ListItem.Property(foot)]</label>
     </control>
-    <control type="label" id="104">
+    <control type="label" id="104"><aligny>center</aligny>
       <left>102</left><top>956</top><width>1290</width><height>68</height>
       <font>font12</font><textcolor>FFADB2BE</textcolor>
     </control>
-    <control type="label">
+    <control type="label"><aligny>center</aligny>
       <left>1450</left><top>956</top><width>372</width><height>68</height>
       <font>font12</font><align>right</align><textcolor>FFADB2BE</textcolor>
       <label>$INFO[Container(90).CurrentItem]   /   $INFO[Container(90).NumItems]</label>

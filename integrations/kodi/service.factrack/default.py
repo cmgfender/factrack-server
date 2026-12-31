@@ -85,7 +85,7 @@ class Browser(xbmcgui.WindowXML):
         self.pages = []
         self.push("Factrack", "DISCOVER", [
             Row("My Kodi library", "", "WATCH WITH FACTS",
-                "Find movies and episodes you can play with facts. Factrack matches titles on this device using Kodi’s library IDs.",
+                "See which movies and episodes you own have facts. Choose one to start watching or explore its timeline.",
                 "Your library stays on this device", "library"),
             Row("Movies", "", "EXPLORE MOVIES",
                 "Find a film and browse its facts by scene. Start it here if you have a matching copy in Kodi.",
@@ -102,9 +102,9 @@ class Browser(xbmcgui.WindowXML):
             Row("Try a card", "Preview", "QUICK TOUR",
                 "See a sample timeline and learn how cards follow playback. You can try it without connecting to a network.",
                 "Three sample cards", "demo"),
-            Row("Settings", self.placement, "PLAYBACK",
+            Row("Settings", "Cards " + ("on" if self.enabled else "off"), "PLAYBACK",
                 "Choose how often facts appear, move the cards, change spoiler settings or connect your server.",
-                "Marked spoilers " + ("included" if self.spoilers else "hidden"), "settings")
+                self.placement + "    /    Marked spoilers " + ("included" if self.spoilers else "hidden"), "settings")
         ], position)
 
     def push(self, heading, section, rows, position=0):
@@ -117,14 +117,18 @@ class Browser(xbmcgui.WindowXML):
         self.getControl(101).setLabel(heading)
         self.getControl(102).setLabel(self.source + "    /    " + status)
         self.getControl(103).setLabel(section)
-        self.getControl(104).setLabel("OK   Select          Back   " + ("Exit" if len(self.pages) == 1 else "Return"))
+        confirm = "Read in full" if rows[0].action == "read" else "Select"
+        back = "Exit" if len(self.pages) == 1 else "Return"
+        self.getControl(104).setLabel("OK   " + confirm + "          Back   " + back)
         # Bind the skin's actual list. A script window need not have an
         # active media view for WindowXML.addItems to target.
         self.menu = self.getControl(90)
         self.menu.reset()
         self.menu.addItems([row.item() for row in rows])
         self.menu.selectItem(position)
-        self.setFocusId(90)
+        if not xbmc.getCondVisibility("Control.HasFocus(90)"):
+            # Kodi binds list items on the next UI tick.
+            xbmc.executebuiltin("SetFocus(90)")
 
     def onAction(self, action):
         if action.getId() in (10, 92, 110) and not self.busy:
@@ -192,7 +196,7 @@ class Browser(xbmcgui.WindowXML):
         action, data = row.action, row.data
         if action == "settings":
             xbmcaddon.Addon().openSettings()
-            self.home(6)
+            self.home(6, community=not self.server and bool(self.address))
         elif action == "source":
             self.push("Fact sources", "CHOOSE A CATALOG", [
                 Row("Community", "Free", "PUBLIC CATALOG",
@@ -311,12 +315,15 @@ class Browser(xbmcgui.WindowXML):
         rows = []
         for i, note in enumerate(notes, 1):
             stamp = catalog.clock(note["start_ms"])
-            name = "Card " + str(i) if demo else "Fact " + str(i)
+            if demo:
+                name = ("Pause and resume", "Skip ahead", "Subtitles")[i - 1]
+            else:
+                name = catalog.category(note) or ("Fact " + str(i))
             text = title.words(note, self.unchecked)
             credit = title.credit(note)
-            foot = credit or ("Sample only" if demo else self.source)
+            foot = ("Source   /   " + credit) if credit else ("Sample only" if demo else self.source)
             preview = " ".join(title.card_lines(text, width=32, limit=5))
-            rows.append(Row(name, stamp, ("PREVIEW" if demo else "FACT") + "    /    " + stamp,
+            rows.append(Row(name, stamp, ("PREVIEW" if demo else "FACT " + str(i)) + "    /    " + stamp,
                             preview, foot, "read", text + ("\n\n" + credit if credit else "")))
         self.push(heading, "SAMPLE TIMELINE" if demo else "TIMELINE    /    SELECT TO READ IN FULL", rows)
 

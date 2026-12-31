@@ -37,7 +37,7 @@ class BrowserTests(unittest.TestCase):
             lib.catalog = self.c = module("resources.lib.catalog", "resources/lib/catalog.py")
             self.app = module("kodi_default", "default.py")
         self.window = self.app.Browser()
-        for name in ("getControl", "setFocusId", "close"):
+        for name in ("getControl", "close"):
             setattr(self.window, name, Mock())
         self.window.onInit()
         self.episode, self.movie = self.c.parse({"titles": [MOVIE, EP]})
@@ -133,6 +133,15 @@ class BrowserTests(unittest.TestCase):
                 self.c.timeline(self.episode, base, "light", False)
             self.assertEqual(fetch.call_count, 2)
 
+    def test_timeline_uses_the_category_and_keeps_the_full_note(self):
+        words = "A long scene description. " * 14
+        self.window.show_notes("One", [dict(NOTE, text=words, category="production")])
+        row = self.window.pages[-1][2][0]
+        self.assertEqual(row.name, "Behind the scenes")
+        self.assertTrue(row.detail.endswith("…"))
+        self.assertEqual(row.data, words.strip())
+        self.assertIsNone(self.c.category({"category": ["invalid"]}))
+
     def test_browser_titles_and_sources_cannot_add_formatting(self):
         entry = self.c.parse({"titles": [dict(MOVIE, title="[B]Hello[/B]")]})[0]
         self.assertNotIn("[", entry.name)
@@ -143,7 +152,7 @@ class BrowserTests(unittest.TestCase):
     def test_home_and_preview_work_offline_and_restore_focus(self):
         with patch.object(client, "_get_json") as fetch:
             self.choose("Try a card")
-            self.choose("Card 2")
+            self.choose("Skip ahead")
             self.gui.Dialog().textviewer.assert_called_once()
             self.back()
             self.window.menu.selectItem.assert_called_with(5)
