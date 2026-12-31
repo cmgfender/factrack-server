@@ -126,9 +126,13 @@ class Browser(xbmcgui.WindowXML):
         self.menu.reset()
         self.menu.addItems([row.item() for row in rows])
         self.menu.selectItem(position)
-        if not xbmc.getCondVisibility("Control.HasFocus(90)"):
-            # Kodi binds list items on the next UI tick.
-            xbmc.executebuiltin("SetFocus(90)")
+        # reset() and addItems() post separate messages to the GUI. Focus
+        # unconditionally after binding, even when the old page reports focus.
+        for _ in range(10):
+            if xbmc.getInfoLabel("Container(90).NumItems") == str(len(rows)):
+                break
+            xbmc.sleep(10)
+        self.setFocusId(90)
 
     def onAction(self, action):
         if action.getId() in (10, 92, 110) and not self.busy:

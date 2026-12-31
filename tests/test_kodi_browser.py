@@ -37,7 +37,7 @@ class BrowserTests(unittest.TestCase):
             lib.catalog = self.c = module("resources.lib.catalog", "resources/lib/catalog.py")
             self.app = module("kodi_default", "default.py")
         self.window = self.app.Browser()
-        for name in ("getControl", "close"):
+        for name in ("getControl", "setFocusId", "close"):
             setattr(self.window, name, Mock())
         self.window.onInit()
         self.episode, self.movie = self.c.parse({"titles": [MOVIE, EP]})
@@ -148,6 +148,15 @@ class BrowserTests(unittest.TestCase):
         self.window.show_notes("One", [dict(NOTE, sources=[{"name": "[B]Studio"}])])
         self.assertNotIn("[", self.window.pages[-1][2][0].foot)
         self.assertEqual(self.c.clock(3723000), "1:02:03")
+
+    def test_focus_returns_after_rows_bind_even_if_old_view_had_focus(self):
+        self.kodi.getCondVisibility.return_value = True
+        self.kodi.getInfoLabel.side_effect = ["0", "3", "0", "7"]
+        self.window.setFocusId.reset_mock()
+        self.choose("Try a card")
+        self.back()
+        self.assertEqual(self.window.setFocusId.call_count, 2)
+        self.window.setFocusId.assert_called_with(90)
 
     def test_home_and_preview_work_offline_and_restore_focus(self):
         with patch.object(client, "_get_json") as fetch:
