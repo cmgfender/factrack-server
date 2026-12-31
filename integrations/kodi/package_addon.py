@@ -22,7 +22,9 @@ def build(client):
              and not any(s.startswith(".") for s in p.relative_to(ROOT).parts)}
     files["resources/lib/factrack_client.py"] = client
     for required in ("resources/icon.png", "resources/media/box.png", "resources/settings.xml",
-                     "resources/lib/title.py", "service.py"):
+                     "resources/lib/title.py", "service.py", "default.py", "resources/lib/catalog.py",
+                     "resources/skins/Default/1080i/Factrack.xml", "resources/skins/Default/media/ft-round.png",
+                     "resources/skins/Default/media/ft-solid.png", "resources/skins/Default/media/ft-cinema.png"):
         if required not in files:
             raise ValueError("Missing " + required)
     with tempfile.TemporaryDirectory(dir=HERE) as tmp:

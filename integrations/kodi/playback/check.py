@@ -16,6 +16,9 @@ HERE = Path(__file__).resolve().parent
 RESULTS = HERE / "results"
 RESULTS.mkdir(exist_ok=True)
 REQUESTS = []
+PAGES = {"home": "my kodi library", "movies": "city lights", "details": "browse timeline",
+         "timeline": "single shot", "nextfact": "skyline", "shows": "studio stories",
+         "episodes": "first day", "tvfacts": "soundstage"}
 
 
 class Tracks(http.server.BaseHTTPRequestHandler):
@@ -32,6 +35,11 @@ class Tracks(http.server.BaseHTTPRequestHandler):
             except (ConnectionResetError, BrokenPipeError):
                 pass  # Kodi closes probe requests after inspecting the container.
             return
+        if path == "/api/v1/tracks":
+            return self.send_json({"tracks": [
+                {"id": "movies/tt0133093", "title": "City Lights", "notes": 2},
+                {"id": "movies/tt0111161", "title": "The Courtyard", "notes": 2},
+                {"id": "tv/tt0903747/s01e01", "title": "Studio Stories: First Day", "notes": 2}]})
         if path not in ("/api/v1/tracks/movies/tt0133093", "/api/v1/tracks/movies/tt0111161",
                          "/api/v1/tracks/tv/tt0903747/s01e01"):
             return self.send_error(404)
@@ -44,7 +52,10 @@ class Tracks(http.server.BaseHTTPRequestHandler):
         if path.endswith("s01e01"):
             notes[0]["text"] = "Episode fact. The cafe was built on a soundstage."
             notes[0]["sources"] = [{"name": "Production diary"}]
-        body = json.dumps({"notes": notes}).encode()
+        self.send_json({"notes": notes})
+
+    def send_json(self, data):
+        body = json.dumps(data).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -60,6 +71,12 @@ def capture(stage):
     frame = ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).convert("RGB")
     frame.save(RESULTS / (stage + ".png"))
     w, h = frame.size
+    if stage in PAGES:
+        result = subprocess.check_output(["tesseract", str(RESULTS / (stage + ".png")), "stdout",
+                                          "--psm", "11"], text=True).lower()
+        print(stage, "visible words", " ".join(result.split()), flush=True)
+        assert PAGES[stage] in " ".join(result.split()), result
+        return 0
     # Skip Kodi's seek bar. The top card starts 85 units down a 1080-unit grid.
     crop = frame.crop((int(.04 * w), int(85 * h / 1080), int(.60 * w), int(.43 * h)))
     if stage == "episode":
@@ -109,7 +126,7 @@ def run(home, server):
     kodi = subprocess.Popen(["kodi", "--windowing=x11", "-fs"], env=env, start_new_session=True)
     counts = {}
     try:
-        deadline = time.monotonic() + 100
+        deadline = time.monotonic() + 155
         send = time.monotonic() + 7
         while time.monotonic() < deadline:
             time.sleep(.25)
@@ -123,12 +140,14 @@ def run(home, server):
             stage = contents(home / "stage")
             if stage == "done":
                 break
-            if stage in ("first", "gap", "second", "paused", "resumed", "subtitles", "cards", "stream", "episode") and stage not in counts:
+            if stage in (*PAGES, "first", "gap", "second", "paused", "resumed", "subtitles", "cards", "stream", "episode") and stage not in counts:
                 counts[stage] = capture(stage)
                 (home / ("seen-" + stage)).touch()
         else:
             raise RuntimeError("Kodi did not finish the walkthrough")
-        assert REQUESTS and "source=both" in REQUESTS[0], REQUESTS
+        tracks = [p for p in REQUESTS if p.startswith("/api/v1/tracks")]
+        assert tracks and all("source=both" in p for p in tracks), REQUESTS
+        assert tracks[0] == "/api/v1/tracks?source=both", REQUESTS
         assert min(counts[k] for k in ["first", "second", "resumed", "cards", "stream", "episode"]) > 150, counts
         assert max(counts[k] for k in ["gap", "paused", "subtitles"]) < 100, counts
         print("Kodi playback passed")
@@ -144,7 +163,7 @@ def run(home, server):
         log = contents(profile / "temp/kodi.log")
         (RESULTS / "kodi.log").write_text(log)
         print("\n".join(line for line in log.splitlines() if any(key in line.lower()
-                        for key in ("factrack", "python", "kodi test", "starting kodi", "driver.py")))[-4000:])
+                        for key in ("factrack", "python", "kodi test", "starting kodi", "driver.py", "error", "traceback", "exception", "default.py")))[-6500:])
 
 
 if __name__ == "__main__":

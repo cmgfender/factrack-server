@@ -28,6 +28,43 @@ def step(name):
     wait_for(lambda: (HOME / ("seen-" + name)).exists(), "capture " + name)
 
 
+def press(key):
+    xbmc.executebuiltin("Action(" + key + ")")
+    monitor.waitForAbort(.6)
+
+
+def browser():
+    origin = xbmcgui.getCurrentWindowId()
+    xbmc.executebuiltin("RunAddon(service.factrack)")
+    wait_for(lambda: xbmcgui.getCurrentWindowId() != origin, "open the installed Factrack add-on")
+    monitor.waitForAbort(1)
+    step("home")
+    press("Down")
+    press("Select")
+    step("movies")
+    press("Select")
+    step("details")
+    press("Select")
+    step("timeline")
+    press("Down")
+    step("nextfact")
+    press("Back")
+    press("Back")
+    press("Back")
+    press("Down")
+    press("Select")
+    step("shows")
+    press("Select")
+    press("Select")
+    step("episodes")
+    press("Select")
+    press("Select")
+    step("tvfacts")
+    for _ in range(6):
+        press("Back")
+    wait_for(lambda: xbmcgui.getCurrentWindowId() == origin, "return to Kodi from browser")
+
+
 def run():
     # Kodi asks about the side-loaded service on first boot. Clear that prompt
     # in this fresh test profile before enabling it through Kodi's own API.
@@ -51,6 +88,7 @@ def run():
     addon = xbmcaddon.Addon("service.factrack")
     addon.setSetting("server", (HOME / "address").read_text())
     monitor.waitForAbort(3)
+    browser()
     player = xbmc.Player()
     player.play(str(HOME / "Sample [imdbid-tt0133093].mkv"))
     wait_for(player.isPlayingVideo, "start playback")
