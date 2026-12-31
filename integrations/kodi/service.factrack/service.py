@@ -1,7 +1,6 @@
-"""Factrack for Kodi: shows a title's facts over the video while it plays."""
+"""Show a timed card while Kodi is playing a video."""
 import json
 import threading
-import time
 
 import xbmc
 import xbmcaddon
@@ -10,10 +9,11 @@ import xbmcvfs
 
 from resources.lib import title as title_mod
 
-ADDON = xbmcaddon.Addon()
-VIDEO_WINDOW = 12005  # Kodi's fullscreen video window
+VIDEO_WINDOW = 12005
+# Kodi can leave the video window active beneath the remote controls or a dialog.
+HIDE_CARDS = ("Player.Paused | Player.Seeking | Player.Forwarding | Player.Rewinding | "
+              "Window.IsActive(videoosd) | System.HasActiveModalDialog")
 BOX = xbmcvfs.translatePath("special://home/addons/service.factrack/resources/media/box.png")
-PER_LINE, LINE = 50, 42  # letters that fit on a line of the card, and a line's height, in the default skin
 
 
 def log(message, level=xbmc.LOGINFO):
@@ -27,144 +27,318 @@ def read(path):
             data = f.readBytes(title_mod.MAX_SUBTITLES)
         finally:
             f.close()
-        return bytes(data).decode("utf-8", "replace") if data else None
-    except Exception:  # noqa: BLE001 - a share that went away: no file
+        if not data:
+            return None
+        text = title_mod.decode_sidecar(bytes(data))
+        return text.replace("\r\n", "\n").replace("\r", "\n")
+    except Exception:  # A share may disappear during playback.
         return None
 
 
-def facts_in_subtitles():
-    """Is the subtitle track that is on one a Factrack server wrote beside the video? Kodi turns that one on by itself,
-    and then the facts are on screen already."""
+def rpc(method, **params):
     try:
-        got = json.loads(xbmc.executeJSONRPC(json.dumps({
-            "jsonrpc": "2.0", "id": 1, "method": "Player.GetProperties",
-            "params": {"playerid": 1, "properties": ["currentsubtitle", "subtitleenabled"]}}))).get("result") or {}
-    except ValueError:
+        response = json.loads(xbmc.executeJSONRPC(json.dumps(
+            {"jsonrpc": "2.0", "id": 1, "method": method, "params": params})))
+        result = response.get("result")
+        return result if isinstance(result, dict) else {}
+    except (RuntimeError, TypeError, ValueError, AttributeError):
+        return {}
+
+
+def facts_in_subtitles():
+    result = rpc("Player.GetProperties", playerid=1, properties=["currentsubtitle", "subtitleenabled"])
+    track = result.get("currentsubtitle")
+    if not result.get("subtitleenabled") or not isinstance(track, dict):
         return False
-    track = got.get("currentsubtitle") or {}
-    return bool(got.get("subtitleenabled")) and (track.get("language") in ("zxx", "mis") or "factrack" in str(track.get("name")).lower())
+    return (str(track.get("language")).lower() in ("zxx", "mis")
+            or "factrack" in str(track.get("name")).casefold())
+
+
+def field(tag, method, default="", *args):
+    # The video tag API differs between Kodi versions and playback providers.
+    try:
+        value = getattr(tag, method)(*args)
+        return value if isinstance(value, type(default)) else default
+    except (AttributeError, RuntimeError, TypeError):
+        return default
+
+
+def series_id(tag):
+    # A Kodi episode has its own IMDb ID. The community uses the parent show's ID.
+    details = {}
+    dbid = field(tag, "getDbId", -1)
+    if dbid > 0:
+        item = rpc("VideoLibrary.GetEpisodeDetails", episodeid=dbid,
+                   properties=["tvshowid"]).get("episodedetails") or {}
+        show = item.get("tvshowid") if isinstance(item, dict) else None
+        if type(show) is int and show > 0:
+            details = rpc("VideoLibrary.GetTVShowDetails", tvshowid=show,
+                          properties=["uniqueid", "imdbnumber"]).get("tvshowdetails") or {}
+    if not isinstance(details, dict):
+        details = {}
+    provider = title_mod.provider_id(details.get("uniqueid"), details.get("imdbnumber"), series=True)
+    return (title_mod.imdb_id(provider)
+            or title_mod.imdb_id(field(tag, "getUniqueID", "", "tvshow.imdb"))
+            or title_mod.imdb_id(xbmc.getInfoLabel("VideoPlayer.UniqueID(tvshow.imdb)"))
+            or provider)
+
+
+def metadata(player):
+    try:
+        tag = player.getVideoInfoTag()
+    except RuntimeError:
+        tag = None
+    kind = field(tag, "getMediaType")
+    season, episode = field(tag, "getSeason", -1), field(tag, "getEpisode", -1)
+    if not kind and episode > 0 and season >= 0:
+        kind = "episode"
+    imdb = title_mod.imdb_id(field(tag, "getUniqueID", "", "imdb")) or field(tag, "getIMDBNumber")
+    if kind == "movie" and not title_mod.imdb_id(imdb):
+        imdb = title_mod.provider_id({"tmdb": field(tag, "getUniqueID", "", "tmdb")})
+    try:
+        duration = int(player.getTotalTime() * 1000) or None
+    except (RuntimeError, TypeError, ValueError, OverflowError):
+        duration = None
+    return (kind, imdb, series_id(tag) if kind == "episode" else "", season, episode), duration
+
+
+def dialogue_options(folder, names, current):
+    """Open the next sidecar only if the previous one could not time the facts."""
+    for selected in names:
+        if not current():
+            break
+        text = read(f"{folder}/{selected}")
+        if not current():
+            break
+        try:
+            cues = title_mod.dialogue_cues(text)
+        except (ValueError, OverflowError):
+            continue
+        if cues:
+            yield cues
+
+
+def identify(path, info, server=False, current=lambda: True):
+    which = title_mod.which(path, *info)
+    fallback = title_mod.server_title(info) if server and not which else None
+    if not title_mod.local_file(path):
+        return which or fallback, None
+    folder, _, name = path.replace("\\", "/").rpartition("/")
+    if not name or (not folder and not path.startswith("/")):
+        return which or fallback, None
+    # A share can be slow. After a stop or title change never begin the next
+    # file or directory request on behalf of the old playback.
+    if not current():
+        return None, None
+    if not which:
+        nfo = read(f"{folder}/{name.rsplit('.', 1)[0]}.nfo")
+        which = title_mod.which(path, *info, nfo=nfo)
+        if not which:
+            # Shows can use one folder, or a separate folder for each season.
+            for parent in (folder, folder.rpartition("/")[0]):
+                if not parent or parent.endswith(":/") or ("://" in parent and "/" not in parent.split("://", 1)[1]):
+                    break
+                if not current():
+                    return None, None
+                show = read(f"{parent}/tvshow.nfo")
+                if show:
+                    which = title_mod.which(path, *info, nfo=nfo, show_nfo=show)
+                    break
+    which = which or fallback
+    if not which or not current():
+        return None, None
+    try:
+        _, names = xbmcvfs.listdir(folder + "/")
+        selected = title_mod.dialogue_files(name, names)[:3]
+        return which, dialogue_options(folder, selected, current) if selected else None
+    except Exception:
+        # Timing by runtime is still possible if a share denies directory listings.
+        return which, None
 
 
 class Card:
-    """The fact on screen: a dark box with the words in it, added to the video window and taken away again."""
-
     def __init__(self):
-        self.controls, self.note_id = [], None
+        self.window, self.controls, self.key = None, [], None
 
-    def show(self, note, text):
-        if self.note_id == note.get("id"):
+    def show(self, session, note):
+        key = (session, note["id"], note["start_ms"])
+        if key == self.key:
             return
         self.hide()
-        top = ADDON.getSetting("position") != "bottom"
         try:
+            # The service can outlive the settings window. An old Addon handle
+            # can keep the previous values even after another script saves them.
+            settings = xbmcaddon.Addon()
+            text = title_mod.words(note, settings.getLocalizedString(32020))
+            lines = title_mod.card_lines(text)
+            if not lines:
+                return
+            source = title_mod.credit(note)
+            caption = "FACTRACK" + ("   ·   " + source if source else "")
+            top = settings.getSetting("position") != "bottom"
             window = xbmcgui.Window(VIDEO_WINDOW)
-            # A skin lays its windows out on its own grid (the default skin: 1920 by 1080), whatever the screen.
-            unit = (window.getHeight() or 1080) / 1080.0
-            lines = max(1, min(7, -(-len(text) // PER_LINE)))
-            width, height = int(960 * unit), int((40 + LINE * lines) * unit)
-            x, y = int(90 * unit), int(70 * unit) if top else int((1080 - 170) * unit) - height
+            unit = min((window.getHeight() or 1080) / 1080., (window.getWidth() or 1920) / 1920.)
+            width, height = int(980 * unit), int((86 + 43 * len(lines)) * unit)
+            x, pad = int(90 * unit), int(26 * unit)
+            y = int(85 * unit) if top else int(908 * unit) - height
             box = xbmcgui.ControlImage(x, y, width, height, BOX)
-            pad = int(24 * unit)
-            words = xbmcgui.ControlTextBox(x + pad, y + int(16 * unit), width - 2 * pad, height - int(20 * unit),
-                                           font="font13", textColor="FFFFFFFF")
-            window.addControls([box, words])
-            words.setText(text)
-            self.controls, self.note_id = [(window, [box, words])], note.get("id")
-        except Exception as e:  # noqa: BLE001 - a skin without that font, or the window just closed
-            log(f"couldn't show a fact: {e}", xbmc.LOGWARNING)
+            label = xbmcgui.ControlLabel(x + pad, y + int(11 * unit), width - 2 * pad,
+                                         int(39 * unit), caption, font="font12", textColor="FFFFB28D")
+            words = xbmcgui.ControlTextBox(x + pad, y + int(55 * unit), width - 2 * pad,
+                                            height - int(64 * unit), font="font13", textColor="FFFFFFFF")
+            self.window = window
+            self.controls = [box, label, words]
+            window.addControls(self.controls)
+            words.setText("\n".join(lines))
+            self.key = key
+        except Exception as exc:
+            self.hide()
+            self.key = key  # Don't repeatedly create controls for a broken skin.
+            log("Could not display a card (" + type(exc).__name__ + ")", xbmc.LOGWARNING)
 
     def hide(self):
-        for window, controls in self.controls:
+        if self.controls:
             try:
-                window.removeControls(controls)
-            except Exception:  # noqa: BLE001 - the window went with the video
-                pass
-        self.controls, self.note_id = [], None
+                self.window.removeControls(self.controls)
+            except Exception:
+                # A partially added group can leave a dark box over the movie.
+                for control in self.controls:
+                    try:
+                        self.window.removeControl(control)
+                    except Exception:
+                        pass
+        self.window, self.controls, self.key = None, [], None
 
 
 class Player(xbmc.Player):
+    """At most two in-flight lookups. Keep only the newest waiting play."""
+
     def __init__(self):
         super().__init__()
-        self.notes, self.playing, self.lock = [], None, threading.Lock()
+        self.lock = threading.Lock()
+        self.session = 0
+        self.notes = []
+        self.pending = None
+        self.workers = 0
 
-    def onAVStarted(self):
-        try:
-            path = self.getPlayingFile()
-        except RuntimeError:
-            return
-        if not self.isPlayingVideo() or ADDON.getSetting("enabled") == "false":
-            return
+    def reset(self):
         with self.lock:
-            self.notes, self.playing = [], path
-        threading.Thread(target=self.load, args=(path,), daemon=True).start()
+            self.session += 1
+            self.notes, self.pending = [], None
+            return self.session
 
     def onPlayBackStopped(self):
-        with self.lock:
-            self.notes, self.playing = [], None
+        self.reset()
 
     onPlayBackEnded = onPlayBackStopped
+    onPlayBackError = onPlayBackStopped
 
-    def load(self, path):
-        """Find out which title it is and fetch its facts, off Kodi's own thread."""
+    def onAVStarted(self):
+        session = self.reset()
         try:
-            tag = self.getVideoInfoTag()
-            kind = tag.getMediaType()
-            show_imdb = ""
-            if kind == "episode" and tag.getTVShowTitle():
-                show_imdb = xbmc.getInfoLabel("VideoPlayer.UniqueID(tvshow.imdb)") or ""
-            folder, _, name = path.replace("\\", "/").rpartition("/")
-            local = bool(folder) and "://" not in folder.split("/")[0] or path.startswith(("smb://", "nfs://"))
-            nfo = read(f"{folder}/{name.rsplit('.', 1)[0]}.nfo") if local else None
-            show_nfo = read(f"{folder.rsplit('/', 1)[0]}/tvshow.nfo") if local else None
-            which = title_mod.which(path, kind, tag.getUniqueID("imdb") or tag.getIMDBNumber() or "", show_imdb,
-                                    tag.getSeason(), tag.getEpisode(), nfo, show_nfo)
-            if not which:
-                log("can't tell which title this is (no IMDb ID in Kodi's library, the file's name or an .nfo)")
+            settings = xbmcaddon.Addon()
+            if settings.getSetting("enabled") == "false" or not self.isPlayingVideo():
                 return
-            subtitles = None
-            if local:
-                _, files = xbmcvfs.listdir(folder + "/")
-                found = title_mod.dialogue_file(name, files)
-                subtitles = read(f"{folder}/{found}") if found else None
+            path = self.getPlayingFile()
+            info, duration = metadata(self)
+            raw_address = settings.getSetting("server")
             try:
-                length = int(self.getTotalTime() * 1000) or None
-            except RuntimeError:
-                length = None
-            notes, fitted = title_mod.facts(which, ADDON.getSetting("level") or "medium",
-                                            ADDON.getSetting("spoilers") == "true",
-                                            (ADDON.getSetting("server") or "").strip(), subtitles, length)
+                address = title_mod.server_address(raw_address)
+            except ValueError:
+                log("Check the server address in Settings. Using community facts.", xbmc.LOGWARNING)
+                address = ""
+            job = (session, path, info, duration, settings.getSetting("level") or "medium",
+                   settings.getSetting("spoilers") == "true", address)
+        except RuntimeError:
+            return  # Playback stopped while collecting metadata.
+        with self.lock:
+            if session != self.session:
+                return
+            self.pending = job
+            if self.workers >= 2:
+                return
+            self.workers += 1
+        threading.Thread(target=self.work, daemon=True).start()
+
+    def work(self):
+        while True:
             with self.lock:
-                if self.playing == path:
-                    self.notes = notes
-            log(f"{which['imdb']}: {len(notes)} facts" + ("" if not notes else ", timed to this copy's subtitles" if fitted
-                                                          else ", at the times of the copy they were written on"))
-        except Exception as e:  # noqa: BLE001 - no internet, or the server is off: the film plays on without facts
-            log(f"no facts this time: {e}", xbmc.LOGWARNING)
+                job, self.pending = self.pending, None
+                if job is None:
+                    self.workers -= 1
+                    return
+            try:
+                self.load(*job)
+            except Exception as exc:
+                # SDK exceptions can include the server URL or a private media path.
+                log("Facts unavailable (" + type(exc).__name__ + ")", xbmc.LOGWARNING)
+
+    def load(self, session, path, info, duration, level, spoilers, address):
+        def current():
+            return self.snapshot()[0] == session
+
+        which, options = identify(path, info, server=bool(address), current=current)
+        if not current():
+            return
+        if not which:
+            log("No reliable movie or series ID")
+            return
+        subtitles = next(options, None) if options else None
+        if not current():
+            return
+        notes, fitted = title_mod.facts(which, level, spoilers, address, subtitles, duration,
+                                       alternatives=options or (), current=current)
+        with self.lock:
+            if session != self.session:
+                return
+            self.notes = notes
+        log(f"Loaded {len(notes)} facts" + (" with subtitle timing" if fitted else ""))
+
+    def snapshot(self):
+        with self.lock:
+            return self.session, self.notes
+
+
+class Monitor(xbmc.Monitor):
+    def __init__(self):
+        super().__init__()
+        self.changed = False
+
+    def onSettingsChanged(self):
+        self.changed = True
+
+
+def update(player, card):
+    session, notes = player.snapshot()
+    if (notes and player.isPlayingVideo() and xbmcgui.getCurrentWindowId() == VIDEO_WINDOW
+            and not xbmc.getCondVisibility(HIDE_CARDS)):
+        note = title_mod.showing(notes, int(player.getTime() * 1000))
+        if note and not facts_in_subtitles() and player.snapshot()[0] == session:
+            card.show(session, note)
+            return
+    card.hide()
 
 
 def main():
-    monitor, player, card = xbmc.Monitor(), Player(), Card()
+    monitor, player, card = Monitor(), Player(), Card()
     log("started")
-    in_subtitles, asked = False, 0.0
-    while not monitor.abortRequested():
-        note = None
-        with player.lock:
-            notes = player.notes
-        if notes and player.isPlayingVideo():
+    try:
+        # An add-on can be enabled or reloaded while a movie is already running.
+        if player.isPlayingVideo():
+            player.onAVStarted()
+        while not monitor.abortRequested():
+            if monitor.changed:
+                monitor.changed = False
+                player.onAVStarted()
             try:
-                note = title_mod.showing(notes, int(player.getTime() * 1000))
-            except RuntimeError:  # stopped just now
-                note = None
-        # (only over the video itself: not on top of the menus, the seek bar's own dialogs keep theirs)
-        if note and time.monotonic() - asked > 2:  # (asked while a fact is due, not all through the film)
-            in_subtitles, asked = facts_in_subtitles(), time.monotonic()
-        if note and not in_subtitles and xbmcgui.getCurrentWindowId() == VIDEO_WINDOW and not xbmc.getCondVisibility("Player.Paused"):
-            card.show(note, title_mod.words(note, ADDON.getLocalizedString(32020)))
-        else:
-            card.hide()
-        if monitor.waitForAbort(0.25):
-            break
-    card.hide()
+                update(player, card)
+            except RuntimeError:  # Kodi closed the video window between reads.
+                card.hide()
+            if monitor.waitForAbort(.25):
+                break
+    finally:
+        player.reset()
+        card.hide()
 
 
 if __name__ == "__main__":

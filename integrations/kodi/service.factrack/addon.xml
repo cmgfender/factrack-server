@@ -1,12 +1,16 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<addon id="service.factrack" name="Factrack" version="0.1.0" provider-name="Factrack">
+<addon id="service.factrack" name="Factrack" version="0.2.0" provider-name="Factrack">
   <requires>
     <import addon="xbmc.python" version="3.0.0"/>
   </requires>
+  <extension point="xbmc.python.script" library="default.py">
+    <provides>video executable</provides>
+  </extension>
   <extension point="xbmc.service" library="service.py"/>
   <extension point="xbmc.addon.metadata">
-    <summary lang="en_GB">Facts about the film, on screen while you watch</summary>
-    <description lang="en_GB">Shows timed facts about the film or episode you are watching: how a shot was made, who nearly got the part, what went wrong on the day. Every fact names its source. Facts come from the open Factrack community, or from your own Factrack server if you have one. Nothing about what you watch is sent anywhere except the title's ID, to fetch its facts.</description>
+    <summary lang="en_GB">Browse movie and TV facts and see them as you watch</summary>
+    <description lang="en_GB">Search the community catalog, find matches in your Kodi library and read the timeline. Shows timed facts about the film or episode you are watching: how a shot was made, who nearly got the part, what went wrong on the day. Cards include a source when available. Facts come from the open Factrack community, or from your own Factrack server if you have one. Lookups send the title ID, episode numbers when applicable, and track preferences. Dialogue timing stays on your device.</description>
+    <news lang="en_GB">Open Factrack from Add-ons. Browse movies and episodes, find matches in your Kodi library, preview cards and open playback settings. Automatic cards still work without opening the browser.</news>
     <platform>all</platform>
     <license>MIT</license>
     <website>https://github.com/cmgfender/factrack</website>

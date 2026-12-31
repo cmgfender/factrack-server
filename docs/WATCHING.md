@@ -26,6 +26,10 @@ Some clients show **Unknown**. Try the external track at a known fact time. [If 
 
 [Connect Emby and check the movie folder](EMBY.md). During playback look under **(SRT)** for **Factrack.zxx** for trivia alone or **Subtitles+Factrack.mis** for dialogue and trivia. Some apps show the same label twice. [Compare the tracks at a known fact time](EMBY.md#choose-a-track-in-emby).
 
+## Kodi
+
+For fact cards, [install Factrack for Kodi](../integrations/kodi/README.md) on the player. This also works without a server. Select your usual dialogue subtitles or turn subtitles off. If you prefer the server’s Factrack subtitle track, select it instead and the cards will step aside.
+
 ## Media folders
 
 Use this option for a collection of local files with a player such as VLC, Kodi or Infuse. A separate media server is optional.
