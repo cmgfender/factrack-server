@@ -118,12 +118,13 @@ def capture(stage):
         return 0
     # Skip Kodi's seek bar. The top card starts 85 units down a 1080-unit grid.
     crop = frame.crop((int(.04 * w), int(85 * h / 1080), int(.60 * w), int(.43 * h)))
-    if stage in ("episode", "library-episode", "provider-movie"):
+    if stage in ("episode", "library-episode", "provider-movie", "upgrade-card"):
         crop = frame.crop((int(.04 * w), int(.50 * h), int(.60 * w), int(.86 * h)))
     # No texture or white pixels in the source movie. Look for the overlay lettering.
     count = sum(min(rgb) > 180 for rgb in crop.getdata())
     if stage != "last":
         expect = {"dialogue": "skyline", "rewound": "single shot", "enabled": "single shot",
+                  "upgrade-card": "single shot", "controls-closed": "single shot", "normal-speed": "single shot",
                   "first": "single shot", "second": "skyline", "resumed": "skyline",
                   "cards": "skyline", "stream": "rain machine", "episode": "soundstage",
                   "provider-movie": "cardboard", "library-episode": "soundstage"}.get(stage)
@@ -260,6 +261,7 @@ def run(home, server):
             if stage == "done":
                 break
             if stage in (*PAGES, "outage", "sample-library", "sample-matrix", "sample-list", "sample-card",
+                         "controls", "controls-closed", "fast-forward", "normal-speed",
                          "dialogue", "rewound", "enabled", "disabled",
                          "first", "gap", "second", "paused", "resumed", "subtitles", "cards", "stream", "episode",
                          "library-episode", "provider-movie") and stage not in counts:
@@ -279,8 +281,12 @@ def run(home, server):
         assert any(p.startswith("/api/v1/tracks/movies/tmdb-4242?") for p in tracks), "Missing TMDB playback lookup"
         assert tracks and all("source=both" in p for p in tracks), REQUESTS
         assert tracks[0] == "/api/v1/tracks?source=both", REQUESTS
-        assert min(counts[k] for k in ["first", "second", "resumed", "cards", "dialogue",
+        assert min(counts[k] for k in ["first", "controls-closed", "normal-speed", "second", "resumed",
+                                              "cards", "dialogue",
                                               "rewound", "enabled", "stream", "episode", "library-episode", "provider-movie"]) > 150, counts
+        # The OSD has its own white labels. Check the missing card words in
+        # capture(), and test brightness only in frames without Kodi controls.
+        assert {"controls", "fast-forward"} <= counts.keys()
         assert max(counts[k] for k in ["gap", "paused", "subtitles", "disabled"]) < 100, counts
         print("Kodi playback passed")
     finally:

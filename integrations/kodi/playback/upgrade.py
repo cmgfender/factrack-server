@@ -10,26 +10,11 @@ import time
 import zipfile
 from pathlib import Path
 
-from PIL import ImageGrab
-
-from check import REQUESTS, Tracks
+from check import REQUESTS, Tracks, capture
 
 HERE = Path(__file__).resolve().parent
 RESULTS = HERE / "results"
 PUBLISHED = "334c6b17881edaf0e86080b57261eb3077ffb29b172a40a4569dfe908fe529a0"
-
-
-def check_picture():
-    # This profile runs windowed. Read the whole virtual display so placement
-    # and the initial Kodi window size can vary between Debian versions.
-    frame = ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).convert("L")
-    frame.save(RESULTS / "upgraded-card.png")
-    image = RESULTS / "upgraded-letters.png"
-    frame.point(lambda x: 255 if x < 145 else 0).resize((frame.width * 2, frame.height * 2)).save(image)
-    raw = subprocess.check_output(["tesseract", str(image), "stdout", "--psm", "11"], text=True)
-    words = " ".join(raw.lower().split())
-    print("Post-upgrade playback", words, flush=True)
-    assert "single shot" in words, words
 
 
 def install(home, package, phase):
@@ -46,15 +31,14 @@ def install(home, package, phase):
         "<keymap><global><keyboard><f7>RunScript(" + str(home / "driver.py") +
         ")</f7><f8>Quit</f8></keyboard></global></keymap>")
     env = dict(os.environ, HOME=str(home), LIBGL_ALWAYS_SOFTWARE="1", KODI_AE_SINK="PULSE", LP_NUM_THREADS="2")
-    # The virtual X display cannot switch physical display modes. Use a
-    # window for the profile test. The playback walkthrough runs fullscreen.
+    # Use the same windowed mode in the three exit comparisons. Run the
+    # installer and playback at the walkthrough's full display resolution.
     settings = profile / "userdata/guisettings.xml"
     if not settings.exists():
         settings.write_text('<settings version="2"><setting id="videoscreen.screenmode">WINDOW</setting></settings>')
     if phase == "zip-picker":
         # Only inside this new disposable profile. There are no user shares.
-        settings.write_text('<settings version="2"><setting id="videoscreen.screenmode">WINDOW</setting>'
-                            '<setting id="addons.unknownsources">true</setting></settings>')
+        settings.write_text('<settings version="2"><setting id="addons.unknownsources">true</setting></settings>')
         (profile / "userdata/sources.xml").write_text(
             '<sources><files><source><name>00 Factrack packages</name><path pathversion="1">'
             + str(home / "packages") + '/</path></source></files></sources>')
@@ -67,6 +51,8 @@ def install(home, package, phase):
         command = ["gdb", "--batch", "--quiet", "--return-child-result",
                    "-ex", "set print thread-events off", "-ex", "handle SIGPIPE nostop noprint pass",
                    "-ex", "run", "-ex", "thread apply all bt 18", "--args", str(binary), "--windowing=x11"]
+    if phase == "zip-picker":
+        command.append("-fs")
     with trace.open("wb") as out:
         kodi = subprocess.Popen(command, env=env, start_new_session=True, stdout=out, stderr=subprocess.STDOUT)
     code = None
@@ -78,7 +64,7 @@ def install(home, package, phase):
             if (home / "problem").exists():
                 raise RuntimeError((home / "problem").read_text())
             if (home / "stage").exists() and not (home / "seen-upgrade-card").exists():
-                check_picture()
+                assert capture("upgrade-card") > 150, "Missing card after upgrade"
                 (home / "seen-upgrade-card").touch()
             if (home / phase).exists():
                 # Return from the Python driver before asking Kodi to quit.

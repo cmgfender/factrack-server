@@ -395,6 +395,22 @@ class Playback(unittest.TestCase):
         self.s.update(p, card)
         self.assertEqual(card.show.call_count, 2)
 
+    def test_playback_controls_and_trick_play_hide_the_card_until_normal_play_resumes(self):
+        p, card = self.player, Mock()
+        p.notes = [NOTE]
+        for condition in ("Player.Paused", "Player.Seeking", "Player.Forwarding", "Player.Rewinding",
+                          "Window.IsActive(videoosd)", "System.HasActiveModalDialog"):
+            with self.subTest(condition=condition):
+                self.kodi.getCondVisibility.side_effect = lambda query: condition in query.split(" | ")
+                self.s.update(p, card)
+                self.assertEqual(card.method_calls[-1][0], "hide")
+                self.kodi.getCondVisibility.side_effect = None
+                self.s.update(p, card)
+                self.assertEqual(card.method_calls[-1][0], "show")
+        p.getTime = lambda: 7
+        self.s.update(p, card)
+        self.assertEqual(card.method_calls[-1][0], "hide")
+
     def test_two_titles_can_share_a_note_id(self):
         card = self.s.Card()
         window = self.ui.Window.return_value

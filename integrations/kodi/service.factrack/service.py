@@ -10,6 +10,9 @@ import xbmcvfs
 from resources.lib import title as title_mod
 
 VIDEO_WINDOW = 12005
+# Kodi can leave the video window active beneath the remote controls or a dialog.
+HIDE_CARDS = ("Player.Paused | Player.Seeking | Player.Forwarding | Player.Rewinding | "
+              "Window.IsActive(videoosd) | System.HasActiveModalDialog")
 BOX = xbmcvfs.translatePath("special://home/addons/service.factrack/resources/media/box.png")
 
 
@@ -280,7 +283,7 @@ class Monitor(xbmc.Monitor):
 def update(player, card):
     session, notes = player.snapshot()
     if (notes and player.isPlayingVideo() and xbmcgui.getCurrentWindowId() == VIDEO_WINDOW
-            and not xbmc.getCondVisibility("Player.Paused")):
+            and not xbmc.getCondVisibility(HIDE_CARDS)):
         note = title_mod.showing(notes, int(player.getTime() * 1000))
         if note and not facts_in_subtitles() and player.snapshot()[0] == session:
             card.show(session, note)

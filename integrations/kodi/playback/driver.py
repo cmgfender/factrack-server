@@ -295,6 +295,23 @@ def run():
     xbmc.executebuiltin("ActivateWindow(fullscreenvideo)")
     wait_for(lambda: xbmcgui.getCurrentWindowId() == 12005 and player.getTime() > 6, "full screen")
     step("first")
+    press("OSD")
+    wait_for(lambda: xbmc.getCondVisibility("Window.IsActive(videoosd)"), "open video controls")
+    step("controls")
+    if xbmc.getCondVisibility("Window.IsActive(videoosd)"):
+        press("Back")
+    wait_for(lambda: not xbmc.getCondVisibility("Window.IsActive(videoosd)"), "close video controls")
+    monitor.waitForAbort(.75)
+    step("controls-closed")
+    for speed, stage in ((2, "fast-forward"), (1, "normal-speed")):
+        result = json.loads(xbmc.executeJSONRPC(json.dumps({
+            "jsonrpc": "2.0", "id": 42, "method": "Player.SetSpeed",
+            "params": {"playerid": 1, "speed": speed}})))
+        assert "error" not in result, result
+        wait_for(lambda: xbmc.getCondVisibility("Player.Forwarding") == (speed > 1), stage)
+        monitor.waitForAbort(.75)
+        assert player.getTime() < 27, "First fact expired during transport checks"
+        step(stage)
     player.seekTime(34)
     wait_for(lambda: player.getTime() >= 32, "seek outside the first card")
     monitor.waitForAbort(1)
